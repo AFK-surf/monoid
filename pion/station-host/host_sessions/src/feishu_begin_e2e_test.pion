@@ -58,9 +58,16 @@ fn fbe_serve(w : World, lfd : Int, stop : AtomicInt) -> Unit {
     let cfd = tcp_accept(w, lfd)
     if cfd < 0 { break }
     if stop.load() != 0 { tcp_close(w, cfd); break }
-    let (_method, target, body) = fbe_read_req(w, cfd)
+    let (method, target, body) = fbe_read_req(w, cfd)
     let resp = if target.contains("/tenant_access_token/") {
       "{\"code\":0,\"tenant_access_token\":\"t-mock\",\"expire\":7200}"
+    } else if method == "GET" && target.starts_with("/open-apis/im/v1/chats/") {
+      let cid = target.slice("/open-apis/im/v1/chats/".length(), target.length())
+      if cid == "oc_topic_1" {
+        "{\"code\":0,\"data\":{\"chat_mode\":\"topic\"}}"
+      } else {
+        "{\"code\":0,\"data\":{\"chat_mode\":\"group\",\"group_message_type\":\"chat\"}}"
+      }
     } else if target.contains("/reply") {
       let n = seq.fetch_add(1) + 1
       "{\"code\":0,\"data\":{\"message_id\":\"om_reply_" + n.to_string() + "\"}}"

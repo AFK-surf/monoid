@@ -351,3 +351,67 @@ fn SimAccountDb::ws_answer(self : SimAccountDb, op : String, stmt : String, p : 
   }
   Some(if op == "sql.run" { shell::AskResult::Ok(base_codec::json_int(changed)) } else { shell::AskResult::Ok(base_codec::json_arr(rows)) })
 }
+
+fn wsr_retry_case(n : Int, status : Int, code : String, second : String) -> Unit {
+  let rt = effect::Runtime::new()
+  let first = ChStation::new()
+  let next = ChStation::new()
+  let core = ch_core(rt, first)
+  core.attach_station_transport(ch_st("st1"), b6b_sim_with_http(SimStation::new(rt), first))
+  core.attach_station_transport(ch_st("st2"), b6b_sim_with_http(SimStation::new(rt), next))
+  core.start()
+  rt.advance(10)
+  let ops : Array[String] = []
+  for i in 0..<n {
+    ops.push("{\"op\":\"delete\",\"kind\":\"remote_folder\",\"scope\":\"team\",\"id\":\"f" + i.to_string() + "\"}")
+  }
+  ch_start(core, 77, "wsRecords.batch", "{\"workspace\":\"" + CH_WS + "\",\"ops\":[" + ops.join(",") + "]}")
+  let _ = rt.run_ready()
+  let path = "/ws-records/batch"
+  let body = first.body_of("POST", path)
+  if status == 0 {
+    rt.advance(10)
+    ch_must(next.count("POST", path) == 0, "no replay without an answer")
+    core.stop()
+    return
+  }
+  if second == "offline" { core.detach_station_transport(ch_st("st2")) }
+  first.answer("POST", path, status, "{\"code\":\"station.refused.records." + code + "\"}")
+  let _ = rt.run_ready()
+  if second == "" || second == "offline" {
+    ch_must(next.count("POST", path) == 0, "no retry on " + code)
+  } else {
+    ch_must(next.count("POST", path) == 1 && next.body_of("POST", path) == body, "same atomic batch")
+    ch_must(core.ws_records_pending.length() == n, "pending until final reply")
+    if second == "ok" {
+      next.answer("POST", path, 200, "{\"rev\":1,\"rows\":[]}")
+    } else {
+      next.answer("POST", path, 400, "{\"code\":\"station.refused.records." + second + "\"}")
+    }
+    let _ = rt.run_ready()
+  }
+  let reply = ch_later(core, 77)
+  ch_must(base_codec::json_get(reply, "ok").is_some() == (second == "ok"), "final response " + base_codec::json_stringify(reply))
+  if second == "offline" {
+    ch_must(base_codec::json_stringify(reply).contains("station_offline"), "the next station went offline")
+  } else if second != "" && second != "ok" {
+    ch_must(base_codec::json_stringify(reply).contains("station.refused.records.badKind"), "upgrade requested")
+  }
+  ch_must(core.ws_records_pending.length() == 0, "settled once")
+  core.stop()
+}
+
+test "wsRecords reports offline if the next station disconnects before retry" {
+  wsr_retry_case(1, 400, "badKind", "offline")
+}
+
+test "wsRecords retries only explicit old-version refusals on the next full station" {
+  wsr_retry_case(201, 400, "tooMany", "ok")
+  wsr_retry_case(201, 400, "tooMany", "badKind")
+  wsr_retry_case(201, 400, "badKind", "tooMany")
+  wsr_retry_case(1, 400, "badKind", "ok")
+  wsr_retry_case(200, 400, "tooMany", "")
+  wsr_retry_case(201, 400, "badBody", "")
+  wsr_retry_case(201, 500, "badKind", "")
+  wsr_retry_case(201, 0, "", "")
+}

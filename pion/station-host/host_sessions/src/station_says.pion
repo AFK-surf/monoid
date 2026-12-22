@@ -201,7 +201,7 @@ fn station_post_job(owner : ConnectPoster, sayer : StationSayer, home_ws : Strin
     home_ws, is_slack, is_comma, is_group, is_weixin, is_telegram, is_plugin, session_workspace: "", channel,
     reply_ts_opt: Some(tts), explicit_reply_to: None, edit_ts_opt: None, can_fold_opening: false, existing_tid: thread,
     to: channel + "/" + tts, text: if mark { mark_station_notice(text) } else { text }, files: [].to_imm(), card_raw: None, slack_card_raw: None,
-    kind: "", state: "", why: "", about: None, turn_id: "", identity: "", is_progress: false, args_str: "{}", signin: None,
+    kind: "", state: "", why: "", about: None, turn_id: "", held_id: "", identity: "", is_progress: false, args_str: "{}", signin: None,
     rid: "null", done: host_http::Pending::waiting(Channel::new(1)),
   })
 }

@@ -21,7 +21,7 @@
 - Pending cards have two kinds (`station/src/store/card-kinds.ts`), shared by the store, `pion/station/`, and `station/test/reference/`:
   - System cards (login, vault secret, phone, rig, sign-in, plugin) wait until decided or withdrawn, whatever people say.
   - Conversational cards (options, text) close when a person's message reaches the agent (in platform threads, only a message routed to the session).
-- One person is the decider for both pushes and the app (the core's `chat_decisions.pion` `decider`, `pion/station/packages/readops_chats/src/notices.pion` `asked_of`, `starter_of`, `station/src/store/card-kinds.ts` `ASKER_BEFORE`): the card's assignee, else the person whose message the agent answered, else the chat starter. Send the ask notice to them alone, and failure notices to the chat starter.
+- One person is the decider for pushes and the app (the core's `chat_decisions.pion` `decider`, `pion/station/packages/readops_chats/src/notices.pion` `asked_of`, `starter_of`, `station/src/store/card-kinds.ts` `ASKER_BEFORE`): the card's assignee, else the person whose message the agent answered, else the chat starter. Send the ask to them alone, failures to the chat starter (if led, its leader).
 
 ## A connect's automatic run
 

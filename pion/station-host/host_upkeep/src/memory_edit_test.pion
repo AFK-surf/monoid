@@ -15,6 +15,8 @@ fn me_key(body : String) -> String {
 }
 
 fn me_memory(data : String) -> Memory {
+  let _ = station_sys::mkdir_p(data + "/mesh")
+  let _ = write_file_as(data + "/mesh/cloud.json", "{\"workspace\":\"w\"}".to_bytes(), 384)
   Memory::{
     data: data,
     program: MemoryProgram::new("/nonexistent", data + "/share/memory"),

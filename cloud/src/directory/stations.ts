@@ -43,6 +43,14 @@ export class DirectoryStations {
     return removedShared;
   }
 
+  /** Whether `sub` may add a station (or a rig) to `workspace` now, before a machine is asked to come (pairing.ts). */
+  mayEnroll(sub: string, workspace: string, rig: boolean): void {
+    if (rig) this.#db.role(sub, workspace);
+    else this.#db.role(sub, workspace, MANAGERS);
+    this.#db.enterprise.checkByod(workspace);
+    if (rig ? this.#rigsFull(workspace) : this.#stationsFull(workspace)) fail(429, rig ? "too_many_rigs" : "too_many_stations");
+  }
+
   /**
    * `alone`: the desktop app adds its own computer by itself, with its person's chats on it. Good only while nobody else
    * is in the workspace or was let into it, and no station is there: looked at here and again as it is redeemed, since

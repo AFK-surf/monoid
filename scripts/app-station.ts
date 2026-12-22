@@ -46,19 +46,25 @@ export function zipHas(zip: Uint8Array, name: string): boolean {
   return false;
 }
 
-async function get(url: string): Promise<Buffer> {
+async function getOptional(url: string): Promise<Buffer | null> {
   let why = "";
   for (let tries = 0; tries < 3; tries++) {
     try {
       const r = await fetch(url, { signal: AbortSignal.timeout(90_000) });
       if (r.ok) return Buffer.from(await r.arrayBuffer());
+      if (r.status === 404) return null;
       why = `${r.status}`;
-      if (r.status === 404) break;
     } catch (e) {
       why = String(e);
     }
   }
   throw new Error(`${url}: ${why}`);
+}
+
+async function get(url: string): Promise<Buffer> {
+  const body = await getOptional(url);
+  if (body === null) throw new Error(`${url}: 404`);
+  return body;
 }
 
 type Had = { build: number; version: string; file: Buffer; tar: Buffer | null };
@@ -67,11 +73,53 @@ type Had = { build: number; version: string; file: Buffer; tar: Buffer | null };
 async function published(platform: string, channel: string, base: string): Promise<Had | null> {
   const win = platform.startsWith("win32-");
   const beta = channel === "beta";
-  const release = verifyFeed(JSON.parse((await get(`${base}/${beta ? "station-beta.json" : "station.json"}`)).toString("utf8")));
-  const said = release.builds[platform];
-  if (!said) throw new Error(`the ${channel} release ${release.version} has no ${platform}`);
-  const file = await get(`${base}/${beta ? "beta/" : ""}stillfail-station-${platform}${win ? ".zip" : ".tar.gz"}`);
-  if (createHash("sha256").update(file).digest("hex") !== said.sha256) throw new Error(`the ${channel} release's ${platform} is not the one its signed words name (one put since: run again)`);
+  const ext = win ? ".zip" : ".tar.gz";
+  const feedUrl = `${base}/${beta ? "station-beta.json" : "station.json"}`;
+  const mutableUrl = `${base}/${beta ? "beta/" : ""}stillfail-station-${platform}${ext}`;
+  const mismatch = () => new Error(`the ${channel} release's ${platform} is not the one its signed words name (one put since: run again)`);
+  const digestOf = (bytes: Buffer) => createHash("sha256").update(bytes).digest("hex");
+  const readFeed = async () => {
+    const release = verifyFeed(JSON.parse((await get(feedUrl)).toString("utf8")));
+    const said = release.builds[platform];
+    if (!said) throw new Error(`the ${channel} release ${release.version} has no ${platform}`);
+    return { release, said };
+  };
+  const archiveUrlFor = (build: number, sha: string) =>
+    Number.isSafeInteger(build) && build >= 0 && /^[0-9a-f]{64}$/i.test(sha)
+      ? `${base}/station/archive/${beta ? "beta" : "stable"}/${build}-${sha.toLowerCase()}-${platform}${ext}`
+      : null;
+
+  let { release, said } = await readFeed();
+  let file: Buffer;
+  for (let reRead = 0; ; reRead++) {
+    const archiveUrl = archiveUrlFor(release.build, said.sha256);
+    const archived = archiveUrl ? await getOptional(archiveUrl) : null;
+    if (archived !== null) {
+      // Immutable archive returned 200: fail closed on mismatch and never fall back to the mutable alias.
+      if (digestOf(archived) !== said.sha256.toLowerCase()) throw mismatch();
+      file = archived;
+      break;
+    }
+    const mutable = await get(mutableUrl);
+    const digest = digestOf(mutable);
+    if (digest === said.sha256.toLowerCase()) {
+      file = mutable;
+      break;
+    }
+    if (reRead >= 1) throw mismatch();
+    const next = await readFeed();
+    if (next.release.build < release.build || (next.release.build === release.build && next.said.sha256 === said.sha256)) {
+      throw mismatch();
+    }
+    if (digest === next.said.sha256.toLowerCase()) {
+      release = next.release;
+      said = next.said;
+      file = mutable;
+      break;
+    }
+    release = next.release;
+    said = next.said;
+  }
   const tar = win ? null : gunzipSync(file, { maxOutputLength: 1 << 30 });
   return (tar ? tarHas(tar, DOOR) : zipHas(file, DOOR)) ? { build: release.build, version: release.version, file, tar } : null;
 }

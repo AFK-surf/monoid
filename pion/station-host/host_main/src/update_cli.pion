@@ -637,7 +637,11 @@ fn run_station_cli(w : World, args : Array[String], cmd : String, cli_args : Arr
       host_mesh::verify_cli_signature(alg, pk, sig, msg)
     }),
   }
-  let res = station_cli::dispatch_cli(cli_args, env, ports)
+  let dispatched = fn(argv : Array[String]) -> station_cli::CliResult { station_cli::dispatch_cli(argv, env, ports) }
+  let res = match (if cmd == "enroll" { pair_code_in(cli_args) } else { None }) {
+    Some(at) => enroll_by_code(w, cli_args, env, data, ports, at, dispatched)
+    None => dispatched(cli_args)
+  }
   if started[0] {
     host_shim::stop()
     let _ = station_sys::rmdir(shell_dir)

@@ -1,0 +1,18 @@
+// Pure Pion unit tests for FB-243 `own_mode` / `shared_mode` classification in `pion/station/packages/memory`.
+// Real-disk `scan` + `Memory::look` / `Memory::take` regression tests live in
+// `pion/station-host/host_upkeep/src/memory_own_mode_tombstone_test.pion` (where `host_shim` C symbols link).
+
+test "own_mode: classifies owner-only modes (0600/0700/0400) vs shared modes (0644/0755/0640)" {
+  expect(own_mode(384), "0600 is own_mode")
+  expect(own_mode(448), "0700 is own_mode")
+  expect(own_mode(256), "0400 is own_mode")
+  expect(own_mode(0), "0000 is own_mode")
+  expect(!own_mode(420), "0644 is shared")
+  expect(!own_mode(493), "0755 is shared")
+  expect(!own_mode(416), "0640 is shared")
+  expect(!own_mode(388), "0604 is shared")
+  expect(shared_mode(420) == 420, "0644 normalizes to 0644")
+  expect(shared_mode(493) == 493, "0755 normalizes to 0755")
+  expect(shared_mode(384) == 420, "0600 normalizes to 0644")
+  expect(shared_mode(448) == 493, "0700 normalizes to 0755")
+}

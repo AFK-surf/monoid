@@ -3353,6 +3353,7 @@ let words_keys : String =
 "android-misc.notify.allowInSettings\u{1e}" +
 "android-misc.notify.channel\u{1e}" +
 "android-misc.pick.skipped\u{1e}" +
+"android-misc.screen.away\u{1e}" +
 "android-misc.screen.clipboardEmpty\u{1e}" +
 "android-misc.screen.close\u{1e}" +
 "android-misc.screen.copied\u{1e}" +
@@ -7702,6 +7703,16 @@ let words_keys : String =
 "web-pages.stations.diag.thisDevice\u{1e}" +
 "web-pages.stations.diag.title\u{1e}" +
 "web-pages.stations.diag.ways\u{1e}" +
+"web-pages.stations.folders.add\u{1e}" +
+"web-pages.stations.folders.all\u{1e}" +
+"web-pages.stations.folders.clear\u{1e}" +
+"web-pages.stations.folders.empty\u{1e}" +
+"web-pages.stations.folders.limit\u{1e}" +
+"web-pages.stations.folders.search\u{1e}" +
+"web-pages.stations.folders.selectAll\u{1e}" +
+"web-pages.stations.folders.tap\u{1e}" +
+"web-pages.stations.folders.tooMany\u{1e}" +
+"web-pages.stations.folders.ungrouped\u{1e}" +
 "web-pages.stations.hub.connects\u{1e}" +
 "web-pages.stations.hub.down\u{1e}" +
 "web-pages.stations.hub.gone\u{1e}" +
@@ -8764,6 +8775,7 @@ let en_packed : String =
 "Allow {app} notifications in system settings\u{1e}" +
 "Messages\u{1e}" +
 "Couldn't add {names} (unreadable or over the 1 GB limit).\u{1e}" +
+"Android device disconnected\u{1e}" +
 "The clipboard is empty\u{1e}" +
 "Close\u{1e}" +
 "Copied from the remote clipboard\u{1e}" +
@@ -13113,6 +13125,16 @@ let en_packed : String =
 "This device\u{1e}" +
 "Diagnostics\u{1e}" +
 "Recent attempts\u{1e}" +
+"Add stations\u{1e}" +
+"All\u{1e}" +
+"Deselect all\u{1e}" +
+"Drag a station here or click +\u{1e}" +
+"Use up to 80 characters for the name and 200 for the note.\u{1e}" +
+"Search by name, address or type\u{1e}" +
+"Select all\u{1e}" +
+"Tap to add stations\u{1e}" +
+"Too many changes. Select fewer stations and try again.\u{1e}" +
+"Unfiled\u{1e}" +
 "Connects on the Hub\u{1e}" +
 "Not connected\u{1e}" +
 "This workspace has no Monoid Hub now: it was turned off, or safe mode keeps its stations on direct links. Go back to Stations to see each station.\u{1e}" +
@@ -14163,6 +14185,7 @@ let ja_packed : String =
 "システム設定で {app} の通知を許可してください\u{1e}" +
 "メッセージ\u{1e}" +
 "{names} を追加できませんでした（読み込めないか、1 GB の上限を超えています）。\u{1e}" +
+"Android デバイスが切断されました\u{1e}" +
 "クリップボードは空です\u{1e}" +
 "閉じる\u{1e}" +
 "リモートのクリップボードをコピーしました\u{1e}" +
@@ -18512,6 +18535,16 @@ let ja_packed : String =
 "このデバイス\u{1e}" +
 "接続診断\u{1e}" +
 "最近の接続試行\u{1e}" +
+"ステーションを追加\u{1e}" +
+"すべて\u{1e}" +
+"すべて解除\u{1e}" +
+"ステーションをドラッグするか、+ で追加\u{1e}" +
+"名前は80文字以内、メモは200文字以内で入力してください。\u{1e}" +
+"名前、アドレス、種類で検索\u{1e}" +
+"すべて選択\u{1e}" +
+"タップしてステーションを追加\u{1e}" +
+"変更が多すぎます。ステーションを減らして再試行してください。\u{1e}" +
+"未分類\u{1e}" +
 "Hub 上の Connect\u{1e}" +
 "未接続\u{1e}" +
 "この workspace には現在 Monoid Hub がありません。オフにされたか、セーフモードにより各 station が直接接続のみになっています。Station 一覧に戻って各 station を確認してください。\u{1e}" +
@@ -19562,6 +19595,7 @@ let ko_packed : String =
 "시스템 설정에서 {app} 알림을 허용하세요\u{1e}" +
 "메시지\u{1e}" +
 "{names}을(를) 추가하지 못했습니다(읽을 수 없거나 1 GB 제한을 초과함).\u{1e}" +
+"Android 기기 연결이 끊어졌습니다\u{1e}" +
 "클립보드가 비어 있습니다\u{1e}" +
 "닫기\u{1e}" +
 "원격 클립보드에서 복사됨\u{1e}" +
@@ -23911,6 +23945,16 @@ let ko_packed : String =
 "이 기기\u{1e}" +
 "연결 진단\u{1e}" +
 "최근 연결 시도\u{1e}" +
+"스테이션 추가\u{1e}" +
+"전체\u{1e}" +
+"모두 선택 해제\u{1e}" +
+"스테이션을 끌어오거나 + 버튼으로 추가\u{1e}" +
+"이름은 80자, 메모는 200자 이내로 입력하세요.\u{1e}" +
+"이름, 주소 또는 유형 검색\u{1e}" +
+"모두 선택\u{1e}" +
+"탭하여 스테이션 추가\u{1e}" +
+"변경 사항이 너무 많습니다. 스테이션 수를 줄이고 다시 시도하세요.\u{1e}" +
+"미분류\u{1e}" +
 "Hub에서 실행되는 Connect\u{1e}" +
 "연결되지 않음\u{1e}" +
 "이 workspace에는 지금 Monoid Hub가 없습니다. 꺼졌거나 안전 모드로 각 station이 직접 연결만 사용합니다. Station 목록으로 돌아가 각 station을 확인하세요.\u{1e}" +
@@ -24961,6 +25005,7 @@ let zh_packed : String =
 "在系统设置里允许 {app} 发通知\u{1e}" +
 "消息\u{1e}" +
 "未能添加：{names}（文件无法读取或超过 1 GB 上限）。\u{1e}" +
+"安卓设备已断开连接\u{1e}" +
 "剪贴板是空的\u{1e}" +
 "关闭\u{1e}" +
 "已复制远端剪贴板\u{1e}" +
@@ -29310,6 +29355,16 @@ let zh_packed : String =
 "本机\u{1e}" +
 "连接诊断\u{1e}" +
 "最近拨号\u{1e}" +
+"添加工作站\u{1e}" +
+"全部\u{1e}" +
+"取消全选\u{1e}" +
+"拖入工作站，或点 + 添加\u{1e}" +
+"名称最多 80 个字符，备注最多 200 个字符\u{1e}" +
+"搜索名称、地址或类型\u{1e}" +
+"全选\u{1e}" +
+"点击添加工作站\u{1e}" +
+"更改过多，请减少工作站数量后重试\u{1e}" +
+"未归类\u{1e}" +
 "Hub 托管的 Connect\u{1e}" +
 "未连接\u{1e}" +
 "这个 workspace 现在没有 Monoid Hub：已关闭，或安全模式让各台 station 只走直连。回到 Station 列表查看各台 station。\u{1e}" +
@@ -30360,6 +30415,7 @@ let zh_tw_packed : String =
 "在系統設定裡允許 {app} 傳送通知\u{1e}" +
 "訊息\u{1e}" +
 "未能新增：{names}（檔案無法讀取或超過 1 GB 上限）。\u{1e}" +
+"Android 裝置已中斷連線\u{1e}" +
 "剪貼簿是空的\u{1e}" +
 "關閉\u{1e}" +
 "已複製遠端剪貼簿\u{1e}" +
@@ -34709,6 +34765,16 @@ let zh_tw_packed : String =
 "本機\u{1e}" +
 "連線診斷\u{1e}" +
 "最近撥號\u{1e}" +
+"新增工作站\u{1e}" +
+"全部\u{1e}" +
+"取消全選\u{1e}" +
+"拖入工作站，或點 + 新增\u{1e}" +
+"名稱最多 80 個字元，備註最多 200 個字元\u{1e}" +
+"搜尋名稱、位址或類型\u{1e}" +
+"全選\u{1e}" +
+"點一下新增工作站\u{1e}" +
+"變更過多，請減少工作站數量後重試\u{1e}" +
+"未分類\u{1e}" +
 "Hub 託管的 Connect\u{1e}" +
 "未連線\u{1e}" +
 "這個 workspace 現在沒有 Monoid Hub：已關閉，或安全模式讓各台 station 只走直連。回到 Station 列表查看各台 station。\u{1e}" +
@@ -38061,6 +38127,7 @@ let remote_spaces : ShellSignal[Array[RemoteSpaceState]] = ShellSignal::new(sign
 
 // (remote_folders.pion: 远程's folders folded, by whose and id; each shell's own, init_window_shell)
 let remote_folded : ShellSignal[Array[String]] = ShellSignal::new(signals::signal([]))
+let station_folded : ShellSignal[Array[String]] = ShellSignal::new(signals::signal([]))
 
 // (which tab each bookmark kept from it holds, by its id (whichever folder or whose it is in), as this shell kept it, by
 // account and workspace: remote_folders.pion remote_item_bind)
@@ -38388,6 +38455,7 @@ let init_window_shell : Unit = {
   shell_kept_signal(active_strip_on, fn() { signals::signal(false, same=fn(a, b) { a == b }) })
   shell_kept_signal(remote_spaces, fn() { signals::signal([]) })
   shell_kept_signal(remote_folded, fn() { signals::signal([]) })
+  shell_kept_signal(station_folded, fn() { signals::signal([]) })
   shell_kept_signal(remote_item_binds, fn() { signals::signal([]) })
   shell_kept_signal(remote_plan_shown, fn() { signals::signal(Option::None) })
   shell_kept_signal(review, fn() { signals::signal_ref(Option::None) })

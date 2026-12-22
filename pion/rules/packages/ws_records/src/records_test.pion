@@ -66,7 +66,7 @@ test "rows from a peer: the later wins, a malformed one is none" {
     Some(r) => records_must(r.body_json == "{}" && r.deleted_at == Some(7L), "tombstone")
     None => panic("tombstone")
   }
-  records_must(record_kinds("").length() == 2 && record_kinds("remote_item,BAD,remote_item").join(",") == "remote_item", "kinds")
+  records_must(record_kinds("").join(",") == "remote_folder,remote_item,station_folder,station_item" && record_kinds("remote_item,BAD,remote_item").join(",") == "remote_item", "kinds")
 }
 
 test "the 远程 page's plan by rules, byte for byte the TypeScript's" {
@@ -77,5 +77,44 @@ test "the 远程 page's plan by rules, byte for byte the TypeScript's" {
   match organize_cleaned(parsed("{\"newFolders\":[{\"tempId\":\"x\",\"scope\":\"team\",\"name\":\"T\"}],\"moves\":[{\"key\":\"1\",\"folderId\":\"t1\"},{\"key\":\"nope\",\"folderId\":\"p1\"},{\"key\":\"2\",\"newFolderTempId\":\"x\"},{\"key\":\"3\",\"folderId\":\"zzz\"}]}"), input) {
     Some(c) => records_must(base_codec::json_stringify(c) == "{\"newFolders\":[{\"tempId\":\"x\",\"scope\":\"personal\",\"name\":\"T\"}],\"moves\":[{\"key\":\"1\",\"teamFolderId\":\"t1\"},{\"key\":\"2\",\"newFolderTempId\":\"x\"}]}", "cleaned")
     None => panic("cleaned")
+  }
+}
+
+test "station folder and membership canonical wire bodies match Node" {
+  for sample in [
+    ("station_folder", "{\"icon\":\" 🚀 \",\"name\":\" GPU \",\"note\":\" fast \"}", "{\"name\":\"GPU\",\"note\":\"fast\",\"icon\":\"🚀\"}"),
+    ("station_item", "{\"station\":\"exec-0\",\"folderId\":\"sf\"}", "{\"folderId\":\"sf\",\"station\":\"exec-0\"}"),
+  ] {
+    let (kind, input, expected) = sample
+    match record_body(kind, parsed(input)) {
+      Ok(j) => records_must(base_codec::json_stringify(j) == expected, "canonical")
+      Err(e) => panic(e.message)
+    }
+    let row = WireRow::{ kind, realm: "team", owner: "", id: "t1", rank: "V", body_json: expected, updated_at: 5L, updated_by: "a", deleted_at: None }
+    match record_from_wire(wire_json(row)) {
+      Some(r) => records_must(base_codec::json_stringify(wire_json(r)) == base_codec::json_stringify(wire_json(row)), "round trip")
+      None => panic("station wire row")
+    }
+  }
+  for bound in [("name", 80), ("note", 200), ("icon", 32)] {
+    let (key, limit) = bound
+    let buf = StringBuilder::new()
+    for _ in 0..<(limit / 2) { buf.write_string("🚀") }
+    let make = fn(value : String) {
+      let fields : Array[(String, base_codec::Json)] = [(key, base_codec::json_str(value))]
+      if key != "name" { fields.push(("name", base_codec::json_str("a"))) }
+      record_body("station_folder", base_codec::json_obj(fields))
+    }
+    records_must(make(buf.to_string()) is Ok(_), key)
+    records_must(make(buf.to_string() + "x") is Err(_), "over " + key)
+  }
+  for body in ["{}", "{\"folderId\":\"f\",\"station\":\"ws/st\"}", "{\"folderId\":\" \",\"station\":\"st\"}"] {
+    records_must(record_body("station_item", parsed(body)) is Err(_), "invalid station")
+  }
+  let ops : Array[base_codec::Json] = []
+  for _ in 0..<(WS_RECORDS_BATCH_MOST + 1) { ops.push(base_codec::json_null()) }
+  match record_ops(base_codec::json_obj([("ops", base_codec::json_arr(ops))]), "lin@example.com") {
+    Err(e) => records_must(e.code == "station.refused.records.tooMany", "batch limit")
+    Ok(_) => panic("over limit")
   }
 }

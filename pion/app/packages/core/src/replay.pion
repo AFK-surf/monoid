@@ -1555,6 +1555,28 @@ fn Replay::out(self : Replay, text : String) -> Unit {
       }
     }
   }
+  // What takes a page away (its station gone) and its topics' refusals come in one burst, which the run's app took whole
+  // before the frame that let go of them: a topic refused is let go of with nothing to keep. A replay gives them one at a
+  // time, so the page may let go before the refusal is given, asking to keep: the run's own unsubscribe, its answer that
+  // nothing was kept.
+  if found < 0 && kind == "unsubscribe" && m.get("keep") is Some(codec::Json::True) && refers is Some(then_id) {
+    let mut refused = false
+    for i in 0..<self.evs.length() {
+      let e = self.evs[i]
+      if e.msg is codec::Json::Object(r) && id_of(r) == Some(then_id) {
+        if !e.out && r.contains("error") {
+          refused = true
+        } else if refused && e.out && !e.done && kind_of(r) == "unsubscribe" {
+          found = i
+          match id_of(m) {
+            Some(now) => self.owed.push(codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::Number(now.to_double(), Option::None)), ("v", codec::Json::Null)])))
+            Option::None => ()
+          }
+          break
+        }
+      }
+    }
+  }
   // Older tapes recorded before PR-B2s did not pass the optional `vault` parameter on `vault.open`.
   // Restrict this compatibility fallback strictly to `vault.open` calls carrying `params.vault`.
   if found < 0 && kind == "call" && m.get("call") == Some(codec::Json::String("vault.open")) {

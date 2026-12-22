@@ -189,12 +189,12 @@ export function markupOf(html) {
 
 // ---------- Glyphs ----------
 
-/** Suisse Intl's unicode-range (css/00-base.css); everything else must be CJK, kana, Hangul or full-width, which the
+/** Inter's unicode-range (css/00-base.css); everything else must be CJK, kana, Hangul or full-width, which the
  *  system's fonts draw. */
-function suisseRanges() {
+function latinRanges() {
   const css = readFileSync(here("css/00-base.css"), "utf8");
-  const face = /@font-face\s*{[^}]*"Suisse Intl"[^}]*unicode-range:\s*([^;}]+)/.exec(css);
-  if (!face) throw new Error("css/00-base.css: no Suisse Intl unicode-range");
+  const face = /@font-face\s*{[^}]*"Inter"[^}]*unicode-range:\s*([^;}]+)/.exec(css);
+  if (!face) throw new Error("css/00-base.css: no Inter unicode-range");
   return face[1].split(",").map((r) => r.trim().replace(/^U\+/i, "").split("-").map((h) => parseInt(h, 16))).map(([a, b]) => [a, b ?? a]);
 }
 const CJK = [[0x1100, 0x11FF], [0x2E80, 0x2FDF], [0x3000, 0x303F], [0x3040, 0x30FF], [0x3100, 0x312F], [0x3130, 0x318F],
@@ -203,7 +203,7 @@ const CJK = [[0x1100, 0x11FF], [0x2E80, 0x2FDF], [0x3000, 0x303F], [0x3040, 0x30
 /** Drawn by the system's monospace font, in the terminal pictures. */
 const MONO = new Set(["\u2713"]);
 export function glyphProblems(dict) {
-  const ok = [...suisseRanges(), ...CJK], bad = {};
+  const ok = [...latinRanges(), ...CJK], bad = {};
   for (const [k, v] of Object.entries(dict)) for (const ch of textOf(v)) {
     const c = ch.codePointAt(0);
     if (c === 0x0A || MONO.has(ch) || ok.some(([a, b]) => c >= a && c <= b)) continue;
@@ -361,11 +361,11 @@ export function withRelease(html, loc, release) {
   const said = release.highlights?.[loc.code] ?? release.highlights?.en ?? [];
   const shown = (loc.code === "zh-CN" ? [...release.lines.new, ...release.lines.improved].map((l) => l.split("；")[0]) : said).slice(0, 3).map(esc);
   return html
-    .replace(/(<text data-release="version"[^>]*>)[^<]*/, `$1${"0.1." + release.version}`)
+    .replace(/(<(?:text|b)\b[^>]*data-release="version"[^>]*>)[^<]*/, `$1${"0.1." + release.version}`)
     .replace(/(data-release="date">)[^<]*/, `$1${date}`)
     .replace(/(<span data-n="(\w+)">)\d+/g, (_, open, kind) => open + count(kind))
     .replace(/(style="--n:)\d+([^"]*" data-n="(\w+)")/g, (_, a, b, kind) => a + count(kind) + b)
-    .replace(/(<span class="val" data-n="(\w+)">)\d+/g, (_, open, kind) => open + count(kind))
+    .replace(/(<(?:span class="val"|dd class="tnum") data-n="(\w+)">)\d+/g, (_, open, kind) => open + count(kind))
     .replace(/(<ul class="changes" data-release="lines">)[\s\S]*?(<\/ul>)/, (_, open, close) => shown.length
       ? open + shown.map((l) => `<li><svg class="ico"><use href="#i-plus"/></svg><span>${l}</span></li>`).join("") + close
       : "");
@@ -393,12 +393,10 @@ function sheetAndScript() {
     .split("\n").map((l) => l.trim()).filter(Boolean).join("\n")
     .replace(/\s*([{};,>])\s*/g, "$1")
     .replace(/;}/g, "}");
-  /** The script without whole-line comments and indentation (it has no template literals spanning lines); its lazy
-   *  GSAP path made absolute. */
+  /** The script without whole-line comments and indentation (it has no template literals spanning lines). */
   const js = readFileSync(here("main.js"), "utf8")
     .split("\n").map((l) => l.trim()).filter((l) => l && !l.startsWith("//")).join("\n");
-  if (!js.includes('"assets/vendor/')) throw new Error("main.js: the GSAP path was not found");
-  return { css, js: js.replaceAll('"assets/vendor/', '"/assets/vendor/') };
+  return { css, js };
 }
 
 function finish(html, css, js, cfg) {
@@ -590,33 +588,33 @@ function main(argv) {
     const list = (title, xs) => { if (!xs.length) return; bad += xs.length; console.log(`  ${title} (${xs.length}):`); for (const x of xs) console.log(`    ${x}`); };
     console.log("index.html (en)");
     list("stale or without a key", r.stale);
-    list("characters outside Suisse Intl and CJK", glyphLines(r.glyphs));
+    list("characters outside Inter and CJK", glyphLines(r.glyphs));
     if (!r.stale.length && !Object.keys(r.glyphs).length) console.log("  ok");
     for (const [code, x] of Object.entries(r.locales)) {
       console.log(code);
       list("missing", x.missing);
       list("extra (no such key in index.html)", x.extra);
       list("markup differs from the English", x.markup);
-      list("characters outside Suisse Intl and CJK", glyphLines(x.glyphs));
+      list("characters outside Inter and CJK", glyphLines(x.glyphs));
       if (!x.missing.length && !x.extra.length && !x.markup.length && !Object.keys(x.glyphs).length) console.log("  ok");
     }
     process.exitCode = bad ? 1 : 0;
     return;
   }
 
-  // The page's own faces, which it preloads and its sheet names: Suisse Intl's three subsets and Newsreader's.
-  const faces = ["suisse-intl-medium", "suisse-intl-regular", "suisse-intl-book", "newsreader-400"];
+  // The page's own face, which it preloads and its sheet names.
+  const faces = ["inter-var"];
   const missingFonts = faces.filter((f) => !existsSync(here(`assets/fonts/${f}.woff2`)));
   if (missingFonts.length) throw new Error(`website/assets/fonts: missing ${missingFonts.join(", ")}`);
 
   const r = check(tpl, cfg);
   if (r.stale.length) console.warn(`! index.html: ${r.stale.length} piece(s) of English without a current key; their translations are not used (run --rekey)`);
-  if (Object.keys(r.glyphs).length) console.warn(`! index.html: characters outside Suisse Intl and CJK: ${Object.keys(r.glyphs).join(" ")}`);
+  if (Object.keys(r.glyphs).length) console.warn(`! index.html: characters outside Inter and CJK: ${Object.keys(r.glyphs).join(" ")}`);
   let fail = false;
   for (const [code, x] of Object.entries(r.locales)) {
     if (x.markup.length) { fail = true; console.error(`✗ ${code}: the markup differs from the English in ${x.markup.length} key(s):\n  ${x.markup.join("\n  ")}`); }
     if (x.extra.length) console.warn(`! ${code}: ${x.extra.length} key(s) no longer in index.html: ${x.extra.slice(0, 5).join(", ")}${x.extra.length > 5 ? " …" : ""}`);
-    if (Object.keys(x.glyphs).length) console.warn(`! ${code}: characters outside Suisse Intl and CJK:\n  ${glyphLines(x.glyphs).join("\n  ")}`);
+    if (Object.keys(x.glyphs).length) console.warn(`! ${code}: characters outside Inter and CJK:\n  ${glyphLines(x.glyphs).join("\n  ")}`);
   }
   if (fail) throw new Error("a translation changes the markup (see above; node website/build.mjs --check)");
 
@@ -682,7 +680,7 @@ function main(argv) {
   // Cache-Control for the same path ("*" spans slashes: /assets/*.png covers the og images too).
   writeFileSync(out + "_headers", [
     "/assets/fonts/*", "  Cache-Control: public, max-age=31536000, immutable",
-    ...["/assets/*.svg", "/assets/*.png", "/assets/vendor/*"].flatMap((p) => [p, "  Cache-Control: public, max-age=86400"]),
+    ...["/assets/*.svg", "/assets/*.png"].flatMap((p) => [p, "  Cache-Control: public, max-age=86400"]),
     "/*", ...SECURITY_HEADERS, "",
   ].join("\n"));
   for (const f of faces) console.log(`${f.padEnd(36)}${kb(statSync(out + `assets/fonts/${f}.woff2`).size)}`);

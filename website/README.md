@@ -39,7 +39,7 @@ scene's template is `devices-stage`; a mockup that repeats some English with dif
 Add it to `i18n/locales.json`, add `i18n/<code>.json` (start from `{}`; the page falls back to English, with a warning,
 and `--strict` fails instead), give it a font stack in `css/00-base.css` if its script needs one, and fill it from
 `--extract`. `--check <code>` reports missing and extra keys, markup that differs from the English, and characters
-outside Suisse Intl's `unicode-range` that are not CJK, kana, Hangul or full-width (which the system's fonts draw).
+outside Inter's `unicode-range` that are not CJK, kana, Hangul or full-width (which the system's fonts draw).
 
 ## The changelog
 
@@ -50,3 +50,9 @@ lines from `docs/releases/0.1.<n>.highlights.json` (`{ "en": [three lines], "zh-
 same three things the Chinese page shows), a language without its own taking English's, and show no lines when the
 release has none. Write it with the release's notes. Only a stable release deploys monoid.build, so it changes with
 each one.
+
+The people in the page's product pictures are invented. Their portraits (`assets/people/`, 72 px WebP) are cropped from
+CC0 photographs on StockSnap (`3LMPSCJQGQ`, `WD9GZ6WUOA`, `IVZBYWKEFM`). Never use a teammate's or a customer's.
+
+The pictures of the app (`css/20-app.css`) are drawn in its own look, light and dark: take their colours, sizes, icons and
+words from the app (`docs/images/readme-*.webp`, `design/icons`, `client/i18n/catalog`), never from the page's palette.

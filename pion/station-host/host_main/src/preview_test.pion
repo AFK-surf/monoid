@@ -102,3 +102,61 @@ test "search_cache_key isolates workspace and home flag across rapid switches" {
   debug_assert(cache.get(k2).is_none(), "switching to ws-b within 5s must not hit ws-a cache")
   debug_assert(cache.get(k3).is_none(), "switching home=false within 5s must not hit home=true cache")
 }
+
+test "search_http_query_json forwards typist and again only when set" {
+  let viewer = host_upkeep::UpkeepViewer::{ workspace: "ws-a", home: true, scopes: ["read"], email: "", lang: "", manage: false }
+  let both = search_http_query_json(AdminSearchReq::{
+    query: "needle",
+    viewer: viewer,
+    kinds: ["message"],
+    has_kinds: true,
+    limit: 5,
+    offset: 0,
+    archived: Some(false),
+    typist: "dev-1",
+    again: true,
+    typing_seq: 0,
+  })
+  debug_assert(both.contains("\"typist\":\"dev-1\""), "typist forwarded: " + both)
+  debug_assert(both.contains("\"again\":true"), "again forwarded: " + both)
+  let plain = search_http_query_json(AdminSearchReq::{
+    query: "needle",
+    viewer: viewer,
+    kinds: [],
+    has_kinds: false,
+    limit: 5,
+    offset: 0,
+    archived: None,
+    typist: "",
+    again: false,
+    typing_seq: 0,
+  })
+  debug_assert(!plain.contains("\"typist\""), "empty typist omitted: " + plain)
+  debug_assert(!plain.contains("\"again\""), "false again omitted: " + plain)
+  let typist_only = search_http_query_json(AdminSearchReq::{
+    query: "needle",
+    viewer: viewer,
+    kinds: [],
+    has_kinds: false,
+    limit: 5,
+    offset: 0,
+    archived: None,
+    typist: "dev-2",
+    again: false,
+    typing_seq: 0,
+  })
+  debug_assert(typist_only.contains("\"typist\":\"dev-2\"") && !typist_only.contains("\"again\""), "typist only: " + typist_only)
+  let again_only = search_http_query_json(AdminSearchReq::{
+    query: "needle",
+    viewer: viewer,
+    kinds: [],
+    has_kinds: false,
+    limit: 5,
+    offset: 0,
+    archived: None,
+    typist: "",
+    again: true,
+    typing_seq: 0,
+  })
+  debug_assert(!again_only.contains("\"typist\"") && again_only.contains("\"again\":true"), "again only: " + again_only)
+}

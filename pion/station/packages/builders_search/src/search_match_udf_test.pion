@@ -29,4 +29,19 @@ test "message scans restrict the partial index to unedited threads without lette
       }
     }
   }
+  let filter4 = search_filter_with_udf(["kit"], false, 3, true)
+  for desc in [true, false] {
+    let sql = message_scan_filter(filter4, "?1, ?2", true, desc, false, edits_index=true, end_mark="?3").sql
+    expect_bs(sql.contains("UNION ALL"), sql)
+    expect_bs(sql.contains("WHERE m.thread IN (?1, ?2) AND m.n <= ?3 AND m.kind = 'message'"), sql)
+    expect_bs(sql.contains("NOT EXISTS (SELECT 1 FROM entries x INDEXED BY entries_edits WHERE x.thread = m.thread AND x.target = m.n)"), sql)
+    expect_bs(sql.contains("FROM entries e INDEXED BY entries_edits CROSS JOIN entries m ON m.thread = e.thread AND m.n = e.target AND m.kind = 'message'"), sql)
+    expect_bs(sql.contains("WHERE e.thread IN (?1, ?2) AND e.target IS NOT NULL AND e.target <= ?3"), sql)
+    expect_bs(sql.contains("NOT EXISTS (SELECT 1 FROM entries x INDEXED BY entries_edits WHERE x.thread = e.thread AND x.target = e.target AND x.n > e.n)"), sql)
+    expect_bs(sql.contains("stq_search_match(?4, 2, m.text, m.attachments)"), sql)
+    expect_bs(sql.contains("stq_search_match(?4, 2, e.text, e.attachments)"), sql)
+    expect_bs(!sql.contains("merged"), sql)
+    expect_bs(sql.contains("ORDER BY thread DESC, n DESC") == desc, sql)
+  }
+  expect_bs(message_scan_filter(SearchFilter::{ sql: "", args: [] }, "?1", true, true, false, edits_index=true, end_mark="?2").sql == "", "empty filter")
 }

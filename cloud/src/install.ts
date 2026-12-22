@@ -30,8 +30,8 @@ export { tuiInstallScript } from "./install-tui.ts";
  * The installer for a still.fail cloud at `origin`, getting the release of `channel` by default: the stable one, or the
  * test channel's (beta/, scripts/release.sh --beta). STILLFAIL_CHANNEL where it runs says otherwise.
  */
-export function installScript(origin: string, channel: "stable" | "beta" = "stable", lang: Lang = "zh"): string {
-  return script((key, args) => tr(lang, key, args)).replaceAll("__ORIGIN__", origin).replaceAll("__CHANNEL__", channel).replaceAll("__LANG__", lang).replace("__PRODUCTS__", () => productCases()).replaceAll("__ALL_PRODUCTS__", () => allProducts());
+export function installScript(origin: string, channel: "stable" | "beta" = "stable", lang: Lang = "zh", pairing = false): string {
+  return script((key, args) => tr(lang, key, args)).replace("__PAIRING__", pairing ? "yes" : "").replaceAll("__ORIGIN__", origin).replaceAll("__CHANNEL__", channel).replaceAll("__LANG__", lang).replace("__PRODUCTS__", () => productCases()).replaceAll("__ALL_PRODUCTS__", () => allProducts());
 }
 
 /** The installer's `case "$origin"` for each product other than still.fail (client/i18n/brand.ts): its id and reverse
@@ -214,7 +214,11 @@ export function releaseType(file: string): string | null {
 // in ($names, $(commands)) given as arguments.
 const script = (say: (key: string, args?: Record<string, string>) => string) => `#!/bin/sh
 # Installs the still.fail station on this machine and joins it to a workspace in still.fail cloud:
+#   curl __ORIGIN__/i | sh
 #   curl -fsSL __ORIGIN__/install.sh | sh -s -- <token> [<lock>] [rig:<person>]
+# /i (index.ts) is this script asking for a code: the six characters 「添加 station」 shows, asked for at the terminal
+# where none is given as <token>, on a machine whose station is in another workspace too; the machine and the app
+# prove it to each other (station-host's enroll_pair.pion), so it needs none of the rest.
 # <lock>: the workspace lock's hash the station pins (a locked workspace's command gives it).
 # rig:<person>: the machine joins as a rig (a station that only runs tasks), its person's own lock's hash pinned (a rig's command gives it).
 # STILLFAIL_CHANNEL=beta gets the test channel's release (stable: the usual one); this copy defaults to __CHANNEL__.
@@ -222,6 +226,7 @@ const script = (say: (key: string, args?: Record<string, string>) => string) => 
 set -eu
 origin="__ORIGIN__"
 token="\${1:-}"
+pairing="__PAIRING__"
 token_file="\${STILLFAIL_ENROLL_TOKEN_FILE:-}"
 if [ -n "$token_file" ]; then
   if [ -n "$token" ] || [ ! -s "$token_file" ] || [ ! -r "$token_file" ]; then
@@ -244,8 +249,22 @@ cur="$data"
 # Where the update is, for the station to show on its pages: download, handoff, drain,
 # restart. Only for a station that is there to read it.
 step() { [ -d "$cur/run" ] && printf '%s\n' "$1" > "$cur/run/update.step" 2>/dev/null || true; }
+# A pairing code asked of the person at the terminal (this script itself comes on the standard input): none without one.
+ask_code() {
+  (: < /dev/tty) 2>/dev/null || return 1
+  while :; do
+    printf '%s' "${say("cloud.install.code.ask")}" > /dev/tty
+    IFS= read -r token < /dev/tty || return 1
+    [ -n "$token" ] || return 1
+    # (one mistyped is asked again here; a token pasted is taken)
+    if is_code "$token" || [ "\${#token}" -ge 40 ]; then return 0; fi
+    printf '%s\n' "${say("cloud.install.code.wrong")}" > /dev/tty
+  done
+}
+# Whether $1 is a code (six characters, with or without a dash), not a token (43 and more).
+is_code() { case "$(printf '%s' "$1" | tr -d ' -')" in ??????) return 0 ;; *) return 1 ;; esac; }
 # A station already in a workspace is only updated: no token, and it stays the same station.
-if [ -z "$token" ] && [ -z "$token_file" ] && [ ! -f "$cur/mesh/cloud.json" ]; then
+if [ -z "$token" ] && [ -z "$token_file" ] && { [ -n "$pairing" ] || [ ! -f "$cur/mesh/cloud.json" ]; } && ! ask_code; then
   echo "${say("cloud.install.usage", { origin: "$origin" })}" >&2
   echo "${say("cloud.install.updateNoToken")}" >&2
   exit 2
@@ -261,6 +280,17 @@ esac
 # systemd is off unless /etc/wsl.conf turns it on; and it runs only while Windows keeps it up (keep_wsl).
 wsl=""
 [ "$os" = Linux ] && grep -qi microsoft /proc/sys/kernel/osrelease 2>/dev/null && wsl=yes
+# The app that shows the code is told the machine is here before the download (its name and system, shown while it waits;
+# only what the station proves later counts), which finds a code mistyped or too old at once.
+while is_code "$token"; do
+  case "$os" in Darwin) os_name=macOS ;; *) os_name=$os ;; esac
+  here_name=$(uname -n 2>/dev/null | cut -d. -f1 | tr -cd 'A-Za-z0-9_-' | cut -c1-60)
+  slot=$(printf '%s' "$token" | tr -d ' -' | tr 'abcdefghijklmnopqrstuvwxyz' 'ABCDEFGHIJKLMNOPQRSTUVWXYZ' | cut -c1-2 | tr -cd 'A-Z0-9')
+  heard=$(curl -sS -m 10 -o /dev/null -w '%{http_code}' -H 'content-type: application/json' -d "{\\"slot\\":\\"$slot\\",\\"host\\":\\"$here_name\\",\\"os\\":\\"$os_name\\"}" "$origin/v1/pair/arrived" 2>/dev/null) || heard=""
+  case "$heard" in 400|404) ;; *) break ;; esac
+  echo "${say("cloud.install.code.wrong")}" >&2
+  ask_code || exit 3
+done
 app="$data/app"
 unit_dir="\${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user"
 # Whether this install manages an OS service (launchd on macOS, user systemd on Linux).
@@ -1028,7 +1058,7 @@ said() { sed -n "s/.*\\"$1\\": *\\([0-9]*\\).*/\\1/p" "$station_json" 2>/dev/nul
 # A positive integer startedAt means a child station is serving (0 is the launcher's idle self-heal receipt).
 started_ready() { case "$1" in *[!0-9]*|"") return 1 ;; *[1-9]*) return 0 ;; *) return 1 ;; esac; }
 pid=""
-if [ -z "$token" ] && [ -z "$token_file" ] && [ -f "$station_json" ]; then
+if [ -f "$station_json" ]; then
   pid=$(said pid)
   # Still this station (a pid is reused once its process is gone): signals go to nothing else.
   if [ -n "$pid" ] && ! is_our_station_pid "$pid"; then
@@ -1149,6 +1179,69 @@ RUNIT
     fi
   fi
 }
+
+# Joins the workspace the token or the code is for, by the station's own command ($1).
+join_station() {
+  echo "${say("cloud.install.join")}"
+  # (its data named: called as \`stillfail\`, the command takes ~/.stillfail, not another product's ~/.monoid)
+  if [ -n "$token_file" ]; then
+    set -- "$1" --token-file "$token_file"
+  else
+    set -- "$1" "$token"
+  fi
+  # What the app shows of this machine as it asks to be let in, said by the station under the code's proof (enroll_pair.pion).
+  if is_code "$token"; then
+    case "$os" in
+      Darwin)
+        STILLFAIL_HERE_OS="macOS $(sw_vers -productVersion 2>/dev/null || true)"
+        here_chip=$(sysctl -n machdep.cpu.brand_string 2>/dev/null || true)
+        here_mem=$(sysctl -n hw.memsize 2>/dev/null || true) here_mem=$((\${here_mem:-0} / 1073741824))
+        ;;
+      *)
+        STILLFAIL_HERE_OS=$(sed -n 's/^PRETTY_NAME="\\{0,1\\}\\([^"]*\\)"\\{0,1\\}$/\\1/p' /etc/os-release 2>/dev/null | head -1 || true)
+        here_chip=$(sed -n 's/^model name[^:]*: *//p' /proc/cpuinfo 2>/dev/null | head -1 || true)
+        # (the kernel keeps some of it: rounded up)
+        here_mem=$(sed -n 's/^MemTotal: *\\([0-9]*\\).*/\\1/p' /proc/meminfo 2>/dev/null || true) here_mem=$(((\${here_mem:-0} + 1048575) / 1048576))
+        ;;
+    esac
+    [ "$here_mem" -gt 0 ] && STILLFAIL_HERE_ABOUT="\${here_chip:+$here_chip, }$here_mem GB" || STILLFAIL_HERE_ABOUT=$here_chip
+    STILLFAIL_HERE_USER=$(id -un 2>/dev/null || true)
+    export STILLFAIL_HERE_OS STILLFAIL_HERE_ABOUT STILLFAIL_HERE_USER
+  fi
+  # (a code the app did not know, 3: it said so; another one may be given)
+  while :; do
+    enrolled=0
+    cli="$1"
+    shift
+    STILLFAIL_LANG="\${STILLFAIL_LANG:-__LANG__}" STILLFAIL_DATA="$data" "$cli" station enroll "$origin" "$@" --stay \${lock:+--lock "$lock"} \${rig:+--rig "\${rig#rig:}"} || enrolled=$?
+    [ "$enrolled" = 0 ] && return 0
+    { [ "$enrolled" = 3 ] && is_code "$token" && ask_code; } || { [ "$enrolled" = 3 ] && return 3; return 1; }
+    set -- "$cli" "$token"
+  done
+}
+# One in a workspace already joins this one before anything of it is touched, by the new release's command: a person may
+# take their time to say yes in the app, and what it runs goes on meanwhile. Refused, it is left as it was; joined, the
+# rest is an update as any other. (Taken out of its workspace, it enrolls anew: stopped for it, below.)
+joining=""
+{ [ -z "$token" ] && [ -z "$token_file" ]; } || joining=yes
+if [ -n "$joining" ]; then
+  if [ -f "$cur/mesh/cloud.json" ] && ! grep -q '"removed_at": *[0-9"]' "$cur/mesh/cloud.json"; then
+    # (from beside the one installed where the temporary directory's mount runs no programs, noexec)
+    new="$tmp/stillfail"
+    printf '#!/bin/sh\\n' > "$tmp/can-run"
+    chmod 755 "$tmp/can-run"
+    if ! "$tmp/can-run" 2>/dev/null; then
+      new="$app.new"
+      rm -rf "$new"
+      cp -R "$tmp/stillfail" "$new"
+    fi
+    # (a code that is over, 3, is said on: a container's entrypoint does not try it again)
+    join_station "$new/bin/stillfail" || exit $?
+    joining=""
+  else
+    pid=""
+  fi
+fi
 
 # Already on this release, and running as its service would: nothing to do (unless locally replaced).
 if [ -n "$pid" ] && started_ready "$(said startedAt)" && [ ! -f "$app/OVERRIDE" ] && [ -f "$app/VERSION" ] && cmp -s "$tmp/stillfail/VERSION" "$app/VERSION" && same_service; then
@@ -1472,17 +1565,9 @@ ln -sf "$app/bin/stillfail" "$HOME/.local/bin/$product" || rollback_restart "fai
 # Installed again after stillfail uninstall (or the app's 卸载本机 Station): no longer said so.
 rm -f "$data/uninstalled"
 
-if [ -n "$token" ] || [ -n "$token_file" ]; then
-  echo "${say("cloud.install.join")}"
-  # (its data named: called as \`stillfail\`, the command takes ~/.stillfail, not another product's ~/.monoid)
-  if [ -n "$token_file" ]; then
-    set -- --token-file "$token_file"
-  else
-    set -- "$token"
-  fi
-  if ! STILLFAIL_DATA="$data" "$app/bin/stillfail" station enroll "$origin" "$@" --stay \${lock:+--lock "$lock"} \${rig:+--rig "\${rig#rig:}"}; then
-    rollback_restart "enroll failed"
-  fi
+if [ -n "$joining" ] && ! join_station "$app/bin/stillfail"; then
+  rollback_restart "enroll failed"
+  exit 1
 fi
 
 # Wait for the new launcher+station to publish a fresh \`startedAt\` receipt (written only after Node/station takes over)

@@ -183,6 +183,7 @@ pub enum UpdatesAsk {
   // One updated (or a runtime installed): its id, the release to go back to, whether a repair is asked.
   UpdateOne(String, Option[String], Bool, String, Channel[Result[Unit, (Int, String, Option[String])]])
   UninstallOne(String, String, Channel[Result[Unit, (Int, String, Option[String])]])
+  CancelRuntime(String, String, Channel[Result[Unit, (Int, String, Option[String])]])
   // `stillfail-station channel` or `replace --wait` asked the running station (the launcher's `hup`).
   Hup
   // What the actor's own work came to waits for it (kept under its lock).

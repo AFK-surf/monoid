@@ -556,6 +556,29 @@ test "hang_summary_moved_laid_dominant_params reports each nonzero count under i
 }
 
 ///|
+test "hang_summary_moved_laid_cpu_params reports nonzero cpu counts and omits zeros" {
+  let both : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
+  hang_summary_moved_laid_cpu_params(both, (2, 5))
+  attr_is(both, "mlo8_cpu_over_8", 2.0)
+  attr_is(both, "mlo8_cpu_measured", 5.0)
+  if both.length() != 2 {
+    panic("expected exactly two cpu attrs")
+  }
+  let some : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
+  hang_summary_moved_laid_cpu_params(some, (0, 3))
+  attr_is(some, "mlo8_cpu_measured", 3.0)
+  if some.length() != 1 {
+    panic("zero mlo8_cpu_over_8 must be omitted")
+  }
+  let quiet = attrs_of(hang_summary_metric_params(sealed_summary(0, 0.0, []), 10.0))
+  for name in ["mlo8_cpu_over_8", "mlo8_cpu_measured"] {
+    if collections::ordered_map_get_mapkey(quiet, name) is Some(_) {
+      panic(name + " must be omitted in a quiet summary")
+    }
+  }
+}
+
+///|
 test "hang summary reports only positive full redraw counts under their own names" {
   let names = ["dmg_whole_first", "dmg_whole_frame", "dmg_whole_known", "dmg_whole_diff", "dmg_whole_list", "dmg_whole_rebind", "dmg_whole_light", "dmg_whole_capture"]
   let all : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()

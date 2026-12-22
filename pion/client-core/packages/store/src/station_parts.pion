@@ -1024,7 +1024,9 @@ pub fn station_overview_row_written(db : sql::Sql, address : String, before_gen 
   keyed_gen_write(db, OVERVIEW_ROW_GEN, before, overview_row_gen_now(db), address, exact_step=false)
   // (its triggers may have written `address`'s parts: those read again, every other station's kept, where that one
   // statement alone wrote `station` since)
-  keyed_gen_write(db, PART_TRIG_GEN, before_gen, db.table_generation("station"), address)
+  let after_st = db.table_generation("station")
+  keyed_gen_write(db, PART_TRIG_GEN, before_gen, after_st, address)
+  station_has_overview_on_write(db, before_gen, after_st, address)
   // (an overview row alone written: what a memory document holds stands, as `station_overview_row_preserved` cannot say)
   station_doc_val_preserved(db, before_gen)
 }
@@ -1034,6 +1036,7 @@ pub fn station_overview_row_written(db : sql::Sql, address : String, before_gen 
 pub fn station_overview_row_preserved(db : sql::Sql, before_gen : Int64, profiles_before : Option[Int64] = None, fields_before : Option[Int64] = None) -> Unit {
   let before = before_gen + profiles_before.unwrap_or(db.table_generation("station_profile")) + fields_before.unwrap_or(overview_fields_gen(db))
   keyed_gen_preserve(db, OVERVIEW_ROW_GEN, before, overview_row_gen_now(db), exact_step=false)
+  keyed_gen_preserve_table(db, CACHE_STATION_HAS_OVERVIEW, "station", before_gen, exact_step=false)
   station_part_trig_preserved(db, before_gen, exact_step=false)
 }
 

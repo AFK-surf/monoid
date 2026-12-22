@@ -654,23 +654,48 @@ fn session_is_coming_in_ws(db : sql_db::Db, ws : String, chat : String) -> Resul
   Ok(false)
 }
 
+// Resolve a chat reference (session key, chat link, or thread address) to a single active session key
+// in workspace `ws` on this station (chat-configure.ts `resolveHere`). Shared by local `configured_chat`
+// and cross-station `peer_configure_at`.
+fn resolve_configure_target(db : sql_db::Db, cloud : base_codec::Json, ws : String, chat_ref : String) -> Result[String,sql_db::SqlError] {
+  let reference = chat_ref.split("?")[0]
+  let linked = peer_link_key(cloud, ws, reference)?
+  let candidate_key = linked.unwrap_or(reference)
+  let is_thread_addr = linked.is_none() && reference.contains("/")
+  let home_ws = field(cloud, "workspace")
+  if !is_thread_addr {
+    if db.first(
+      "SELECT key FROM sessions WHERE key=?1 AND COALESCE(ws,?2)=?3 AND NOT EXISTS (SELECT 1 FROM handed_over WHERE session=sessions.key) LIMIT 1",
+      [base_codec::json_str(candidate_key), base_codec::json_str(home_ws), base_codec::json_str(ws)],
+    )?.is_some() {
+      return Ok(candidate_key)
+    }
+  }
+  let thread = peer_thread(db, cloud, ws, chat_ref)?
+  let home = text_column(thread, "home")
+  if home != "" { return Ok(home) }
+  let agents : Array[String] = []
+  for r in db.all(
+    "SELECT m.session FROM thread_sessions m JOIN sessions s ON s.key=m.session WHERE m.thread=?1 AND m.left_at IS NULL AND COALESCE(s.ws,?2)=?3 AND NOT EXISTS (SELECT 1 FROM handed_over WHERE session=s.key) ORDER BY m.joined_at, m.rowid",
+    [sql_db::row_val(thread, "id"), base_codec::json_str(home_ws), base_codec::json_str(ws)],
+  )? {
+    agents.push(text_column(r, "session"))
+  }
+  if agents.length() == 0 { return Err(reject(chat_ref + " has no agent session to configure")) }
+  if agents.length() > 1 { return Err(reject(chat_ref + " has several agents; pass one session key as chat: " + agents.join(", "))) }
+  Ok(agents[0])
+}
+
 // The chat an agent names here (chat-configure.ts `resolveHere`): itself ("" or "self"), a session key, a link of this
 // station's in its workspace, or a thread's address, never another workspace's.
 fn configured_chat(db : sql_db::Db, cloud : base_codec::Json, ws : String, caller : String, chat : String) -> Result[String,sql_db::SqlError] {
   if chat == "" || station_common::ascii_lower(chat) == "self" { return Ok(caller) }
-  let thread = match peer_thread(db,cloud,ws,chat) {
-    Ok(t) => t
+  match resolve_configure_target(db, cloud, ws, chat) {
+    Ok(key) => Ok(key)
     // (none in this workspace: another's, or none at all, said as others.ts `named` says it; a failed read as it failed)
-    Err(e) if e.message == "unknown chat in this workspace" => return Err(reject(unconfigured(db,ws,chat)?))
-    Err(e) => return Err(e)
+    Err(e) if e.message == "unknown chat in this workspace" => Err(reject(unconfigured(db, ws, chat)?))
+    Err(e) => Err(e)
   }
-  let home = text_column(thread,"home")
-  if home != "" { return Ok(home) }
-  let agents : Array[String] = []
-  for r in db.all("SELECT session FROM thread_sessions WHERE thread=? AND left_at IS NULL ORDER BY joined_at",[sql_db::row_val(thread,"id")])? { agents.push(text_column(r,"session")) }
-  if agents.length() == 0 { return Err(reject(chat + " has no agent session to configure")) }
-  if agents.length() > 1 { return Err(reject(chat + " has several agents; pass one session key as chat: " + agents.join(", "))) }
-  Ok(agents[0])
 }
 
 // Why `chat` names no chat of this workspace here (chat-configure.ts `resolveHere`, others.ts `named`).

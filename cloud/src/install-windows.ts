@@ -34,12 +34,13 @@ function say(lang: Lang, key: string, args: Record<string, string> = {}): string
 }
 
 /** The installer for a still.fail cloud at `origin`, getting `channel`'s release unless STILLFAIL_CHANNEL says. */
-export function windowsInstallScript(origin: string, channel: "stable" | "beta" = "stable", lang: Lang = "zh"): string {
+export function windowsInstallScript(origin: string, channel: "stable" | "beta" = "stable", lang: Lang = "zh", pairing = false): string {
   const s = (key: string, args?: Record<string, string>) => say(lang, key, args);
   return SCRIPT.replaceAll("__ORIGIN__", origin.replaceAll("'", "''"))
     .replace("__PRODUCTS__", () => productCases())
     .replaceAll("__CHANNEL__", channel)
     .replaceAll("__LANG__", lang)
+    .replaceAll("__PAIRING__", pairing ? "yes" : "")
     .replace(/__SAY\(([a-zA-Z.]+)(?:, ([^)]*))?\)/g, (_, key: string, args?: string) =>
       s(key, args ? Object.fromEntries(args.split(";").map((a) => a.split("=").map((x) => x.trim()) as [string, string])) : undefined),
     );
@@ -419,10 +420,44 @@ if ($fullData -and $fullHome -and (Split-Path -Parent $fullData) -eq $fullHome) 
 $run = Join-Path $data 'run'
 # Where the update is, for the station to show on its pages: download, restart.
 function Step([string]$what) { if (Test-Path $run) { Set-Content -Path (Join-Path $run 'update.step') -Value $what -ErrorAction SilentlyContinue } }
-if (-not $Token -and -not (Test-Path (Join-Path $data 'mesh\\cloud.json'))) {
+# A pairing code (the six characters 「添加 station」 shows) asked of the person at this console: '' where nobody is.
+function AskCode {
+  while ($true) {
+    try { $typed = ([string](Read-Host (__SAY(cloud.install.code.ask)))).Trim() } catch { return '' }
+    # (one mistyped is asked again here; a token pasted is taken)
+    if (-not $typed -or (IsCode $typed) -or $typed.Length -ge 40) { return $typed }
+    [Console]::Error.WriteLine(__SAY(cloud.install.code.wrong))
+  }
+}
+# Whether it is a code (six characters, with or without a dash), not a token (43 and more).
+function IsCode([string]$text) { return (($text -replace '[ -]', '').Length -eq 6) }
+# (/ps, index.ts, is this script run by irm … | iex, which takes no arguments, its code in $c; none given, asked for
+# on a machine whose station is in another workspace too)
+if (-not $Token -and '__PAIRING__') {
+  $told = [string](Get-Variable -Name c -ValueOnly -ErrorAction SilentlyContinue)
+  if (IsCode $told) { $Token = $told }
+}
+$asks = '__PAIRING__' -or -not (Test-Path (Join-Path $data 'mesh\\cloud.json'))
+if (-not $Token -and $asks) { $Token = AskCode }
+if (-not $Token -and $asks) {
   [Console]::Error.WriteLine(__SAY(cloud.install.win.usage, origin=$origin))
   [Console]::Error.WriteLine(__SAY(cloud.install.updateNoToken))
   exit 2
+}
+# The app that shows the code is told the machine is here before the download, as install.sh does.
+while (IsCode $Token) {
+  $heard = 0
+  try {
+    $slot = ($Token -replace '[ -]', '').Substring(0, 2).ToUpperInvariant()
+    $here = @{ slot = $slot; host = [string]$env:COMPUTERNAME; os = 'Windows' } | ConvertTo-Json -Compress
+    Invoke-RestMethod -UseBasicParsing -TimeoutSec 10 -Method Post -ContentType 'application/json' -Body $here "$origin/v1/pair/arrived" | Out-Null
+  } catch {
+    try { $heard = [int]$_.Exception.Response.StatusCode } catch {}
+  }
+  if ($heard -ne 400 -and $heard -ne 404) { break }
+  [Console]::Error.WriteLine(__SAY(cloud.install.code.wrong))
+  $Token = AskCode
+  if (-not $Token) { exit 3 }
 }
 $app = Join-Path $data 'app'
 # The machine's own architecture, as the system keeps it: PowerShell run as x64 on ARM64 (its emulation) says AMD64 in
@@ -719,11 +754,50 @@ function EnsureRescue {
   }
 }
 
+# Joins the workspace the token or the code is for, by the station's own command in the release at $release; its exit code.
+function JoinStation([string]$release) {
+  Say (__SAY(cloud.install.join))
+  $pin = if ($Lock) { @('--lock', $Lock) } else { @() }
+  if ($Rig) { $pin += @('--rig', $Rig.Substring(4)) }
+  if (-not $env:STILLFAIL_LANG) { $env:STILLFAIL_LANG = '__LANG__' }
+  $asked = $Token
+  while ($true) {
+    # What the app shows of this machine as it asks to be let in, said by the station under the code's proof.
+    if (IsCode $asked) {
+      try {
+        $hereSystem = Get-CimInstance Win32_ComputerSystem
+        $env:STILLFAIL_HERE_OS = ((Get-CimInstance Win32_OperatingSystem).Caption -replace '^Microsoft ', '').Trim()
+        $env:STILLFAIL_HERE_ABOUT = '{0}, {1} GB' -f ([string](Get-CimInstance Win32_Processor | Select-Object -First 1).Name).Trim(), [Math]::Ceiling($hereSystem.TotalPhysicalMemory / 1GB)
+      } catch {}
+      $env:STILLFAIL_HERE_USER = $env:USERNAME
+    }
+    & (Join-Path $release 'mesh\\target\\release\\stillfail-station.exe') enroll $origin $asked --stay --data $data @pin | Out-Host
+    $code = $LASTEXITCODE
+    # (a code the app did not know, 3: it said so; another one may be given)
+    if ($code -ne 3 -or -not (IsCode $asked)) { return $code }
+    $again = AskCode
+    if (-not $again) { return $code }
+    $asked = $again
+  }
+}
+# One running in a workspace already joins this one beside it as it runs, as install.sh does: refused, it is left as it
+# was; joined, the rest is an update as any other. (Taken out of its workspace, it enrolls anew: stopped for it, below.)
+$joining = [bool]$Token
+if ($joining -and $station) {
+  $kept = $null
+  try { $kept = Get-Content (Join-Path $data 'mesh\\cloud.json') -Raw | ConvertFrom-Json } catch {}
+  if ($kept -and $null -eq $kept.removed_at) {
+    $enrollCode = JoinStation $new
+    if ($enrollCode -ne 0) { exit $enrollCode }
+    $joining = $false
+  }
+}
+
 $haveTask = [bool](Get-ScheduledTask -TaskName $task -ErrorAction SilentlyContinue)
 # Already on this release, and running as its task runs it: nothing to do (unless locally replaced).
 $version = Join-Path $app 'VERSION'
 # (and for this machine: an x64 station on ARM64 of the same release, installed again, becomes ARM64's)
-if (-not $Token -and $station -and (StartedReady $said) -and $haveTask -and -not (Test-Path (Join-Path $app 'OVERRIDE')) -and (Test-Path $version) -and ((Get-Content $version -Raw).Trim() -eq (Get-Content (Join-Path $new 'VERSION') -Raw).Trim()) -and (PeMachine (Join-Path $app 'mesh\\target\\release\\stillfail-station.exe')) -eq $wantMachine) {
+if (-not $joining -and $station -and (StartedReady $said) -and $haveTask -and -not (Test-Path (Join-Path $app 'OVERRIDE')) -and (Test-Path $version) -and ((Get-Content $version -Raw).Trim() -eq (Get-Content (Join-Path $new 'VERSION') -Raw).Trim()) -and (PeMachine (Join-Path $app 'mesh\\target\\release\\stillfail-station.exe')) -eq $wantMachine) {
   EnsureRescue
   Copy-Item (Join-Path $new 'CHANNEL') (Join-Path $app 'CHANNEL') -ErrorAction SilentlyContinue
   $short = (Get-Content $version -Raw).Trim().Substring(0, 7)
@@ -797,7 +871,7 @@ if ($haveTask) {
 # which stays, starts it beside the one serving; that one hands its sessions over once the new one is up, and the
 # station's ports stay the launcher's throughout. Said done when station.json says a new start of the same launcher.
 $handed = ''
-if (-not $Token -and $station -and $sameTask -and $said.handoff -eq 1) {
+if (-not $joining -and $station -and $sameTask -and $said.handoff -eq 1) {
   $started = $said.startedAt
   Remove-Item (Join-Path $run 'handoff-failed') -ErrorAction SilentlyContinue
   Remove-Item (Join-Path $run 'handoff-error') -ErrorAction SilentlyContinue
@@ -1060,14 +1134,8 @@ try {
   Fail $_.Exception.Message
 }
 
-if ($Token) {
-  Say (__SAY(cloud.install.join))
-  $pin = if ($Lock) { @('--lock', $Lock) } else { @() }
-  if ($Rig) { $pin += @('--rig', $Rig.Substring(4)) }
-  try {
-    & (Join-Path $app 'mesh\\target\\release\\stillfail-station.exe') enroll $origin $Token --stay --data $data @pin
-    $enrollCode = $LASTEXITCODE
-  } catch {
+if ($joining) {
+  try { $enrollCode = JoinStation $app } catch {
     if ($swap.aside -and (Test-Path -LiteralPath $swap.aside)) { RollbackRestart ('enroll failed: ' + $_.Exception.Message) }
     throw
   }

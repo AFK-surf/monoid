@@ -57,6 +57,10 @@ pub fn command(w : World, token : host_runtime::CancelToken, args : Array[String
 }
 
 pub fn command_with_stdin(w : World, token : host_runtime::CancelToken, args : Array[String], stdin_path : String, timeout : Int) -> Result[String,String] {
+  if host_runtime::cancelled(token) {
+    let name = if args.length() > 0 { args[0] } else { "" }
+    return Err(name + " failed or was cancelled")
+  }
   let fd = host_runtime::subscribe(token)
   if fd < 0 { return Err("cannot subscribe to process cancellation") }
   let res = command_with_stdin_fd(args, stdin_path, fd, timeout)
@@ -72,6 +76,7 @@ pub fn run_output(w : World, token : host_runtime::CancelToken, args : Array[Str
 
 // Shared by runtime updates and the MAR probe before a new runner starts.
 pub fn run_lines(w : World, stop : host_runtime::CancelToken, argv : Array[String], opts : proc::SpawnOptions, limit_ms : Int64, on_line : (String) -> Unit) -> (Bool, String, Int) {
+  if host_runtime::cancelled(stop) { return (false, "", -1) }
   let child = match proc::child_spawn(w, argv, opts) { Ok(c) => c; Err(e) => return (false, e.to_string() + "\n", -1) }
   proc::child_close_stdin(w, child)
   let said_all = StringBuilder()

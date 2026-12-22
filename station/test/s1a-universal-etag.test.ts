@@ -94,6 +94,7 @@ function setupAdminAndMesh() {
     mcpUrl: "http://127.0.0.1:1/mcp",
     internal: new InternalChat(),
     runners: () => [],
+    workspaces: () => ["ws-a"],
   });
   const readers = new Readers(data, 1, REFERENCE);
   readers.processes = () => hub.processes();

@@ -725,6 +725,7 @@ fn compact_chat(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner 
         format_missing_profile_user_error(Some(w), owner.data, key, text_column(row, "runtime"), text_column(row, "profile"), err)
       } else { err }
       match finish_compaction(Some(w),e,db,key,Some(user_err),owner.wall_ms(w),fail_kind=failure[0],owner=Some(owner),data=owner.data) { Ok(_) => (); Err(f) => return Err(Other(f)) }
+      compact_failed_told(owner,key,id,user_err)
       Err(Other(user_err))
     }
     Ok(_) => Ok(())

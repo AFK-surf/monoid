@@ -23,6 +23,10 @@
 #   scripts/e2e-local.sh rigs       a rig end to end against what `up` started (e2e/rigs.ts: a machine enrolled as
 #                                   alice's rig beside the test station, asked for, granted, used, taken back)
 #   scripts/e2e-local.sh rigs-all   up, rigs, down (the side run's, scripts/side.sh rigs); rigs failed, kept the same
+#   scripts/e2e-local.sh run FILE   an end to end run of one device against what `up` started, its data under
+#                                   $E2E_WORK/one (e2e/pair.ts: a station added by a code of six characters, the
+#                                   machine's end the Pion station's own `enroll`: E2E_PAIR_STATION_BIN, else
+#                                   scripts/native.ts's station-pion); run-all FILE: up, run, down
 #   scripts/e2e-local.sh move       a station's things moved to another and back, with faults, against what `up`
 #                                   started (e2e/move.ts: alice's device, the test station A, B and a third enrolled
 #                                   beside it, each on the test channel so that moving is on there: E2E_STATION_EXTRA, E2E_MORE_EXTRA)
@@ -460,6 +464,15 @@ locks_moved() {
    E2E_SF_SRC=$E E2E_ORIGIN=$ORIGIN E2E_PEER_DATA=$WORK/locks-moved E2E_WORK=$WORK E2E_STATION=$STATION E2E_PORT=$PORT \
      E2E_RELAY=$RELAY_PORT E2E_PION_CORE_BIN=${E2E_PION_CORE_BIN:-} \
      E2E_PION_SHELL_LIB_DIR=${E2E_PION_SHELL_LIB_DIR:-} node $E2E/locks-moved.ts </dev/null)
+}
+# FILE (e2e/pair.ts) the same way, its device's and machines' data under $WORK/one
+run_one() {
+  pion_core_env
+  (bin=${E2E_PAIR_STATION_BIN:-$(native station-pion)}
+   export E2E_HOME=$HOME; . $RUN/station-env.sh 2>/dev/null; unset STILLFAIL_DATA; export HOME=$WORK/one-home; mkdir -p $HOME
+   E2E_PAIR_STATION_BIN=$bin E2E_SF_SRC=$E E2E_ORIGIN=$ORIGIN E2E_PEER_DATA=$WORK/one E2E_WORK=$WORK E2E_STATION=$STATION \
+     E2E_PORT=$PORT E2E_RELAY=$RELAY_PORT E2E_PION_CORE_BIN=${E2E_PION_CORE_BIN:-} \
+     E2E_PION_SHELL_LIB_DIR=${E2E_PION_SHELL_LIB_DIR:-} node "$ROOT/${1:?a run}" </dev/null)
 }
 # e2e/rigs.ts the same way (a rig enrolled beside the test station, asked for, granted, used, taken back), its devices'
 # data under $WORK/rigs
@@ -1116,6 +1129,11 @@ case "${1:-all}" in
   crash) shift; crash "$@" ;;
   again) shift; again "$@" ;;
   halt) shift; if [ "${1:?a station}" = station ]; then stop station; pkill -f "$STATION/data" 2>/dev/null || true; say "station halted"; else second_stop $1; fi ;;
+  run) shift; run_one "$@" ;;
+  run-all)
+    trap down EXIT
+    up
+    run_one "$2" || { rc=$?; kept locks || true; exit $rc; } ;;
   rigs) rigs ;;
   rigs-all)
     trap down EXIT

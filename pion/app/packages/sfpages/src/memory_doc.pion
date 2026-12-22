@@ -45,7 +45,7 @@ fn memory_doc_reset() -> Unit {
 /// (an agent's, another station's) is shown, never written over unasked (`memory.put`, share/memory.ts `edit`).
 pub fn memory_doc_node(v : view::View, core : settings::Core, here : () -> settings::Here, address : String, skill : String, at : Int, on_back~ : () -> Unit, frame~ : () -> sf::PageFrame, said? : (sf::PageSaid) -> Unit, width? : () -> Double, bar_actions? : ((view::View) -> Unit, (sf::Look) -> Double) -> Unit) -> Unit {
   let read = fn() { settings::memory_of(core, address) }
-  let title = if skill == "" { sf::t("web-main.memory.global") } else { skill }
+  let title = fn() { if skill == "" { sf::t("web-main.memory.global") } else { skill } }
   let key = "memory-doc/" + address + "/" + skill
   // (what in view a person may edit: its path and what it says now; None where it is not theirs to write here)
   let target = fn() { memory_edit_target(read().value, key, skill, at) }
@@ -156,9 +156,9 @@ pub fn memory_doc_node(v : view::View, core : settings::Core, here : () -> setti
     Some(f) => f(actions, fn(_) { sf::button_height() })
     Option::None => ()
   }
-  sf::page_node(v, fn() { title }, on_back=on_back, frame=frame, said?=said, width?=width, actions=actions, fn() { if edit.editing.get() { ["edit"] } else { ["doc"] } }, fn(b, block) {
+  sf::page_node(v, title, on_back=on_back, frame=frame, said?=said, width?=width, actions=actions, fn() { if edit.editing.get() { ["edit"] } else { ["doc"] } }, fn(b, block) {
     if block == "edit" {
-      memory_edit_node(b, core, address, edit, edited, title, fn() { leave(fn() { }) })
+      memory_edit_node(b, core, address, edit, edited, signals::untracked(title), fn() { leave(fn() { }) })
       return
     }
     // (read, or a skill just made not yet in what was read: its bones, never that it is gone)

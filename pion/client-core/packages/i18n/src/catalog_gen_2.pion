@@ -218,6 +218,8 @@ pub fn catalog_entries_2(key : String) -> Option[LangEntries] {
   #|core-misc.shareLooks.notTheFile下载到的文件不对下載到的檔案不對The downloaded file is not the right oneダウンロードされたファイルが正しくありません다운로드한 파일이 올바르지 않습니다
   #|core-misc.stationMark.offline「{name}」离线，等它上线后才能修改名字和图标「{name}」離線，等它上線後才能修改名稱和圖示{name} is offline: its name and icon can be changed once it is back online「{name}」はオフラインです。オンラインに戻ってから名前とアイコンを変更できます'{name}' 오프라인: 온라인 상태가 되면 이름과 아이콘을 변경할 수 있습니다
   #|core-misc.stationMark.unknown这个工作区里没有这台 station這個工作區裡沒有這台 stationThis workspace has no such stationこのワークスペースに該当する station はありません이 워크스페이스에 해당 station이 없습니다
+  #|core-misc.stationPair.gone这次配对已经结束，请获取新的配对码這次配對已經結束，請取得新的配對碼This pairing has ended. Get a new codeこのペアリングは終了しました。新しいコードを取得してください이 페어링은 종료되었습니다. 새 코드를 받으세요
+  #|core-misc.stationPair.notJoined「{name}」没能加入。原因显示在那台机器的终端里；处理后换一个新的配对码再试「{name}」未能加入。原因顯示在那台機器的終端機裡；處理後換一個新的配對碼再試“{name}” could not join. The reason is shown in that machine’s terminal. Fix it, then try again with a new code「{name}」は参加できませんでした。理由はそのマシンのターミナルに表示されています。対処してから新しいコードでもう一度お試しください‘{name}’이(가) 참여하지 못했습니다. 이유는 해당 기기의 터미널에 표시됩니다. 해결한 뒤 새 코드로 다시 시도하세요
   #|core-misc.terminal.closed这个终端视图已经关闭這個終端機檢視已經關閉This terminal view is closedこのターミナルビューはすでに閉じられています이 터미널 보기는 닫혔습니다
   #|core-misc.terminal.garbled终端的数据读不懂，请重新打开終端機的資料讀不懂，請重新開啟The terminal's data could not be read; open it againターミナルのデータを読み取れませんでした。もう一度開いてください터미널 데이터를 읽을 수 없습니다. 다시 열어 주세요
   #|core-misc.terminal.noWire此处无法打开 station 的终端此處無法開啟 station 的終端機A station's terminal can't be opened hereここでは station のターミナルを開けません여기서는 station의 터미널을 열 수 없습니다
@@ -904,6 +906,7 @@ pub fn catalog_entries_2(key : String) -> Option[LangEntries] {
   #|core-views.screen.alsoDriving{names} 也在控制{names} 也在控制{names} also controlling{names} も操作中{names}도 제어 중
   #|core-views.screen.alsoOn{names} 也在查看{names} 也在查看{names} also viewing{names} も閲覧中{names}도 보는 중
   #|core-views.screen.and、、, 、, 
+  #|core-views.screen.away请在 station 上启动模拟器或重新连接手机。设备恢复后会自动打开此屏幕。請在 station 上啟動模擬器或重新連線手機。裝置恢復後會自動開啟此螢幕。Start the emulator or reconnect the phone on the station. This screen opens automatically when the device is back.station でエミュレーターを起動するか、スマートフォンを接続し直してください。デバイスが戻ると、この画面は自動的に開きます。station에서 에뮬레이터를 시작하거나 휴대폰을 다시 연결하세요. 기기가 다시 연결되면 이 화면이 자동으로 열립니다.
   #|core-views.screen.control控制控制Controlling操作제어 중
   #|core-views.screen.denied暂时无法查看此屏幕暫時無法查看此螢幕Can't view this screen right now現在この画面を表示できません지금은 이 화면을 볼 수 없습니다
   #|core-views.screen.driving{names} 正在控制{names} 正在控制{names} controlling{names} が操作中{names} 제어 중

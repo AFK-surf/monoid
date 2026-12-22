@@ -157,6 +157,7 @@ test("blackbox HTTP: POST /updates/{check,channel,auto,wait,} enforces RBAC, val
       assert.equal((await ask(nonMgr, "POST", "/updates/auto", { on: true })).status, 403);
       assert.equal((await ask(nonMgr, "POST", "/updates/wait", { wait: null })).status, 403);
       assert.equal((await ask(nonMgr, "POST", "/updates", { id: "codex", repair: true })).status, 403);
+      assert.equal((await ask(nonMgr, "POST", "/updates/cancel", { id: "claude" })).status, 403);
     }
     // (in the words of the device's language)
     const zh = async (c: typeof owner, path: string, body: unknown) => {
@@ -222,6 +223,18 @@ test("blackbox HTTP: POST /updates/{check,channel,auto,wait,} enforces RBAC, val
     assert.equal((await ask(admin, "POST", "/updates", { id: "codex", repair: true })).status, 400);
     assert.deepEqual(await zh(owner, "/updates", { id: "nope" }), [400, { error: "不存在 nope" }]);
     assert.deepEqual(await zh(owner, "/updates", {}), [400, { error: "不存在 " }]);
+
+    // 6b. POST /updates/cancel validation: station & unknown/empty id -> 400; idle runtime -> idempotent 200.
+    const cStation = await ask(admin, "POST", "/updates/cancel", { id: "station" });
+    assert.equal(cStation.status, 400, cStation.text);
+    assert.equal(cStation.json.error, "The station's own update can't be cancelled");
+    assert.deepEqual(await zh(admin, "/updates/cancel", { id: "station" }), [400, { error: "无法取消 station 自身的更新" }]);
+    assert.equal((await ask(owner, "POST", "/updates/cancel", { id: "nope" })).status, 400);
+    assert.equal((await ask(owner, "POST", "/updates/cancel", {})).status, 400);
+    assert.deepEqual(await zh(owner, "/updates/cancel", { id: "nope" }), [400, { error: "不存在 nope" }]);
+    const cIdle = await ask(admin, "POST", "/updates/cancel", { id: "claude" });
+    assert.equal(cIdle.status, 200, cIdle.text);
+    assert.equal(cIdle.json.find((l: any) => l.id === "claude")?.state, "idle");
 
     // 7. Live launcher HUP channel ask: running station answers <data>/run/channel-ask into channel-answer and persists config.json.
     const runDir = join(a.data, "run");

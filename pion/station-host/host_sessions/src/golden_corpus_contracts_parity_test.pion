@@ -636,7 +636,9 @@ test "parity(golden-corpus): steer-unread chat_post hold, unread clear, and send
     debug_assert(field(connect_dispatched[0], "text") == post_text, id + ": slack dispatched text mismatch")
     debug_assert(field(connect_dispatched[0], "kind") == settled_state, id + ": slack dispatched kind mismatch")
     debug_assert(field(connect_dispatched[0], "done") == done_text, id + ": slack dispatched done mismatch")
-    debug_assert(slack_run.held.length() == 0, id + ": slack held post must be cleared after dispatch")
+    debug_assert(slack_run.held.contains("held-1"), id + ": slack held post must remain until async commit")
+    clear_held_post_for_turn(owner, slack_key, slack_run.turn, "held-1")
+    debug_assert(slack_run.held.length() == 0, id + ": slack held post must be cleared after commit callback")
 
     // Part B (P1-2 + P2-1): Hold with all_done on station `chat` thread via `dispatch_chat_post_with` -> release with ONLY {to, send} -> posted, turn NOT all_done
     let chat_key = "chat:gc-steer-p12"

@@ -235,6 +235,7 @@ pub struct ClientCore {
   chat_move_reads : Map[String, ChatMoveRead]
   station_contacts : Map[String, StationContact]
   software_batches : Map[String, SoftwareBatch]
+  software_item_gen : Map[String, Int64]
   profile_pace : Map[String, PaceHeld]
   pace_slots : ReadSlots
   /// Bounded in-memory conditional GET ETag/304 cache for `station_read_k` and `fetch_jobs_k`.
@@ -441,6 +442,7 @@ pub struct ClientCore {
   pub lock_pairing_prompts : Array[views::LockPairingPromptInput]
   // approving a new device face to face, both ends (`cc_lock_pair.pion`)
   pair : PairState
+  station_pair : StationPairState
   pub vault_key_asks : Array[views::VaultKeyAskInput]
   /// What the core holds of the vaults in memory (`cc_vault_held.pion`).
   vault : VaultMem
@@ -793,6 +795,7 @@ pub fn ClientCore::new(
     chat_move_reads,
     station_contacts: Map::new(),
     software_batches: Map::new(),
+    software_item_gen: Map::new(),
     profile_pace: Map::new(),
     pace_slots: ReadSlots::new(PACE_BUDGET),
     etag_cache: GetEtagCache::new(),
@@ -923,6 +926,7 @@ pub fn ClientCore::new(
     frame_driven: None,
     lock_pairing_prompts: [],
     pair: PairState::new(),
+    station_pair: StationPairState::new(),
     vault_key_asks: [],
     vault: VaultMem::new(),
     call_auth: None,

@@ -63,7 +63,7 @@ pub fn workspace_agent_home_path(
 ) -> Result[String, String] {
   match (ws, home_ws) {
     (None, _) => Ok(agent_home)
-    (_, None) => Ok(agent_home)
+    (Some(_), None) => Err("station not enrolled")
     (Some(w), Some(h)) => {
       if w == h {
         Ok(agent_home)

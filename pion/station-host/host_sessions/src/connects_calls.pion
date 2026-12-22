@@ -23,6 +23,17 @@ struct Answered {
 
 fn route_answer(body : base_codec::Json, overview : String, changed : Bool) -> Answered { Answered::{body:body,overview:overview,changed:changed,reconnect:"",clear_binding:""} }
 
+fn MemberConnects::relay_post_run(self : MemberConnects, w : World, asker : Asker, id : String, input : base_codec::Json) -> Result[Answered,Refusal] {
+  match relay_post(w,self,asker,id,input) {
+    Ok(body) => Ok(route_answer(body,"",false))
+    Err(RelayPostFail::RelayRefused(e)) => Err(e)
+    Err(RelayPostFail::RelayOutcomeUnknown(e)) => { self.told(504,relay_outcome_unknown_json(e),"",false,""); Err(refusal(0,"")) }
+    Err(RelayPostFail::RelayRouteFailed(ch,tts,ts,e)) => { self.told(500,relay_route_failed_json(ch,tts,ts,e),"",false,""); Err(refusal(0,"")) }
+    Err(RelayPostFail::RelayLocalCommitFailed(r,e)) => { self.told(500,relay_local_commit_failed_json(r,e),"",false,""); Err(refusal(0,"")) }
+    Err(RelayPostFail::RelayLocalCommitUnconfirmed(r,e)) => { self.told(504,relay_local_commit_unconfirmed_json(r,e),"",false,""); Err(refusal(0,"")) }
+  }
+}
+
 fn MemberConnects::run(self : MemberConnects, w : World) -> Unit {
   let call = self.call
   let asker = asker_of(w,self.data,call)
@@ -32,11 +43,11 @@ fn MemberConnects::run(self : MemberConnects, w : World) -> Unit {
   for p in call.path.split("/") { if p != "" { parts.push(p) } }
   let n = parts.length()
   let data = self.data
-  let done = fn(res : Result[Answered,Refusal]) { match res { Ok(a) => self.told(200,if a.body is Null { base_codec::json_obj([]) } else { a.body },a.overview,a.changed,a.reconnect,clear_binding=a.clear_binding); Err(r) => self.refused(r) } }
+  let done = fn(res : Result[Answered,Refusal]) { match res { Ok(a) => self.told(200,if a.body is Null { base_codec::json_obj([]) } else { a.body },a.overview,a.changed,a.reconnect,clear_binding=a.clear_binding); Err(r) => if r.status > 0 { self.refused(r) } } }
   let res = match (call.method,n) {
     ("GET",3) if parts[0] == "threads" && parts[2] == "relay" => relay_places(w,self,asker,seg(parts[1]))
     ("GET",4) if parts[0] == "threads" && parts[2] == "relay" && parts[3] == "people" => relay_people(w,self,asker,seg(parts[1]),call.query)
-    ("POST",3) if parts[0] == "threads" && parts[2] == "relay" => match relay_post(w,self,asker,seg(parts[1]),input) { Ok(r) => { self.relayed(r); return }; Err(e) => Err(e) }
+    ("POST",3) if parts[0] == "threads" && parts[2] == "relay" => self.relay_post_run(w,asker,seg(parts[1]),input)
     ("POST",1) if parts[0] == "connects" => new_slack_connect(w,self,asker,input)
     ("PUT",2) if parts[0] == "connects" && call.hub_enable != "" => check_connect_enable(w,self,asker,seg(parts[1]),input)
     ("PUT",2) if parts[0] == "connects" => match telegram_put_new_refused(base_codec::json_obj(read_config_obj(w,data)),seg(parts[1]),input) { Err(r) => Err(r); Ok(_) => match add_connect_held(w,self,asker,seg(parts[1]),input) { Ok(_) => Ok(Answered::{body:base_codec::json_null(),overview:"*",changed:true,reconnect:"",clear_binding:""}); Err(r) => Err(r) } }

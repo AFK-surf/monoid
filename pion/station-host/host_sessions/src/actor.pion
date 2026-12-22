@@ -1188,8 +1188,13 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
               Some(SharesChanged(raw)) => actor_handle_shares_changed(w, db, data, owner, remoting, admin, raw)
               Some(ConnectsChanged) => { let _ = connects_reload.send(host_connects::ConnectsCtl::Reload) }
               Some(ConnectsDone(done)) => { directory_soon(moves); if connects_door.done(w,s,engine,db,owner,done,overview_for,connects_reload,publish,profiles.pending_overviews) { match deliver_pending(w,s,engine,db,owner) { Err(e) => io_eprintln(w,e); _ => () } } }
-              Some(RelayClaim(req)) => { let _ = req.reply.send(claim_relay_slot(db,connects_door.relay_claims,req.key,req.token,req.cancelled,req.surface,req.scoped_surface,req.channel,req.thread_ts,req.connect,req.session)) }
-              Some(RelayRelease(key,token)) => release_relay_slot(connects_door.relay_claims,key,token)
+              Some(RelayClaim(req)) => { let _ = req.reply.send(claim_relay_slot(db,owner,connects_door.relay_claims,req.key,req.token,req.cancelled,req.surface,req.ws_scope,req.home,req.channel,req.thread_ts,req.connect,req.session)) }
+              Some(RelayRelease(session,key,token)) => release_relay_slot(owner,connects_door.relay_claims,session,key,token)
+              Some(RelayCommitTarget(req)) => {
+                let res = handle_relay_commit_target_req(w,db,owner,connects_door.relay_claims,home_workspace(w,data).unwrap_or(""),req)
+                if res.is_ok() { match deliver_pending(w,s,engine,db,owner) { Err(e) => io_eprintln(w,e); _ => () } }
+              }
+              Some(RelayOriginPosted(req)) => { let _ = req.reply.send(keep_relay_origin(w,db,req)) }
               Some(ConnectsPause(ids,reply)) => pause_connects(w,pausing,connects_reload,ids,reply)
               Some(ConnectsResume) => { let _ = connects_reload.send(host_connects::ConnectsCtl::Resume) }
               Some(ConnectsFenced) => start_connects()
@@ -1344,10 +1349,13 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
                 None => match res { Ok(fh) => { let _ = fh.unlock() }; Err(_) => () }
               }
               Some(PostProgress(key, turn_id, is_prog)) => apply_post_progress(owner, key, turn_id, is_prog)
-              Some(StateWriteDone(key, turn_id, kind, wait_secs, is_watch, set_progress, posted, decl_seq, progress_seq, done_opt)) => {
+              Some(StateWriteDone(key, turn_id, kind, wait_secs, is_watch, set_progress, posted, decl_seq, progress_seq, held_id, done_opt)) => {
                 comma_bridge.nudge_rows([comma_session_row(key)])
                 apply_state_write_post_commit(owner, key, turn_id, kind, wait_secs, is_watch, owner.mono_ms(), set_progress, kind == "", decl_seq=decl_seq, progress_seq=progress_seq, db=Some(db))
-                if posted { note_turn_posted(owner, key, turn_id) }
+                if posted {
+                  note_turn_posted(owner, key, turn_id)
+                  if held_id != "" { clear_held_post_for_turn(owner, key, turn_id, held_id) }
+                }
                 match owner.mcp { Some(m) => m.prune_ended_in_thread(w, db, owner.data, None); None => () }
                 match done_opt {
                   Some((done, rep)) => { let _ = done.send(rep) }
@@ -2081,6 +2089,11 @@ fn actor_handle_ended_with(
     let _ = owner.clearing.remove(key)
   }
   let error = if afresh_said { None } else { error }
+  // (one stopped as its chat was archived that had said it was done ends as it said: opener_notice.pion)
+  let archived_done = !is_compact && owner.stopping.get(key) == Some(turn) && archived_after_done(db, key, turn)
+  if archived_done { let _ = owner.stopping.remove(key) }
+  let error = if archived_done { None } else { error }
+  let fail_kind = if archived_done { TurnFailKind::Other } else { fail_kind }
   let user_or_suspend = owner.stopping.get(key) == Some(turn) || owner.suspending.get(key) == Some(turn)
   // Trailing auth or silent-stall cleanup after a turn already declared its state (`actor_run_turn.pion`):
   // close the stale/hung process and preserve the declared state as `completed` instead of posting a false disconnect.
@@ -2138,7 +2151,12 @@ fn actor_handle_ended_with(
     let _ = owner.nudging.remove(key)
     clear_said_turn(owner, key)
     owner.failover.tools.reset_restarts(key)
+    // (its opener told, read before its end lets its state go; not of one that goes on at once, nor of an archived
+    // chat's, told as it was archived)
+    let goes_on = owner.switching.get(key) == Some(turn) || (match owner.clearing.get(key) { Some((t, true)) => t == turn; _ => false })
+    let told = if is_compact || goes_on || session_archived(db, key) { None } else { Some(stopped_opener_state(db, key, turn)) }
     on_stopping(run)
+    match (owner.opener, told) { (Some(tell), Some((state, words))) => tell(turn, key, state, words); _ => () }
     return false
   }
   // A borrowed sign-in expired during a turn. Resume with fresh credentials.
@@ -2205,6 +2223,7 @@ fn actor_handle_ended_with(
       Err(e) => match w_opt { Some(w) => io_eprintln(w, e); None => () }
       _ => ()
     }
+    match error { Some(e) => compact_failed_told(owner, key, turn, e); None => () }
     on_finished()
     return false
   }

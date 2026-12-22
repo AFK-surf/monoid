@@ -37,13 +37,145 @@ test("joining from a shell whose PATH lacks ~/.local/bin says how to run the com
 
 test("without a token the installer only updates a station already in a workspace", () => {
   const script = installScript("https://ember.test");
-  assert.match(script, /if \[ -z "\$token" \] && \[ -z "\$token_file" \] && \[ ! -f "\$cur\/mesh\/cloud.json" \]; then/);
-  assert.match(script, /if \[ -n "\$token" \] \|\| \[ -n "\$token_file" \]; then\n  echo "加入 workspace…"/);
+  assert.match(script, /if \[ -z "\$token" \] && \[ -z "\$token_file" \] && \{ \[ -n "\$pairing" \] \|\| \[ ! -f "\$cur\/mesh\/cloud.json" \]; \} && ! ask_code; then/);
+  assert.match(script, /\{ \[ -z "\$token" \] && \[ -z "\$token_file" \]; \} \|\| joining=yes/);
+});
+
+test("given a pairing code the installer tells the app the machine is here, then enrolls with the code as it was given", () => {
+  const m = machine("linux");
+  try {
+    const done = m.run(["k7m-4x2"], {}, installScript("https://ember.test"));
+    assert.equal(done.status, 0, done.out);
+    const lines = done.said.split("\n");
+    const told = lines.findIndex((l) => l.includes("https://ember.test/v1/pair/arrived"));
+    assert.ok(told >= 0 && lines[told]!.includes('"slot":"K7"') && lines[told]!.includes('"os":"Linux"'), done.said);
+    assert.ok(told < lines.findIndex((l) => l.includes("/releases/")), "told before the download");
+    // (the cloud hears the slot alone)
+    assert.ok(!/M4X2|m-4x2/i.test(lines[told]!), lines[told]);
+    assert.ok(lines.some((l) => l.endsWith("station enroll https://ember.test k7m-4x2 --stay")), done.said);
+  } finally {
+    m.done();
+  }
+});
+
+test("a pairing code nobody waits with stops the install before the download, and a token is told to no app", { skip: process.platform !== "linux" && "no setsid" }, () => {
+  const m = machine("linux");
+  try {
+    const curl = join(m.root, "stub", "curl");
+    writeFileSync(curl, readFileSync(curl, "utf8").replace("#!/bin/sh\n", '#!/bin/sh\ncase "$*" in */v1/pair/arrived*) echo "curl $*" >> "$HOME/said"; printf 404; exit 0 ;; esac\n'), { mode: 0o755 });
+    // (setsid: no terminal to ask another code at, whatever runs the test)
+    const wrong = spawnSync("setsid", ["-w", "sh", "-c", installScript("https://ember.test"), "sh", "K7M4X2"], { env: { HOME: m.home, PATH: `${join(m.root, "stub")}:/usr/bin:/bin:/usr/sbin:/sbin` } as unknown as NodeJS.ProcessEnv, encoding: "utf8" });
+    assert.equal(wrong.status, 3, wrong.stdout + wrong.stderr);
+    assert.match(wrong.stderr, /配对码不对，或已经失效/);
+    assert.ok(!readFileSync(join(m.home, "said"), "utf8").includes("/releases/"));
+    const token = "A".repeat(43);
+    const joined = m.run([token], {}, installScript("https://ember.test"));
+    assert.equal(joined.status, 0, joined.out);
+    assert.equal(joined.said.split("/v1/pair/arrived").length, 2, "only the code's own");
+  } finally {
+    m.done();
+  }
+});
+
+test("the address a person types asks for the code even where a station is in another workspace, and again for one mistyped", { skip: process.platform !== "linux" && "util-linux's script" }, () => {
+  const m = machine("linux");
+  try {
+    mkdirSync(join(m.home, ".stillfail", "mesh"), { recursive: true });
+    writeFileSync(join(m.home, ".stillfail", "mesh", "cloud.json"), '{"origin": "https://app.still.fail"}');
+    const done = m.typed("k7m4x\nk7m-4x2\n", installScript("https://ember.test", "stable", "en", true));
+    assert.equal(done.out.split("Enter the 6-character code").length, 3, done.out);
+    assert.match(done.said, /station enroll https:\/\/ember\.test k7m-4x2 --stay/);
+    assert.ok(existsSync(join(m.home, ".stillfail", "app", "VERSION")), "installed in the made-up home, nowhere else");
+    assert.ok(!done.said.includes(process.env.STILLFAIL_DATA ?? "/data/station"), done.said);
+    assert.match(installScript("https://ember.test"), /^pairing=""$/m);
+  } finally {
+    m.done();
+  }
+});
+
+test("a running station joins one more workspace before it is stopped for its update, and refused goes on as it was", () => {
+  const m = machine();
+  const data = join(m.home, ".stillfail");
+  let pid = 0;
+  try {
+    mkdirSync(join(data, "mesh"), { recursive: true });
+    writeFileSync(join(data, "mesh", "cloud.json"), '{"origin":"https://app.still.fail","workspace":"w1"}');
+    assert.equal(m.run().status, 0, "installed, with its service");
+    writeFileSync(join(data, "app", "VERSION"), "old\n");
+    const fake = join(m.root, "stillfail-station");
+    writeFileSync(fake, `#!/bin/sh\ntrap 'echo idle > "${data}/run/drained"; echo "station drained" >> "$HOME/said"' USR1\ntouch "${m.root}/listening"\nwhile :; do sleep 0.2; done\n`, { mode: 0o755 });
+    pid = Number(execFileSync("sh", ["-c", `"${fake}" --data "${data}" </dev/null >/dev/null 2>&1 & echo $!`], { encoding: "utf8", env: { HOME: m.home, PATH: "/usr/bin:/bin" } as unknown as NodeJS.ProcessEnv }));
+    while (!existsSync(join(m.root, "listening"))) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 50);
+    mkdirSync(join(data, "run"), { recursive: true });
+    writeFileSync(join(data, "run", "station.json"), `{"pid": ${pid}, "startedAt": 1700000000000, "handoff": 1, "drain": 1, "channel": 1}`);
+
+    // Refused in the app: the release's own command says so (its exit 4); nothing was stopped or put in place.
+    writeFileSync(join(m.home, "refuse"), "4");
+    writeFileSync(join(m.home, "said"), "");
+    const refused = m.run(["k7m-4x2"]);
+    assert.notEqual(refused.status, 0, refused.out);
+    assert.match(refused.said, /station enroll https:\/\/app\.still\.fail k7m-4x2 --stay/);
+    assert.doesNotMatch(refused.said, /launchctl (bootout|bootstrap)|station drained/);
+    assert.equal(readFileSync(join(data, "app", "VERSION"), "utf8"), "old\n");
+    assert.doesNotThrow(() => process.kill(pid, 0), "runs on");
+
+    // A code that is over (its exit 3) is said on, for the container's entrypoint; and where the temporary directory
+    // runs no programs (a mount's noexec, here a chmod that gives no right to run), the release runs from the data's.
+    writeFileSync(join(m.home, "refuse"), "3");
+    writeFileSync(join(m.home, "ran"), "");
+    const chmod = join(m.root, "stub", "chmod");
+    writeFileSync(chmod, '#!/bin/sh\ncase "$*" in *can-run) exit 0 ;; esac\nexec /bin/chmod "$@"\n', { mode: 0o755 });
+    const over = m.run(["k7m-4x2"]);
+    rmSync(chmod);
+    assert.equal(over.status, 3, over.out);
+    assert.equal(readFileSync(join(m.home, "ran"), "utf8"), `${data}/app.new/bin/stillfail\n`);
+    assert.ok(!existsSync(join(data, "app.new")), "not left behind");
+    assert.equal(readFileSync(join(data, "app", "VERSION"), "utf8"), "old\n");
+    assert.doesNotThrow(() => process.kill(pid, 0), "runs on");
+
+    // Let in: joined as it runs, then updated as any other time.
+    rmSync(join(m.home, "refuse"));
+    writeFileSync(join(m.home, "said"), "");
+    const joined = m.run(["k7m-4x2"]);
+    assert.equal(joined.status, 0, joined.out);
+    const lines = joined.said.split("\n");
+    const at = (what: RegExp) => lines.findIndex((l) => what.test(l));
+    assert.ok(at(/station enroll/) >= 0 && at(/station enroll/) < at(/station drained/) && at(/station drained/) < at(/launchctl bootout/), joined.said);
+    assert.equal(lines.filter((l) => /station enroll/.test(l)).length, 1, joined.said);
+    assert.equal(readFileSync(join(data, "app", "VERSION"), "utf8"), "new\n");
+  } finally {
+    if (pid) { try { process.kill(pid, "SIGKILL"); } catch {} }
+    m.done();
+  }
+});
+
+test("a station taken out of its workspace is stopped before it enrolls anew", () => {
+  const m = machine();
+  const data = join(m.home, ".stillfail");
+  let pid = 0;
+  try {
+    mkdirSync(join(data, "mesh"), { recursive: true });
+    mkdirSync(join(data, "run"), { recursive: true });
+    assert.equal(m.run(["A".repeat(43)]).status, 0);
+    writeFileSync(join(data, "mesh", "cloud.json"), '{"origin":"https://app.still.fail","workspace":"w1","removed_at":1700000000}');
+    const fake = join(m.root, "stillfail-station");
+    writeFileSync(fake, "#!/bin/sh\nwhile :; do sleep 0.2; done\n", { mode: 0o755 });
+    pid = Number(execFileSync("sh", ["-c", `"${fake}" --data "${data}" </dev/null >/dev/null 2>&1 & echo $!`], { encoding: "utf8" }));
+    writeFileSync(join(data, "run", "station.json"), `{"pid": ${pid}, "startedAt": 1700000000000}`);
+    writeFileSync(join(m.home, "said"), "");
+    const done = m.run(["A".repeat(43)]);
+    assert.equal(done.status, 0, done.out);
+    const lines = done.said.split("\n");
+    assert.ok(lines.findIndex((l) => /launchctl bootout/.test(l)) < lines.findIndex((l) => /station enroll/.test(l)), done.said);
+  } finally {
+    if (pid) { try { process.kill(pid, "SIGKILL"); } catch {} }
+    m.done();
+  }
 });
 
 test("the installer passes only the enrollment file path to the station CLI", () => {
   const script = installScript("https://ember.test");
-  assert.match(script, /set -- --token-file "\$token_file"/);
+  assert.match(script, /set -- "\$1" --token-file "\$token_file"/);
   assert.doesNotMatch(script, /cat "\$token_file"/);
 });
 
@@ -428,6 +560,17 @@ test("in still.fail's container the installer starts no station, and a restart o
     while (!existsSync(join(m.root, "listening"))) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 50);
     mkdirSync(join(data, "run"), { recursive: true });
     writeFileSync(join(data, "run", "station.json"), `{"pid": ${pid}, "startedAt": 1700000000000, "handoff": 1, "drain": 1}`);
+    writeFileSync(join(m.home, "said"), "");
+
+    // A new code on the volume before its station runs, over (exit 3): said on to the entrypoint, nothing changed.
+    const receipt = readFileSync(join(data, "run", "station.json"), "utf8");
+    rmSync(join(data, "run", "station.json"));
+    writeFileSync(join(m.home, "refuse"), "3");
+    const over = m.run(["k7m-4x2"], container);
+    assert.equal(over.status, 3, over.out);
+    assert.equal(readFileSync(join(data, "app", "VERSION"), "utf8"), "old\n");
+    rmSync(join(m.home, "refuse"));
+    writeFileSync(join(data, "run", "station.json"), receipt);
     writeFileSync(join(m.home, "said"), "");
 
     const update = m.run([], container);

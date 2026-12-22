@@ -8053,17 +8053,11 @@ let debug_tab_device : Int = 2
 // origin: screen_debug.mbt:48:1:32:32
 let duo_cover_shape : Double = 0.695
 
-// origin: screen_debug.mbt:52:1:26:26
-let sim_bezel : Double = 8.0
-
 // origin: screen_debug.mbt:56:1:30:30
 let corner_cut_steps : Int = 24
 
 // origin: screen_debug.mbt:60:1:32:32
 let corner_cut_over : Double = 2.0
-
-// origin: screen_debug.mbt:63:1:31:31
-let device_body_ink : Int64 = 0x1C1C1EFFL
 
 // origin: screen_debug.mbt:379:1:32:32
 let volume_slider_w : Double = 200.0
@@ -8588,14 +8582,29 @@ fn take_over_button() -> ui::Style {
 // origin: screen_styles.mbt:270:1:46:46
 let take_over_button_words : ui::TextStyle = ui::text_style(size=.Ui, leading=.L4_75, weight=.Semibold, color=.Bg, wrap=false)
 
-// origin: screen_styles.mbt:283:1:28:28
-fn over_box() -> ui::Style {
-  css_kept("clip align=ACenter justify=JCenter")
-}
-
 // origin: screen_styles.mbt:287:1:32:32
 fn stage_center() -> ui::Style {
   css_kept("w=Full h=Full align=ACenter justify=JCenter")
+}
+
+fn screen_over_room() -> ui::Style {
+  css_kept("row w=Full h=Full px=S6 pb=S8 align=ACenter justify=JCenter")
+}
+
+fn screen_over_box() -> ui::Style {
+  css_kept("w=Full max_w=S80 align=ACenter")
+}
+
+let screen_over_title : ui::TextStyle = ui::text_style(size=.Xl, leading=.L7, weight=.Medium, color=.Fg, w=ui::Len::Full, center=true, balance=true)
+
+fn screen_over_note_box() -> ui::Style {
+  css_kept("w=Full mt=S1")
+}
+
+let screen_over_note : ui::TextStyle = ui::text_style(size=.Sm, leading=.L6, color=.Subtle, w=ui::Len::Full, center=true, balance=true)
+
+fn screen_over_keys() -> ui::Style {
+  css_kept("row w=Full gap=S2 mt=S5 justify=JCenter align=ACenter")
 }
 
 // origin: screen_styles.mbt:292:1:30:30
@@ -8639,38 +8648,6 @@ let wait_spinner : Double = 12.0
 
 // origin: screen_styles.mbt:332:1:39:39
 let wait_pill_words : ui::TextStyle = ui::text_style(size=.Meta, leading=.L5, color=.Fg, center=true, max_lines=2)
-
-// origin: screen_styles.mbt:343:1:29:29
-fn ended_box() -> ui::Style {
-  style_kept("ended_box", fn() { ui::style(p=.S6, max_w=sf::ended_max, gap=.S1, align=.ACenter) })
-}
-
-// origin: screen_styles.mbt:347:1:35:35
-let ended_title : ui::TextStyle = ui::text_style(size=.Title, leading=.L7, weight=.Semibold, color=.OnVeil, center=true)
-
-// origin: screen_styles.mbt:357:1:33:33
-let ended_why : ui::TextStyle = ui::text_style(size=.Meta, leading=.L5, color=.A(.OnVeil, .O70), center=true)
-
-// origin: screen_styles.mbt:363:1:30:30
-fn ended_keys() -> ui::Style {
-  css_kept("row gap=S2 justify=JCenter")
-}
-
-// origin: screen_styles.mbt:370:1:31:31
-fn again_solid() -> ui::Style {
-  style_kept("again_solid", fn() { ui::style(h=sf::row_key, px=.S4, radius=sf::capsule_control_radius(), bg=.Fg, align=.ACenter, justify=.JCenter) })
-}
-
-// origin: screen_styles.mbt:381:1:30:30
-fn again_soft() -> ui::Style {
-  style_kept("again_soft", fn() { again_solid().then(ui::css("bg=Faint")) })
-}
-
-// origin: screen_styles.mbt:385:1:41:41
-let again_solid_words : ui::TextStyle = ui::text_style(size=.Ui, weight=.Semibold, color=.Bg, wrap=false)
-
-// origin: screen_styles.mbt:389:1:40:40
-let again_soft_words : ui::TextStyle = ui::text_style(size=.Ui, weight=.Semibold, color=.Fg, wrap=false)
 
 // origin: screen_styles.mbt:397:1:29:29
 fn drops_box() -> ui::Style {
@@ -19456,6 +19433,9 @@ let init_untracked_read_known : Unit = {
 
 // monoid-process-global: what one hand carries in 远程's sidebar (remote_folders_node.pion), there being one pointer, and the window it carries it in; the places it can go and what scrolls each sidebar, keyed by the window each is in, each its own node's while it lives
 let rdrag : RDrag = RDrag::{ what: signals::signal(Option::None), win: signals::signal(0, same=fn(a, b) { a == b }), at: signals::signal((0.0, 0.0)), over: signals::signal("", same=fn(a, b) { a == b }), held: signals::signal(Option::None, same=fn(a, b) { a == b }), row_h: signals::ref_new(0.0), targets: collections::ordered_map_new(), scrolls: collections::ordered_map_new() }
+
+// monoid-process-global: one pointer, with targets and scroll ports scoped to their window.
+let sdrag : SDrag = SDrag::{ still: signals::signal(false), still_due: fn() { }, settling: signals::signal(false), settle_due: fn() { }, folds: collections::ordered_map_new(), opened: Option::None, spring_due: fn() { }, pulse: signals::signal(""), what: signals::signal(Option::None), win: signals::signal(0, same=fn(a, b) { a == b }), at: signals::signal((0.0, 0.0)), over: signals::signal("", same=fn(a, b) { a == b }), held: signals::signal(Option::None, same=fn(a, b) { a == b }), row_h: signals::ref_new(0.0), targets: collections::ordered_map_new(), scrolls: collections::ordered_map_new() }
 
 // monoid-process-global: where the rows 一键整理 moves stood as it was applied, by the window and the key of the row each becomes (remote_folders_node.pion rflip_from), taken as that row is made
 let rflip : collections::OrderedMap[String, (Double, Double)] = collections::ordered_map_new()

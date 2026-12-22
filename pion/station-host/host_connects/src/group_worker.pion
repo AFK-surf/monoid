@@ -229,7 +229,7 @@ pub fn run_group_worker(
   on_change : Channel[Bool],
   stop : host_runtime::CancelToken,
 ) -> Unit {
-  let out_ch : Channel[GroupOutboundCmd] = Channel::new(64)
+  let out_ch : host_runtime::BoundedChan[GroupOutboundCmd] = host_runtime::BoundedChan::new(64)
   let worker_stop = host_runtime::CancelToken::new()
   let worker_ended : Channel[Bool] = Channel::new(1)
   bridge.register_worker(initial_cfg.id, out_ch, worker_stop, worker_ended)

@@ -123,7 +123,7 @@ test "sse omissions: a post to a connect's thread hands its thread and session t
     _ => panic("expected the thread handed to the actor")
   }
   match owner.box.try_recv() {
-    Ok(Some(Request::StateWriteDone(_, _, _, _, _, _, _, _, _, _))) => ()
+    Ok(Some(Request::StateWriteDone(_, _, _, _, _, _, _, _, _, _, _))) => ()
     _ => panic("then the state written")
   }
   db.close()
@@ -140,7 +140,7 @@ fn soe_post_job(dir : String, owner : TurnOwner, key : String, tid : Int64, turn
     is_telegram: false, is_plugin: false, session_workspace: dir, channel: "C123", reply_ts_opt: Some("200.1"),
     explicit_reply_to: None, edit_ts_opt: None, can_fold_opening: false, existing_tid: tid, to: "C123/200.1", text: "hi",
     files: none_files.to_imm(), card_raw: None, slack_card_raw: None, kind: "", state: "", why: "", about: None,
-    turn_id: turn, identity: "{}", is_progress: false, args_str: "{}", signin: None, rid: "1",
+    turn_id: turn, held_id: "", identity: "{}", is_progress: false, args_str: "{}", signin: None, rid: "1",
     done: host_http::Pending::waiting(Channel::new(1)),
   }
 }

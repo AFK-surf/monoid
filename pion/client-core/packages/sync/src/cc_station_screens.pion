@@ -134,6 +134,7 @@ fn ClientCore::hold_station_memory(self : ClientCore, kind : String, st : String
   }
   let browser = match base_codec::json_get(said, "browser") { Some(base_codec::Json::Bool(true)) => kind == "screens"; _ => false }
   self.screens.denied.remove(k)
+  self.screens.owed.remove(k)
   self.screens.confirms.set(k, self.screens.confirms.get(k).unwrap_or(0L) + 1L)
   let held = MemoryList::{ list, outdated, browser, gen: self.station_gen(st) }
   self.screens.held.set(k, held)
@@ -276,8 +277,12 @@ fn ClientCore::scope_memory_shown(self : ClientCore, topic : protocol::Topic) ->
   }
 }
 
-/// Whether a topic showing `kind` of `st` is in use now (`#shown`, `SHOWN_BY` + workspace-scoped `owed_scope_shown_by`).
+/// Whether `kind` of `st` is in use now: a topic showing it (`#shown`, `SHOWN_BY` + workspace-scoped
+/// `owed_scope_shown_by`), or for screens an open view of one that returns once it goes (`open_screens_following`).
 fn ClientCore::station_memory_in_use(self : ClientCore, kind : String, st : String) -> Bool {
+  if kind == "screens" && self.open_screens_following(st) {
+    return true
+  }
   let names = views::owed_shown_by(kind)
   let scope_names = views::owed_scope_shown_by(kind)
   let ws = self.membership.station_workspace(st, fallback_ws=self.workspace)

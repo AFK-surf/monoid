@@ -216,9 +216,7 @@ pub fn confirm_thread_read_mark(b : sql::Burst, station : String, thread : Int, 
   ]) {
     sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
     sql::SqlResult::Ok(_) => {
-      if b.db.verified_tables.contains("sync_tag") {
-        let _ = b.run_typed("DELETE FROM sync_tag WHERE station = ? AND kind = 'marks'", [sql::SqlParam::Text(station)])
-      }
+      let _ = write_sync_tag_in_burst(b, station, "marks", None)
       sql::SqlResult::Ok(n)
     }
   }

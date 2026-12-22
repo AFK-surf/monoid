@@ -86,6 +86,10 @@ fn suite_updates_routes_live(w : World) -> Unit {
                 seen.with_lock(fn(cur) { cur.push("uninstall:" + id) })
                 if id == "" { let _ = reply.send(Err((400, "id is required", None))) } else { let _ = reply.send(Ok(())) }
               }
+              CancelRuntime(id, _, reply) => {
+                seen.with_lock(fn(cur) { cur.push("cancel:" + id) })
+                if id == "" { let _ = reply.send(Err((400, "id is required", None))) } else { let _ = reply.send(Ok(())) }
+              }
               Hup | Woken | ReleaseOut | RuntimeMissing(_) => ()
             }
           }
@@ -129,17 +133,19 @@ fn suite_updates_routes_live(w : World) -> Unit {
     let (st10, b10) = rig.member_post("/updates/wait", "{\"wait\":null}")
     rig_assert(st10 == 200 && !b10.contains("\"autoHeld\":true"), "wait cleared: " + b10)
 
-    // 5. POST /updates and POST /updates/uninstall dispatch to UpdatesDoor.
+    // 5. POST /updates, POST /updates/uninstall and POST /updates/cancel dispatch to UpdatesDoor.
     let (st11, _) = rig.member_post("/updates", "{\"id\":\"claude\"}")
     rig_assert(st11 == 200, "POST /updates claude -> 200, got " + st11.to_string())
     let (st12, _) = rig.member_post("/updates/uninstall", "{\"id\":\"claude\"}")
     rig_assert(st12 == 200, "POST /updates/uninstall claude -> 200, got " + st12.to_string())
     let (st13, _) = rig.member_post("/updates/uninstall", "{}")
     rig_assert(st13 == 400, "POST /updates/uninstall empty id -> 400, got " + st13.to_string())
+    let (st14, _) = rig.member_post("/updates/cancel", "{\"id\":\"claude\"}")
+    rig_assert(st14 == 200, "POST /updates/cancel claude -> 200, got " + st14.to_string())
 
     let joined = seen.with_lock(fn(ops_seen) { ops_seen.join(",") })
     rig_assert(
-      joined == "check,channel:stable,auto:true,wait:some,wait:none,update:claude,uninstall:claude,uninstall:",
+      joined == "check,channel:stable,auto:true,wait:some,wait:none,update:claude,uninstall:claude,uninstall:,cancel:claude",
       "all updates asks dispatched in order: " + joined,
     )
 

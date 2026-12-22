@@ -145,7 +145,7 @@ pub struct GroupBridge {
   pub rpc_in : Channel[GroupInboundRpc]
   pub reconcile_ver : AtomicInt
   pub threads_lock : Mutex[Int]
-  workers : Mutex[Map[String, Channel[GroupOutboundCmd]]]
+  workers : Mutex[Map[String, host_runtime::BoundedChan[GroupOutboundCmd]]]
   worker_stops : Mutex[Map[String, host_runtime::CancelToken]]
   worker_ended : Mutex[Map[String, Channel[Bool]]]
   auth_failed : Mutex[Map[String, String]]
@@ -211,7 +211,7 @@ pub fn GroupBridge::reconcile_connects(self : GroupBridge) -> Unit {
 pub fn GroupBridge::register_worker(
   self : GroupBridge,
   connect_id : String,
-  ch : Channel[GroupOutboundCmd],
+  ch : host_runtime::BoundedChan[GroupOutboundCmd],
   stop : host_runtime::CancelToken,
   ended : Channel[Bool],
 ) -> Unit {
@@ -270,6 +270,17 @@ pub fn GroupBridge::send_outbound(self : GroupBridge, connect_id : String, cmd :
   })
   match ch_opt {
     Some(ch) => ch.send(move cmd)
+    None => false
+  }
+}
+
+pub fn GroupBridge::try_send_outbound(self : GroupBridge, connect_id : String, cmd : GroupOutboundCmd) -> Bool {
+  let ch_opt = self.workers.with_lock(fn(m) {
+    let ch_opt = m.get(connect_id)
+    ch_opt
+  })
+  match ch_opt {
+    Some(ch) => ch.try_send(move cmd)
     None => false
   }
 }

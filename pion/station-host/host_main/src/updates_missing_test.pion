@@ -19,9 +19,9 @@ test "runtime missing: only probe installed idle runtimes, reject stale probes, 
   debug_assert(!u.items["claude"].installed, "fresh result")
   u.items.set("station", empty_item())
   scope(w, fn(s : Scope) -> Unit {
-    u.runtime_ended(w, s, "claude", None, Some(missing_seen(true)), false)
-    u.runtime_ended(w, s, "claude", None, Some(missing_seen(true)), false)
-    u.runtime_ended(w, s, "claude", None, Some(missing_seen(false)), false)
+    u.runtime_ended(w, s, "claude", gen + 1, None, Some(missing_seen(true)), false, false)
+    u.runtime_ended(w, s, "claude", gen + 2, None, Some(missing_seen(true)), false, false)
+    u.runtime_ended(w, s, "claude", gen + 3, None, Some(missing_seen(false)), false, false)
   })
   u.door.stop()
   debug_assert(u.door.next_runtime_changed() == Some(("claude", true, false)), "install")

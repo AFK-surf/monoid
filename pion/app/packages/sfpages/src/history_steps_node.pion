@@ -293,12 +293,12 @@ fn steps_list_node(v : view::View, src : sfbase::Source, station : String, key :
     older_tries.v += 1
     older_held.set(true)
     (older_unhold.v)()
-    older_unhold.v = v.at_moment(v.cause_at() + wait, fn() {
+    older_unhold.v = v.at_moment_active(v.cause_at() + wait, fn() {
       if asked_over.v == Some(first) {
         asked_over.v = Option::None
       }
       older_held.set(false)
-    }, loc="src/sfpages/history_steps_node.pion@stillfail")
+    }, while_covered=false, loc="src/sfpages/history_steps_node.pion@stillfail")
   }
   v.on_rest(fn() { parked.v = true }, wake=fn() {
     parked.v = false

@@ -550,6 +550,9 @@ export class CoreDirectory extends DurableObject<Env> {
 
   // ── stations, revocations, and push ─────────────────────────────────────
 
+  mayEnroll(sub: string, workspace: string, rig: boolean): void {
+    this.#stations.mayEnroll(sub, workspace, rig);
+  }
   createEnrollment(sub: string, workspace: string, name: string, alone = false, station: string | null = null): Promise<{ token: string; expires_at: number }> {
     return this.#stations.createEnrollment(sub, workspace, name, alone, station);
   }
@@ -848,8 +851,8 @@ export class CoreDirectory extends DurableObject<Env> {
     return this.#pages.adminWorkspace(id);
   }
 
-  adminDevices(id: string): { devices: DeviceView[]; members: { sub: string; email: string; role: Role }[] } {
-    return this.#locks.adminDevices(id);
+  adminDevices(id: string, days = 31): { devices: DeviceView[]; members: { sub: string; email: string; role: Role }[] } {
+    return this.#locks.adminDevices(id, days);
   }
 
   adminLoad(): DirectoryLoad {

@@ -114,8 +114,8 @@ pub enum Request {
   CascadeCommitShared(CascadeSharedCommit)
   CascadeDeleteDone(Int64, host_http::Reply)
   PostProgress(String, String, Bool)
-  // (key, turn_id, kind, wait_secs, is_watch, set_progress, posted, decl_seq, progress_seq, done_opt)
-  StateWriteDone(String, String, String, Int64, Bool, Bool, Bool, Int64, Int64, Option[(host_http::Pending, host_http::Reply)])
+  // (key, turn_id, kind, wait_secs, is_watch, set_progress, posted, decl_seq, progress_seq, held_id, done_opt)
+  StateWriteDone(String, String, String, Int64, Bool, Bool, Bool, Int64, Int64, String, Option[(host_http::Pending, host_http::Reply)])
   McpAsksWritten
   RuntimeChanged(String, Bool, Bool)
   PublishOverview
@@ -237,7 +237,9 @@ pub enum Request {
   // What a connects' route came to (connects_door.pion), answered by the actor.
   ConnectsDone(ConnectsDone)
   RelayClaim(RelayClaimReq)
-  RelayRelease(String,String)
+  RelayRelease(String,String,String)
+  RelayCommitTarget(RelayCommitTargetReq)
+  RelayOriginPosted(RelayOriginPostedReq)
   // These connects (\n-joined ids) to stop taking what their platforms say, told true once they did and what they
   // took before is in the store (a whole move's, before its chats go).
   ConnectsPause(String,Channel[Bool])
