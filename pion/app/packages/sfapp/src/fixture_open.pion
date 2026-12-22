@@ -203,7 +203,7 @@ fn open_decide_panels(mode : String, src : sfbase::Source) -> Unit {
       open_letters(src, r, 7.0)
       sfdesk::letters_open_at(r, sfbase::made().letters_link)
     }
-    "chat-agent" | "chat-agent-working" | "chat-agent-unsaid" | "chat-agent-context" | "chat-agent-compacted" | "chat-agent-compacted-amber" | "chat-agent-compacted-red" | "chat-agent-screens" => open_agent(src, r, "s-c1")
+    "chat-agent" | "chat-agent-move" | "chat-handoff-agent" | "chat-agent-working" | "chat-agent-unsaid" | "chat-agent-context" | "chat-agent-compacted" | "chat-agent-compacted-amber" | "chat-agent-compacted-red" | "chat-agent-screens" => open_agent(src, r, "s-c1")
     "chat-job-remote" => open_job(src, r, "j-pack")
     "chat-jobs-unified" | "chat-jobs" => open_chat_jobs(src, r)
     // (侧边问 over a passage of its agent's: the workspace's new chat beside it, its draft led by a mark to the chat and
