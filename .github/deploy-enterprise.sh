@@ -376,6 +376,24 @@ if [ -d "$ent/monoid/cloud" ] || [ "$need_cloud_deps" = 1 ]; then
   link_or_install "$core_root/cloud/node_modules" "$ent/monoid/cloud/node_modules" "$ent/monoid/cloud" "$need_cloud_deps"
 fi
 
+# Verify the assembled monoid + monoid-enterprise combination before exposing deploy secrets.
+pre_deploy_check="$ent/scripts/pre-deploy-check.sh"
+if [ ! -f "$pre_deploy_check" ]; then
+  echo "::error::enterprise $part pre-deploy check missing — reproduce in private repo CI" >&2
+  exit 1
+fi
+: > "$log"
+rc=0
+(
+  strip_deploy_secrets
+  unset STILLFAIL_DEPLOY_DIR
+  cd "$ent" &&
+  sh "./scripts/pre-deploy-check.sh" "$part"
+) >> "$log" 2>&1 || rc=$?
+if [ "$rc" -ne 0 ]; then
+  fail_step "$part pre-deploy check" "$rc"
+fi
+
 export STILLFAIL_DEPLOY_DIR="$deploy_dir"
 if [ -z "${CLOUDFLARE_API_TOKEN:-}" ]; then
   unset CLOUDFLARE_API_TOKEN
