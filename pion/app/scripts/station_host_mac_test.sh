@@ -10,7 +10,7 @@ trap 'rm -rf "$t"' EXIT
 clang -fobjc-arc -O1 -I"$A/native" -I"$A/packages/stillfail_host/native" "$A/native/station_host_mac_test.m" \
   "$A/packages/stillfail_host/native/stillfail_station_apple.m" -framework Cocoa -o "$t/host"
 mkdir -p "$t/home" "$t/carried"
-tar -cJf "$t/carried/station.tar.xz" -C "$release" stillfail
+tar -cf "$t/carried/station.tar" -C "$release" stillfail
 cp "$release/stillfail/BUILD" "$t/carried/station.build"
 run() { env -i HOME="$t/home" CFFIXED_USER_HOME="$t/home" PATH=/usr/bin:/bin SHELL=/bin/zsh TMPDIR="${TMPDIR:-/tmp}" STILLFAIL_STATION_ID=monoid STILLFAIL_CARRIED_STATION="$t/carried" "$t/host"; }
 run
