@@ -50,6 +50,7 @@ struct ComposerShapeState {
   morph : motion::NodeWay
   mut quiet_depth : Int
   mut quiet_focus_pending : Bool
+  mut field_mounted : Bool
   mut next_intent : Option[ComposerShapeIntent]
   mut intent_gen : Int
   quiet_n : signals::Signal[Int]
@@ -64,6 +65,7 @@ fn ComposerShapeState::new(morph_init : Double) -> ComposerShapeState {
     morph: motion::NodeWay::new(morph_init),
     quiet_depth: 0,
     quiet_focus_pending: false,
+    field_mounted: false,
     next_intent: Option::None,
     intent_gen: 0,
     quiet_n: signals::signal(0),
@@ -399,11 +401,13 @@ fn composer_node_of(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, s
     let became = made is Option::None &&
     signals::untracked(fn() { sfbase::fresh.became.get() }) == Some(r) &&
     ui::field_has_focus()
-    if composing.wanted || (come && became) || (come && !sf::soft_keyboard() && !ui::field_focused_here_node(v)) {
+    if composer_wanted_for(draft) || (come && became) || (come && !sf::soft_keyboard() && !ui::field_focused_here_node(v)) {
       // (as its page comes: opened at once, as what the page is as it comes, no way of its own)
       shape_state.quiet_focus(fn() { w.field.focused() }, true, fn() {
         // (its field made by the room its foot is given, after this: taken as it is made, where it is not yet)
-        cn.focus_waits = node_key
+        if !shape_state.field_mounted {
+          cn.focus_waits = node_key
+        }
         w.field.focus()
       })
     }
@@ -418,8 +422,8 @@ fn composer_node_of(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, s
     if v.alive() {
       had_field_focus.v = on
     }
-    if on {
-      composing.wanted = false
+    if on && composer_wanted_for(draft) {
+      composing.wanted = Option::None
     }
   })
   // (what comes into its draft from outside its field, taken as it is told)
@@ -1871,7 +1875,9 @@ fn composer_box_node(foot : view::View, src : sfbase::Source, r : sfbase::ChatRe
           }
         }, spec, submit, fn(_) { }, regrow, placeholder?=chat_placeholder, status_hint=status_hint, locked=locked, no_files=no_files, on_skill_edit=mount_skills, recall?=recall_thread, quiet_focus=fn(f) {
           shape_state.quiet_focus(focused, false, f)
-        }, focus_rev=fn() { shape_state.focus_wait_rev.get() }, on_focus_wait_done=fn() {
+        }, focus_rev=fn() { shape_state.focus_wait_rev.get() }, on_mounted=fn(m) {
+          shape_state.field_mounted = m
+        }, on_focus_wait_done=fn() {
           if !w.field.focused() {
             shape_state.quiet_focus_pending = false
             // Invar clears pending_focus_field via a plain Ref without bumping hand.focus_id;
@@ -2286,11 +2292,12 @@ fn cc_shown(h : Option[sfbase::ChatView]) -> Bool {
 /// focused the key that brings the cursor back; typed, told to the core (its agent warmed once a minute); Enter sends
 /// (⌘Enter where chosen), ⇧Enter a new line; with nothing typed ↑ / ↓ go to the chat above or below. What it says while
 /// empty shows as far as `hint_in()` says.
-fn composer_field_node(words : view::View, src : sfbase::Source, r : sfbase::ChatRef, station_at : () -> String, w : sfbase::Writing, scale : () -> Double, hint_in : () -> Double, away : () -> Bool, spec : BoxSpec, submit : () -> Unit, focus_told : (Bool) -> Unit, regrow : (Double) -> Unit, placeholder? : () -> String, status_hint? : () -> Bool, locked? : () -> Bool, no_files? : () -> Bool, on_skill_edit? : () -> Unit, quiet_focus? : (() -> Unit) -> Unit, focus_rev? : () -> Int, on_focus_wait_done? : () -> Unit, recall? : () -> Option[Double]) -> Unit {
+fn composer_field_node(words : view::View, src : sfbase::Source, r : sfbase::ChatRef, station_at : () -> String, w : sfbase::Writing, scale : () -> Double, hint_in : () -> Double, away : () -> Bool, spec : BoxSpec, submit : () -> Unit, focus_told : (Bool) -> Unit, regrow : (Double) -> Unit, placeholder? : () -> String, status_hint? : () -> Bool, locked? : () -> Bool, no_files? : () -> Bool, on_skill_edit? : () -> Unit, quiet_focus? : (() -> Unit) -> Unit, focus_rev? : () -> Int, on_mounted? : (Bool) -> Unit, on_focus_wait_done? : () -> Unit, recall? : () -> Option[Double]) -> Unit {
   let cn = composing_node.untracked()
   let node_key = composer_node_key(words, w.key)
   let quiet_focus = match quiet_focus { Some(f) => f, None => fn(f) { f() } }
   let focus_rev = match focus_rev { Some(f) => f, None => fn() { 0 } }
+  let on_mounted = match on_mounted { Some(f) => f, None => fn(_) { } }
   let status_hint = match status_hint { Some(x) => x, None => fn() { false } }
   let locked = match locked { Some(x) => x, None => fn() { false } }
   let no_files = match no_files { Some(x) => x, None => fn() { false } }
@@ -2445,11 +2452,13 @@ fn composer_field_node(words : view::View, src : sfbase::Source, r : sfbase::Cha
   // (let go with the cursor in it (its page made anew: another node of the same draft's composer to come), the cursor
   // kept for the one that takes its place, as an old view's editor of the same draft keeps it)
   typed.owns(fn() {
+    on_mounted(false)
     if had_focus.v {
       cn.focus_waits = node_key
     }
   })
   |> ignore
+  on_mounted(true)
   // (the cursor given it as its page came, before it was made: taken now, as what the page is as it comes)
   let cleared_pending_focus = had_pending_focus && !signals::untracked(fn() { w.field.focused() })
   if cn.focus_waits == node_key {

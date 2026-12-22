@@ -56,7 +56,7 @@ struct Composing {
   taking : signals::Signal[Bool]
   mut cc_open : Bool
   cold_open : signals::Signal[String]
-  mut wanted : Bool
+  mut wanted : Option[String]
   grounds : collections::OrderedMap[String, Int64]
   corners : sf::LiveMap[String, Double]
 }
@@ -79,9 +79,16 @@ pub fn composer_page_left() -> Unit {
 /// new one came, was a box set out for nothing.
 pub fn composer_take_focus(drafts? : String) -> Unit {
   let drafts = match drafts { Some(v) => v, None => "" }
+  composing.wanted = Some(drafts)
+}
 
-  ignore(drafts)
-  composing.wanted = true
+///|
+/// Whether a pending `composer_take_focus` request targets `draft`.
+fn composer_wanted_for(draft : String) -> Bool {
+  match composing.wanted {
+    Some(prefix) => prefix == "" || draft.starts_with(prefix)
+    Option::None => false
+  }
 }
 
 ///|
@@ -136,8 +143,10 @@ pub fn outbox_edit(src : sfbase::Source, key : String, now : sfbase::Outgoing, d
   if lost > 0 {
     sfbase::toast_later(sf::t("web-main.chat.editFilesLost", args=[("n", lost.to_string())]))
   }
+  if !w.field.focused() {
+    composer_take_focus(drafts=key)
+  }
   w.field.focus()
-  composer_take_focus()
   discard()
 }
 
@@ -163,7 +172,7 @@ fn composing_reset() -> Unit {
   ref_keyed.v = ""
   composing.cc_open = false
   composing.cold_open.set("")
-  composing.wanted = false
+  composing.wanted = Option::None
   composing.hint_shown.set("")
   composing.taking.set(false)
   composing.corners.clear(loc="src/sfpages/composer.pion@stillfail")

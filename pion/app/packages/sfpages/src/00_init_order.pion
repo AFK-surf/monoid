@@ -1476,7 +1476,7 @@ let composing : Composing = Composing::{
   taking: signals::signal(false, same=fn(a, b) { a == b }),
   cc_open: false,
   cold_open: signals::signal("", same=fn(a, b) { a == b }),
-  wanted: false,
+  wanted: Option::None,
   grounds: collections::ordered_map_new(),
   corners: sf::LiveMap::new(),
 }

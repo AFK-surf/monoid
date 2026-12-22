@@ -143,8 +143,10 @@ pub fn new_chat_node(v : view::View, src : sfbase::Source, w : sfbase::Workspace
   v.key_context("Chat")
   .on_action("composer.focus", fn(e) {
     (sfbase::page_for_key.v)(e.at)
+    if !wr.field.focused() {
+      composer_take_focus(drafts=draft)
+    }
     wr.field.focus()
-    composer_take_focus(drafts=new_chat_drafts)
     sfbase::draft_given(draft)
     true
   })

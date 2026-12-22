@@ -47,8 +47,10 @@ pub fn chat_page_body_node(v : view::View, src : sfbase::Source, r : sfbase::Cha
     // (the page brought over first where the tape has it behind, at the key's moment, so that its composer takes keys;
     // then at once where its old view's field is drawn, Field::focus; asked of it as it is next built where it is not)
     (sfbase::page_for_key.v)(e.at)
+    if !w.field.focused() {
+      composer_take_focus(drafts=draft)
+    }
     w.field.focus()
-    composer_take_focus()
     sfbase::draft_given(draft)
     true
   })
@@ -321,8 +323,8 @@ pub fn chat_page_body_node(v : view::View, src : sfbase::Source, r : sfbase::Cha
             let in_side = side_pane_is(o)
             let draft = r.station + ":" + r.session
             o.owns(fn() {
-              if had.v || w.field.focused() || composing.wanted {
-                composer_take_focus()
+              if had.v || w.field.focused() || composer_wanted_for(draft) {
+                composer_take_focus(drafts=draft)
                 if in_side {
                   if cn.side_shown == draft { cn.side_shown = "" }
                 } else if cn.shown == draft {
