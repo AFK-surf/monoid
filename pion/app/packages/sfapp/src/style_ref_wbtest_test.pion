@@ -82,40 +82,40 @@ test "styles: the lock's waiting page, every state, drawn as before" {
   // Wide lists now use format 6 for the arc center and radius.
   // Removing narrow_shell's duplicate full-screen ground drops only instance 0 (201 bytes in light, 205 in dark).
   // All other instance lines and the entire wide draw lists match byte for byte.
-  // Desktop Rail QCC button adds the pointer icon instance on wide platform=0 draw lists (all 16 narrow lists match byte for byte).
+  // Desktop Rail QCC button sits below places under a 1px horizontal divider on wide platform=0 draw lists (all 16 narrow lists match byte for byte).
   inspect_eq((out.to_string()).to_string(), (
     #|waiting narrow 20237:bd91fbc
-    #|waiting wide 14925:a9d1f36b
+    #|waiting wide 15068:3d8a7808
     #|waiting-dark narrow 20155:6b8481
-    #|waiting-dark wide 14864:d0c9b806
+    #|waiting-dark wide 15004:30b7721a
     #|finding narrow 19560:ca854596
-    #|finding wide 16857:9c5e7be3
+    #|finding wide 17016:cb2f79a6
     #|finding-dark narrow 19434:fa8117a9
-    #|finding-dark wide 16752:717f3a18
+    #|finding-dark wide 16908:23e8b316
     #|code narrow 20146:676b677c
-    #|code wide 14903:7d76e20e
+    #|code wide 15046:bd06f1b3
     #|code-dark narrow 20019:ad2aa8a7
-    #|code-dark wide 14797:79d25721
+    #|code-dark wide 14937:35d796d5
     #|wrong narrow 20789:50a5a541
-    #|wrong wide 15364:ecac36e1
+    #|wrong wide 15507:a976f456
     #|wrong-dark narrow 20617:76e3781e
-    #|wrong-dark wide 15213:4e05e48e
+    #|wrong-dark wide 15353:c670556a
     #|checking narrow 16962:b6c5e96c
-    #|checking wide 14754:ab9866da
+    #|checking wide 14913:3bccf87b
     #|checking-dark narrow 16871:4366fb7b
-    #|checking-dark wide 14684:4a7ed1e3
+    #|checking-dark wide 14840:b99dd5bb
     #|none narrow 23638:ecbc52b0
-    #|none wide 17435:6e3832a1
+    #|none wide 17578:6057cdb4
     #|none-dark narrow 23520:bc292035
-    #|none-dark wide 17338:a81b722
+    #|none-dark wide 17478:31c625b8
     #|failed narrow 13222:52d30e16
-    #|failed wide 9784:178bcf08
+    #|failed wide 9927:5ca6d66d
     #|failed-dark narrow 13164:5330df4b
-    #|failed-dark wide 9747:8f63bc5b
+    #|failed-dark wide 9887:773f1e57
     #|nocode narrow 20237:bd91fbc
-    #|nocode wide 14925:a9d1f36b
+    #|nocode wide 15068:3d8a7808
     #|nocode-dark narrow 20155:6b8481
-    #|nocode-dark wide 14864:d0c9b806
+    #|nocode-dark wide 15004:30b7721a
     #|
 
   ), "style_ref_wbtest.mbt:59")
@@ -192,20 +192,20 @@ test "styles: screens with kit's components (switches, a sheet), drawn as before
   // (-2 bytes each, 0 visible geometry/color change); the other 10 draw lists match byte for byte.
   // The settings' list has one more row, 经典模式 (all 6 narrow draw lists match byte for byte).
   // The settings' list has one more row, Skydive (macOS/Windows desktop; all 6 narrow draw lists match byte for byte).
-  // Renamed Skydive -> QCC in settings sidebar and switched QCC icon from cursor -> zap -> pointer on Rail and settings list (all 6 narrow draw lists match byte for byte).
+  // Moved desktop Rail QCC button below places under a 1px horizontal divider (all 6 narrow draw lists match byte for byte).
   inspect_eq((out.to_string()).to_string(), (
     #|settings narrow 39891:2173f6d1
     #|station narrow 76753:f6063d32
     #|me-reading narrow 32599:90552ab4
-    #|settings wide 59296:be32377e
-    #|station wide 87736:c8d79aac
-    #|me-reading wide 53074:98eea328
+    #|settings wide 59440:53a8dbd9
+    #|station wide 87896:384dbc7d
+    #|me-reading wide 53218:6edc6429
     #|settings-dark narrow 39881:c6ba7250
     #|station-dark narrow 76458:73b23146
     #|me-reading-dark narrow 32635:d59e2792
-    #|settings-dark wide 58876:b6a13c32
-    #|station-dark wide 87146:fc198f41
-    #|me-reading-dark wide 52785:f61a523c
+    #|settings-dark wide 59017:c9edf332
+    #|station-dark wide 87303:ed2d5b7d
+    #|me-reading-dark wide 52926:8a49de92
     #|
 
   ), "style_ref_wbtest.mbt:186")

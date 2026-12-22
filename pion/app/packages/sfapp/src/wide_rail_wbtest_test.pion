@@ -1902,6 +1902,42 @@ test "wide: the update card's mark stands bare on its title's line, coming, fail
 
 ///|
 test "QCC rail button is mounted only on macOS and Windows desktops" {
+  let check_qcc_layout = fn(t : ui::Tester, platform : Int, label : String, ctx : String, min_ws_gap : Double) {
+    let usage = collections::opt_unwrap(t.query(.Button, label="用量"))
+    let qcc = collections::opt_unwrap(t.query(.Button, label=label))
+    let ws = collections::opt_unwrap(t.query(.Button, label="星火工作室"))
+    let gear = collections::opt_unwrap(t.query(.Button, label="设置"))
+    let usage_bottom = usage.rect.1 + usage.rect.3
+    let qcc_top = qcc.rect.1
+    let qcc_bottom = qcc.rect.1 + qcc.rect.3
+    let qcc_cx = qcc.rect.0 + qcc.rect.2 / 2.0
+    let usage_cx = usage.rect.0 + usage.rect.2 / 2.0
+    let ws_cx = ws.rect.0 + ws.rect.2 / 2.0
+    let gear_cx = gear.rect.0 + gear.rect.2 / 2.0
+    if !(qcc_top >= usage_bottom + 0.5) {
+      panic("platform " + platform.to_string() + " " + ctx + ": QCC must sit below places group (用量)")
+    }
+    let rules = collections::arr_filter(collections::opt_unwrap(ui::view_tree()).drawn(), fn(d) {
+      (d.w - 20.0).abs() < 0.25 && (d.h - 1.0).abs() < 0.25 && d.y >= usage_bottom - 0.5 && d.y + d.h <= qcc_top + 0.5
+    })
+    if rules.length() != 1 {
+      panic("platform " + platform.to_string() + " " + ctx + ": expected 1px divider (20x1) between 用量 and QCC, got " + rules.length().to_string())
+    }
+    let rule = rules[0]
+    let rule_cx = rule.x + rule.w / 2.0
+    if !((rule_cx - qcc_cx).abs() <= 0.5 && (usage_cx - qcc_cx).abs() <= 0.5 && (ws_cx - qcc_cx).abs() <= 0.5 && (gear_cx - qcc_cx).abs() <= 0.5) {
+      panic("platform " + platform.to_string() + " " + ctx + ": QCC, divider, 用量, workspace, and settings must align horizontally")
+    }
+    if !(ws.rect.1 >= qcc_bottom + min_ws_gap) {
+      panic("platform " + platform.to_string() + " " + ctx + ": QCC must stay separated above workspace area (gap=" + dmath::format_double_shortest(ws.rect.1 - qcc_bottom) + ")")
+    }
+    if !(ws.rect.1 + ws.rect.3 <= gear.rect.1 + 0.5) {
+      panic("platform " + platform.to_string() + " " + ctx + ": workspace switcher must sit above settings gear")
+    }
+    if !(t.corner_faults() == []) {
+      panic("platform " + platform.to_string() + " " + ctx + ": unexpected corner faults")
+    }
+  }
   let cases = [
     (0, Some("QCC · \u{2325}Space")),
     (3, Some("QCC · Alt+Space")),
@@ -1916,10 +1952,11 @@ test "QCC rail button is mounted only on macOS and Windows desktops" {
     let t = wide_tester([], platform=platform)
     match want_label {
       Some(label) => {
-        let qcc = collections::opt_unwrap(t.query(.Button, label=label))
-        let gear = collections::opt_unwrap(t.query(.Button, label="设置"))
-        if !(qcc.rect.1 + qcc.rect.3 <= gear.rect.1 + 0.5) {
-          panic("platform " + platform.to_string() + ": QCC rail button must sit above settings gear")
+        check_qcc_layout(t, platform, label, "open", 100.0)
+        if platform == 0 {
+          t.key(ui::key_of_char('\\'), mods=ui::mod_cmd)
+          t.run_for(ui::move_most_ms)
+          check_qcc_layout(t, platform, label, "closed", 100.0)
         }
       }
       Option::None => {
@@ -1928,8 +1965,39 @@ test "QCC rail button is mounted only on macOS and Windows desktops" {
             panic("platform " + platform.to_string() + ": QCC rail button must be absent")
           }
         }
+        if platform == 5 {
+          let usage = collections::opt_unwrap(t.query(.Button, label="用量"))
+          let usage_bottom = usage.rect.1 + usage.rect.3
+          let rules = collections::arr_filter(collections::opt_unwrap(ui::view_tree()).drawn(), fn(d) {
+            (d.w - 20.0).abs() < 0.25 && (d.h - 1.0).abs() < 0.25 && d.y >= usage_bottom - 0.5 && d.x < 60.0
+          })
+          if rules.length() != 0 {
+            panic("platform " + platform.to_string() + ": unexpected divider below 用量 without QCC")
+          }
+        }
       }
     }
+  }
+  // Short window: places scroll while QCC stays visible outside the scroll container and above workspace switcher.
+  let t_short = wide_tester([], platform=0, h=380.0)
+  let qcc_short = collections::opt_unwrap(t_short.query(.Button, label="QCC · \u{2325}Space"))
+  let ws_short = collections::opt_unwrap(t_short.query(.Button, label="星火工作室"))
+  let files_short = collections::opt_unwrap(t_short.query(.Button, label="文件"))
+  let before_qcc_y = qcc_short.rect.1
+  if !(qcc_short.rect.1 + qcc_short.rect.3 <= ws_short.rect.1 + 0.5) {
+    panic("short window: QCC must remain above workspace switcher")
+  }
+  if !(qcc_short.rect.1 >= 0.0 && qcc_short.rect.1 + qcc_short.rect.3 <= 380.0) {
+    panic("short window: QCC must remain within viewport")
+  }
+  t_short.wheel(files_short.rect.0 + files_short.rect.2 / 2.0, files_short.rect.1 + files_short.rect.3 / 2.0, 200.0)
+  t_short.run_for(ui::move_most_ms)
+  let qcc_after = collections::opt_unwrap(t_short.query(.Button, label="QCC · \u{2325}Space"))
+  if !((qcc_after.rect.1 - before_qcc_y).abs() <= 0.5) {
+    panic("short window: QCC must not scroll with places")
+  }
+  if !(t_short.corner_faults() == []) {
+    panic("short window: unexpected corner faults")
   }
   settings::reset()
 }

@@ -276,37 +276,27 @@ fn rail_node(n : view::View, src : sfbase::Source, tips : sf::TipLayer, at : () 
       |> ignore
     }, loc="src/sfdesk/rail_node.pion@stillfail")
     |> ignore
-    r.box(fn(g) { g.grow(.Is(1.0), loc="src/sfdesk/rail_node.pion@stillfail") |> ignore }, loc="src/sfdesk/rail_node.pion@stillfail") |> ignore
-    // what comes and goes (transfers.mbt), over the workspaces
-    rail_transfers_node(r, src, tips, at, under?=under, glass?=rail_glass)
-    // app & station updates (brand.mbt), over the workspace beside transfers
-    r.show(at_once=true, fn() { rail_update_shown(src) }, fn(u) { rail_update_node(u, src, tips, at, under?=under, glass?=rail_glass) }, loc="src/sfdesk/rail_node.pion@stillfail")
-    // the workspaces (sfpages' workspace.mbt), giving way and scrolling where the window is short
-    rail_workspaces_node(r, src, tips, at, under?=under, glass?=rail_glass)
-    // a workspace's own window where the window's buttons are the system's (a Mac's): its 移回主窗口 over settings, on
-    // every page (Windows' and Linux's among the window's own buttons: sfapp's window_keys_node `dock`; sfbase's
-    // window_workspace.pion); no node of it in any other window
-    if ui::windows_here() || sfbase::workspace_window_drawn_now() {
-      let dock = fn() { if ui::window_keys_own_now() { Option::None } else { sfbase::workspace_window_dock(src, wid) } }
-      r.show(at_once=true, fn() { dock() is Some(_) }, fn(d) {
-        rail_key_node(d, tips, at, fn() { false }, fn() { sf::t("web-pages.window.backToMain") }, fn() {
-          match signals::untracked(dock) {
-            Some(f) => f()
-            Option::None => ()
-          }
-        }, fn(k) { sf::icon_node(k.sq, "window-dock", rail_icon_size, .By(k.ink)) |> ignore })
-        |> ignore
-      })
-    }
-    // 2026 Christmas Recap replay button (only mounted when experimental switch is on: 0 nodes by default)
-    r.show(at_once=true, fn() { sfbase::christmas_recap_feature.get() }, fn(recap) {
-      rail_key_node(recap, tips, at, fn() { sfnoel::recap_open() }, fn() { sf::t("web-main.recap.replay") }, fn() { sfnoel::recap_open_manual() }, fn(k) {
-        sf::icon_node(k.sq, "sparks", rail_icon_size, .By(k.ink), loc="src/sfdesk/rail_node.pion@stillfail") |> ignore
-      })
-      |> ignore
-    }, loc="src/sfdesk/rail_node.pion@stillfail")
     // QCC quick-control shortcut (macOS / Windows desktop only: 0 nodes on mobile/web/Linux)
     r.show(at_once=true, fn() { settings::skydive_desktop_here() }, fn(qcc) {
+      qcc
+      .gap(.Is(rail_gap), loc="src/sfdesk/rail_node.pion@stillfail")
+      .shrink(.Is(0.0), loc="src/sfdesk/rail_node.pion@stillfail")
+      |> ignore
+      qcc.box(fn(d) {
+        d
+        .width(.Is(Some(rail_item_side)), loc="src/sfdesk/rail_node.pion@stillfail")
+        .lines_up(.Is(Some(.Middle)), loc="src/sfdesk/rail_node.pion@stillfail")
+        |> ignore
+        d.box(fn(line) {
+          line
+          .width(.Is(Some(rail_global_rule_w)), loc="src/sfdesk/rail_node.pion@stillfail")
+          .height(.Is(Some(1.0)), loc="src/sfdesk/rail_node.pion@stillfail")
+          .ground(.By(fn() { sf::theme().p.line }), loc="src/sfdesk/rail_node.pion@stillfail")
+          |> ignore
+        }, loc="src/sfdesk/rail_node.pion@stillfail")
+        |> ignore
+      }, loc="src/sfdesk/rail_node.pion@stillfail")
+      |> ignore
       rail_key_node(
         qcc,
         tips,
@@ -335,6 +325,35 @@ fn rail_node(n : view::View, src : sfbase::Source, tips : sf::TipLayer, at : () 
           sf::icon_node(k.sq, "pointer", rail_icon_size, .By(k.ink), loc="src/sfdesk/rail_node.pion@stillfail") |> ignore
         },
       )
+      |> ignore
+    }, loc="src/sfdesk/rail_node.pion@stillfail")
+    r.box(fn(g) { g.grow(.Is(1.0), loc="src/sfdesk/rail_node.pion@stillfail") |> ignore }, loc="src/sfdesk/rail_node.pion@stillfail") |> ignore
+    // what comes and goes (transfers.mbt), over the workspaces
+    rail_transfers_node(r, src, tips, at, under?=under, glass?=rail_glass)
+    // app & station updates (brand.mbt), over the workspace beside transfers
+    r.show(at_once=true, fn() { rail_update_shown(src) }, fn(u) { rail_update_node(u, src, tips, at, under?=under, glass?=rail_glass) }, loc="src/sfdesk/rail_node.pion@stillfail")
+    // the workspaces (sfpages' workspace.mbt), giving way and scrolling where the window is short
+    rail_workspaces_node(r, src, tips, at, under?=under, glass?=rail_glass)
+    // a workspace's own window where the window's buttons are the system's (a Mac's): its 移回主窗口 over settings, on
+    // every page (Windows' and Linux's among the window's own buttons: sfapp's window_keys_node `dock`; sfbase's
+    // window_workspace.pion); no node of it in any other window
+    if ui::windows_here() || sfbase::workspace_window_drawn_now() {
+      let dock = fn() { if ui::window_keys_own_now() { Option::None } else { sfbase::workspace_window_dock(src, wid) } }
+      r.show(at_once=true, fn() { dock() is Some(_) }, fn(d) {
+        rail_key_node(d, tips, at, fn() { false }, fn() { sf::t("web-pages.window.backToMain") }, fn() {
+          match signals::untracked(dock) {
+            Some(f) => f()
+            Option::None => ()
+          }
+        }, fn(k) { sf::icon_node(k.sq, "window-dock", rail_icon_size, .By(k.ink)) |> ignore })
+        |> ignore
+      })
+    }
+    // 2026 Christmas Recap replay button (only mounted when experimental switch is on: 0 nodes by default)
+    r.show(at_once=true, fn() { sfbase::christmas_recap_feature.get() }, fn(recap) {
+      rail_key_node(recap, tips, at, fn() { sfnoel::recap_open() }, fn() { sf::t("web-main.recap.replay") }, fn() { sfnoel::recap_open_manual() }, fn(k) {
+        sf::icon_node(k.sq, "sparks", rail_icon_size, .By(k.ink), loc="src/sfdesk/rail_node.pion@stillfail") |> ignore
+      })
       |> ignore
     }, loc="src/sfdesk/rail_node.pion@stillfail")
     // settings
