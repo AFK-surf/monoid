@@ -1,0 +1,207 @@
+import "base_codec"
+import "effect"
+import "present"
+import "sql"
+import "sqlite_shell"
+import "store"
+import "views"
+
+fn compact_fixture(db : sql::Sql, thread : Bool) -> Unit {
+  mt_run(db, "INSERT OR REPLACE INTO session(station,key,listed,ord,summary) VALUES ('ws/a','parent-1',1,0,?)", params=[base_codec::json_str(b6a_json(co_agent("parent-1")))])
+  mt_run(db, "UPDATE chat SET json=json_set(json,'$.agents[0].jobs',json_array(json_object('id','fallback'))) WHERE thread=8")
+  if thread {
+    mt_run(db, "UPDATE thread SET json=json_set(json,'$.sessions',json_array(json_object('session','parent-1'))) WHERE id=8")
+  } else {
+    mt_run(db, "DELETE FROM thread WHERE id=8")
+  }
+}
+
+fn compact_detail(db : sql::Sql, meta : String, overlay : String, n : Int) -> Unit {
+  let detail = match meta {
+    "0" => "null"
+    "11" => "{\"jobs\":[{\"id\":\"detail\"}]}"
+    "12" => "{\"jobs\":[]}"
+    _ => "{}"
+  }
+  mt_run(db, "INSERT OR REPLACE INTO session_detail(station,key,detail) VALUES ('ws/a','parent-1',?)", params=[base_codec::json_str(detail)])
+  if meta != "" {
+    mt_run(db, "INSERT OR REPLACE INTO session_detail_meta VALUES ('ws/a','parent-1',?)", params=[base_codec::json_str(if meta == "0" { meta } else { meta + "\u{1e}" })])
+  }
+  if overlay != "" {
+    mt_run(db, "INSERT OR REPLACE INTO session_detail_jobs VALUES ('ws/a','parent-1',?)", params=[base_codec::json_str(overlay)])
+  }
+  for i in 0..<n {
+    mt_run(db, "INSERT INTO session_job(station,key,ord,json) VALUES ('ws/a','parent-1',?1,json_object('id',?1))", params=[base_codec::json_int(i)])
+  }
+}
+
+fn compact_projection(db : sql::Sql, compact : Bool) -> base_codec::Json {
+  pcb_ok(views::project_chat_by_params(db, CO_ST, Some(8), None, compact, "lin@example.com", 1000L))
+}
+
+test "compact jobs: identical bytes with and without thread, overlay and metadata" {
+  let deep = om_repeat("[", 514) + om_repeat("]", 514)
+  for thread in [true, false] {
+    let rt = effect::Runtime::new()
+    let sh = sqlite_shell::SqliteShell::new(rt)
+    let db = co_open(rt, sh, "compact-projection", 0).db
+    compact_fixture(db, thread)
+    for row in [("10", "s", 0), ("10", "s", 1), ("10", "s", 55), ("10", "[]", 0), ("10", "[{}]", 0), ("10", "{", 0), ("10", "{}", 0), ("10", deep, 0), ("0", "", 0), ("10", "", 0), ("11", "", 0), ("12", "", 0), ("", "", 0)] {
+      compact_detail(db, row.0, row.1, row.2)
+      let small = compact_projection(db, true)
+      let agents = present::cj_arr(small, "agents")
+      ts_must(agents.length() == 1, "one agent " + b6a_json(small))
+      let full = compact_projection(db, false)
+      ts_must(b6a_json(small) == b6a_json(views::compact_chat_json(full)), "compact mismatch " + row.0 + "/" + row.1)
+      if row.1 == "s" {
+        ts_must(present::cj_arr(present::cj_arr(full, "agents")[0], "jobs").length() == row.2, "split count")
+      }
+      if !thread && row.1 == "{" { ts_must(b6a_json(full).contains("fallback"), "raw jobs fallback") }
+    }
+    sh.dispose()
+  }
+}
+
+fn compact_probe(sh : sqlite_shell::SqliteShell, start : Int, label : String = "card") -> Unit {
+  for i in start..<sh.ran.length() {
+    ts_must(!sh.ran[i].contains("session_job") || !sh.ran[i].contains("group_concat"), label + " read all jobs")
+  }
+  ts_must(co_ran(sh, start, "EXISTS(SELECT 1 FROM session_job sj") == 1, label + " expected one probe")
+}
+
+test "compact jobs: independent cards through summary and overlay writes" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let db = co_open(rt, sh, "compact-cache", 0).db
+  compact_fixture(db, true)
+  compact_detail(db, "10", "s", 1)
+  let keys = ["parent-1"]
+  for i in 0..<3 {
+    let expected = if i == 2 { "[{\"id\":9}]" } else { "[{\"id\":0}]" }
+    let from = sh.ran.length()
+    let _ = store::session_agent_cards_many(db, CO_ST, keys, compact_jobs=true)
+    compact_probe(sh, from)
+    let hit = sh.ran.length()
+    let _ = store::session_agent_cards_many(db, CO_ST, keys, compact_jobs=true)
+    ts_must(sh.ran.length() == hit, "compact card hot")
+    let full = match store::session_agent_cards_many(db, CO_ST, keys).get(keys[0]) {
+      Some(c) => c.jobs.unwrap_or([])
+      None => panic("missing full card")
+    }
+    let jobs = store::session_jobs_many(db, CO_ST, keys).get(keys[0]).unwrap_or(None).unwrap_or([])
+    ts_must(b6a_json(base_codec::json_arr(full)) == expected && b6a_json(base_codec::json_arr(jobs)) == expected, "full jobs")
+    let warm = sh.ran.length()
+    let _ = store::session_agent_cards_many(db, CO_ST, keys, compact_jobs=true)
+    ts_must(sh.ran.length() == warm, "full card hot")
+    if i == 0 {
+      mt_run(db, "UPDATE session SET listed=0 WHERE key='parent-1'")
+    } else {
+      mt_run(db, "UPDATE session_detail_jobs SET jobs='[{\"id\":9}]' WHERE key='parent-1'")
+    }
+  }
+  sh.dispose()
+}
+
+test "compact jobs: chat head and compact subscription only probe split jobs" {
+  for n in [0, 1] {
+    let rt = effect::Runtime::new()
+    let sh = sqlite_shell::SqliteShell::new(rt)
+    let core = co_open(rt, sh, "compact-sub", 0)
+    compact_fixture(core.db, true)
+    compact_detail(core.db, "10", "s", n)
+    let head = sh.ran.length()
+    ts_must(views::project_chat_head(core.db, CO_ST, 8, "en", views::ChatReads::none()).is_some(), "chat head")
+    compact_probe(sh, head, label="head")
+    mt_run(core.db, "UPDATE session SET listed=0 WHERE key='parent-1'")
+    let start = sh.ran.length()
+    let wire = b6e1a_cc_wire(core, "{\"id\":99,\"subscribe\":{\"topic\":\"chat\",\"station\":\"ws/a\",\"thread\":8,\"compact\":true}}")
+    compact_probe(sh, start, label="subscription")
+    ts_must(wire.contains("\"jobs\":[]") && wire.contains(if n == 0 { "\"hasJobs\":false" } else { "\"hasJobs\":true" }), wire)
+    sh.dispose()
+  }
+}
+
+test "compact jobs: service tabs retain their job ID until the final projection" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let core = co_open(rt, sh, "compact-service", 0)
+  cts_put_thread_with_sessions(core, CO_ST, 7, ["parent-0"])
+  cts_put_service_detail(core, CO_ST, "parent-0", "svc-1")
+  let args = "{\"chat\":\"ws/a:parent-0\",\"tab\":\"service:svc-1\"}"
+  let topic = "{\"topic\":\"chat\",\"station\":\"ws/a\",\"session\":\"parent-0\",\"compact\":true}"
+  let _ = ch_ok(core, 1, "chat.tabs.open", args)
+  let open = ch_topic(core, 2, topic)
+  ts_must(b6a_json(ch_at(open, ["tabs"])).contains("\"shown\":\"service:svc-1\""), "service shown")
+  let agent = present::cj_arr(open, "agents")[0]
+  ts_must(b6a_json(agent).contains("\"jobs\":[]") && b6a_json(agent).contains("\"hasJobs\":true"), "compact service")
+  let _ = ch_ok(core, 3, "chat.tabs.close", args)
+  ts_must(b6a_json(ch_at(ch_topic(core, 4, topic), ["tabs"])).contains("\"canReopen\":true"), "service can reopen")
+  sh.dispose()
+}
+
+fn compact_card_bytes(db : sql::Sql, key : String, compact : Bool = true) -> String {
+  let card = match store::session_agent_cards_many(db, CO_ST, [key], compact_jobs=compact).get(key) {
+    Some(c) => c
+    None => return "missing"
+  }
+  let jobs = fn(xs : Option[Array[base_codec::Json]]) -> base_codec::Json {
+    match xs { Some(a) => base_codec::json_arr(a); None => base_codec::Json::Null }
+  }
+  b6a_json(base_codec::json_arr([
+    base_codec::json_bool(card.detail_is_obj), card.summary.unwrap_or(base_codec::Json::Null),
+    card.detail_session.unwrap_or(base_codec::Json::Null), jobs(card.jobs), jobs(card.session_jobs),
+  ]))
+}
+
+test "compact jobs: summary, job and removal writes retain other cards" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let core = co_open(rt, sh, "compact-writes", 0)
+  let db = core.db
+  let key = "parent-1"
+  let other = "other-1"
+  for k in [key, other] {
+    let args = [base_codec::json_str(k)]
+    mt_run(db, "INSERT OR REPLACE INTO session(station,key,listed,ord,summary) VALUES ('ws/a',?1,1,0,json_object('key',?1))", params=args)
+    mt_run(db, "INSERT INTO session_detail(station,key,detail) VALUES ('ws/a',?1,'{}')", params=args)
+    mt_run(db, "INSERT INTO session_detail_jobs VALUES ('ws/a',?1,'s')", params=args)
+    mt_run(db, "INSERT INTO session_job(station,key,ord,jid,json) VALUES ('ws/a',?1,0,json_quote(?1),json_object('id',?1))", params=args)
+  }
+  let start = sh.ran.length()
+  let warm = store::session_agent_cards_many(db, CO_ST, [key, other], compact_jobs=true)
+  ts_must(warm.length() == 2, "both cards")
+  compact_probe(sh, start)
+  let cold = projection_cold(sh, "compact-writes")
+  let hot = fn(k : String) -> Unit {
+    let at = sh.ran.length()
+    let got = compact_card_bytes(db, k)
+    ts_must(sh.ran.length() == at, "expected a compact hit for " + k)
+    ts_must(got == compact_card_bytes(cold, k), "cold parity for " + k)
+  }
+  for turns in [1, 2] {
+    let summary = base_codec::json_obj([("key", base_codec::json_str(key)), ("turns", base_codec::json_int(turns))])
+    let _ = pcb_ok(sql::Burst::new(db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[SummaryPut] {
+      core.events.put_summary_in_burst(b, summary)
+    }))
+    hot(key)
+    hot(other)
+    ts_must(compact_card_bytes(db, key).contains("\"turns\":" + turns.to_string()), "updated summary")
+  }
+  let full = compact_card_bytes(db, key, compact=false)
+  ts_must(full.contains("\"id\":\"parent-1\"") && full == compact_card_bytes(cold, key, compact=false), "full card after compact updates")
+  ts_must(pcb_ok(sql::Burst::new(db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Bool] {
+    store::session_detail_job_out_in_burst(b, CO_ST, key, key)
+  })), "remove job")
+  hot(other)
+  let after_job = sh.ran.length()
+  let empty = compact_card_bytes(db, key)
+  compact_probe(sh, after_job)
+  ts_must(empty == compact_card_bytes(cold, key) && empty.contains(",[],[]]"), "jobs cleared")
+  pcb_ok(sql::Burst::new(db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+    core.events.remove_hot_session_in_burst(b, key)
+  }))
+  hot(other)
+  ts_must(compact_card_bytes(db, key) == "missing" && compact_card_bytes(cold, key) == "missing", "deleted card")
+  cold.close()
+  sh.dispose()
+}
