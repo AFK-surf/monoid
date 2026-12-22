@@ -604,6 +604,9 @@ test "versioned and toolchain-keyed Pion caches share a family and retire once s
   f("pion-ui-reach-client-core-linux-x64-v1-" + sha1 + "-" + tc1 + "-51052979470-1", "Some(pion-ui-reach-client-core-linux-x64, true)")
   f("pion-ui-reach-client-core-linux-x64-v2-" + sha2 + "-" + tc2 + "-51052979471-2", "Some(pion-ui-reach-client-core-linux-x64, true)")
   cache_prune_must(kind_str(kind_of("pion-ui-reach-client-core-linux-x64-v1-" + sha1 + "-" + tc1 + "-51052979470-1")) == "Some(pion-ui-reach-client-core-linux-x64-v1-" + sha1 + ")", "reach kind")
+  f("pion-station-reach-host-sessions-linux-x64-v1-" + sha1 + "-" + tc1 + "-51052979470-1", "Some(pion-station-reach-host-sessions-linux-x64, true)")
+  f("pion-station-reach-host-sessions-linux-x64-v2-" + sha2 + "-" + tc2 + "-51052979471-2", "Some(pion-station-reach-host-sessions-linux-x64, true)")
+  cache_prune_must(kind_str(kind_of("pion-station-reach-host-sessions-linux-x64-v1-" + sha1 + "-" + tc1 + "-51052979470-1")) == "Some(pion-station-reach-host-sessions-linux-x64-v1-" + sha1 + ")", "station reach kind")
   f("pion-ui-toolchain-linux-x64-v2-" + sha1, "Some(pion-ui-toolchain-linux-x64, true)")
   f("pion-ui-toolchain-linux-x64-v8-" + sha2, "Some(pion-ui-toolchain-linux-x64, true)")
   f("pion-station-git-v1-" + src, "Some(pion-station-git, true)")
@@ -622,6 +625,10 @@ test "versioned and toolchain-keyed Pion caches share a family and retire once s
   let reach_v2 = Cache::{ ..c, id: "reach2", key: "pion-ui-reach-client-core-linux-x64-v2-" + sha2 + "-" + tc2 + "-51052979471-2", size: 1L * mb, accessed: now - 60.0 }
   let core_cas = Cache::{ ..c, id: "corecas", key: "pion-ui-cas-client-core-linux-x64-v2-" + sha1 + "-" + src, accessed: now - 24.0 * h }
   cache_prune_must(ids([reach_v1, reach_v2, core_cas]) == "[reach1]", "ui reach")
+  let sreach_v1 = Cache::{ ..c, id: "sreach1", key: "pion-station-reach-host-sessions-linux-x64-v1-" + sha1 + "-" + tc1 + "-51052979470-1", size: 1L * mb, accessed: now - 12.0 * h }
+  let sreach_v2 = Cache::{ ..c, id: "sreach2", key: "pion-station-reach-host-sessions-linux-x64-v2-" + sha2 + "-" + tc2 + "-51052979471-2", size: 1L * mb, accessed: now - 60.0 }
+  let sreach_cas = Cache::{ ..c, id: "scas", key: "pion-cas-v2-pipeline-station-host-sessions-" + tc1 + "-" + src, accessed: now - 24.0 * h }
+  cache_prune_must(ids([sreach_v1, sreach_v2, sreach_cas]) == "[sreach1]", "station reach")
   let tc_old = Cache::{ ..c, id: "tc1", key: "pion-ui-toolchain-linux-x64-v2-" + sha1, size: 4L * mb, accessed: now - 12.0 * h }
   let tc_new = Cache::{ ..c, id: "tc8", key: "pion-ui-toolchain-linux-x64-v8-" + sha2, size: 3L * mb, accessed: now - 60.0 }
   cache_prune_must(ids([tc_old, tc_new]) == "[tc1]", "toolchain")
@@ -900,6 +907,12 @@ test "a variant of a family only moved forward goes 1 hour after a newer one was
     "pion-ui-reach-client-core-linux-x64-v1-" + sha1 + "-" + tc1 + "-51052979470-1",
     "pion-ui-reach-client-core-linux-x64-v2-" + sha2 + "-" + tc2 + "-51052979471-2",
     "pion-ui-reach-client-core-linux-x64",
+    true,
+  )
+  roll(
+    "pion-station-reach-host-sessions-linux-x64-v1-" + sha1 + "-" + tc1 + "-51052979470-1",
+    "pion-station-reach-host-sessions-linux-x64-v2-" + sha2 + "-" + tc2 + "-51052979471-2",
+    "pion-station-reach-host-sessions-linux-x64",
     true,
   )
   cache_prune_must(!is_monotonic_variant("native-shell-cargo-v2-win32-x64-20261111.127.1"), "image version")
