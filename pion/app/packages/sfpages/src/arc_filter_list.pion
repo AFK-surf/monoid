@@ -176,6 +176,18 @@ fn arc_filter_list(col : view::View, src : sfbase::Source, ws : String, scope_no
       sf::t(if collapsed() { "web-main.projects.expand_all" } else { "web-main.projects.collapse_all" })
     }, fn() { sfbase::trigger_all_groups_collapse(src, ws, !signals::untracked(collapsed)) }, action=true)
   })
+  if folders_writable(src, ws) && !sfbase::local_space_is(ws) {
+    col.show(at_once=true, fn() { !(organize_shown(ws) && og().stage.get() is .Applying) }, fn(slot) {
+      slot.row(.Is(false), loc="src/sfpages/arc_filter_list.pion@stillfail").width_share(.Is(1.0), loc="src/sfpages/arc_filter_list.pion@stillfail") |> ignore
+      let pending = fn() { organize_shown(ws) && og().stage.get() is .Asking }
+      arc_filter_row(slot, fn() { if pending() { "close" } else { "sparks" } }, fn() {
+        sf::t(if pending() { "web-main.folders.cancel" } else { "web-main.folders.organize" })
+      }, fn() {
+        close()
+        organize_from_menu(src, ws, from)
+      }, action=true)
+    }, loc="src/sfpages/arc_filter_list.pion@stillfail")
+  }
   arc_filter_rule(col)
   if waiting {
     arc_filter_row(col, fn() { "bell" }, fn() { sf::t("web-main.filter.waiting") }, fn() { go("attention"); close() })
