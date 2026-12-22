@@ -370,19 +370,31 @@ fn relay_begin(w : World, data : String, groups : host_connects::GroupBridge, v 
         }
       }
       let thread_ts = if topic != "" {
-        host_connects::feishu_threads_heard_topic(data,v.id,topic,id)?
-        topic
+        match host_connects::feishu_threads_heard_topic(data,v.id,topic,id) {
+          Ok(_) => topic
+          Err(e) => return Err(encode_relay_route_failed_err(channel,topic,id,e))
+        }
       } else {
-        if prop(v.own(),"threads") is Bool(true) { host_connects::feishu_threads_heard_topic(data,v.id,id,id)? }
-        else { host_connects::feishu_threads_begin(data,v.id,channel,id)? }
-        id
+        let kept = if prop(v.own(),"threads") is Bool(true) {
+          host_connects::feishu_threads_heard_topic(data,v.id,id,id)
+        } else {
+          host_connects::feishu_threads_begin(data,v.id,channel,id)
+        }
+        match kept {
+          Ok(_) => id
+          Err(e) => return Err(encode_relay_route_failed_err(channel,id,id,e))
+        }
       }
       let in_thread = topic != "" || prop(v.own(),"threads") is Bool(true)
       for i in 1..<posts.length() {
-        if in_thread {
-          let _ = feishu_raw(w,base,"POST","/open-apis/im/v1/messages/" + station_common::encode_uri_component(id) + "/reply",base_codec::json_obj([("msg_type",base_codec::json_str("post")),("content",base_codec::json_str(posts[i])),("reply_in_thread",base_codec::json_bool(true))]),token)?
+        let follow = if in_thread {
+          feishu_raw(w,base,"POST","/open-apis/im/v1/messages/" + station_common::encode_uri_component(id) + "/reply",base_codec::json_obj([("msg_type",base_codec::json_str("post")),("content",base_codec::json_str(posts[i])),("reply_in_thread",base_codec::json_bool(true))]),token)
         } else {
-          let _ = feishu_raw(w,base,"POST","/open-apis/im/v1/messages?receive_id_type=chat_id",base_codec::json_obj([("receive_id",base_codec::json_str(channel)),("msg_type",base_codec::json_str("post")),("content",base_codec::json_str(posts[i]))]),token)?
+          feishu_raw(w,base,"POST","/open-apis/im/v1/messages?receive_id_type=chat_id",base_codec::json_obj([("receive_id",base_codec::json_str(channel)),("msg_type",base_codec::json_str("post")),("content",base_codec::json_str(posts[i]))]),token)
+        }
+        match follow {
+          Ok(_) => ()
+          Err(e) => return Err(encode_relay_route_failed_err(channel,thread_ts,id,e))
         }
       }
       Ok((channel,thread_ts,id))

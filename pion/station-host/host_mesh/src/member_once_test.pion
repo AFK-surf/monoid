@@ -215,3 +215,30 @@ test "parity(handover-kept-sends): unpublished handover.json still preserves kep
     None => panic("cold successor lost kept-sends retry")
   }
 }
+
+test "member_once: caches relay 504 outcome_unknown and 500 route_failed/local_commit_failed without caching generic 5xx" {
+  let once = MemberOnce::new()
+  let s504 = once_slot_of("lin@example.com", "w1", "POST", "{\"idempotency-key\":\"relay-504\"}", "/threads/10/relay")
+  let b504 = "{\"error\":\"timed out\",\"code\":\"outcome_unknown\",\"stage\":\"begin\"}"
+  once.keep(s504, host_http::Reply::{ status: 504, body: b504 }, 1000L)
+  debug_assert(match once.live(s504, 1500L) { Some(k) => k.status == 504 && k.body == b504; None => false }, "504 outcome_unknown cached")
+
+  let s500_rf = once_slot_of("lin@example.com", "w1", "POST", "{\"idempotency-key\":\"relay-rf\"}", "/threads/10/relay")
+  let b500_rf = "{\"error\":\"route fail\",\"code\":\"route_failed\",\"stage\":\"route_failed\",\"channel\":\"C1\",\"threadTs\":\"1.1\",\"ts\":\"1.1\",\"doNotRetry\":true}"
+  once.keep(s500_rf, host_http::Reply::{ status: 500, body: b500_rf }, 1000L)
+  debug_assert(match once.live(s500_rf, 1500L) { Some(k) => k.status == 500 && k.body == b500_rf; None => false }, "500 route_failed cached")
+
+  let s500_lc = once_slot_of("lin@example.com", "w1", "POST", "{\"idempotency-key\":\"relay-lc\"}", "/threads/10/relay")
+  let b500_lc = "{\"error\":\"db locked\",\"stage\":\"local_commit_failed\",\"channel\":\"C1\"}"
+  once.keep(s500_lc, host_http::Reply::{ status: 500, body: b500_lc }, 1000L)
+  debug_assert(match once.live(s500_lc, 1500L) { Some(k) => k.status == 500 && k.body == b500_lc; None => false }, "500 local_commit_failed cached")
+
+  // Generic 500 / 503 must remain uncached so transient failures can be retried.
+  let s500_gen = once_slot_of("lin@example.com", "w1", "POST", "{\"idempotency-key\":\"gen-500\"}", "/threads/10/relay")
+  once.keep(s500_gen, host_http::Reply::{ status: 500, body: "{\"error\":\"internal error\"}" }, 1000L)
+  debug_assert(once.live(s500_gen, 1500L) is None, "generic 500 must NOT be cached")
+
+  let s503 = once_slot_of("lin@example.com", "w1", "POST", "{\"idempotency-key\":\"gen-503\"}", "/threads/10/relay")
+  once.keep(s503, host_http::Reply::{ status: 503, body: "{\"error\":\"stopping\"}" }, 1000L)
+  debug_assert(once.live(s503, 1500L) is None, "503 must NOT be cached")
+}

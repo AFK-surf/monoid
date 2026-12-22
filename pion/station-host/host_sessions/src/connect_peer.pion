@@ -420,7 +420,11 @@ fn execute_connect_call(
           }
           Err(e) => Err(e)
         }
-        (Some(w), "feishu") => host_connects::feishu_begin_message(w, data, local, workspace, home_str, target, text, kept_paths, card_opt, base_override=feishu_base)
+        (Some(w), "feishu") => match host_connects::feishu_begin_message_checked(w, data, local, workspace, home_str, target, text, kept_paths, card_opt, base_override=feishu_base) {
+          Ok(v) => Ok(v)
+          Err(host_connects::FeishuBeginBeforePost(e)) => Err(e)
+          Err(host_connects::FeishuBeginAfterPost(ch, tts, msg_id, e)) => Err(encode_relay_route_failed_err(ch, tts, msg_id, e))
+        }
         (Some(w), "group") => group_call_begin(w, groups, local, workspace, target, text, title, kept, card_opt)
         (None, "slack") | (None, "feishu") | (None, "group") => Err("world unavailable")
         _ => Err("that connect has no such call")
@@ -429,7 +433,10 @@ fn execute_connect_call(
       let (ch, tts, ts, joined) = res?
       let should_route = entry.kind != "feishu" || joined
       if should_route && peer != "self" && peer != here && connect_is_routed(entry) && ch != "" && tts != "" {
-        record_connect_call_route(data, here, local, ch, tts, peer, false)?
+        match record_connect_call_route(data, here, local, ch, tts, peer, false) {
+          Ok(()) => ()
+          Err(e) => return Err(encode_relay_route_failed_err(ch, tts, ts, e))
+        }
       }
       let fields : Array[(String, base_codec::Json)] = [
         ("thread", base_codec::json_obj([("channel", base_codec::json_str(ch)), ("threadTs", base_codec::json_str(tts))])),

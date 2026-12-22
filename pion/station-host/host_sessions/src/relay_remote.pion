@@ -55,9 +55,10 @@ fn relay_rpc_from_plane(plane : Option[host_mesh::PlaneInbox]) -> RelayRpc {
       let _ = p.ask_to(Some(ws), station, req, None, host_mesh::Reply::{ queue: queue, token: 0L, wake: 0L })
       relay_wait_peer_queue(stop, queue, if timeout_ms > 0L { timeout_ms } else { RELAY_READ_TIMEOUT_MS })
     },
-    hub_ask: fn(stop : host_runtime::CancelToken, ws : String, wire_id : String, method : String, args : base_codec::Json, _timeout_ms : Int64) -> Result[base_codec::Json, String] {
+    hub_ask: fn(stop : host_runtime::CancelToken, ws : String, wire_id : String, method : String, args : base_codec::Json, timeout_ms : Int64) -> Result[base_codec::Json, String] {
       let p = match plane { Some(p) => p; None => return Err("station mesh unavailable") }
-      hub_surface_call(stop, p, ws, wire_id, method, args)
+      let eff = if timeout_ms > 0L { timeout_ms } else { RELAY_READ_TIMEOUT_MS }
+      p.connector_ask(stop, ws, "connect.call", hub_surface_request(wire_id, method, args), timeout_ms=eff)
     },
   }
 }
@@ -114,6 +115,9 @@ fn relay_connects_with(
   groups : host_connects::GroupBridge,
   stop : host_runtime::CancelToken,
   rpc : RelayRpc,
+  w~ : Option[World] = None,
+  filter_id~ : String = "",
+  filter_kind~ : String = "",
 ) -> Array[RelayVia] {
   let out : Array[RelayVia] = []
   let remote_ids : Map[String, Bool] = Map::new()
@@ -128,10 +132,16 @@ fn relay_connects_with(
         let mut desc = prop(rec, "described")
         // Strict same-workspace isolation: reject empty or foreign workspace records.
         if ws == "" || field(desc, "workspace") != ws { continue }
+        // Remote/Hub ownership shadows any local config entry with the same id even if
+        // the remote connect lacks relay capabilities or runs in single-session mode.
+        remote_ids.set(local_id, true)
         let mut kind = relay_connect_kind_of_described(desc)
         if kind == "" { continue }
+        if filter_id != "" && local_id != filter_id { continue }
+        if filter_kind != "" && kind != filter_kind { continue }
         if st == station_mesh::HUB_PEER {
           let wire_id = optional(field(rec, "connectId")).unwrap_or(connect_known_of(local_id, here).0)
+          let rec_raw = base_codec::json_stringify(rec)
           let mut remote_err = ""
           if relay_hub_desc_needs_refresh(desc) {
             match (rpc.hub_ask)(stop, ws, wire_id, "describe", base_codec::json_arr([]), RELAY_READ_TIMEOUT_MS) {
@@ -144,21 +154,38 @@ fn relay_connects_with(
                   let k2 = relay_connect_kind_of_described(desc)
                   if k2 != "" { kind = k2 }
                   if data != "" {
-                    let _ = remote_connect_learn(data, local_id, station_mesh::HUB_PEER, desc, wire_id=wire_id)
+                    match remote_connect_learn_if_unchanged(data, local_id, station_mesh::HUB_PEER, wire_id, rec_raw, desc) {
+                      Ok(_) => ()
+                      Err(e) => match w {
+                        Some(world) => io_eprintln(world, "relay: failed to persist refreshed hub connect " + local_id + ": " + e)
+                        None => ()
+                      }
+                    }
                   }
                 }
               }
               Err(e) => { remote_err = "hub describe failed: " + e }
             }
           }
+          if remote_err == "" && field(desc, "mode") == "single-session" {
+            if filter_id == local_id {
+              remote_err = "single-session remote connect " + local_id + " cannot be used as a relay target"
+            } else {
+              continue
+            }
+          }
           if remote_err == "" && (!remote_connect_has_op(desc, "places") || !remote_connect_has_op(desc, "begin")) {
             continue
           }
-          remote_ids.set(local_id, true)
           out.push(RelayVia::{ id: local_id, kind: kind, entry: desc, route: RelayRoute::Hub(wire_id), remote_error: remote_err })
         } else {
+          if field(desc, "mode") == "single-session" {
+            if filter_id == local_id {
+              out.push(RelayVia::{ id: local_id, kind: kind, entry: desc, route: RelayRoute::Peer(st), remote_error: "single-session remote connect " + local_id + " cannot be used as a relay target" })
+            }
+            continue
+          }
           if !remote_connect_has_op(desc, "places") || !remote_connect_has_op(desc, "begin") { continue }
-          remote_ids.set(local_id, true)
           out.push(RelayVia::{ id: local_id, kind: kind, entry: desc, route: RelayRoute::Peer(st), remote_error: "" })
         }
       }
@@ -169,6 +196,7 @@ fn relay_connects_with(
     if prop(c, "enabled") is Bool(false) { continue }
     let cid = field(c, "id")
     if cid == "" || remote_ids.contains(cid) { continue }
+    if filter_id != "" && cid != filter_id { continue }
     let at = host_connects::connect_workspace(c)
     if home != "" && (if at == "" { home } else { at }) != ws { continue }
     let kind = match field(c, "kind") {
@@ -177,7 +205,7 @@ fn relay_connects_with(
       "group" => if groups.has_worker(cid) { "group" } else { "" }
       _ => ""
     }
-    if kind != "" {
+    if kind != "" && (filter_kind == "" || kind == filter_kind) {
       out.push(RelayVia::{ id: cid, kind: kind, entry: c, route: RelayRoute::Local, remote_error: "" })
     }
   }
@@ -322,44 +350,6 @@ fn relay_fetch_places_one(
   }
 }
 
-struct RelayViaWire {
-  id : String
-  kind : String
-  entry_json : String
-  route_tag : Int
-  route_target : String
-  remote_error : String
-}
-
-fn relay_via_to_wire(v : RelayVia) -> RelayViaWire {
-  let (tag, target) = match v.route {
-    Local => (0, "")
-    Peer(st) => (1, st)
-    Hub(w) => (2, w)
-  }
-  RelayViaWire::{
-    id: v.id,
-    kind: v.kind,
-    entry_json: base_codec::json_stringify(v.entry),
-    route_tag: tag,
-    route_target: target,
-    remote_error: v.remote_error,
-  }
-}
-
-fn relay_via_from_wire(w : RelayViaWire) -> RelayVia {
-  let entry = match base_codec::json_parse(w.entry_json) {
-    Ok(j) => j
-    Err(_) => base_codec::json_null()
-  }
-  let route = match w.route_tag {
-    1 => RelayRoute::Peer(w.route_target)
-    2 => RelayRoute::Hub(w.route_target)
-    _ => RelayRoute::Local
-  }
-  RelayVia::{ id: w.id, kind: w.kind, entry: entry, route: route, remote_error: w.remote_error }
-}
-
 /// Fetches places for all candidate connects using an injectable `RelayRpc`, isolating per-connect errors.
 fn relay_places_collect(
   w : World,
@@ -377,9 +367,11 @@ fn relay_places_collect(
   out
 }
 
-/// Fetches places for all candidate connects with bounded concurrency (max `RELAY_PLACES_CONCURRENCY`),
-/// isolating per-connect failures/timeouts so one slow or offline host never blocks or fails the rest.
-fn relay_places_collect_parallel(
+/// Fetches places for all candidate connects with zero-thread async fan-out for peer/Hub RPCs
+/// (dispatched concurrently via `PlaneInbox::ask_to` / `PlaneInbox::connector_ask_to` into one shared
+/// `ReplyQueue` drained under a single `RELAY_READ_TIMEOUT_MS` deadline), isolating per-connect failures/timeouts
+/// while running local connects directly on the caller's wait-pool worker.
+fn relay_places_collect_async(
   w : World,
   groups : host_connects::GroupBridge,
   vias : Array[RelayVia],
@@ -387,54 +379,114 @@ fn relay_places_collect_parallel(
   here : String,
   stop : host_runtime::CancelToken,
   plane : Option[host_mesh::PlaneInbox],
+  timeout_ms~ : Int64 = RELAY_READ_TIMEOUT_MS,
 ) -> Array[Result[Array[base_codec::Json], String]] {
   let n = vias.length()
   if n == 0 { return [] }
-  if n == 1 { return [relay_fetch_places_one(w, groups, vias[0], ws, here, stop, relay_rpc_from_plane(plane))] }
-  let work_ch : Channel[(Int, RelayViaWire)] = Channel::new(n)
-  for i in 0..<n {
-    let _ = work_ch.send((i, relay_via_to_wire(vias[i])))
-  }
-  work_ch.close()
-  let res_ch : Channel[(Int, Result[String, String])] = Channel::new(n)
-  let workers = if n < RELAY_PLACES_CONCURRENCY { n } else { RELAY_PLACES_CONCURRENCY }
-  scope(w, fn(s : Scope) -> Unit {
-    for _ in 0..<workers {
-      let gb = groups.clone()
-      let pl = plane
-      spawn(s, fn() -> Unit {
-        let rpc = relay_rpc_from_plane(pl)
-        while true {
-          match work_ch.recv() {
-            Some((i, wire)) => {
-              let v = relay_via_from_wire(wire)
-              let r = match relay_fetch_places_one(w, gb, v, ws, here, stop, rpc) {
-                Ok(arr) => Ok(base_codec::json_stringify(base_codec::json_arr(arr)))
-                Err(e) => Err(e)
-              }
-              let _ = res_ch.send((i, r))
-            }
-            None => break
-          }
-        }
-      })
-    }
-  })
   let out : Array[Result[Array[base_codec::Json], String]] = []
   for _ in 0..<n { out.push(Err("not fetched")) }
-  for _ in 0..<n {
-    match res_ch.recv() {
-      Some((i, Ok(raw))) => {
-        match base_codec::json_parse(raw) {
-          Ok(Arr(xs)) => out[i] = Ok(xs)
-          _ => out[i] = Err("invalid places json")
+  let queue = host_mesh::ReplyQueue::new()
+  let pending : Map[Int, Bool] = Map::new()
+  let eff_timeout = if timeout_ms > 0L { timeout_ms } else { RELAY_READ_TIMEOUT_MS }
+  let deadline = clock_monotonic_us() + eff_timeout * 1000L
+  // 1. Dispatch all remote/Hub `places` RPCs concurrently without spawning threads.
+  for i in 0..<n {
+    let v = vias[i]
+    if !v.route.is_remote() { continue }
+    if v.remote_error != "" {
+      out[i] = Err(v.remote_error)
+      continue
+    }
+    if host_runtime::cancelled(stop) {
+      out[i] = Err("station stopping")
+      continue
+    }
+    match plane {
+      None => out[i] = Err("station mesh unavailable")
+      Some(p) => {
+        let reply = host_mesh::Reply::{ queue: queue, token: i.to_int64(), wake: 0L }
+        let sent = match v.route {
+          Peer(st) => {
+            let req = base_codec::json_obj([
+              ("method", base_codec::json_str("connect.call")),
+              ("workspace", base_codec::json_str(ws)),
+              ("connect", relay_remote_connect_ref(v.id, here)),
+              ("op", base_codec::json_str("places")),
+              ("args", base_codec::json_arr([])),
+            ])
+            p.ask_to(Some(ws), st, req, None, reply)
+          }
+          Hub(wire_id) => {
+            let req = hub_surface_request(wire_id, "places", base_codec::json_arr([]))
+            p.connector_ask_to(ws, "connect.call", req, reply)
+          }
+          Local => false
+        }
+        if sent { pending.set(i, true) } else { out[i] = Err("station mesh stopped") }
+      }
+    }
+  }
+  // 2. While remote RPCs are in flight, fetch local connects directly on this worker.
+  for i in 0..<n {
+    let v = vias[i]
+    if v.route.is_remote() { continue }
+    if v.remote_error != "" {
+      out[i] = Err(v.remote_error)
+    } else {
+      out[i] = relay_places_of(w, groups, v, stop=Some(stop))
+    }
+  }
+  // 3. Drain remote/Hub replies until all arrive, station stops, or shared deadline expires.
+  while pending.length() > 0 {
+    if host_runtime::cancelled(stop) { break }
+    let rem_ms = (deadline - clock_monotonic_us() + 999L) / 1000L
+    if rem_ms <= 0L { break }
+    let step = if rem_ms > 50L { 50L } else { rem_ms }
+    match queue.recv_timeout(step) {
+      Ok(Some(r)) => {
+        let idx = r.token.to_int()
+        if pending.contains(idx) {
+          let _ = pending.remove(idx)
+          out[idx] = match r.result {
+            Ok(a) => match prop(a.json(), "result") {
+              Arr(xs) => Ok(xs)
+              _ => Err("remote connect places returned invalid list")
+            }
+            Err(e) => Err(e)
+          }
         }
       }
-      Some((i, Err(e))) => out[i] = Err(e)
-      None => break
+      Ok(None) => break
+      Err(_) => ()
+    }
+  }
+  if pending.length() > 0 {
+    let reason = if host_runtime::cancelled(stop) { "station stopping" } else { "remote connect places timed out" }
+    for idx in pending.keys() {
+      out[idx] = Err(reason)
     }
   }
   out
+}
+
+let ROUTE_FAILED_ERR_PREFIX : String = "relay_route_failed:"
+
+fn encode_relay_route_failed_err(channel : String, thread_ts : String, ts : String, err : String) -> String {
+  ROUTE_FAILED_ERR_PREFIX + base_codec::json_stringify(base_codec::json_obj([
+    ("channel", base_codec::json_str(channel)),
+    ("threadTs", base_codec::json_str(thread_ts)),
+    ("ts", base_codec::json_str(ts)),
+    ("error", base_codec::json_str(err)),
+  ]))
+}
+
+fn decode_relay_route_failed_err(raw : String) -> Option[(String, String, String, String)] {
+  if !raw.starts_with(ROUTE_FAILED_ERR_PREFIX) { return None }
+  let payload = raw.slice(ROUTE_FAILED_ERR_PREFIX.length(), raw.length())
+  match base_codec::json_parse(payload) {
+    Ok(j) if is_obj(j) => Some((field(j, "channel"), field(j, "threadTs"), field(j, "ts"), field(j, "error")))
+    _ => None
+  }
 }
 
 /// Classifies whether an error from a remote/Hub `begin` or `edit` RPC means the external outcome is
@@ -445,6 +497,14 @@ fn is_relay_outcome_unknown_err(err : String) -> Bool {
   low.contains("timed out") ||
   low.contains("timeout") ||
   low.contains("connection closed") ||
+  low.contains("connection was gone") ||
+  low.contains("got no answer from it") ||
+  low.contains("other station is stopping") ||
+  low.contains("unexpected hub connector reply") ||
+  low.contains("hub connector connection closed") ||
+  low.contains("hub connector did not answer in time") ||
+  low.contains("hub connector access ended") ||
+  low.contains("could not be sent") ||
   low.contains("stream reset") ||
   low.contains("stream cancelled") ||
   low.contains("broken pipe") ||
@@ -466,7 +526,21 @@ fn relay_outcome_unknown_json(err : String) -> base_codec::Json {
   ])
 }
 
-/// JSON body for `500` when external `begin` succeeded but local `keep_relay` DB commit failed.
+/// JSON body for `500` when the external platform message was already sent, but post-send metadata,
+/// follow-up, or `connect.route` installation failed (`doNotRetry: true` + external coordinates).
+fn relay_route_failed_json(channel : String, thread_ts : String, ts : String, err : String) -> base_codec::Json {
+  base_codec::json_obj([
+    ("error", base_codec::json_str(err)),
+    ("code", base_codec::json_str("route_failed")),
+    ("stage", base_codec::json_str("route_failed")),
+    ("channel", base_codec::json_str(channel)),
+    ("threadTs", base_codec::json_str(thread_ts)),
+    ("ts", base_codec::json_str(ts)),
+    ("doNotRetry", base_codec::json_bool(true)),
+  ])
+}
+
+/// JSON body for `500` when external `begin` succeeded but local `keep_relay_target` DB commit failed.
 fn relay_local_commit_failed_json(r : RelayWrite, err : String) -> base_codec::Json {
   base_codec::json_obj([
     ("error", base_codec::json_str(err)),

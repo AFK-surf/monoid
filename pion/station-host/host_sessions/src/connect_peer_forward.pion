@@ -270,7 +270,8 @@ fn build_connect_described(
   if parts.bot_id != "" { described_fields.push(("botId", base_codec::json_str(parts.bot_id))) }
   described_fields.push(("botName", base_codec::json_str(parts.bot_name)))
   described_fields.push(("identity", parts.identity))
-  described_fields.push(("platform", base_codec::json_str(entry.kind)))
+  let platform = if entry.kind == "feishu" && entry.feishu_domain == "lark" { "lark" } else { entry.kind }
+  described_fields.push(("platform", base_codec::json_str(platform)))
   described_fields.push(("team", base_codec::json_str(parts.team)))
   described_fields.push(("cards", base_codec::json_bool(true)))
   described_fields.push(("loginCards", base_codec::json_bool(entry.kind == "slack")))

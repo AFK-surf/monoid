@@ -39,6 +39,8 @@ struct ConnectsCall {
   hub_enable : String
   // The decision models a connect's automatic run may name, one a line (`decision_model_ids`, read on the actor).
   decision_models : String
+  // Caller's `idempotency-key` header ("" if absent), used to derive deterministic Hub begin keys on replay.
+  idempotency_key : String
 }
 
 // What a pool's route came to (`Request::ConnectsDone`): its answer (a JSON object's text), where the overview goes in
@@ -119,6 +121,22 @@ fn refused_reply(r : Refusal) -> host_http::Reply { reply(r.status,station_ops::
 
 fn header_lang(headers : String) -> String { station_ops::core_lang_of(headers) }
 
+fn header_value(headers : String, name : String) -> String {
+  if headers == "" || name == "" { return "" }
+  let want = station_common::ascii_lower(name)
+  match base_codec::json_parse(headers) {
+    Ok(Obj(fs)) => {
+      for kv in fs {
+        if station_common::ascii_lower(kv.0) == want {
+          match kv.1 { Str(v) => return v.trim(); _ => () }
+        }
+      }
+      ""
+    }
+    _ => ""
+  }
+}
+
 // The words of whoever asks: their language, else the station's.
 fn words_in(w : World, data : String, lang : String) -> host_upkeep::Words {
   let base = host_upkeep::config_lang(w,data)
@@ -178,14 +196,14 @@ fn ConnectsDoor::route(self : ConnectsDoor, w : World, s : Scope, engine : Sessi
   let at = ask.path.index_of("?")
   let path = if at >= 0 { ask.path.slice(0,at) } else { ask.path }
   if !connects_route_of(ask.method,path) { return None }
-  let call = ConnectsCall::{method:ask.method,path:path,query:if at >= 0 { ask.path.slice(at + 1,ask.path.length()) } else { "" },body:ask.body,viewer:ask.viewer,lang:header_lang(ask.headers),local:false,hub_enable:"",decision_models:""}
+  let call = ConnectsCall::{method:ask.method,path:path,query:if at >= 0 { ask.path.slice(at + 1,ask.path.length()) } else { "" },body:ask.body,viewer:ask.viewer,lang:header_lang(ask.headers),local:false,hub_enable:"",decision_models:"",idempotency_key:header_value(ask.headers,"idempotency-key")}
   Some(self.take(w,s,engine,db,owner,ask.viewer,call,ByMember(ask),pending))
 }
 
 // The station's own door's (`/admin-api/...`), as the station's owner of its home workspace.
 fn ConnectsDoor::route_local(self : ConnectsDoor, w : World, s : Scope, engine : SessionEngine, db : sql_db::Db, owner : TurnOwner, viewer : host_mesh::Viewer, method : String, path : String, query : String, body : String, lang : String, done : host_http::Pending, pending : PendingOverviews) -> Unit {
   if !connects_route_of(method,path) { let _ = done.send(said_error(404,"no route " + method + " " + path)); return }
-  let call = ConnectsCall::{method:method,path:path,query:query,body:body,viewer:viewer,lang:lang,local:true,hub_enable:"",decision_models:""}
+  let call = ConnectsCall::{method:method,path:path,query:query,body:body,viewer:viewer,lang:lang,local:true,hub_enable:"",decision_models:"",idempotency_key:""}
   match self.take(w,s,engine,db,owner,viewer,call,ByStation(done),pending) { Some(r) => { let _ = done.send(r) }; None => () }
 }
 
@@ -425,7 +443,7 @@ fn ConnectsDoor::done(self : ConnectsDoor, w : World, s : Scope, engine : Sessio
   match done.relay {
     Some(r) => {
       let res = keep_relay(w,db,owner,home_workspace(w,self.data).unwrap_or(""),r)
-      release_relay_slot(self.relay_claims,r.claim_key,r.claim_token)
+      release_relay_slot(owner,self.relay_claims,r.session,r.claim_key,r.claim_token)
       match res { Ok(v) => asker.answer(200,base_codec::json_stringify(v)); Err(e) => asker.answer(500,base_codec::json_stringify(relay_local_commit_failed_json(r,e))) }
       return true
     }
@@ -725,5 +743,5 @@ fn answered_now(ask : host_mesh::MemberAsk, taken : Option[Option[host_http::Rep
 // The registrar's own job: what it saves a scanned app's connect with (nobody waits on it by a token).
 fn ConnectsDoor::registrar_job(self : ConnectsDoor) -> MemberConnects {
   let none = host_mesh::Viewer::{ managed_by_org: false, org_mode: "",sub:"",email:"",name:"",role:"",workspace:"",device:"",home:true,lock_base:None,lock_proof:None}
-  MemberConnects::{call:ConnectsCall::{method:"",path:"",query:"",body:"",viewer:none,lang:"",local:true,hub_enable:"",decision_models:""},data:self.data,stop:self.stop,box:self.box,plane:self.plane,regs:self.regs,weixin_regs:self.weixin_regs,groups:self.groups.clone(),token:0L}
+  MemberConnects::{call:ConnectsCall::{method:"",path:"",query:"",body:"",viewer:none,lang:"",local:true,hub_enable:"",decision_models:"",idempotency_key:""},data:self.data,stop:self.stop,box:self.box,plane:self.plane,regs:self.regs,weixin_regs:self.weixin_regs,groups:self.groups.clone(),token:0L}
 }

@@ -74,10 +74,19 @@ fn unclaim_relay_opening(tid : Int64, session : String, ts : String) -> Unit {
   })
 }
 
-/// Returns `true` when a failed remote/Hub opening `edit` is a definite refusal safe to fall back to a
-/// normal reply, and `false` when the transport/timeout outcome is unknown (must not repost and double-send).
+/// Fail-closed policy: returns `true` ONLY when a remote/Hub opening `edit` error is a definite
+/// pre-edit / business refusal safe to fall back to a normal reply. Any transport drop, timeout,
+/// disconnect, peer gone/stopping, or unexpected reply returns `false` to prevent double-posting.
 fn relay_opening_remote_edit_can_fallback(err : String) -> Bool {
-  !is_relay_outcome_unknown_err(err)
+  if err == "" || is_relay_outcome_unknown_err(err) { return false }
+  let low = station_common::ascii_lower(err)
+  low.starts_with("connect_refused:") ||
+  low.contains("remote connect edit refused") ||
+  low.contains("cant_update_message") ||
+  low.contains("message_not_found") ||
+  low.contains("not_in_channel") ||
+  low.contains("channel_not_found") ||
+  low.contains("that connect has no such call")
 }
 
 /// Computes the updated notice JSON for a folded opening (`restingAt(pending.notice, pending.notice.restAt ?? opening.text.length + 2)`).
@@ -278,15 +287,19 @@ fn fold_relay_opening(w : World, job : ConnectPostJob, pending : PendingOpening,
     None
   }
   let mut remote_unknown_err = ""
-  let edited_ok = match remote_connect_post(job.stop, job.plane, job.data, job.want_ws, job.connect_id, job.channel, job.reply_ts_opt.unwrap_or(""), whole, None, [], edit_ts=Some(pending.ts), session=job.session, reply_to=None) {
-    Some(Ok(_)) => true
-    Some(Err(e)) => {
-      if relay_opening_remote_edit_can_fallback(e) {
-        io_eprintln(w, "relay opening fold (remote) fell back to reply: " + e)
-      } else {
-        io_eprintln(w, "relay opening fold (remote) outcome unknown, not falling back to reply: " + e)
-        remote_unknown_err = e
-      }
+  let edited_ok = match remote_connect_edit_checked(job.stop, job.plane, job.data, job.want_ws, job.connect_id, job.channel, job.reply_ts_opt.unwrap_or(""), pending.ts, whole, session=job.session) {
+    Some(Ok(true)) => true
+    Some(Ok(false)) => {
+      io_eprintln(w, "relay opening fold (remote) returned false; falling back to reply")
+      false
+    }
+    Some(Err(RemoteEditRefused(e))) => {
+      io_eprintln(w, "relay opening fold (remote) refused before edit; falling back to reply: " + e)
+      false
+    }
+    Some(Err(RemoteEditUnknown(e))) => {
+      io_eprintln(w, "relay opening fold (remote) outcome unknown, not falling back to reply: " + e)
+      remote_unknown_err = e
       false
     }
     None => if job.is_group {
