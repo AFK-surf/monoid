@@ -1761,6 +1761,11 @@ test("shared slim bytes on the list, delta, live and resumed streams", async () 
       assert.equal(compact, "[" + slim() + "]");
       assert.equal(replay(), full());
       assert.equal(compactReplay(), slim());
+      const { sharedSlimRow, sharedSlimFrame } = await import("../src/api/shared-slim.ts");
+      const withAnswered = { id: "a1", answered: [{ seq: 1 }], answeredBy: [{ seq: 1, by: { email: "lin@example.com" } }] };
+      assert.deepEqual(sharedSlimRow(withAnswered), { id: "a1" });
+      assert.deepEqual(sharedSlimRow({ id: "a2", answeredBy: [{ seq: 2 }] }), { id: "a2" });
+      assert.equal(sharedSlimFrame("id: 1.1\nevent: chat-shared\ndata: " + JSON.stringify(withAnswered) + "\n\n"), "id: 1.1\nevent: chat-shared\ndata: {\"id\":\"a1\"}\n\n");
       if (large) {
         const row = JSON.parse(full());
         assert.equal(row.opened.length, 80);

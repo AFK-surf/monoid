@@ -102,6 +102,38 @@ pub fn moved(op : String) -> Bool {
   false
 }
 
+/// Forward a non-null outer `"now"` into `changed`'s inner `args` only when inner `args` is `null`
+/// or an object whose `"now"` is omitted or `null` (an existing non-null inner `"now"` wins, and
+/// non-object inner `args` such as arrays/scalars pass through unchanged).
+fn changed_inner_args(args : base_codec::Json) -> base_codec::Json {
+  let inner_args = readops_core::json_val_or_null(args, "args")
+  match readops_core::json_val(args, "now") {
+    Some(now) if !(now is base_codec::Json::Null) => match inner_args {
+      base_codec::Json::Obj(fs) => match readops_core::json_val(inner_args, "now") {
+        None => {
+          let out = fs.copy()
+          out.push(("now", now))
+          base_codec::json_obj(out)
+        }
+        Some(base_codec::Json::Null) => {
+          let out : Array[(String, base_codec::Json)] = []
+          for i in 0..<fs.length() {
+            if fs[i].0 != "now" {
+              out.push(fs[i])
+            }
+          }
+          out.push(("now", now))
+          base_codec::json_obj(out)
+        }
+        _ => inner_args
+      }
+      base_codec::Json::Null => base_codec::json_obj([("now", now)])
+      _ => inner_args
+    }
+    _ => inner_args
+  }
+}
+
 /// Replace/set `"args"` on an `ask` JSON object for `changed` inner dispatch.
 fn with_inner_args(ask : base_codec::Json, inner_args : base_codec::Json) -> base_codec::Json {
   let out : Array[(String, base_codec::Json)] = []
@@ -317,7 +349,7 @@ fn Reader::answer_in(
       match readops_core::json_val(args, "op") {
         Some(base_codec::Json::Str(list)) => {
           if list == "chats" || list == "sharedChats" || list == "sessions" || list == "threads" {
-            let inner_args = readops_core::json_val_or_null(args, "args")
+            let inner_args = changed_inner_args(args)
             let inner = with_inner_args(ask, inner_args)
             match self.answer_in(db, list, inner, signals) {
               Ok(list_val) => {

@@ -305,9 +305,14 @@ pub fn StationEvents::apply_marks_to_db(
       None => {
         // Reproject marks only under the identity that made the on-disk rows. A new identity or discarded stale staged
         // snapshot/delta needs the raw list (and must NOT confirm `chats:<station>`).
-        // (frames a list read let go of are only that read's to bring: marks alone never stand for it)
+        // (frames a list read let go of are only that read's to bring: marks alone never stand for it;
+        // an in-flight list read at or after `need` will settle or re-mark `shared_refetch` when it finishes)
+        let needs_list_unmet = match self.woke.shared_unwritten {
+          SharedUnwritten::NeedsList(need) => !(self.shared_list_read && self.shared_list_read_gen >= need)
+          _ => false
+        }
         if changed || staged.is_some() || (staged_delta.is_some() && ready_delta.is_none()) ||
-        (is_whole && ready_delta.is_none() && self.woke.shared_unwritten is SharedUnwritten::NeedsList(_)) {
+        (is_whole && ready_delta.is_none() && needs_list_unmet) {
           return sql::SqlResult::Ok((viewer, true))
         }
         match ready_delta {

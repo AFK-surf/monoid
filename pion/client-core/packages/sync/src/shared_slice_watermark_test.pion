@@ -670,19 +670,41 @@ test "shared slice watermark: what changed answered after marks owed the list wh
   r.read()
   let _ = r.rt.run_ready()
   ssw_must(r.held.length() == 1 && ssw_asked(r, "POST /changed/shared") == 1, "what changed asked and held")
-  // (marks with a new mark on sh-2's thread: told while the list is owed, so not written over the rows)
+  // Marks arriving while the in-flight POST /changed/shared (gen N) satisfies NeedsList(N) apply cleanly
+  // without discarding the delta into a 0ms GET /chats?shared=1 fallback.
   r.marks_body[0] = "{\"reads\":{},\"pins\":{},\"kept\":[],\"hidden\":[302],\"muted\":[],\"dismissed\":[],\"selves\":[\"alice@example.com\"]}"
   r.marks()
   let _ = r.rt.run_ready()
-  ssw_must(r.ev.shared_refetch, "marks leave the list owed whole")
-  ssw_must(!ssw_hidden(r.ev.db, "sh-2"), "the new mark not yet over sh-2")
+  ssw_must(!r.ev.shared_refetch, "in-flight read satisfying NeedsList(N) stays delta")
+  ssw_must(ssw_hidden(r.ev.db, "sh-2"), "the new mark applies over sh-2 immediately")
   r.release(fn() -> Unit { () })
   ssw_must(r.answers.length() == 1 && r.answers[0] is effect::Exit::Succeeded(_), "the read completed")
-  ssw_must(ssw_asked(r, "GET /chats?shared=1") == 1, "read whole once owed: " + ssw_asked(r, "GET /chats?shared=1").to_string())
+  ssw_must(ssw_asked(r, "GET /chats?shared=1") == 0, "no whole fallback while in-flight delta covers NeedsList(N): " + ssw_asked(r, "GET /chats?shared=1").to_string())
   ssw_must(ssw_hidden(r.ev.db, "sh-2"), "sh-2 hidden as marks say")
   ssw_must(ssw_digest(r.ev.db, "sh-1") == "dig-1-3", "A as read")
   ssw_must(!r.ev.shared_refetch, "nothing owed")
-  ssw_must(ssw_heard(r.ev) == Some("abcd.101"), "written down once read whole: " + ssw_heard(r.ev).unwrap_or("none"))
+  ssw_must(ssw_heard(r.ev) == Some("abcd.101"), "written down once delta commits: " + ssw_heard(r.ev).unwrap_or("none"))
+  // If a newer NeedsList(N+1) arrives or shared_refetch is explicitly set while POST is in flight, it still reads whole.
+  truth[3] = ses_shared_row(3, rev=3)
+  r.head[0] = "abcd.102"
+  mt_run(r.ev.db, "DELETE FROM sync_tag WHERE station = ? AND kind = 'shared'", params=[base_codec::json_str(r.ev.station)])
+  r.ev.marks_pending = true
+  let _ = pcb_ok(r.ev.apply_sse_batch([ssw_shared("abcd.102", truth[3])]))
+  r.hold.set("POST", true)
+  r.read()
+  let _ = r.rt.run_ready()
+  ssw_must(r.held.length() == 1 && ssw_asked(r, "POST /changed/shared") == 2, "second delta held: held=" + r.held.length().to_string() + " asked=" + r.asked.length().to_string())
+  r.ev.note_shared_unwritten(SharedUnwritten::NeedsList(r.ev.shared_list_read_gen + 1L))
+  r.marks()
+  let _ = r.rt.run_ready()
+  ssw_must(r.ev.shared_refetch, "unmet NeedsList(N+1) still owes whole read")
+  r.release(fn() -> Unit { () })
+  ssw_must(ssw_asked(r, "GET /chats?shared=1") == 1, "read whole when NeedsList exceeds in-flight gen")
+  ssw_must(ssw_digest(r.ev.db, "sh-3") == "dig-3-3", "sh-3 updated by whole read")
+  ssw_must(!r.ev.shared_refetch && ssw_heard(r.ev) != Some("abcd.102"), "watermark stays held until read N+1 settles NeedsList(N+1)")
+  r.read()
+  let _ = r.rt.run_ready()
+  ssw_must(!r.ev.shared_refetch && ssw_heard(r.ev) == Some("abcd.102"), "settled after read N+1")
   r.sh.dispose()
 }
 

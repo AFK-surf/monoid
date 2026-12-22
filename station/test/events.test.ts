@@ -4510,8 +4510,7 @@ test("shared slim separates live relay recipients and replay without changing th
     assert.equal(data(legacy), data(full));
     const projected = JSON.parse(data(compact)!);
     assert.deepEqual(projected.openedCounts, [1, 1, 1]);
-    assert.ok(projected.openedDigest && !projected.opened && !projected.answered);
-    assert.equal(projected.answeredBy, row.answeredBy);
+    assert.ok(projected.openedDigest && !projected.opened && !projected.answered && !projected.answeredBy);
     assert.equal(data(replay), data(compact));
   } finally {
     controller.abort();

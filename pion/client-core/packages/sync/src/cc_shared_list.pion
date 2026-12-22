@@ -17,13 +17,16 @@ fn ClientCore::read_shared_list(
   sync : SyncScheduler,
   epoch : Int,
   attempt : Int = 0,
+  followup : Int = 0,
   on_done : Option[() -> Unit] = None,
 ) -> Unit {
   let ev = sync.events
-  let live_epoch = ev.live_epoch()
+  let transport_epoch = sync.transport_epoch
   ev.handoff.shared_retry_gen += 1L
+  ev.handoff.shared_read_transport_epoch = transport_epoch
+  ev.handoff.shared_read_live_epoch = ev.live_epoch()
   let retry_gen = ev.handoff.shared_retry_gen
-  let priority = if attempt == 0 { effect::priority_shown() } else { effect::priority_background() }
+  let priority = if attempt == 0 && followup == 0 { effect::priority_shown() } else { effect::priority_background() }
   let finish = fn() -> Unit {
     match on_done {
       Some(cb) => cb()
@@ -41,15 +44,25 @@ fn ClientCore::read_shared_list(
         effect::Exit::Interrupted => 100 << attempt
         _ => 0
       }
-      if delay > 0 && attempt < 5 {
+      if delay == 0 && followup < 5 && answer is effect::Exit::Succeeded(_) &&
+      !ev.stopped && !ev.shared_list_read && !ev.marks_pending && !ev.has_staged_shared() &&
+      sync.transport_epoch == transport_epoch &&
+      ev.live_epoch() == ev.handoff.shared_read_live_epoch && ev.heard_epoch() == epoch &&
+      ev.handoff.shared_retry_gen == retry_gen &&
+      ev.state is ConnectionState::Connected && (ev.shared_refetch || ev.handoff.restored_shared_pending) &&
+      self.is_station_admitted_for_pending(sync.station) && self.can_read_station(sync.station) {
+        self.read_shared_list(sync, epoch, attempt=0, followup=followup + 1)
+      } else if delay > 0 && attempt < 5 {
         let _ = self.rt.fork_quiet_named("shared-list-retry:" + sync.station, fn(rdone : (effect::Exit[Unit]) -> Unit) -> Unit {
           // timer: retry a transient shared-list failure in the background, on the same stream with a fresh read fence.
           effect::sleep_k(delay, fn(ex : effect::Exit[Unit]) -> Unit {
-            if ex is effect::Exit::Succeeded(_) && !ev.stopped && ev.live_epoch() == live_epoch &&
+            if ex is effect::Exit::Succeeded(_) && !ev.stopped &&
+            sync.transport_epoch == transport_epoch &&
+            ev.live_epoch() == ev.handoff.shared_read_live_epoch &&
             ev.heard_epoch() == epoch && ev.handoff.shared_retry_gen == retry_gen &&
             ev.state is ConnectionState::Connected && (ev.shared_refetch || ev.heard_owes("chats") || ev.handoff.restored_shared_pending) &&
             self.is_station_admitted_for_pending(sync.station) && self.can_read_station(sync.station) {
-              self.read_shared_list(sync, epoch, attempt=attempt + 1)
+              self.read_shared_list(sync, epoch, attempt=attempt + 1, followup=0)
             }
             rdone(ex)
           })
@@ -298,8 +311,13 @@ fn ClientCore::on_station_connected(
     if was_restored || events.shared_viewer.is_none() || events.marks_pending {
       self.schedule_marks_read(station, sync, [], [], true, at_once=true)
     }
-    if events.handoff.restored_shared_pending || (events.shared_refetch && !events.shared_list_read) {
-      self.read_shared_list(sync, events.heard_epoch())
+    let same_epoch_in_flight = events.shared_list_read && events.handoff.shared_read_transport_epoch == sync.transport_epoch
+    if events.handoff.restored_shared_pending || events.shared_refetch {
+      if same_epoch_in_flight {
+        events.handoff.shared_read_live_epoch = events.live_epoch()
+      } else {
+        self.read_shared_list(sync, events.heard_epoch())
+      }
     }
     // (its stream went on from where the device was: what changed of its locks meanwhile it tells again, so its
     // lock is read again only where this run's read of it did not stand, views/lock.ts `resumed`)
