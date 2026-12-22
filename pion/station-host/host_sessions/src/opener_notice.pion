@@ -293,10 +293,18 @@ fn opener_not_told_payload(words : host_upkeep::Words, error : String) -> (Strin
   (text, station_store::EntryNotice::coded(code))
 }
 
+// Said in the thread of `turn`, or of what people spoke in last where none was kept (a compaction's: `finish_compaction`).
+fn opener_not_told_at(db : sql_db::Db, words : host_upkeep::Words, child : String, turn : String, error : String, at : Int64) -> Result[Unit,sql_db::SqlError] {
+  let (text, notice) = opener_not_told_payload(words, error)
+  match db.first("SELECT 1 FROM turns WHERE id=?1 AND session_key=?2",[base_codec::json_str(turn),base_codec::json_str(child)])? {
+    Some(_) => turn_notice_at(db,child,turn,text,at,bind_retry=false,notice=Some(notice))
+    None => session_notice_at(db,child,text,at,notice)
+  }
+}
+
 fn Remoting::opener_not_told(self : Remoting, turn : String, child : String, error : String) -> Unit {
   io_eprintln(self.world(),"the opener of "+child+" was not told: "+error)
-  let (text, notice) = opener_not_told_payload(host_upkeep::config_lang(self.world(),self.data), error)
-  let _ = turn_notice(self.world(),self.db,child,turn,text,bind_retry=false,notice=Some(notice))
+  let _ = opener_not_told_at(self.db,host_upkeep::config_lang(self.world(),self.data),child,turn,error,hooks_wall_ms(self.world(),None))
 }
 
 fn chat_named(surface : String, title : String, link : Option[String]) -> String {

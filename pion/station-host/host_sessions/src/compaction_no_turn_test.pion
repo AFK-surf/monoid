@@ -6,6 +6,8 @@
 
 import "base_codec"
 import "host_runtime"
+import "host_upkeep"
+import "station_ops"
 import "sql_db"
 import "station_sys"
 import "host_shim"
@@ -163,4 +165,21 @@ test "a snapshot says compacting only with no turn named (actor.ts `Snapshot`)" 
   debug_assert(base_codec::json_get(plain, "compacting").is_none(), "said only when compacting")
   let compacting = left_snapshot("k", "claude", 0L, base_codec::json_null(), None, compacting=true)
   debug_assert(prop(compacting, "compacting") is Bool(true) && prop(compacting, "turn") is Null, "compacting, no turn")
+}
+
+test "a leader not told of a compaction that failed is said in the chat, with no turn kept for it" (w : World) {
+  station_sys::set_world(w)
+  let dir = scratch("compaction-no-turn-not-told")
+  let (engine, db) = clear_engine(dir)
+  let key = "chat:c1"
+  cnt_seed(db, key)
+  let words = host_upkeep::Words::{ lang: station_ops::lang_of(None), product: station_ops::stillfail_product() }
+  let refused = "state must be all_done, need_human, failed or stopped"
+  debug_assert(opener_not_told_at(db, words, key, "cmp-3", refused, 500L).is_ok(), "said")
+  let said = cnt_notices(db)
+  debug_assert(said.length() == 1 && said[0].starts_with("5:") && said[0].contains("station.session.openerNotTold") && said[0].contains(refused), "a station from before refused it: " + said.join(" | "))
+  debug_assert(opener_not_told_at(db, words, key, "t-prev", "unreachable", 600L).is_ok(), "said of a turn")
+  debug_assert(cnt_notices(db).length() == 2, "a turn's as before, once")
+  debug_assert(cnt_turns(db, key) == "t-prev/input/completed/all_done", "no turn kept: " + cnt_turns(db, key))
+  engine.close()
 }
