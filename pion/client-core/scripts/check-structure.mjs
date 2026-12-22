@@ -218,7 +218,7 @@ const CALL_DOING = "packages/sync/src/cc_call_doing.pion";
 const WRITE_KINDS = ["put", "overlay", "carried", "outbox", "server"];
 const DOING_POLICIES = ["TrackInFlight", "OptimisticFailOnly", "Silent"];
 
-const ACCOUNT_DOC_CALL = /\b(get|put)_account_doc\s*\(/g;
+const ACCOUNT_DOC_CALL = /\b(get|put)_account_doc(?:_json)?\s*\(/g;
 const DEBUG_ASSERT_CALL = /(?<![A-Za-z0-9_])debug_assert\s*\(/g;
 /// The bounded views' sources (rule 5), by their path under `packages/`.
 const BOUNDED_VIEW = /^packages\/sync\/src\/(cc_topics_profile_detail|cc_topics_profiles_window|cc_topics_pc_[a-z0-9_]+)\.pion$/;
@@ -3251,6 +3251,8 @@ function selfTest() {
   assert(plainVaultReads('put_account_doc(db, "vault_secrets", "[{\\"a\\":\\"(\\"}]")').length === 1, "a body with brackets in a string found");
   assert(plainVaultReads('store::get_account_doc(self.db, "vault_status")').length === 0, "other documents pass");
   assert(plainVaultReads('store::get_account_doc(db, name) // "vault_secrets"').length === 0, "a name outside the call passes");
+  assert(plainVaultReads('store::get_account_doc_json(self.db, "vault_secrets")').length === 1, "json read of vault_secrets found");
+  assert(plainVaultReads('store::get_account_doc_json(self.db, "me")').length === 0, "json read of other documents passes");
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "check-structure-"));
   try {
     for (const f of ["packages/a/src/a.pion", "packages/a/src/a_test.pion", "packages/a/src/deep/b.pion", "packages/a/native/c.pion", "packages/a/README.md", "rules/packages/r/src/r.pion", "rules/packages/r/r_test.pion"]) {
