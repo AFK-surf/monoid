@@ -138,6 +138,7 @@ fn poster_compact_tile(
   snow_left : Bool,
   compact_v : Bool,
   inner_r : Double,
+  frost_key~ : String = "",
 ) -> Unit {
   let pad_x = if compact_v { 8.0 } else { 12.0 }
   let pad_y = if compact_v { 4.0 } else { 12.0 }
@@ -157,6 +158,9 @@ fn poster_compact_tile(
     .padding(.Is((pad_x, pad_y, pad_x, pad_y)), loc="src/sfnoel/recap_poster.pion@stillfail")
     .gap(.Is(if compact_v { 2.0 } else { 4.0 }), loc="src/sfnoel/recap_poster.pion@stillfail")
     |> ignore
+    if frost_key != "" {
+      snow_frost_card(tile, frost_key, radius=inner_r, lane=ws_lane_recap)
+    }
     poster_clip_icon(tile, if compact_v { 58.0 } else { 74.0 }, if compact_v { 58.0 } else { 74.0 }, clip_shapes)
     if snow_left {
       poster_snowdrift_overlay(tile, Option::None, Some(0.0), Some(0.0), if compact_v { 40.0 } else { 52.0 }, if compact_v { 14.0 } else { 17.0 }, 3, 0x7A571036L)
@@ -212,7 +216,11 @@ pub fn recap_poster_canvas_node(
   s : RecapSummary,
   export_mode : Bool,
   avail_w~ : Option[() -> Double] = Option::None,
+  frosted~ : Bool = false,
 ) -> Unit {
+  // (the live year summary's cards frosted over, to be wiped clear: never an exported poster's)
+  let frost = frosted && !export_mode
+  let frost_key = fn(k : String) -> String { if frost { k } else { "" } }
   let model_colors : Array[Int64] = [oklch_holly_bg, oklch_gold_bg, oklch_pine_bg, oklch_frost_bg, oklch_cream_bg]
   let has_hero_left = !s.is_example && (s.estimated_cost != "" || s.total_tokens_label != "")
   let has_hero_right_days = !s.is_example && s.active_days > 0
@@ -436,6 +444,9 @@ pub fn recap_poster_canvas_node(
                 .padding(.Is((hero_pad_x, hero_pad_y, hero_pad_x, hero_pad_y)), loc="src/sfnoel/recap_poster.pion@stillfail")
                 .gap(.Is(if compact_v { 2.0 } else { 4.0 }), loc="src/sfnoel/recap_poster.pion@stillfail")
                 |> ignore
+                if frost {
+                  snow_frost_card(h1, "h1", radius=inner_r, lane=ws_lane_recap)
+                }
                 poster_clip_icon(h1, 100.0, 100.0, recap_snowflake_shapes(oklch_holly_clip))
                 // Volumetric corner-hugging snowdrift on Hero 1 Holly Red top-right
                 poster_snowdrift_overlay(h1, Option::None, Some(0.0), Some(0.0), 84.0, 21.0, 2, 0x4A081048L)
@@ -522,6 +533,9 @@ pub fn recap_poster_canvas_node(
                 .padding(.Is((hero_pad_x, hero_pad_y, hero_pad_x, hero_pad_y)), loc="src/sfnoel/recap_poster.pion@stillfail")
                 .gap(.Is(if compact_v { 2.0 } else { 4.0 }), loc="src/sfnoel/recap_poster.pion@stillfail")
                 |> ignore
+                if frost {
+                  snow_frost_card(h2, "h2", radius=inner_r, lane=ws_lane_recap)
+                }
                 poster_clip_icon(h2, 92.0, 104.0, recap_pine_tree_shapes(oklch_pine_clip))
                 // Volumetric corner-hugging snowdrift on Hero 2 Evergreen Pine top-right
                 poster_snowdrift_overlay(h2, Option::None, Some(0.0), Some(0.0), 88.0, 22.0, 2, 0x022A1848L)
@@ -623,6 +637,7 @@ pub fn recap_poster_canvas_node(
                   true,
                   compact_v,
                   inner_r,
+                  frost_key=frost_key("gold"),
                 )
               }
               if show_busiest {
@@ -638,6 +653,7 @@ pub fn recap_poster_canvas_node(
                   false,
                   compact_v,
                   inner_r,
+                  frost_key=frost_key("frost"),
                 )
               }
               if show_tokens {
@@ -653,6 +669,7 @@ pub fn recap_poster_canvas_node(
                   false,
                   compact_v,
                   inner_r,
+                  frost_key=frost_key("cream"),
                 )
               }
             }, loc="src/sfnoel/recap_poster.pion@stillfail")
@@ -674,6 +691,9 @@ pub fn recap_poster_canvas_node(
               .padding(.Is((well_pad_x, well_pad_y, well_pad_x, well_pad_y)), loc="src/sfnoel/recap_poster.pion@stillfail")
               .gap(.Is(if compact_v { 4.0 } else { 8.0 }), loc="src/sfnoel/recap_poster.pion@stillfail")
               |> ignore
+              if frost {
+                snow_frost_card(well1, "well1", radius=inner_r, lane=ws_lane_recap)
+              }
               // Mid-right snowdrift in the open gap between "模型分布" and top model name
               poster_snowdrift_overlay(well1, Option::None, Some(0.0), Some(if compact_v { 84.0 } else { 112.0 }), if compact_v { 56.0 } else { 76.0 }, if compact_v { 12.0 } else { 16.0 }, 4, 0x040B1458L)
               well1.box(fn(mh) {
@@ -835,6 +855,9 @@ pub fn recap_poster_canvas_node(
               .padding(.Is((well_pad_x, well_pad_y, well_pad_x, well_pad_y)), loc="src/sfnoel/recap_poster.pion@stillfail")
               .gap(.Is(if compact_v { 4.0 } else { 8.0 }), loc="src/sfnoel/recap_poster.pion@stillfail")
               |> ignore
+              if frost {
+                snow_frost_card(well2, "well2", radius=inner_r, lane=ws_lane_recap)
+              }
               // Volumetric corner-hugging snowdrift on Top Chats well top-right
               poster_snowdrift_overlay(well2, Option::None, Some(0.0), Some(0.0), 86.0, 20.0, 2, 0x040B1458L)
 
