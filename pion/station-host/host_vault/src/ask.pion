@@ -151,6 +151,9 @@ fn VaultDoor::ask_with(
   let found_res = with_find_snapshot(db, "vault_ask_find", fn(s : sql_db::Db) -> Result[(String, String, Option[FoundListing], String, Bool, String), GrantError] {
     let session = authenticate(s, caller, home)?
     let owner = listing_owner(s, session, field(args, "person"))?
+    if is_platform_starter(owner) {
+      return Err(Refused(403, PLATFORM_STARTER_UNKNOWN))
+    }
     let mut member_sub = ""
     match lock_state {
       Some(st) if owner != "" => {
