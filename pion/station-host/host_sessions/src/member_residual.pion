@@ -75,8 +75,13 @@ fn parse_query_map(query : String) -> Map[String, String] {
   out
 }
 
-fn MemberSearchJob::run(self : MemberSearchJob, w : World) -> Unit {
+fn MemberSearchJob::run(
+  self : MemberSearchJob,
+  w : World,
+  read_conn~ : Option[host_upkeep::SearchReadConn] = None,
+) -> Unit {
   if host_runtime::cancelled(self.stop) {
+    match read_conn { Some(rc) => rc.close(); None => () }
     self.ask.answer(503, "application/json", "{\"error\":\"station is stopping\"}")
     return
   }
@@ -118,11 +123,22 @@ fn MemberSearchJob::run(self : MemberSearchJob, w : World) -> Unit {
   if typist_val != "" {
     req_fields.push(("typist", base_codec::json_str(typist_val)))
   }
-  let db = match sql_db::Db::attach(self.data + "/stillfail.db", wait_ms=2000) {
-    Ok(d) => d
-    Err(e) => {
-      self.ask.answer(503, "application/json", base_codec::json_stringify(base_codec::json_obj([("error", base_codec::json_str(e.message))])))
-      return
+  let db_path = self.data + "/stillfail.db"
+  let db = match read_conn {
+    Some(rc) => match rc.acquire(db_path, wait_ms=2000) {
+      Ok(d) => d
+      Err(e) => {
+        rc.close()
+        self.ask.answer(503, "application/json", base_codec::json_stringify(base_codec::json_obj([("error", base_codec::json_str(e.message))])))
+        return
+      }
+    }
+    None => match sql_db::Db::attach(db_path, wait_ms=2000) {
+      Ok(d) => d
+      Err(e) => {
+        self.ask.answer(503, "application/json", base_codec::json_stringify(base_codec::json_obj([("error", base_codec::json_str(e.message))])))
+        return
+      }
     }
   }
   let uv = host_upkeep::UpkeepViewer::{
@@ -137,8 +153,27 @@ fn MemberSearchJob::run(self : MemberSearchJob, w : World) -> Unit {
     Some(c) => c.file_search_helper(w, self.stop)
     None => None
   }
-  let res = host_upkeep::run_local_search(w, db, self.data, self.stop, uv, base_codec::json_stringify(base_codec::json_obj(req_fields)), file_helper=file_helper, typing_seq=self.typing_seq)
-  db.close()
+  let (conn_verified, expected_fid) = match read_conn {
+    Some(rc) => (rc.is_verified(), rc.verified_file_id())
+    None => (true, None)
+  }
+  let res = host_upkeep::run_local_search(
+    w,
+    db,
+    self.data,
+    self.stop,
+    uv,
+    base_codec::json_stringify(base_codec::json_obj(req_fields)),
+    file_helper=file_helper,
+    typing_seq=self.typing_seq,
+    source="member",
+    conn_verified=conn_verified,
+    expected_file_id=expected_fid,
+  )
+  match read_conn {
+    Some(rc) => rc.after_search(res.is_ok())
+    None => db.close()
+  }
   match res {
     Ok(body) => self.ask.answer(200, "application/json", body)
     Err(e) => self.ask.answer(if e == "search requires a query" { 400 } else { 500 }, "application/json", base_codec::json_stringify(base_codec::json_obj([("error", base_codec::json_str(e))])))

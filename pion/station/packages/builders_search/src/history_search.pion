@@ -1076,6 +1076,14 @@ pub fn ActiveQuery::new(
   }
 }
 
+pub fn ActiveQuery::truncated_threads(self : ActiveQuery) -> Bool {
+  self.reading.truncated_threads
+}
+
+pub fn ActiveQuery::truncated_jobs(self : ActiveQuery) -> Bool {
+  self.reading.truncated_jobs
+}
+
 pub fn ActiveQuery::cleanup(self : ActiveQuery, client : builders_core::ShellClient) -> Unit {
   match self.stage {
     QueryStage::History(_, hist) => {

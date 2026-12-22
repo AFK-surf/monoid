@@ -39,6 +39,12 @@
   Only `mesh_announcements`, `rig_adds`, outflow chat answers, live projects, the opened-chats view, the cards answered, the chat search corpus, Slack/Telegram card visibility and the next schedule due in `jobs` may defer the file check for up to 15 seconds
   while their process-wide write generation stays unchanged. Past 15 seconds, those caches may verify external writers via `Db::external_write_token` / `Db::external_unchanged` (`file_stamp.pion` over `stq_file_stamp`) without running `PRAGMA data_version` or invalidating on unrelated in-process `sql_db` commits, falling back to `Db::data_version` whenever the token is `None`. Audit triggers before excluding tables because a statement tracks
   only its named target.
+- Local `again=true` search reuse checks `search_threads_write_gen` / `search_threads_committing` (`entries`, `threads`,
+  `letters`, `thread_sessions`, `sessions`, `handed_over`, `closed_cards`) and `search_jobs_write_gen` /
+  `search_jobs_committing` (`jobs`, `sessions`, `thread_sessions`, `threads`, `handed_over`), plus unknown/multi-statement/DDL
+  writes, together with `external_unchanged` (or same-connection `conn_token`, `data_version` and `total_changes` when no
+  external token is available). `Db::conn_token` identifies a `Db` without exposing `raw.handle` or setting
+  `conn_has_untrusted_temp`.
 - Overlapping commits keep the external token only when the file counter advances exactly once per tracked
   transaction that wrote pages and changed rows. Never count a same-value update from row counts alone.
   Use `run_profile_status_profile` only when every affected row names its supplied profile. A reader patching
