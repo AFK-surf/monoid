@@ -94,10 +94,11 @@ async function readSseFrames(conn: Connection, path: string, count: number, time
     while (frames.length < count) {
       const rem = deadline - Date.now();
       assert.ok(rem > 0, `timed out waiting for SSE frame ${frames.length + 1}/${count}; got:\n${buf}`);
+      let timer: ReturnType<typeof setTimeout> | undefined;
       const chunk = await Promise.race([
         stream.read(65536),
-        new Promise<null>((r) => setTimeout(() => r(null), rem)),
-      ]);
+        new Promise<null>((r) => { timer = setTimeout(() => r(null), rem); }),
+      ]).finally(() => clearTimeout(timer));
       if (!chunk || chunk.length === 0) break;
       buf += chunk.toString("utf8");
       let idx = buf.indexOf("\n\n");
@@ -852,6 +853,19 @@ test("2-station: move.tool real outcome & plan validation + PUT /connects/:id cr
     // Bring chat and vault back cleanly for subsequent steps
     assert.equal((await mcpTool(stA.door, tok, "station_move", { action: "back", station: "beta", to: "alpha", module: "chats", item: betaKey })).json?.outcome?.failed, null);
     assert.equal((await mcpTool(stA.door, tok, "station_move", { action: "back", station: "beta", to: "alpha", module: "vault", item: vaultId })).json?.outcome?.failed, null);
+
+    // Moving the chat restarts the job with a new ID. Stop the last instance on beta.
+    const jobsB = new DatabaseSync(join(b.data, "stillfail.db"), { timeout: 5000 });
+    let watch;
+    try {
+      watch = jobsB.prepare("SELECT id FROM jobs WHERE session_key=? AND name='watch-job' AND state IN ('running','starting')").get(betaKey);
+    } finally {
+      jobsB.close();
+    }
+    assert.ok(watch, "watch-job must be back on beta");
+    const stopWatch = await mcpTool(stB.door, betaRow.token, "job_stop", { id: watch.id });
+    assert.equal(stopWatch.isError, false, stopWatch.text);
+    await given("watch-job stopped on beta", () => !jobRunningOn(b.data, betaKey, "watch-job"), stB.err);
 
     const planPage1 = await mcpTool(stA.door, tok, "station_move", { action: "plan", station: "beta", to: "alpha", module: "chats", limit: 200 });
     assert.equal(planPage1.isError, false, planPage1.text);
