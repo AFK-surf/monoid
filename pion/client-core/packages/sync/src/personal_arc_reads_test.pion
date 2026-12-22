@@ -265,3 +265,216 @@ test "personal Arc: the chat open moved keeps the list after a folder is folded"
     let _ = pa_same(core, 960, 30, "focus " + s)
   }
 }
+
+fn pa_int(j : base_codec::Json, k : String) -> Int {
+  match base_codec::json_get(j, k) { Some(base_codec::Json::Num(n, _)) => n.to_int(); _ => -1 }
+}
+
+fn pa_i64(j : base_codec::Json, k : String) -> Int64 {
+  match base_codec::json_get(j, k) { Some(base_codec::Json::Num(n, _)) => n.to_int64(); _ => -1L }
+}
+
+fn pa_bool(j : base_codec::Json, k : String) -> Bool {
+  match base_codec::json_get(j, k) { Some(base_codec::Json::Bool(b)) => b; _ => false }
+}
+
+test "personal Arc: collapsed unclassified uses full-scope aggregates, loads old openChat apart, keeps unnamed pins, and skips hidden window rows" {
+  let rt = effect::Runtime::new()
+  let (core, shell) = pa_core(rt, false)
+  let st0 = pa_station(0)
+  // Mark old unclassified chats well beyond window=30:
+  // s0c36 (g=108): unclassified -> running
+  // s0c37 (g=111): unclassified -> failed (tone: alert)
+  // s0c38 (g=114): unclassified -> asking
+  // s0c39 (g=117): unclassified -> openChat
+  // s0c34 (g=102): unclassified -> unnamed top pin (NOT in doc.order.top)
+  let now = 1790000000000L
+  let failed_chat = present::cj_with(
+    gp_chat("s0c37", 38, "", now - 910000L),
+    "agents",
+    base_codec::json_arr([base_codec::json_obj([
+      ("key", base_codec::json_str("ag-s0c37")),
+      ("process", base_codec::json_str("cold")),
+      ("lastTurn", base_codec::json_obj([("ending", base_codec::json_str("failed"))])),
+    ])]),
+  )
+  match core.station_events(st0) {
+    Some(ev) => {
+      let _ = ev.apply_sse_batch([
+        wire::Event::{ id: None, name: "chat-shared", data: base_codec::json_stringify(personal_row(gp_chat("s0c36", 37, "", now - 900000L, running=true))) },
+        wire::Event::{ id: None, name: "chat-shared", data: base_codec::json_stringify(personal_row(failed_chat)) },
+        wire::Event::{ id: None, name: "chat-shared", data: base_codec::json_stringify(personal_row(gp_chat("s0c38", 39, "", now - 920000L, asking=true))) },
+        wire::Event::{ id: None, name: "chat-shared", data: base_codec::json_stringify(personal_row(gp_chat("s0c34", 35, "", now - 890000L, pinned=Some(now - 10L)))) },
+      ])
+    }
+    None => panic("no stream")
+  }
+  rt.advance(200)
+  let _ = core.drain_frame()
+  gp_must(core.db.flush_soon() is sql::SqlResult::Ok(_), "seed old marks committed")
+  // Compute exact expected unclassified full-scope aggregates by reading expanded window=200 (all 120 rows).
+  let full = arc_groups_of(core, 100, 200)
+  let mut exp_u = base_codec::Json::Null
+  for g in present::cj_arr(full, "groups") {
+    if present::cj_string(g, "key") == Some("unclassified") { exp_u = g }
+  }
+  let exp_count = pa_int(exp_u, "chatCount")
+  let exp_run = pa_int(exp_u, "runningCount")
+  let exp_alert = pa_int(exp_u, "alertCount")
+  let exp_unread = pa_int(exp_u, "unreadCount")
+  gp_must(exp_count > 90 && exp_run > 0 && exp_alert == 1 && exp_unread > 0, "expected full-scope marks: " + base_codec::json_stringify(exp_u))
+  // Collapse unclassified and open an old unclassified chat beyond window=30 (`s0c39`, thread 40).
+  pa_collapse(core, 110, "\\\"unclassified\\\"")
+  let _ = core.handle_wire("{\"id\":112,\"call\":\"client.focus\",\"params\":{\"visible\":true,\"chat\":{\"station\":\"" + st0 + "\",\"session\":\"s0c39\"}}}")
+  rt.run_ready()
+  let _ = core.drain_frame()
+  let _ = core.drain_pending_wire_events()
+  // Cold collapsed read at window=30 (reset window/memo/caches since set_chats_window only grows) must match exact
+  // full-scope aggregates, retain `s0c39` beyond window=30, include unnamed pin `s0c34`, and skip hidden window rows.
+  core.rows_memo = views::RowsMemo::new()
+  core.chats_windows.rows.clear()
+  core.chats_windows.bases.clear()
+  core.chats_windows.made.clear()
+  core.chats_windows.forget_made()
+  let cold = arc_groups_of(core, 120, 30)
+  let reads_cold = core.rows_memo.json_reads
+  gp_must(pa_int(cold, "more") == -1, "collapsed unclassified must suppress more: " + base_codec::json_stringify(cold))
+  let mut got_u = base_codec::Json::Null
+  let mut saw_unnamed_pin = false
+  for g in present::cj_arr(cold, "groups") {
+    let k = present::cj_string(g, "key").unwrap_or("")
+    if k == "unclassified" { got_u = g }
+    if k == "pin:" + st0 + "/s0c34" { saw_unnamed_pin = true }
+  }
+  gp_must(saw_unnamed_pin, "unnamed pin kept at top")
+  gp_must(pa_bool(got_u, "collapsed"), "collapsed flag")
+  gp_must(pa_int(got_u, "chatCount") == exp_count, "chatCount mismatch: " + base_codec::json_stringify(got_u) + " vs " + exp_count.to_string())
+  gp_must(pa_int(got_u, "runningCount") == exp_run, "runningCount mismatch")
+  gp_must(pa_int(got_u, "alertCount") == exp_alert, "alertCount mismatch")
+  gp_must(pa_int(got_u, "askingCount") == 1, "askingCount from SQLite asks mismatch: " + pa_int(got_u, "askingCount").to_string())
+  gp_must(pa_int(got_u, "unreadCount") == exp_unread, "unreadCount mismatch")
+  // s0c0 (g=0, now) is filed in folder f0; s1c0 (g=1, now-1000) is the newest unclassified chat.
+  gp_must(pa_i64(got_u, "latestActiveAt") == now - 1000L, "latestActiveAt mismatch: " + pa_i64(got_u, "latestActiveAt").to_string())
+  let u_items = present::cj_arr(got_u, "items")
+  gp_must(u_items.length() == 1 && present::cj_string(u_items[0], "id") == Some("s0c39"), "old openChat retained: " + base_codec::json_stringify(got_u))
+  let u_breaks = present::cj_arr(got_u, "dayBreaks")
+  gp_must(u_breaks.length() == 1 && pa_int(u_breaks[0], "at") == 0, "old openChat preserves dayBreak: " + base_codec::json_stringify(got_u))
+  // 18 folder rows + 4 named top pins + 1 unnamed pin + 1 openChat = 24 rows (0 of the 90+ hidden unclassified rows read!).
+  gp_must(reads_cold <= 25, "collapsed unclassified must not read hidden window rows, read " + reads_cold.to_string())
+  // Warm == cold byte-for-byte.
+  let _ = pa_same(core, 130, 30, "collapsed unclassified warm==cold")
+  // Switching openChat to another old unclassified chat updates the retained row cleanly.
+  let _ = core.handle_wire("{\"id\":135,\"call\":\"client.focus\",\"params\":{\"visible\":true,\"chat\":{\"station\":\"" + st0 + "\",\"session\":\"s0c38\"}}}")
+  rt.run_ready()
+  let _ = core.drain_frame()
+  let _ = core.drain_pending_wire_events()
+  let switched = arc_groups_of(core, 136, 30)
+  let mut sw_u = base_codec::Json::Null
+  for g in present::cj_arr(switched, "groups") { if present::cj_string(g, "key") == Some("unclassified") { sw_u = g } }
+  let sw_items = present::cj_arr(sw_u, "items")
+  gp_must(sw_items.length() == 1 && present::cj_string(sw_items[0], "id") == Some("s0c38"), "switched old openChat retained: " + base_codec::json_stringify(sw_u))
+  // Folding a folder while unclassified stays collapsed reads 0 SQL statements.
+  let _ = pa_subscribe(core, 30)
+  let _ = core.drain_pending_wire_events()
+  let from_fold = shell.ran.length()
+  pa_collapse(core, 140, "\\\"unclassified\\\",\\\"folder:f0\\\"")
+  rt.run_ready()
+  let _ = core.drain_frame()
+  let _ = core.drain_pending_wire_events()
+  let (fold_reads, _, _, _) = pa_reads(shell, from_fold)
+  gp_must(fold_reads == 0, "folding folder while unclassified collapsed read " + fold_reads.to_string())
+  // Title-only (non-aggregate) live SSE update to a hidden unclassified chat (s0c31, g=93: mine=true, unread=false,
+  // running=false) while old unclassified openChat `s0c38` is retained must reuse list.body with 0 SQL reads.
+  let hidden_renamed = present::cj_with(personal_row(gp_chat("s0c31", 32, "", now - 93000L, running=false, mine=true, unread=false)), "title", base_codec::json_str("Hidden Renamed"))
+  match core.station_events(st0) {
+    Some(ev) => { let _ = ev.apply_sse_batch([wire::Event::{ id: None, name: "chat-shared", data: base_codec::json_stringify(hidden_renamed) }]) }
+    None => panic("no stream")
+  }
+  let from_hidden_sse = shell.ran.length()
+  rt.advance(200)
+  let _ = core.drain_frame()
+  let _ = core.drain_pending_wire_events()
+  let (hidden_sse_reads, _, _, _) = pa_reads(shell, from_hidden_sse)
+  gp_must(hidden_sse_reads == 0, "title-only SSE on hidden unclassified chat must reuse list.body with 0 SQL reads, got " + hidden_sse_reads.to_string())
+  // Title-only live SSE update to the retained openChat `s0c38` itself must invalidate list.body and immediately update its title.
+  let open_renamed = present::cj_with(personal_row(gp_chat("s0c38", 39, "", now - 920000L, asking=true)), "title", base_codec::json_str("Open Renamed"))
+  match core.station_events(st0) {
+    Some(ev) => { let _ = ev.apply_sse_batch([wire::Event::{ id: None, name: "chat-shared", data: base_codec::json_stringify(open_renamed) }]) }
+    None => panic("no stream")
+  }
+  rt.advance(200)
+  let _ = core.drain_frame()
+  let mut saw_open_renamed = false
+  for ev in core.drain_pending_wire_events() {
+    if ev.0.contains("\"id\":9") && ev.0.contains("Open Renamed") { saw_open_renamed = true }
+  }
+  gp_must(saw_open_renamed, "title-only SSE on retained openChat must invalidate list.body and emit updated title")
+  let after_rename = arc_groups_of(core, 145, 30)
+  let mut rn_u = base_codec::Json::Null
+  for g in present::cj_arr(after_rename, "groups") { if present::cj_string(g, "key") == Some("unclassified") { rn_u = g } }
+  let rn_items = present::cj_arr(rn_u, "items")
+  gp_must(rn_items.length() == 1 && present::cj_string(rn_items[0], "title") == Some("Open Renamed"), "retained openChat title updated: " + base_codec::json_stringify(rn_u))
+  // Live SSE updating an old unclassified chat beyond window updates runningCount immediately.
+  match core.station_events(st0) {
+    Some(ev) => {
+      let _ = ev.apply_sse_batch([
+        wire::Event::{ id: None, name: "chat-shared", data: base_codec::json_stringify(personal_row(gp_chat("s0c33", 34, "", now - 930000L, running=true))) },
+      ])
+    }
+    None => panic("no stream")
+  }
+  rt.advance(200)
+  let _ = core.drain_frame()
+  gp_must(core.db.flush_soon() is sql::SqlResult::Ok(_), "live SSE committed")
+  let after_sse = arc_groups_of(core, 150, 30)
+  let mut sse_u = base_codec::Json::Null
+  for g in present::cj_arr(after_sse, "groups") { if present::cj_string(g, "key") == Some("unclassified") { sse_u = g } }
+  gp_must(pa_int(sse_u, "runningCount") == exp_run + 1, "live SSE updated runningCount")
+  // Expanding unclassified loads its window rows and restores more.
+  pa_collapse(core, 160, "")
+  rt.run_ready()
+  let _ = core.drain_frame()
+  let expanded = arc_groups_of(core, 170, 30)
+  gp_must(pa_int(expanded, "more") > 0, "expanding unclassified restores more")
+}
+
+test "personal Arc: collapsed unclassified read work stays O(1) as unclassified grows 3x and lone bare stays open" {
+  let build = fn(n_loose : Int) -> (Int, Int) {
+    let rt = effect::Runtime::new()
+    let now = 1790000000000L
+    let rows : Array[base_codec::Json] = []
+    for i in 0..<n_loose {
+      rows.push(personal_row(gp_chat("u" + i.to_string(), i + 1, "", now - i.to_int64() * 1000L, running=i == n_loose - 1)))
+    }
+    let (core, shell) = ok_core(rt, rows)
+    let _ = gp_call(core, 10, "folder.create", "{\"scope\":\"" + OPS_WS + "\",\"id\":\"empty1\",\"name\":\"Empty\"}")
+    let _ = gp_call(core, 11, "prefs.set", "{\"groupCollapsed\":{\"" + OPS_WS + "\":\"{\\\"d\\\":true,\\\"x\\\":[]}\"}}")
+    rt.run_ready()
+    let _ = core.drain_frame()
+    core.rows_memo = views::RowsMemo::new()
+    core.chats_windows.forget_made()
+    let from = shell.ran.length()
+    let v = arc_groups_of(core, 20, 40)
+    let (stmts, _, _, _) = pa_reads(shell, from)
+    let mut u = base_codec::Json::Null
+    for g in present::cj_arr(v, "groups") { if present::cj_string(g, "key") == Some("unclassified") { u = g } }
+    gp_must(pa_bool(u, "collapsed"), "collapsed under empty folder")
+    gp_must(pa_int(u, "chatCount") == n_loose, "exact full count")
+    gp_must(pa_int(u, "runningCount") == 1, "oldest running chat counted")
+    gp_must(present::cj_arr(u, "items").length() == 0, "no hidden items emitted")
+    gp_must(core.rows_memo.json_reads == 0, "zero hidden payloads read: " + core.rows_memo.json_reads.to_string())
+    // Delete the empty folder so unclassified is lone bare -> must stay expanded despite d:true!
+    let _ = gp_call(core, 30, "folder.delete", "{\"scope\":\"" + OPS_WS + "\",\"id\":\"empty1\"}")
+    rt.run_ready()
+    let _ = core.drain_frame()
+    let bare = arc_groups_of(core, 40, 40)
+    let bare_gs = present::cj_arr(bare, "groups")
+    gp_must(bare_gs.length() == 1 && present::cj_string(bare_gs[0], "key") == Some("unclassified"), "lone bare group")
+    gp_must(base_codec::json_get(bare_gs[0], "collapsed").is_none(), "lone bare stays expanded")
+    gp_must(present::cj_arr(bare_gs[0], "items").length() == 40, "lone bare loads window rows")
+    (stmts, core.rows_memo.json_reads)
+  }
+  let (s1, _) = build(100)
+  let (s3, _) = build(300)
+  gp_must(s3 <= s1, "SQL statement count grew at 3x: 1x=" + s1.to_string() + ", 3x=" + s3.to_string())
+}

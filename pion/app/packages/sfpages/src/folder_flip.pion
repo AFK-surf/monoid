@@ -192,7 +192,7 @@ fn drop_slot_shown(slot : DropSlot, days : Array[sfbase::ChatDay]) -> Bool {
       if day.group_kind == "pin" || day.group_kind == "folder" { keys.push(day.key) }
     } else if day.key == slot.group {
       if slot.prior_count is Some(count) && day.chat_count > count {
-        hidden_arrival = if day.key == "unclassified" { day.chat_count > day.items.length() } else { day.collapsed }
+        hidden_arrival = if day.key == "unclassified" { day.collapsed || day.chat_count > day.items.length() } else { day.collapsed }
       }
       for item in day.items { keys.push(sfbase::folder_chat_key_of(item)) }
       break

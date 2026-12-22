@@ -57,6 +57,8 @@ struct ListReads {
   mut unknown_runtimes : Array[String]
   mut expires : Int64
   mut group_by_project : Bool
+  mut personal_collapsed : Bool
+  mut personal_loose : Option[PersonalLooseSummary]
   mut had_outbox : Bool
   /// What its rows asked as it was made, none answered then (`station`, thread, seq): asked again before it is reused.
   mut asking : Array[(String, Int, Int)]
@@ -117,6 +119,8 @@ fn ListReads::new() -> ListReads {
     unknown_runtimes: [],
     expires: 0L,
     group_by_project: false,
+    personal_collapsed: false,
+    personal_loose: None,
     had_outbox: false,
     asking: [],
     has_pending: false,
@@ -456,6 +460,7 @@ pub fn RowsMemo::invalidate_openers(self : RowsMemo) -> Unit {
 fn ListReads::drop_window(self : ListReads) -> Unit {
   self.overlay_shrink = false
   self.body = None
+  self.personal_loose = None
   self.window = None
   self.group_window = None
   self.window_gen = -1L
@@ -474,6 +479,8 @@ fn ListReads::drop_reads(self : ListReads) -> Unit {
   self.drop_window()
   self.drop_counts()
   self.arc_grouped = false
+  self.personal_collapsed = false
+  self.personal_loose = None
   self.emitted_groups.clear()
   self.expanded_groups.clear()
   self.open_chat_station = ""
@@ -820,7 +827,7 @@ fn ListReads::apply_counts(list : ListReads, station : String, old : Option[List
     Some((rows, _)) => rows
     None => match list.group_sums.get(station) {
       Some(xs) => xs
-      None => { if list.group_by_project { list.body = None }; return }
+      None => { if list.group_by_project || list.personal_collapsed { list.body = None }; return }
     }
   }
   let a = match old { Some(x) => x.project.unwrap_or(""); None => "" }
@@ -954,6 +961,7 @@ fn ListReads::row_told(list : ListReads, station : String, id : String, before :
     if !keep_body { list.body = None }
     return
   }
+  if list.personal_collapsed { list.row_told_personal_collapsed(station, id, old, next); return }
   match (old, next) {
     (Some(a), None) if !now_apart && !list.has_pending && !list.has_changing && !list.had_outbox &&
     list.count_gen >= 0L && list.counts.contains(station) => {

@@ -386,3 +386,150 @@ fn arc_counts_taken(covered : Array[ArcApartRow], q : ChatWindowQuery, f : ChatL
     }
   }
 }
+
+fn read_pinned_window(db : sql::Sql, stmt : String, params : Array[sql::SqlParam], out : Array[(ChatWindowRow, Option[Int64], Option[String])]) -> sql::SqlResult[Unit] {
+  db.query_each(stmt, params, fn(r : sql::SqlRow) -> Bool {
+    out.push((window_row(r), r.col_opt_int64(6), r.col_opt_text(7)))
+    true
+  })
+}
+
+fn sql_chat_pinned_visible() -> String {
+  "SELECT s.key, (SELECT json_group_array(json_array(station, id, pinned_at, last_active, ord, thread, session)) FROM (" +
+  "SELECT c.station, c.id, c.pinned_at, c.last_active, c.ord, c.thread, c.session " +
+  "FROM chat AS c INDEXED BY chat_visible " +
+  "WHERE c.station = json_extract(s.value, '$[0]') AND c.archived = 0 AND coalesce(c.led, 0) = 0 AND coalesce(c.hidden, 0) = 0 " +
+  "AND (c.mine = 1) = json_extract(s.value, '$[1]') AND c.pinned_at IS NOT NULL " +
+  "AND (?2 = '' OR c.thread IS NULL OR instr(?2, char(1) || c.station || char(2) || c.thread || char(1)) = 0) " +
+  "AND (?3 = '' OR c.session IS NULL OR instr(?3, char(1) || c.station || char(2) || c.session || char(1)) = 0) " +
+  "ORDER BY c.pinned_at DESC, c.last_active DESC, c.ord, c.id LIMIT ?4)) " +
+  "FROM json_each(?1) AS s"
+}
+
+fn unpack_pinned_visible(text : String, out : Array[(ChatWindowRow, Option[Int64], Option[String])]) -> Unit {
+  match base_codec::json_parse(text) {
+    base_codec::JsonParseResult::Ok(base_codec::Json::Arr(xs)) => {
+      for x in xs {
+        match x {
+          base_codec::Json::Arr(r) if r.length() >= 7 => {
+            let wr = ChatWindowRow::{
+              station: sql::col_text(r, 0),
+              archived: 0,
+              id: sql::col_text(r, 1),
+              pinned_at: sql::col_opt_int64(r, 2),
+              last_active: sql::col_int64(r, 3),
+              ord: sql::col_double(r, 4),
+            }
+            out.push((wr, sql::col_opt_int64(r, 5), sql::col_opt_text(r, 6)))
+          }
+          _ => ()
+        }
+      }
+    }
+    _ => ()
+  }
+}
+
+fn sql_chat_pinned_tail(index : String, cond : String, terms : String, limit_param : String) -> String {
+  "SELECT c.station, c.archived, c.id, c.pinned_at, c.last_active, c.ord, c.thread, c.session " +
+  "FROM chat AS c INDEXED BY " + index + " WHERE " + cond + " AND c.pinned_at IS NOT NULL " +
+  terms + " ORDER BY c.pinned_at DESC, c.last_active DESC LIMIT " + limit_param
+}
+
+fn sql_chat_pinned_tag(unread : Bool) -> String {
+  let index = if unread { "chat_tag_unread" } else { "chat_tag_window" }
+  let u = if unread { " AND t.unread = 1" } else { "" }
+  "SELECT t.station, t.archived, t.id, t.pinned_at, t.last_active, t.ord, t.thread, t.session " +
+  "FROM chat_tag AS t INDEXED BY " + index +
+  " WHERE t.archived = 0" + u + " AND t.tag = ?1 AND t.pinned_at IS NOT NULL " +
+  "AND instr(?2, char(1) || t.station || char(1)) > 0 " +
+  "AND (?3 = 0 OR t.mine = 1) AND (?4 = 2 OR t.hidden = ?4) AND t.led = 0 AND (?5 = 0 OR t.watched = 1)\n" +
+  project_terms_t +
+  "ORDER BY t.pinned_at DESC, t.last_active DESC LIMIT ?10"
+}
+
+/// First `q.limit` pinned listed chats matching `(q, f)` (excluding `apart`), with their indexed `thread`/`session` keys.
+/// Every branch seeks `pinned_at IS NOT NULL` on its covering index with no full scan and no temp B-tree sort.
+pub fn query_chat_window_pinned(db : sql::Sql, q : ChatWindowQuery, f : ChatListFilter) -> sql::SqlResult[Array[(ChatWindowRow, Option[Int64], Option[String])]] {
+  let found : Array[(ChatWindowRow, Option[Int64], Option[String])] = []
+  if q.stations.length() == 0 || q.limit <= 0 { return sql::SqlResult::Ok(found) }
+  let kt = sql::SqlParam::Text(keyed_apart(q.apart_threads))
+  let ks = sql::SqlParam::Text(keyed_apart(q.apart_sessions))
+  let limit = sql::SqlParam::Int(q.limit)
+  let place : Map[String, Int] = Map::new()
+  let uniq : Array[String] = []
+  for st in q.stations {
+    if !place.contains(st) {
+      place.set(st, uniq.length())
+      uniq.push(st)
+    }
+  }
+  if q.hidden == 0 && !q.watching && !f.unread && f.tag.is_none() && f.project_mode == 0 &&
+  db.verified_tables.contains("chat_visible") && !db.indexes_later.contains("chat_visible") {
+    let pairs : Array[base_codec::Json] = []
+    let modes = if q.mine { [1] } else { [1, 0] }
+    for st in uniq {
+      for m in modes {
+        pairs.push(base_codec::json_arr([base_codec::json_str(st), base_codec::json_int(m)]))
+      }
+    }
+    let packed = sql::SqlParam::Text(base_codec::json_stringify(base_codec::json_arr(pairs)))
+    match db.query_each(sql_chat_pinned_visible(), [packed, kt, ks, limit], fn(r : sql::SqlRow) -> Bool {
+      match r.col_opt_text(1) { Some(text) => unpack_pinned_visible(text, found); None => () }
+      true
+    }) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(_) => ()
+    }
+  } else {
+    let st = sql::SqlParam::Text(in_order(uniq))
+    let mine = b01(q.mine)
+    let hidden = sql::SqlParam::Int(q.hidden)
+    let watching = b01(q.watching)
+    let pm = sql::SqlParam::Int(f.project_mode)
+    let proj = sql::SqlParam::Text(f.project)
+    let common_apart = "AND (?5 = '' OR c.thread IS NULL OR instr(?5, char(1) || c.station || char(2) || c.thread || char(1)) = 0) AND (?6 = '' OR c.session IS NULL OR instr(?6, char(1) || c.station || char(2) || c.session || char(1)) = 0)"
+    let common_flags = "AND instr(?1, char(1) || c.station || char(1)) > 0 AND (?2 = 0 OR c.mine = 1) AND (?3 = 2 OR coalesce(c.hidden, 0) = ?3) AND coalesce(c.led, 0) = 0 AND (?4 = 0 OR c.watched = 1) "
+    let read = match f.tag {
+      Some(tag) => read_pinned_window(db, sql_chat_pinned_tag(f.unread), [sql::SqlParam::Text(tag), st, mine, hidden, watching, pm, proj, kt, ks, limit], found)
+      None => if f.unread {
+        read_pinned_window(db, sql_chat_pinned_tail("chat_unread", "c.archived = 0 AND c.unread = 1", common_flags + project_terms_c, "?9"), [st, mine, hidden, watching, pm, proj, kt, ks, limit], found)
+      } else if q.watching {
+        read_pinned_window(db, sql_chat_pinned_tail("chat_watched", "c.archived = 0 AND c.watched = 1", common_flags + project_terms_c, "?9"), [st, mine, hidden, watching, pm, proj, kt, ks, limit], found)
+      } else if q.hidden == 1 {
+        read_pinned_window(db, sql_chat_pinned_tail("chat_hidden", "c.archived = 0 AND c.hidden = 1", common_flags + project_terms_c, "?9"), [st, mine, hidden, watching, pm, proj, kt, ks, limit], found)
+      } else if f.project_mode == 1 {
+        let s_null = sql_chat_pinned_tail("chat_project", "c.archived = 0 AND c.project IS NULL", common_flags + common_apart, "?7")
+        let s_empty = sql_chat_pinned_tail("chat_project", "c.archived = 0 AND c.project = ?1", "AND instr(?2, char(1) || c.station || char(1)) > 0 AND (?3 = 0 OR c.mine = 1) AND (?4 = 2 OR coalesce(c.hidden, 0) = ?4) AND coalesce(c.led, 0) = 0 AND (?5 = 0 OR c.watched = 1) AND (?6 = '' OR c.thread IS NULL OR instr(?6, char(1) || c.station || char(2) || c.thread || char(1)) = 0) AND (?7 = '' OR c.session IS NULL OR instr(?7, char(1) || c.station || char(2) || c.session || char(1)) = 0)", "?8")
+        match read_pinned_window(db, s_null, [st, mine, hidden, watching, kt, ks, limit], found) {
+          sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+          sql::SqlResult::Ok(_) => read_pinned_window(db, s_empty, [sql::SqlParam::Text(""), st, mine, hidden, watching, kt, ks, limit], found)
+        }
+      } else if f.project_mode == 2 {
+        let s_proj = sql_chat_pinned_tail("chat_project", "c.archived = 0 AND c.project = ?1", "AND instr(?2, char(1) || c.station || char(1)) > 0 AND (?3 = 0 OR c.mine = 1) AND (?4 = 2 OR coalesce(c.hidden, 0) = ?4) AND coalesce(c.led, 0) = 0 AND (?5 = 0 OR c.watched = 1) AND (?6 = '' OR c.thread IS NULL OR instr(?6, char(1) || c.station || char(2) || c.thread || char(1)) = 0) AND (?7 = '' OR c.session IS NULL OR instr(?7, char(1) || c.station || char(2) || c.session || char(1)) = 0)", "?8")
+        read_pinned_window(db, s_proj, [proj, st, mine, hidden, watching, kt, ks, limit], found)
+      } else if q.mine {
+        read_pinned_window(db, sql_chat_pinned_tail("chat_mine", "c.archived = 0 AND c.mine = 1 AND coalesce(c.led, 0) = 0", common_flags + common_apart, "?7"), [st, mine, hidden, watching, kt, ks, limit], found)
+      } else {
+        read_pinned_window(db, sql_chat_pinned_tail("chat_recent", "c.archived = 0", common_flags + common_apart, "?7"), [st, mine, hidden, watching, kt, ks, limit], found)
+      }
+    }
+    match read {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(_) => ()
+    }
+  }
+  for i in 1..<found.length() {
+    let cur = found[i]
+    let mut j = i - 1
+    while j >= 0 && window_before(cur.0, found[j].0, place) {
+      found[j + 1] = found[j]
+      j -= 1
+    }
+    found[j + 1] = cur
+  }
+  if found.length() <= q.limit { return sql::SqlResult::Ok(found) }
+  let cut : Array[(ChatWindowRow, Option[Int64], Option[String])] = []
+  for i in 0..<q.limit { cut.push(found[i]) }
+  sql::SqlResult::Ok(cut)
+}

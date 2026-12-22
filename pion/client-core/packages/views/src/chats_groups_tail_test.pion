@@ -45,9 +45,11 @@ test "Arc order puts a newly opened folder before the window cutoff, keeping its
   if take.get("project:z") != Some(2) || pg.manual_of("project:z").join(",") != "st/second,st/first" { panic("read the reopened folder in manual order") }
 }
 
-test "unclassified keeps its rows under collapse all and older per-group preferences" {
+test "unclassified follows collapse all and per-group preferences and reports reopening" {
   for saved in [collapsed_text(true, []), collapsed_text(false, ["unclassified", "project:board"])] {
     let pg = group_paging_of(saved, None, Map::new(), basis=saved)
-    if pg.collapsed("unclassified") || pg.opened("unclassified") || !pg.collapsed("project:board") { panic("section paging") }
+    if !pg.collapsed("unclassified") || pg.opened("unclassified") || !pg.collapsed("project:board") { panic("section paging") }
   }
+  let reopened = group_paging_of(collapsed_text(false, ["project:board"]), None, Map::new(), basis=collapsed_text(false, ["unclassified", "project:board"]))
+  if reopened.collapsed("unclassified") || !reopened.opened("unclassified") || !reopened.collapsed("project:board") { panic("reopen unclassified") }
 }
