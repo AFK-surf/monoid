@@ -67,7 +67,8 @@ fn run_child(w : World, spec : station_drivers::DriverLaunchSpec, prompt : Strin
 
 fn run_child_typed(w : World, spec : station_drivers::DriverLaunchSpec, prompt : String, stop : host_runtime::CancelToken, input : RunnerInput) -> Result[Unit,(TurnFailKind, String)] {
   let fail_kind : Array[TurnFailKind] = [TurnFailKind::Other]
-  let spec = resolve_claude_resume_spec(w, spec, input.profile_home)
+  let (spec, resume_lost) = resolve_claude_resume_spec(w, spec, input.profile_home)
+  let prompt = claude_prompt_with_resume_lost(prompt, input, resume_lost)
   let argv = [spec.program]
   for arg in spec.args { argv.push(arg) }
   let env : Map[String,String] = Map::new()

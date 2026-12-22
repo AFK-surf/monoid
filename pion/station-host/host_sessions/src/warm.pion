@@ -1113,16 +1113,16 @@ fn warm_start(w : World, s : Scope, owner : TurnOwner, row : Map[String,base_cod
           io_eprintln(w,"agy: " + e + "; retrying after " + wait_ms.to_string() + " ms")
         },
         fn(_attempt : Int, turn : WarmTurn, attempt_spec : station_drivers::DriverLaunchSpec, can_retry : Bool) -> (WarmSessionResult, Bool) {
-          let attempt_spec = if attempt_spec.runtime is Mar {
+          let (attempt_spec, claude_resume_lost) = if attempt_spec.runtime is Mar {
             match host_upkeep::probe_mar(w, stop, assets) {
-              Some((program, _)) => station_drivers::DriverLaunchSpec::{ ..attempt_spec, program }
+              Some((program, _)) => (station_drivers::DriverLaunchSpec::{ ..attempt_spec, program }, false)
               None => return (WarmSessionResult::Done(Err("Install Monoid Agent Runtime with monoid-rpc/1 support")), true)
             }
           } else { resolve_claude_resume_spec(w, attempt_spec, turn.input.profile_home) }
           let (argv, options) = warm_spawn_params(prepare_runner_binary(w, binary), runners, id, attempt_spec)
           spawned(w,stamp,data,runners,id,move argv,move options,stop,leave,box,turn,told,fn(link : RunnerSocket) -> Result[WarmAgent,String] {
             match write_who(runners,id,link.pid,attempt_spec,signature,profile_id=profile_id) { Err(e) => io_eprintln(w,e); Ok(_) => () }
-            warm_agent(w,attempt_spec,id,link,turn,stop,leave,false,"",[],true,retry_open=can_retry,profile_id=profile_id,vibe_share=vibe_share,vibe_ws=vibe_ws)
+            warm_agent(w,attempt_spec,id,link,turn,stop,leave,false,"",[],true,retry_open=can_retry,profile_id=profile_id,vibe_share=vibe_share,vibe_ws=vibe_ws,resume_lost=claude_resume_lost)
           },retry_open=can_retry)
         },
         fn() -> Option[String] {
