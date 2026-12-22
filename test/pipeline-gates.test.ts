@@ -3190,7 +3190,7 @@ test("preview runs the ARM64 installer from the build artifact with its relative
   assert.deepEqual(paths, [
     "pion/app/out/setup-arm64/*.exe", "pion/app/out/setup-arm64/*.exe.raw.sha256",
     "pion/app/out/reports-arm64/reports_test_win-arm64.exe", "pion/app/out/reports-arm64/reports_test_win-x64.exe",
-    "pion/app/e2e/win", "pion/app/scripts/waitfor.mjs", "pion/updater/packages/updater_sys/native",
+    "pion/app/e2e/win", "pion/app/scripts/waitfor.mjs",
   ]);
   const steps = jobs["windows-arm64-setup"]!.steps!;
   assert.match(steps[0]!.run!, /Add-MpPreference -ExclusionPath/);
@@ -3213,10 +3213,8 @@ test("preview runs the ARM64 installer from the build artifact with its relative
   for (const path of paths.slice(4)) cpSync(join(import.meta.dirname, "..", path), join(dir, path.slice(5)), { recursive: true });
   const d = join(dir, "app/e2e/win");
   const setup = readFileSync(join(d, "setup.sh"), "utf8");
-  for (const path of ["../../scripts/waitfor.mjs", "../../../updater/packages/updater_sys/native"]) {
-    assert.ok(setup.includes('"$D/' + path + '"'));
-    assert.ok(existsSync(join(d, path)), path);
-  }
+  assert.ok(setup.includes('"$D/../../scripts/waitfor.mjs"'));
+  assert.ok(existsSync(join(d, "../../scripts/waitfor.mjs")));
 });
 
 test("preview publishes each successful Windows build only on main pushes", () => {

@@ -4,9 +4,9 @@
 //   - Icon table & palette registration
 //   - `math.json` & `math-mac.textrec` pre-build fixture consistency
 
+import "crypto"
 import "pixels"
 import "sf"
-import "zip"
 
 fn check_native_assets(cond : Bool, msg : String) -> Unit {
   if !cond {
@@ -32,7 +32,7 @@ test "code_face_ttf decoded length, TrueType header, and exact SHA-256" {
   check_native_assets(b[2].to_int() == 0, "ttf header byte 2")
   check_native_assets(b[3].to_int() == 0, "ttf header byte 3")
   check_native_assets(
-    zip::sha256(b) == "9a4444c811d0f6a513e2390a4490a1da6acf9a63e7cce7eb763850856a4038fa",
+    crypto::sha256_hex(b) == "9a4444c811d0f6a513e2390a4490a1da6acf9a63e7cce7eb763850856a4038fa",
     "code_face_ttf exact SHA-256",
   )
 }
@@ -45,7 +45,7 @@ test "math_glyphs_gz decoded length, gzip header, exact SHA-256, and glyph outli
   check_native_assets((gz[0].to_int() & 0xFF) == 0x1F, "gzip magic byte 0")
   check_native_assets((gz[1].to_int() & 0xFF) == 0x8B, "gzip magic byte 1")
   check_native_assets(
-    zip::sha256(gz) == "7fdd1b483df973987efc5d9731fc09d348e71346905604ed2f48ffdc295814f4",
+    crypto::sha256_hex(gz) == "7fdd1b483df973987efc5d9731fc09d348e71346905604ed2f48ffdc295814f4",
     "math_glyphs_gz exact SHA-256",
   )
   let table = match sf::math_glyph_table() {
@@ -101,7 +101,7 @@ test "pre-build math.json and math-mac.textrec fixtures match exact SHA-256 and 
   let mj = math_json_fixture_bytes()
   check_native_assets(mj.length() == 15052, "math.json length")
   check_native_assets(
-    zip::sha256(mj) == "7398fa93cdd39be955d010c31728cb64979db94a89ad3f8fc8fe6ab97b11d13f",
+    crypto::sha256_hex(mj) == "7398fa93cdd39be955d010c31728cb64979db94a89ad3f8fc8fe6ab97b11d13f",
     "math.json exact SHA-256",
   )
   let mj_str = bytes_to_str(mj)
@@ -111,7 +111,7 @@ test "pre-build math.json and math-mac.textrec fixtures match exact SHA-256 and 
   let mt = math_textrec_fixture_bytes()
   check_native_assets(mt.length() == 5363, "math-mac.textrec length")
   check_native_assets(
-    zip::sha256(mt) == "eb3197183f1252d7382e30e4e1b20022f7111664f023421a3e844ae88faa2cc1",
+    crypto::sha256_hex(mt) == "eb3197183f1252d7382e30e4e1b20022f7111664f023421a3e844ae88faa2cc1",
     "math-mac.textrec exact SHA-256",
   )
 }

@@ -314,16 +314,9 @@ else
       cat "$SF_SRC/pion/station/TOOLCHAIN" \
         "$SF_SRC/pion/updater/pion.toml" "$SF_SRC/pion/updater/pion.lock" \
         "$SF_SRC/pion/updater/scripts/build.sh" \
-        "$SF_SRC/pion/updater/packages/updater_core/pion.toml" \
-        "$SF_SRC/pion/updater/packages/updater_sys/pion.toml" \
         "$SF_SRC/pion/updater/packages/updater_cli/pion.toml" \
         "$SF_SRC/pion/base/packages/base_codec/pion.toml" \
         "$SF_SRC/pion/base/packages/base_codec/src"/*.pion \
-        "$SF_SRC/pion/updater/packages/updater_core/src"/*.pion \
-        "$SF_SRC/pion/updater/packages/updater_sys/src"/*.pion \
-        "$SF_SRC/pion/updater/packages/updater_sys/native"/*.h \
-        "$SF_SRC/pion/updater/packages/updater_sys/native"/*.c \
-        "$SF_SRC/pion/updater/packages/updater_sys/native"/*.m \
         "$SF_SRC/pion/updater/packages/updater_cli/src"/*.pion
     } | shasum -a 256 | cut -c1-12)
     UPDATER_BIN="$OUT/stillfail-updater-$UPDATER_HASH"

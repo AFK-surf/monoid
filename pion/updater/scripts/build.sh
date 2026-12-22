@@ -99,7 +99,6 @@ ensure_zig() {
   printf '%s\n' "$zbin"
 }
 
-SYS_NATIVE="$UPDATER_DIR/packages/updater_sys/native"
 work="$(mktemp -d "${TMPDIR:-/tmp}/pion-updater-build-$target.XXXXXX")"
 trap 'rm -rf "$work"' EXIT
 mkdir -p "$(dirname "$out")"
@@ -171,16 +170,12 @@ fi
 
 "${cc[@]}" -std=c11 -O2 "${cc_extra[@]}" ${rt_extra[@]+"${rt_extra[@]}"} -I"$PION_RT_DIR" \
   -DPION_RT_WITH_MATH -c "$PION_RT_DIR/pion_rt.c" -o "$work/pion_rt.o"
-"${cc[@]}" -std=c11 -O2 "${cc_extra[@]}" -Wall -Wextra -Werror \
-  -c "$SYS_NATIVE/updater_sys.c" -o "$work/updater_sys.o"
 
-objs=("$work/libupdater_cli.a" "$work/pion_rt.o" "$work/updater_sys.o")
+# The archive also carries `updater_sys`'s natives (its pion.toml's `c_sources`), compiled by the same `target-cc.sh`.
+objs=("$work/libupdater_cli.a" "$work/pion_rt.o")
 
 case "$target" in win32-*) is_win=1 ;; *) is_win=0 ;; esac
 if [ "$is_win" = 1 ]; then
-  "${cc[@]}" -std=c11 -O2 "${cc_extra[@]}" -Wall -Wextra -Werror \
-    -c "$SYS_NATIVE/updater_sys_win.c" -o "$work/updater_sys_win.o"
-  objs+=("$work/updater_sys_win.o")
   # Embed an asInvoker UAC manifest so Windows Installer Detection does not
   # reject CreateProcessW on stillfail-updater.exe with ERROR_ELEVATION_REQUIRED (740).
   cat > "$work/asinvoker.manifest" <<'MANIFEST'
@@ -198,15 +193,6 @@ MANIFEST
   printf '1 24 "asinvoker.manifest"\n' > "$work/updater.rc"
   (cd "$work" && "$zig_exe" rc -fo updater.res updater.rc)
   objs+=("$work/updater.res")
-else
-  "${cc[@]}" -std=c11 -O2 "${cc_extra[@]}" -Wall -Wextra -Werror \
-    -c "$SYS_NATIVE/updater_sys_posix.c" -o "$work/updater_sys_posix.o"
-  objs+=("$work/updater_sys_posix.o")
-  if [ "$target" = "darwin-arm64" ]; then
-    "${cc[@]}" -O2 -fobjc-arc "${cc_extra[@]}" -Wall -Wextra -Werror \
-      -c "$SYS_NATIVE/updater_sys_mac.m" -o "$work/updater_sys_mac.o"
-    objs+=("$work/updater_sys_mac.o")
-  fi
 fi
 
 "${cc[@]}" -O2 "${cc_extra[@]}" -o "$out" "${objs[@]}" "${libs[@]}"

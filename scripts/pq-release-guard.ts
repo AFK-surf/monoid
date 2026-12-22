@@ -17,7 +17,7 @@ const KEY_MIRROR_FILES = [
   "shared/release-keys.ts",
   "pion/client-core/packages/vault/src/app_release.pion",
   "pion/station-main/packages/station_cli/src/update_signed.pion",
-  "pion/updater/packages/updater_core/src/manifest.pion",
+  "pion/updater/packages/updater_cli/src/release_policy.pion",
   "station/native/rescue/src/lifecycle.rs",
 ] as const;
 

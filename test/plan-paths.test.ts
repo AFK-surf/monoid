@@ -15,11 +15,11 @@ function planTest(name: string, prepare: (checkPlan: Group["checkPlan"]) => void
 
 planTest("the station and its Mac bundle follow the updater's release inputs", (checkPlan) => {
   for (const [file, expected] of [
-    ["pion/updater/packages/updater_sys/native/updater_sys.c", "true"],
+    ["pion/updater/packages/updater_cli/src/main.pion", "true"],
     ["pion/updater/scripts/build.sh", "true"],
     ["pion/base/packages/base_codec/src/codec.pion", "true"],
     ["pion/updater/scripts/test.sh", "false"],
-    ["pion/updater/packages/updater_core/src/core_test.pion", "false"],
+    ["pion/updater/packages/updater_cli/src/wal_test.pion", "false"],
     ["pion/updater/AGENTS.md", "false"],
   ] as const) {
     checkPlan(file, {}, (flags) => {

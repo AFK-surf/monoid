@@ -591,7 +591,7 @@ if part ts; then
     step "pq-tls guard test" node --test test/pq-tls-guard.test.ts
   fi
   # Release signing keys mirror SSOT byte-for-byte across TS/Pion/Rust.
-  if touches '^shared/release-keys\.ts$|^pion/client-core/packages/vault/src/app_release\.pion$|^pion/station-main/packages/station_cli/src/update_signed\.pion$|^pion/updater/packages/updater_core/src/manifest\.pion$|^station/native/rescue/src/lifecycle\.rs$|^scripts/pq-release-guard\.ts$|^test/pq-release-guard\.test\.ts$'; then
+  if touches '^shared/release-keys\.ts$|^pion/client-core/packages/vault/src/app_release\.pion$|^pion/station-main/packages/station_cli/src/update_signed\.pion$|^pion/updater/packages/updater_cli/src/release_policy\.pion$|^station/native/rescue/src/lifecycle\.rs$|^scripts/pq-release-guard\.ts$|^test/pq-release-guard\.test\.ts$'; then
     step "pq-release: RELEASE_KEYS byte parity across TS/Pion/Rust" node scripts/pq-release-guard.ts
   fi
   if [ $tests_ran = 0 ] && touches '^scripts/pq-release-guard\.ts$|^test/pq-release-guard\.test\.ts$'; then

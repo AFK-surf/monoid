@@ -277,18 +277,6 @@ int wmain(int argc, wchar_t **argv) {
   return 0;
 }
 CEOF
-SYS_NATIVE="$D/../../../updater/packages/updater_sys/native"
-(cd "$SLOTE2E/src" && cl.exe -nologo -O2 -W3 -D_CRT_SECURE_NO_WARNINGS -I"$(w "$SYS_NATIVE")" \
-  "$(w "$SYS_NATIVE/updater_sys_test.c")" "$(w "$SYS_NATIVE/updater_sys_win.c")" "$(w "$SYS_NATIVE/updater_sys.c")" \
-  winhttp.lib bcrypt.lib userenv.lib shell32.lib advapi32.lib -Fe"$(w "$SLOTE2E/src/updater_sys_test.exe")" > "$OUT/sys-test-build.log" 2>&1)
-sys_build_rc=$?
-sys_run_rc=1
-if [ $sys_build_rc = 0 ]; then
-  "$SLOTE2E/src/updater_sys_test.exe" > "$OUT/sys-test-run.log" 2>&1
-  sys_run_rc=$?
-fi
-check "compiled and passed Windows native updater_sys_test.exe (NTFS hardlink, retry rename, exe_in_use + Toolhelp32)" \
-  '[ $sys_build_rc = 0 ] && [ $sys_run_rc = 0 ] && grep -Fq "updater_sys_test: ALL PASS" "$OUT/sys-test-run.log"'
 (cd "$SLOTE2E/src" && cl.exe -nologo -O2 -W3 -D_CRT_SECURE_NO_WARNINGS slot_probe.c -Fe"$(w "$SLOTE2E/src/slot_probe.exe")" > "$OUT/slot-probe-build.log" 2>&1)
 probe_rc=$?
 check "compiled real Windows slot_probe.exe for updater E2E" '[ $probe_rc = 0 ] && [ -f "$SLOTE2E/src/slot_probe.exe" ]'

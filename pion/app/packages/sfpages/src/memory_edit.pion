@@ -1,12 +1,12 @@
 import "codec"
 import "collections"
+import "crypto"
 import "settings"
 import "sf"
 import "signals"
 import "ui"
 import "utf16"
 import "view"
-import "zip"
 
 // A memory page's file as a person edits it (memory_doc's 编辑): MEMORY.md, or a team skill's SKILL.md or a Markdown
 // page beside it, its whole text in one field (no card around it), saved with the hash of what was read
@@ -295,7 +295,7 @@ fn MemoryEdit::save(self : MemoryEdit, core : settings::Core, address : String, 
   }
   let params : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("station", settings::str(address)), ("path", settings::str(self.path.untracked())), ("text", settings::str(self.field.text()))])
   if !force {
-    params.set("baseHash", settings::str(zip::sha256(utf16::encode_utf8(self.base.v))))
+    params.set("baseHash", settings::str(crypto::sha256_hex(utf16::encode_utf8(self.base.v))))
   }
   let resolving = self.resolve.untracked()
   if resolving != "" {
