@@ -299,6 +299,30 @@ test "active_core_kind resolves static entrypoints, and hang_summary keeps >60s 
 }
 
 ///|
+test "severe hang reports mark hidden stalls and have no peak limit" {
+  for counted in [true, false] {
+    for ms in [1999.0, 2000.0, 34009.0, 60000.0, 60001.0] {
+      let h = local_hang(.Stall, ms, ms)
+      for allowed in [true, false] {
+        let context = "counted=\{counted} stall_ms=\{ms} allowed=\{allowed}"
+        if raises_hang_peak(ms, counted, 0.0) != (counted && ms <= 60000.0) {
+          panic("wrong peak decision: " + context)
+        }
+        let report = hang_error_message(h, counted, fn() { allowed })
+        if allowed && ms >= 2000.0 {
+          guard report is Some(message) else { panic("missing report: " + context) }
+          let base = "page=Chat stall_ms=\{ms.to_int()} passes=0 cause=stall"
+          let expected = if counted { base } else { base + " hidden=1" }
+          if message != expected { panic("wrong report: " + context + " got " + message) }
+        } else if report is Some(_) {
+          panic("unexpected report: " + context)
+        }
+      }
+    }
+  }
+}
+
+///|
 test "only hangs counted in the foreground summary set its peak" {
   let previous = max_hang_ms.v
   max_hang_ms.v = 0.0
