@@ -68,7 +68,7 @@ fn rmp3_handle(base : String) -> CopiesHandle {
     roster_dirty: AtomicInt::new(0),
     chats: ChatReads::new(),
     history: history,
-    restarts: Channel::new(1), writes: kept_write_gate_new(), traces: host_runtime::BoundedChan::new(1),
+    restarts: Channel::new(1), writes: kept_write_gate_new(), traces: host_runtime::BoundedChan::new(1), overview_state: copies_overview_state_new(),
   }
 }
 
