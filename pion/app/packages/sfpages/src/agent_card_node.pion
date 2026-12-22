@@ -36,7 +36,11 @@ pub fn agent_card_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef
   let card = fn() { card_topic.get().value }
   // (what was last opened from it, while it is presented: the card kept open)
   let opened : signals::Signal[Option[sf::Anchor]] = signals::signal(Option::None, same=fn(x, y) { x == y })
+  let move_waiting : signals::Signal[Bool] = signals::signal(false)
   let held = fn() {
+    if move_waiting.get() {
+      return true
+    }
     match opened.get() {
       Some(at) => sf::presented_from(at)
       Option::None => false
@@ -222,6 +226,23 @@ pub fn agent_card_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef
               sfbase::open_page(.Drive(sfbase::DriveAt::{ station: station, root: Some(ws), path: "" }))
             }
           }, icon=fn() { "folder" }, plain=true, loc="src/sfpages/agent_card_node.pion@stillfail")
+        }, loc="src/sfpages/agent_card_node.pion@stillfail")
+        let move_action = rows.memo(fn() { chat_station_move_of(src, r) })
+        rows.show(fn() { move_action() is Some(_) }, at_once=true, fn(m) {
+          sf::panel_row_node(m, fn() {
+            match move_action() {
+              Some(act) => chat_station_move_label(act)
+              Option::None => ""
+            }
+          }, fn() {
+            if move_waiting.untracked() {
+              return
+            }
+            guard signals::untracked(move_action) is Some(act) else { return }
+            guard signals::untracked(from) is Some(c) else { return }
+            let at : sf::Beside = .Node(c)
+            open_chat_station_move(src, r, act, from=at, side=.Right, on_wait=fn(w) { move_waiting.set(w) }, on_open=fn() { opened.set(Some(at.anchor())) })
+          }, icon=fn() { "move" }, plain=true, busy=fn() { move_waiting.get() }, loc="src/sfpages/agent_card_node.pion@stillfail")
         }, loc="src/sfpages/agent_card_node.pion@stillfail")
       }, loc="src/sfpages/agent_card_node.pion@stillfail")
       |> ignore

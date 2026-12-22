@@ -872,7 +872,7 @@ fn fixture_days_head(f : Fixture) -> Array[codec::Json] {
   let today = if f.mode == "home-pins" || f.mode == "chat-actions" { collections::arr_map(today, fix_pins) } else { today }
   let today = if f.mode == "home-share" { collections::arr_map(today, fix_row_share) } else { today }
   // home-move: 整理发布清单's menu offers 迁移到另一台 station (its viewer an owner: the core's mayMove)
-  let today = if f.mode == "home-move" || f.mode == "home-move-held" { collections::arr_map(today, fix_row_move) } else { today }
+  let today = if f.mode == "home-move" || f.mode == "home-move-held" || f.mode == "chat-agent-move" { collections::arr_map(today, fix_row_move) } else { today }
   let today = if f.mode.starts_with("chat-moving") || (f.mode == "home-move-held" && f.step == 5) { collections::arr_map(today, fn(r) { fix_row_moving(r, f) }) } else { today }
   // chat-opener: the first row's chat and 夜里的构建 opened by 和 Ana 一起看新版的引导页's agent (chat_create)
   let today = if f.mode.starts_with("chat-opener") {

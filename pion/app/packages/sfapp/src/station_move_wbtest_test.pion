@@ -1059,3 +1059,100 @@ test "chat move: members have no controls, held transfers explain why pause cann
     }
   }
 }
+
+///|
+test "mobile agent sheet offers move row when authorized, keeps label column narrow, and starts move.start" {
+  let calls : Array[Made] = []
+  let t = wide_tester(calls, mode="chat-agent-move", w=390.0, h=844.0, platform=2, before=fn(src) {
+    open_fixture_over("chat-agent-move", src)
+  })
+  t.draw()
+  t.run_for(ui::move_most_ms)
+  let label = sf::t("web-pages.stations.move.menu")
+  if t.find(label) is Option::None { panic("missing move row in mobile agent sheet: " + move_all_words(t)) }
+  let (st_x, _, _, _) = move_at(t, "Willow")
+  let (acct_x, _, _, _) = move_at(t, sf::t("android-chat.agent.account"))
+  if st_x - acct_x > 120.0 {
+    panic("move label widened agent sheet label_w: st_x=\{dmath::format_double_shortest(st_x)} acct_x=\{dmath::format_double_shortest(acct_x)}")
+  }
+  t.click(.Button, label=label)
+  t.run_for(ui::move_most_ms)
+  if !move_said(t, "Cedar") || !move_said(t, "Maple") {
+    panic("move picker did not open from mobile agent sheet: " + move_all_words(t))
+  }
+  move_press(t, "Cedar")
+  let asked = move_calls(calls, "move.start")
+  if asked.length() != 1 { panic("expected 1 move.start, got \{asked.length()}") }
+  let p = Some(asked[0])
+  if (settings::text(p, "station"), settings::text(p, "to"), settings::text(p, "module"), settings::text(p, "item"), settings::flag(p, "withNeeds")) != ("ws1/st1", "st3", "chats", "s-c1", true) {
+    panic("unexpected move.start params: " + asked[0].stringify())
+  }
+}
+
+///|
+test "mobile agent sheet offers offline handoff row and fits narrow 320px 1.3x across locales and looks" {
+  let calls : Array[Made] = []
+  let t = wide_tester(calls, mode="chat-handoff-agent", w=390.0, h=844.0, platform=2, before=fn(src) {
+    open_fixture_over("chat-handoff-agent", src)
+  })
+  t.draw()
+  t.run_for(ui::move_most_ms)
+  let label = sf::t("web-pages.chat.handoff.menu")
+  if t.find(label) is Option::None { panic("missing handoff row in mobile agent sheet: " + move_all_words(t)) }
+  t.click(.Button, label=label)
+  t.run_for(ui::move_most_ms)
+  if t.find(sf::t("web-pages.chat.handoff.pick")) is Option::None { panic("handoff picker did not open: " + move_all_words(t)) }
+  t.click(.Button, label="Maple")
+  t.run_for(ui::move_most_ms)
+  t.click(.Button, label="接着做")
+  t.run_for(ui::move_most_ms)
+  if move_calls(calls, "copies.handoff").length() != 1 { panic("expected 1 copies.handoff call") }
+  for comma in [false, true] {
+    for lang in ["zh", "en"] {
+      let env = if comma { [("STILLFAIL_LOCALE", lang), ("STILLFAIL_LOOK", "comma")] } else { [("STILLFAIL_LOCALE", lang)] }
+      let base = sffixture::fixture("chat-handoff-agent")
+      let nt = ui::Tester::new(fn(c) { view(c, base) }, tree=fn(root) {
+        new_run()
+        sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" })
+        open_fixture_over("chat-handoff-agent", base)
+        app_tree(base)(root)
+      }, w=320.0, h=568.0, platform=2, corners_held=!comma, env=env, loc="src/sfapp/station_move_wbtest.pion@stillfail")
+      nt.set_font_scale(1.3)
+      nt.run_for(ui::move_most_ms)
+      let row_label = sf::t("web-pages.chat.handoff.menu")
+      let btn = nt.get(.Button, label=row_label).rect
+      if !(btn.2 > 0.0 && btn.0 + btn.2 <= 320.0 + 0.5) {
+        panic("mobile agent handoff overflow (comma=\{comma}, lang=\{lang})")
+      }
+      let sq = collections::arr_filter(nt.squeeze_faults(), fn(f) {
+        // `hover.pion` usage tile captions (`费用估算`/`缓存命中`/`Est. cost`/`Cache hits`) already wrap at 320px 1.3x,
+        // and the full handoff phrase may wrap gracefully to 2 lines beside its icon and chevron (`accounts_wbtest` pattern).
+        !f.contains("sfpages/hover.pion") && !f.contains("for what shares their row")
+      })
+      let wo = nt.words_over_now()
+      if !(sq == [] && wo == []) {
+        panic("mobile agent handoff faults (comma=\{comma}, lang=\{lang}): squeeze=" + sq.join("; ") + " over=" + wo.join("; "))
+      }
+    }
+  }
+}
+
+///|
+test "wide capsule agent card offers move row when authorized and opens picker" {
+  let calls : Array[Made] = []
+  let t = wide_tester(calls, mode="home-move")
+  t.draw()
+  t.run_for(ui::move_most_ms)
+  move_press(t, "整理发布清单")
+  t.draw()
+  t.run_for(ui::move_most_ms)
+  let cap = t.get(.Button, label="Claude")
+  t.tap(cap.rect.0 + cap.rect.2 / 2.0, cap.rect.1 + cap.rect.3 / 2.0)
+  t.draw()
+  t.run_for(ui::move_most_ms)
+  let label = sf::t("web-pages.stations.move.menu")
+  if t.find(label) is Option::None { panic("missing move row in wide capsule agent card: " + move_all_words(t)) }
+  t.click(.Button, label=label)
+  t.run_for(ui::move_most_ms)
+  if !move_said(t, "Cedar") { panic("move picker did not open from wide capsule agent card: " + move_all_words(t)) }
+}
