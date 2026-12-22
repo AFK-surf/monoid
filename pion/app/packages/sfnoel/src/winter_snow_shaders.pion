@@ -4,10 +4,6 @@
 // and reuse the Noel noise helpers (`noel_common_glsl`: `noel_hash12`, `noel_vnoise`, `noel_fbm3`, `noel_feathers`).
 
 ///|
-/// Cards the frost pass takes at once (uniform vec4s 3..15); more are drawn by further passes over the last one.
-let ws_frost_batch : Int = 13
-
-///|
 /// The wipe mask atlas: 8 x 8 tiles of 64 x 32 texels, a tile a frosted card (its own card-local coordinates, so a
 /// wipe stays on the card as it scrolls).
 let ws_mask_tiles_x : Int = 8
@@ -180,12 +176,39 @@ fn ws_pointer_shader_src() -> String {
 }
 
 ///|
-/// The frost over a batch of cards, drawn into a window-sized target. `invar_tex0` the wipe mask atlas (red: how far
-/// a texel is wiped clear), `invar_tex1` the previous batch's output (u1.w = 1). u0 = (window w, h in pt, time s,
-/// dark, + 2 with motion reduced: drawn thin and still), u1 = (corner radius, cards, physical px per pt, has previous), u2 = (mask atlas w, h, tile w, tile h), u3..u15
-/// the cards' boxes (x + slot * 4096, y, w, h) in pt. Each card: an icy haze heavier toward its rim and corners, fern
-/// frost feathers (`noel_feathers`), twinkling crystals, cut by the card's rounded box; the wiped part clear with a
-/// thin melt-glint rim (`cover * (1 - cover) * 4`) and noisy organic edges.
+/// Separable 21-tap Gaussian blur pass (H and V share one shader): `u0 = (step_x, step_y, sigma_px, 0.0)`,
+/// `invar_tex0` = source texture. Premultiplied alpha-normalized accumulation keeps rounded corners free of dark
+/// fringes and cancels partial fade-in alpha so cards stay blurred throughout entrance.
+fn ws_blur_shader_src() -> String {
+  "vec4 invar_frag(vec2 uv) {\n" +
+  "  vec4 u0 = invar_u(0);\n" +
+  "  vec2 step_uv = u0.xy;\n" +
+  "  float sigma = max(u0.z, 0.5);\n" +
+  "  float inv2s2 = 0.5 / (sigma * sigma);\n" +
+  "  vec2 half_px = abs(step_uv) * 0.5;\n" +
+  "  vec3 sum_rgb = vec3(0.0, 0.0, 0.0);\n" +
+  "  float sum_a = 0.0;\n" +
+  "  for (int k = -10; k <= 10; k++) {\n" +
+  "    float fk = float(k);\n" +
+  "    float w = exp(-fk * fk * inv2s2);\n" +
+  "    vec2 su = clamp(uv + step_uv * fk, half_px, vec2(1.0, 1.0) - half_px);\n" +
+  "    vec4 s = invar_tex0(su);\n" +
+  "    sum_rgb += s.rgb * w;\n" +
+  "    sum_a += s.a * w;\n" +
+  "  }\n" +
+  "  if (sum_a > 0.005) {\n" +
+  "    return vec4(sum_rgb / sum_a, 1.0);\n" +
+  "  }\n" +
+  "  return vec4(0.0, 0.0, 0.0, 0.0);\n" +
+  "}\n"
+}
+
+///|
+/// Single-card frost + masked blur pass in card-local coordinates `[0..bw, 0..bh]` rendered into that card's own
+/// `frost_tgt`. `invar_tex0` = wipe mask atlas (`mask_tgt`, red = how far wiped clear), `invar_tex1` = pre-blurred
+/// card snapshot (`blur_tgt`, or `mask_tgt` placeholder when `u1.w <= 0.5`).
+/// `u0 = (bw, bh, clock_or_0_if_reduced, dark + 2.0 * reduced)`, `u1 = (radius, slot, q, has_blur_1_or_0)`,
+/// `u2 = (mask_atlas_w, mask_atlas_h, tile_w, tile_h)`.
 fn ws_frost_shader_src() -> String {
   noel_common_glsl() +
   "vec4 invar_frag(vec2 uv) {\n" +
@@ -193,85 +216,72 @@ fn ws_frost_shader_src() -> String {
   "  vec4 u1 = invar_u(1);\n" +
   "  vec4 u2 = invar_u(2);\n" +
   "  vec2 p = uv * u0.xy;\n" +
-  "  vec4 acc = vec4(0.0, 0.0, 0.0, 0.0);\n" +
+  "  vec2 hb = u0.xy * 0.5;\n" +
+  "  float rad = min(u1.x, min(hb.x, hb.y));\n" +
+  "  vec2 q = abs(p - hb) - hb + vec2(rad, rad);\n" +
+  "  float sd = length(max(q, vec2(0.0, 0.0))) + min(max(q.x, q.y), 0.0) - rad;\n" +
+  "  if (sd > 1.0) {\n" +
+  "    return vec4(0.0, 0.0, 0.0, 0.0);\n" +
+  "  }\n" +
+  "  float cov = clamp(0.5 - sd * u1.z, 0.0, 1.0);\n" +
+  "  vec2 lu = uv;\n" +
+  "  float slot = u1.y;\n" +
+  "  float tx = slot - floor(slot / 8.0) * 8.0;\n" +
+  "  float ty = floor(slot / 8.0);\n" +
+  "  vec2 tile = vec2(tx * u2.z, ty * u2.w);\n" +
+  "  vec2 tuv = (tile + vec2(0.5, 0.5) + lu * vec2(u2.z - 1.0, u2.w - 1.0)) / u2.xy;\n" +
+  "  float m = invar_tex0(tuv).r;\n" +
+  "  vec2 sp = p + vec2(slot * 37.0, slot * 23.0);\n" +
+  "  float n1 = noel_vnoise(sp * 0.10);\n" +
+  "  float n2 = noel_vnoise(sp * 0.34);\n" +
+  "  float n3 = noel_vnoise(sp * 0.9);\n" +
+  "  float mm = m + (n1 - 0.5) * 0.45 + (n2 - 0.5) * 0.22 + (n3 - 0.5) * 0.05;\n" +
+  "  float clr = smoothstep(0.28, 0.72, mm) * smoothstep(0.015, 0.09, m);\n" +
+  "  float frost = 1.0 - clr;\n" +
+  "  float inner = -sd;\n" +
+  "  float edge = 1.0 - smoothstep(0.0, 24.0, inner);\n" +
+  "  float cx = min(lu.x, 1.0 - lu.x) * u0.x;\n" +
+  "  float cy = min(lu.y, 1.0 - lu.y) * u0.y;\n" +
+  "  float corner = 1.0 - smoothstep(0.0, 52.0, length(vec2(cx, cy)));\n" +
+  "  float rim = max(edge, corner);\n" +
+  "  float fb = noel_fbm3(sp * 0.022 + vec2(u0.z * 0.015, 0.0));\n" +
+  "  float fe = clamp(noel_feathers(sp / 150.0), 0.0, 1.0);\n" +
+  "  float fe2 = clamp(noel_feathers(sp / 70.0 + vec2(3.1, 1.7)), 0.0, 1.0);\n" +
+  "  float band = 1.0 - smoothstep(4.0, 26.0, inner);\n" +
+  "  float rim2 = max(band, corner);\n" +
+  "  float crystal = (fe * (0.06 + 0.94 * rim2) * 0.8 + fe2 * 0.5 * rim2 * rim2) * (0.6 + 0.4 * smoothstep(0.35, 0.75, fb));\n" +
+  "  float powder = noel_vnoise(sp * 0.85) * 0.6 + noel_vnoise(sp * 2.3) * 0.4;\n" +
+  "  vec2 gc = floor(sp / 6.0);\n" +
+  "  float h = noel_hash12(gc);\n" +
+  "  vec2 gf = fract(sp / 6.0) - vec2(0.5, 0.5);\n" +
+  "  float tw = pow(max(sin(u0.z * 2.3 + h * 61.0), 0.0), 10.0);\n" +
+  "  float spark = step(0.962, h) * tw * exp(-dot(gf, gf) * 34.0) * (0.5 + 0.5 * rim);\n" +
+  "  float reduced = step(1.5, u0.w);\n" +
+  "  float dark = u0.w - reduced * 2.0;\n" +
+  "  spark *= (1.0 - reduced);\n" +
+  "  vec3 haze_c = mix(vec3(0.86, 0.91, 0.98), vec3(0.74, 0.83, 0.95), dark);\n" +
+  "  float haze_a = mix(0.52, mix(0.58, 0.38, reduced), dark) * (0.78 + 0.26 * fb + 0.16 * (powder - 0.5)) + 0.22 * edge + 0.24 * corner;\n" +
+  "  vec3 cry_c = mix(vec3(0.62, 0.74, 0.90), vec3(0.94, 0.98, 1.0), dark);\n" +
+  "  float cry_a = crystal * mix(0.55, 0.62, dark);\n" +
+  "  float frost_a = clamp(haze_a, 0.0, 0.9);\n" +
+  "  vec3 frost_col = haze_c * frost_a;\n" +
+  "  frost_col = frost_col * (1.0 - cry_a) + cry_c * cry_a;\n" +
+  "  frost_a = frost_a + cry_a * (1.0 - frost_a);\n" +
+  "  frost_col += vec3(spark, spark, spark) * 0.9;\n" +
+  "  frost_a = min(1.0, frost_a + spark * 0.6);\n" +
+  "  float glint = clr * (1.0 - clr) * 4.0 * smoothstep(0.02, 0.2, m);\n" +
+  "  vec3 gl_c = mix(vec3(0.70, 0.82, 0.96), vec3(0.88, 0.96, 1.0), dark);\n" +
   "  if (u1.w > 0.5) {\n" +
-  "    acc = invar_tex1(uv);\n" +
+  "    vec3 blurred = invar_tex1(lu).rgb;\n" +
+  "    vec3 covered = frost_col + blurred * (1.0 - frost_a);\n" +
+  "    vec3 out_col = covered * frost + gl_c * glint * 0.32;\n" +
+  "    float out_a = min(1.0, frost + glint * 0.24);\n" +
+  "    return vec4(out_col, out_a) * cov;\n" +
   "  }\n" +
-  "  float n = u1.y;\n" +
-  "  for (int i = 0; i < 13; i++) {\n" +
-  "    if (float(i) >= n) {\n" +
-  "      break;\n" +
-  "    }\n" +
-  "    vec4 r = invar_u(3 + i);\n" +
-  "    float slot = floor(r.x / 4096.0);\n" +
-  "    float rx = r.x - slot * 4096.0;\n" +
-  "    vec2 hb = r.zw * 0.5;\n" +
-  "    vec2 c = vec2(rx, r.y) + hb;\n" +
-  "    float rad = min(u1.x, min(hb.x, hb.y));\n" +
-  "    vec2 q = abs(p - c) - hb + vec2(rad, rad);\n" +
-  "    float sd = length(max(q, vec2(0.0, 0.0))) + min(max(q.x, q.y), 0.0) - rad;\n" +
-  "    if (sd > 1.0) {\n" +
-  "      continue;\n" +
-  "    }\n" +
-  "    float cov = clamp(0.5 - sd * u1.z, 0.0, 1.0);\n" +
-  "    vec2 lu = clamp((p - vec2(rx, r.y)) / max(r.zw, vec2(1.0, 1.0)), vec2(0.0, 0.0), vec2(1.0, 1.0));\n" +
-  "    float tx = slot - floor(slot / 8.0) * 8.0;\n" +
-  "    float ty = floor(slot / 8.0);\n" +
-  "    vec2 tile = vec2(tx * u2.z, ty * u2.w);\n" +
-  "    vec2 tuv = (tile + vec2(0.5, 0.5) + lu * vec2(u2.z - 1.0, u2.w - 1.0)) / u2.xy;\n" +
-  "    float m = invar_tex0(tuv).r;\n" +
-  "    vec2 sp = p + vec2(slot * 37.0, slot * 23.0);\n" +
-  "    float n1 = noel_vnoise(sp * 0.10);\n" +
-  "    float n2 = noel_vnoise(sp * 0.34);\n" +
-  "    float n3 = noel_vnoise(sp * 0.9);\n" +
-  "    float mm = m + (n1 - 0.5) * 0.45 + (n2 - 0.5) * 0.22 + (n3 - 0.5) * 0.05;\n" +
-  "    float clr = smoothstep(0.28, 0.72, mm) * smoothstep(0.015, 0.09, m);\n" +
-  "    float frost = 1.0 - clr;\n" +
-  "    float inner = -sd;\n" +
-  "    float edge = 1.0 - smoothstep(0.0, 24.0, inner);\n" +
-  "    float cx = min(lu.x, 1.0 - lu.x) * r.z;\n" +
-  "    float cy = min(lu.y, 1.0 - lu.y) * r.w;\n" +
-  "    float corner = 1.0 - smoothstep(0.0, 52.0, length(vec2(cx, cy)));\n" +
-  "    float rim = max(edge, corner);\n" +
-  "    float fb = noel_fbm3(sp * 0.022 + vec2(u0.z * 0.015, 0.0));\n" +
-  "    float fe = clamp(noel_feathers(sp / 150.0), 0.0, 1.0);\n" +
-  "    float fe2 = clamp(noel_feathers(sp / 70.0 + vec2(3.1, 1.7)), 0.0, 1.0);\n" +
-  "    float band = 1.0 - smoothstep(4.0, 26.0, inner);\n" +
-  "    float rim2 = max(band, corner);\n" +
-  "    float crystal = (fe * (0.06 + 0.94 * rim2) * 0.8 + fe2 * 0.5 * rim2 * rim2) * (0.6 + 0.4 * smoothstep(0.35, 0.75, fb));\n" +
-  "    float powder = noel_vnoise(sp * 0.85) * 0.6 + noel_vnoise(sp * 2.3) * 0.4;\n" +
-  "    vec2 gc = floor(sp / 6.0);\n" +
-  "    float h = noel_hash12(gc);\n" +
-  "    vec2 gf = fract(sp / 6.0) - vec2(0.5, 0.5);\n" +
-  "    float tw = pow(max(sin(u0.z * 2.3 + h * 61.0), 0.0), 10.0);\n" +
-  "    float spark = step(0.962, h) * tw * exp(-dot(gf, gf) * 34.0) * (0.5 + 0.5 * rim);\n" +
-  "    float reduced = step(1.5, u0.w);\n" +
-  "    float dark = u0.w - reduced * 2.0;\n" +
-  "    spark *= (1.0 - reduced);\n" +
-  "    vec3 haze_c = mix(vec3(0.86, 0.91, 0.98), vec3(0.74, 0.83, 0.95), dark);\n" +
-  "    float haze_a = mix(0.52, mix(0.58, 0.38, reduced), dark) * (0.78 + 0.26 * fb + 0.16 * (powder - 0.5)) + 0.22 * edge + 0.24 * corner;\n" +
-  "    vec3 cry_c = mix(vec3(0.62, 0.74, 0.90), vec3(0.94, 0.98, 1.0), dark);\n" +
-  "    float cry_a = crystal * mix(0.55, 0.62, dark);\n" +
-  "    float a = clamp(haze_a, 0.0, 0.9);\n" +
-  "    vec3 col = haze_c * a;\n" +
-  "    col = col * (1.0 - cry_a) + cry_c * cry_a;\n" +
-  "    a = a + cry_a * (1.0 - a);\n" +
-  "    col += vec3(spark, spark, spark) * 0.9;\n" +
-  "    a = min(1.0, a + spark * 0.6);\n" +
-  "    col *= frost;\n" +
-  "    a *= frost;\n" +
-  "    float glint = clr * (1.0 - clr) * 4.0 * smoothstep(0.02, 0.2, m);\n" +
-  "    vec3 gl_c = mix(vec3(0.70, 0.82, 0.96), vec3(0.88, 0.96, 1.0), dark);\n" +
-  "    col += gl_c * glint * 0.32;\n" +
-  "    a = min(1.0, a + glint * 0.24);\n" +
-  "    float thin = mix(1.0, (0.18 + 0.56 * rim) * 0.62, reduced);\n" +
-  "    col *= thin;\n" +
-  "    a *= thin;\n" +
-  "    vec4 o = vec4(col, a) * cov;\n" +
-  "    acc = o + acc * (1.0 - o.a);\n" +
-  "    break;\n" +
-  "  }\n" +
-  "  return acc;\n" +
+  "  float thin = mix(1.0, (0.18 + 0.56 * rim) * 0.62, reduced);\n" +
+  "  vec3 out_col = (frost_col * frost + gl_c * glint * 0.32) * thin;\n" +
+  "  float out_a = min(1.0, frost_a * frost + glint * 0.24) * thin;\n" +
+  "  return vec4(out_col, out_a) * cov;\n" +
   "}\n"
 }
 
@@ -283,6 +293,7 @@ fn ws_all_shader_srcs() -> Array[(String, String)] {
     ("bokeh", ws_bokeh_shader_src()),
     ("crest", ws_crest_shader_src()),
     ("pointer", ws_pointer_shader_src()),
+    ("blur", ws_blur_shader_src()),
     ("frost", ws_frost_shader_src()),
   ]
 }

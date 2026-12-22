@@ -997,7 +997,7 @@ fn recap_native_year_node(slot : view::View, sess : RecapSession, nat : RecapNat
     }, loc=nr_loc)
     |> ignore
     // (the summary's cards frosted over, wiped clear by the pointer: over the panel, under none of its presses)
-    winter_snow_frost_layer_node(panel)
+    winter_snow_frost_layer_node(panel, opacity=fn() { nat.year_shown.get() })
   }, loc=nr_loc)
 }
 

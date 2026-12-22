@@ -109,12 +109,14 @@ test "winter_snow_crest_rests_is_brushed_off_and_fills_back_in_only_by_falling_s
 
 test "winter_snow_frost_one_stroke_opens_a_window_the_card_comes_away_only_wiped_past_its_share" {
   let f = WsFrost::new("k", 1)
-  ws_check(f.blur_now() == ws_blur_full, "unwiped: content blurred fully")
-  // (one stroke across a 300 x 100 card: a sharp window through it, the rest still frosted, never all of it)
+  // (one stroke across a 300 x 100 card: wipes a local window in the shared mask while unwiped texels stay 0.0)
   f.rub(0.0, 0.0, 300.0, 100.0, 20.0, 50.0, 280.0, 50.0, 22.0) |> ignore
   let part = f.count()
   ws_check(part > 0.05 && part < ws_melt_at, "one stroke wipes part of it")
-  ws_check(f.blur_now() == 0.0, "what shows through the opening is sharp at once")
+  let mid_idx = (ws_mask_tile_h / 2) * ws_mask_tile_w + ws_mask_tile_w / 2
+  let corner_idx = 0
+  ws_check(f.mask[mid_idx] > 0.7, "wiped center texel opens sharp window")
+  ws_check(f.mask[corner_idx] == 0.0, "unwiped texel stays frosted and blurred")
   ws_check(!f.melting, "one stroke never takes it all")
   f.count() |> ignore
   ws_check(!f.melting, "nor once let go of")
@@ -128,7 +130,6 @@ test "winter_snow_frost_one_stroke_opens_a_window_the_card_comes_away_only_wiped
     f.thaw_shed(1.0 / 60.0, []) |> ignore
   }
   ws_check(f.count() > 0.999, "all of it gone within its time")
-  ws_check(f.blur_now() == 0.0, "content sharp")
 }
 
 test "winter_snow_a_finger_stroke_in_one_frame_is_all_taken_and_opens_a_window" {
@@ -162,7 +163,6 @@ test "winter_snow_a_finger_stroke_in_one_frame_is_all_taken_and_opens_a_window" 
   ws_check(wiped[0].0 == 100.0 && wiped[0].1 == 50.0, "in the layer's own points")
   ws_check(released.length() == 1 && released[0] == "recap|h1", "let go of once")
   ws_check(f.wiped > 0.0 && f.wiped < ws_melt_at, "a window wiped in it")
-  ws_check(f.blur_now() == 0.0, "sharp through it at once")
   ws_check(!f.melting, "one stroke, let go of, never takes it all")
   // (more strokes, wiping it past its share: the rest comes away)
   for y in [112.0, 128.0, 172.0, 188.0] {
@@ -176,10 +176,59 @@ test "winter_snow_a_finger_stroke_in_one_frame_is_all_taken_and_opens_a_window" 
 }
 
 test "winter_snow_cards_draw_clear_unless_the_frost_is_up_and_motion_free" {
-  ws_check(ws_blur_shown(true, false, false, 3.2) == 3.2, "frosted while the layer is up")
-  ws_check(ws_blur_shown(false, false, false, 3.2) == 0.0, "clear before the layer is up (or if it failed)")
-  ws_check(ws_blur_shown(true, true, false, 3.2) == 0.0, "clear with motion reduced")
-  ws_check(ws_blur_shown(true, false, true, 3.2) == 0.0, "clear with a screen reader on")
+  ws_check(ws_card_blur_active(true, false, false), "masked blur active when snapshot ready and motion free")
+  ws_check(!ws_card_blur_active(false, false, false), "fallback clear when blur snapshot not ready or failed")
+  ws_check(!ws_card_blur_active(true, true, false), "fallback clear with motion reduced")
+  ws_check(!ws_card_blur_active(true, false, true), "fallback clear with a screen reader on")
+  ws_check(!ws_card_blur_active(true, true, true), "fallback clear with both reduced motion and screen reader")
+}
+
+test "winter_snow_scrolled_card_uses_full_box_for_wipe_area_and_clips_to_seen" {
+  let bx = 0.0
+  let by = -50.0
+  let bw = 300.0
+  let bh = 100.0
+  let seen = (0.0, 0.0, 300.0, 50.0)
+  let f = WsFrost::new("recap|scrolled", 7)
+  // 1. Stroke completely in the hidden top half clips to None and wipes 0.0
+  ws_check(ws_clip_segment(20.0, -25.0, 280.0, -25.0, seen.0, seen.1, seen.2, seen.3) is None, "hidden stroke clips to None")
+  ws_check(f.count() == 0.0, "no wipe from hidden stroke")
+  // 2. Stroke hugging visible top edge with large radius must never bleed into hidden top half (py < 0.0)
+  let c2 = ws_clip_segment(20.0, 4.0, 280.0, 4.0, seen.0, seen.1, seen.2, seen.3)
+  ws_check(c2 is Some(_), "visible top-edge stroke stays inside seen")
+  match c2 {
+    Some((ax, ay, cx, cy)) => f.rub(bx, by, bw, bh, ax, ay, cx, cy, 26.0, clip=seen) |> ignore
+    None => ()
+  }
+  let sy = (ws_mask_tile_h - 1).to_double() / bh
+  for j in 0..<ws_mask_tile_h {
+    let py = by + j.to_double() / sy
+    if py < 0.0 {
+      for i in 0..<ws_mask_tile_w {
+        ws_check(f.mask[j * ws_mask_tile_w + i] == 0.0, "hidden top half texel strictly 0.0 after top-edge stroke")
+      }
+    }
+  }
+  // 3. Wiping half of the visible half (~25% of full box) must stay well below ws_melt_at (0.45) and not melt
+  let f_half = WsFrost::new("recap|scrolled-half", 8)
+  for y in [8.0, 20.0] {
+    f_half.rub(bx, by, bw, bh, 0.0, y, 300.0, y, 10.0, clip=(0.0, 0.0, 300.0, 25.0)) |> ignore
+  }
+  let w_half = f_half.count()
+  ws_check(w_half >= 0.18 && w_half <= 0.30 && w_half < ws_melt_at, "half of visible half is ~25% of full box")
+  ws_check(!f_half.melting, "does not prematurely melt at ~25% full box")
+  // 4. Wiping the entire visible half still keeps every hidden top-half texel strictly 0.0
+  for y in [6.0, 18.0, 30.0, 42.0, 48.0] {
+    f.rub(bx, by, bw, bh, 0.0, y, 300.0, y, 22.0, clip=seen) |> ignore
+  }
+  for j in 0..<ws_mask_tile_h {
+    let py = by + j.to_double() / sy
+    if py < 0.0 {
+      for i in 0..<ws_mask_tile_w {
+        ws_check(f.mask[j * ws_mask_tile_w + i] == 0.0, "hidden top half texel strictly 0.0 after wiping whole seen")
+      }
+    }
+  }
 }
 
 test "winter_snow_is_off_without_its_env" {
@@ -296,7 +345,6 @@ test "winter_snow_melting_frost_sheds_from_the_top_down" {
   ws_check(shed_all > 0, "frost comes away as it melts")
   ws_check(first_v >= 0.0 && last_v > first_v, "from the top down")
   ws_check(f.count() > 0.999, "all of it gone within its time")
-  ws_check(f.blur_now() == 0.0, "content sharp")
 }
 
 fn ws_lane_sites(lane : String) -> Int {

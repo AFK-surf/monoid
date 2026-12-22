@@ -42,8 +42,8 @@ let ws_melt_s : Double = 0.52
 ///| Pieces of snow alive at once, at most (a desktop's: WsBudget's).
 let ws_max_bits : Int = 1400
 
-///| Blur (pt) over a frosted card's content before any of it is wiped.
-let ws_blur_full : Double = 3.2
+///| Gaussian blur sigma (px at 1x snapshot scale) for a frosted card's offscreen blurred texture.
+let ws_blur_sigma : Double = 3.6
 
 ///| How deep (of its most) a crest lies at rest, and fills back to once brushed.
 let ws_crest_rest : Double = 0.76
@@ -441,8 +441,7 @@ fn WsCrest::height_at(self : WsCrest, u : Double) -> Double {
 
 ///|
 /// What one frosted card keeps, by its key: its wipe mask (`ws_mask_tile_w` x `ws_mask_tile_h`, 0 frosted .. 1 wiped,
-/// in the card's own coordinates), its tile in the atlas, how much of it is wiped, its melt, and the blur its content
-/// is drawn with.
+/// in the card's own full-box coordinates), its tile in the atlas, how much of it is wiped, and its melt state.
 struct WsFrost {
   key : String
   slot : Int
@@ -451,7 +450,6 @@ struct WsFrost {
   mut melting : Bool
   mut melt : Double
   mut dirty : Bool
-  blur : signals::Signal[Double]
 }
 
 ///|
@@ -464,17 +462,87 @@ fn WsFrost::new(key : String, slot : Int) -> WsFrost {
     melting: false,
     melt: 0.0,
     dirty: true,
-    blur: signals::signal(ws_blur_full, same=fn(a, b) { a == b }),
   }
 }
 
 ///|
-/// The card's mask wiped by a soft round brush of radius `rad` pt centred at `(cx, cy)`, the card's box being `(bx, by,
-/// bw, bh)`. Returns how much frost it took off (in texels' worth).
-fn WsFrost::stamp(self : WsFrost, bx : Double, by : Double, bw : Double, bh : Double, cx : Double, cy : Double, rad : Double) -> Double {
+/// Liang-Barsky clipping of segment `(ax, ay) -> (bx, by)` against axis-aligned rect `(rx, ry, rw, rh)`.
+/// Handles zero-length tap segments inside the rect.
+fn ws_clip_segment(
+  ax : Double,
+  ay : Double,
+  bx : Double,
+  by : Double,
+  rx : Double,
+  ry : Double,
+  rw : Double,
+  rh : Double,
+) -> Option[(Double, Double, Double, Double)] {
+  if rw <= 0.0 || rh <= 0.0 {
+    return None
+  }
+  let x_min = rx
+  let x_max = rx + rw
+  let y_min = ry
+  let y_max = ry + rh
+  let dx = bx - ax
+  let dy = by - ay
+  if dx == 0.0 && dy == 0.0 {
+    if ax >= x_min && ax <= x_max && ay >= y_min && ay <= y_max {
+      return Some((ax, ay, bx, by))
+    }
+    return None
+  }
+  let mut t0 = 0.0
+  let mut t1 = 1.0
+  let clip_edge = fn(p : Double, q : Double) -> Bool {
+    if p == 0.0 {
+      return q >= 0.0
+    }
+    let r = q / p
+    if p < 0.0 {
+      if r > t1 {
+        return false
+      }
+      if r > t0 {
+        t0 = r
+      }
+    } else {
+      if r < t0 {
+        return false
+      }
+      if r < t1 {
+        t1 = r
+      }
+    }
+    true
+  }
+  if !clip_edge(-dx, ax - x_min) || !clip_edge(dx, x_max - ax) || !clip_edge(-dy, ay - y_min) || !clip_edge(dy, y_max - ay) {
+    return None
+  }
+  Some((ax + t0 * dx, ay + t0 * dy, ax + t1 * dx, ay + t1 * dy))
+}
+
+///|
+/// The card's mask wiped by a soft round brush of radius `rad` pt centred at `(cx, cy)`, mapped in the card's full box
+/// `(bx, by, bw, bh)` and clipped to `clip` (defaults to the full box). Returns how much frost it took off.
+fn WsFrost::stamp(
+  self : WsFrost,
+  bx : Double,
+  by : Double,
+  bw : Double,
+  bh : Double,
+  cx : Double,
+  cy : Double,
+  rad : Double,
+  clip? : (Double, Double, Double, Double),
+) -> Double {
   if bw <= 1.0 || bh <= 1.0 {
     return 0.0
   }
+  let (cx0, cy0, cw, ch) = clip.unwrap_or((bx, by, bw, bh))
+  let cx1 = cx0 + cw
+  let cy1 = cy0 + ch
   let tw = ws_mask_tile_w
   let th = ws_mask_tile_h
   let sx = (tw - 1).to_double() / bw
@@ -487,9 +555,17 @@ fn WsFrost::stamp(self : WsFrost, bx : Double, by : Double, bw : Double, bh : Do
   let mut j = j0
   while j <= j1 {
     let py = by + j.to_double() / sy
+    if py < cy0 || py > cy1 {
+      j += 1
+      continue
+    }
     let mut i = i0
     while i <= i1 {
       let px = bx + i.to_double() / sx
+      if px < cx0 || px > cx1 {
+        i += 1
+        continue
+      }
       let dx = px - cx
       let dy = py - cy
       let d = (dx * dx + dy * dy).sqrt()
@@ -529,9 +605,22 @@ fn WsFrost::count(self : WsFrost) -> Double {
 }
 
 ///|
-/// A stroke from `(ax, ay)` to `(cx, cy)` of radius `rad` over it (its box `(bx, by, bw, bh)`): its mask wiped along
-/// the way. Returns how much frost it took off.
-fn WsFrost::rub(self : WsFrost, bx : Double, by : Double, bw : Double, bh : Double, ax : Double, ay : Double, cx : Double, cy : Double, rad : Double, jitter? : () -> Double) -> Double {
+/// A stroke from `(ax, ay)` to `(cx, cy)` of radius `rad` over it (its full box `(bx, by, bw, bh)`), clipped to
+/// `clip`: its mask wiped along the way. Returns how much frost it took off.
+fn WsFrost::rub(
+  self : WsFrost,
+  bx : Double,
+  by : Double,
+  bw : Double,
+  bh : Double,
+  ax : Double,
+  ay : Double,
+  cx : Double,
+  cy : Double,
+  rad : Double,
+  clip? : (Double, Double, Double, Double),
+  jitter? : () -> Double,
+) -> Double {
   let dx = cx - ax
   let dy = cy - ay
   let len = (dx * dx + dy * dy).sqrt()
@@ -543,16 +632,16 @@ fn WsFrost::rub(self : WsFrost, bx : Double, by : Double, bw : Double, bh : Doub
       Some(f) => f()
       None => 1.0
     }
-    took = took + self.stamp(bx, by, bw, bh, ax + dx * t, ay + dy * t, rad * j)
+    took = took + self.stamp(bx, by, bw, bh, ax + dx * t, ay + dy * t, rad * j, clip?=clip)
   }
   took
 }
 
 ///|
-/// The blur (pt) a frosted card's content is drawn with: its frost's (`blur`) only while the frost layer is up and
-/// drawing, motion not reduced and no screen reader on; else none, its content always readable.
-fn ws_blur_shown(ready : Bool, reduced : Bool, reader : Bool, blur : Double) -> Double {
-  if ready && !reduced && !reader { blur } else { 0.0 }
+/// Whether the per-card masked blur texture is active: only when the card's blurred snapshot succeeded, motion is not
+/// reduced, and no screen reader is on; otherwise the card falls back to readable text with thin/translucent frost.
+fn ws_card_blur_active(blur_ready : Bool, reduced : Bool, reader : Bool) -> Bool {
+  blur_ready && !reduced && !reader
 }
 
 ///|
@@ -592,17 +681,6 @@ fn WsFrost::thaw_shed(self : WsFrost, dt : Double, spots : Array[(Double, Double
   }
   self.dirty = true
   shed
-}
-
-///|
-/// The blur (pt) its content is drawn with now: all of it frosted, `ws_blur_full`; none the moment any of it is wiped
-/// open (the frost over the rest mists that) or once it is melting away.
-fn WsFrost::blur_now(self : WsFrost) -> Double {
-  // (the moment any of it is wiped open, what shows through the opening is sharp; the frost still over the rest is
-  // what mists it)
-  let by_wipe = ws_blur_full * (1.0 - ws_ss(0.0, 0.015, self.wiped))
-  let k = if self.melting { (1.0 - self.melt).max(0.0) } else { 1.0 }
-  (by_wipe * k * 10.0 + 0.5).floor() / 10.0
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -716,8 +794,8 @@ pub fn snow_ledge(v : view::View, key : String, radius? : Double) -> Unit {
 }
 
 ///|
-/// Registers `v` as a frosted card that also catches snow on its top edge: misted over, its content blurred (`View::blur`,
-/// easing to none as it is wiped), wiped clear where the pointer passes over it, drawn by the frost layer of its `lane`
+/// Registers `v` as a frosted card that also catches snow on its top edge: misted over with a per-pixel masked blur
+/// shared with its frost layer, wiped clear where the pointer passes over it, drawn by the frost layer of its `lane`
 /// (`winter_snow_frost_layer_node`). Off (`winter_snow_on`), nothing.
 pub fn snow_frost_card(v : view::View, key : String, radius? : Double, lane? : String) -> Unit {
   guard winter_snow_on() else { return }
@@ -726,8 +804,6 @@ pub fn snow_frost_card(v : view::View, key : String, radius? : Double, lane? : S
   let full = lane + "|" + key
   match ws_register(v, lane, key, radius.unwrap_or(12.0), true) {
     Some(f) => {
-      v.blur(.By(fn() { ws_blur_shown(world.frost_ready.get(), ui::reduced_motion(), ui::screen_reader_on(), f.blur.get()) }), loc=ws_loc)
-      |> ignore
       // (a finger wipes it as it strokes across it; a stroke up or down is its list's, scrolling it)
       v.claims(fn(dx, dy) {
         !f.melting && world.frost_ready.untracked() && !ui::reduced_motion() && !ui::screen_reader_on() && dx.abs() > ui::touch_slop() && dx.abs() > dy.abs()
@@ -939,13 +1015,41 @@ fn WsBudget::observe(self : WsBudget, dt_ms : Double, continuous : Bool) -> Unit
 
 ///|
 struct WsPlace {
-  x : Double
-  y : Double
-  w : Double
-  h : Double
+  view : view::View
+  bx : Double
+  by : Double
+  bw : Double
+  bh : Double
+  sx : Double
+  sy : Double
+  sw : Double
+  sh : Double
   radius : Double
+  top_seen : Bool
   crest : WsCrest
   frost : Option[WsFrost]
+}
+
+///|
+struct WsCardCache {
+  key : String
+  blur_tgt : ui::ShaderTarget
+  frost_tgt : ui::ShaderTarget
+  mut fw : Int
+  mut fh : Int
+  mut bw : Double
+  mut bh : Double
+  mut dark : Bool
+  mut complete : Bool
+  mut retries : Int
+  mut full_alpha : Bool
+  mut blur_ok : Bool
+}
+
+///|
+fn WsCardCache::destroy(self : WsCardCache) -> Unit {
+  self.blur_tgt.destroy()
+  self.frost_tgt.destroy()
 }
 
 ///|
@@ -954,14 +1058,15 @@ struct WsEngine {
   bokeh_sh : ui::CustomShader
   crest_sh : ui::CustomShader
   pointer_sh : ui::CustomShader
+  blur_sh : ui::CustomShader
   frost_sh : ui::CustomShader
   atlas_tgt : ui::ShaderTarget
   bokeh_tgt : ui::ShaderTarget
   crest_tgt : ui::ShaderTarget
   pointer_tgt : ui::ShaderTarget
   mask_tgt : ui::ShaderTarget
-  frost_a : ui::ShaderTarget
-  frost_b : ui::ShaderTarget
+  blur_tmp : Option[ui::ShaderTarget]
+  card_caches : Array[Option[WsCardCache]]
   out_tgt : ui::ShaderTarget
   mask_bytes : Bytes
   mut sim : WsSim
@@ -972,7 +1077,9 @@ struct WsEngine {
   cmds : FixedArray[Float]
   max_quads : Int
   max_cmds : Int
+  u_blur : Array[Double]
   u_frost : Array[Double]
+  ins1 : Array[Int]
   ins2 : Array[Int]
   mut nv : Int
   mut ni : Int
@@ -995,6 +1102,7 @@ struct WsEngine {
   crests_on : Bool
   frost_on : Bool
   flakes_on : Bool
+  layer_opacity : () -> Double
   // (where the layer stands in the window, and its own clock)
   mut ox : Double
   mut oy : Double
@@ -1020,9 +1128,17 @@ fn ws_compile(src : String) -> Option[ui::CustomShader] {
 }
 
 ///|
-fn WsEngine::new(w : Double, h : Double, lane : String, crests_on~ : Bool, frost_on~ : Bool, flakes_on~ : Bool) -> Option[WsEngine] {
+fn WsEngine::new(
+  w : Double,
+  h : Double,
+  lane : String,
+  crests_on~ : Bool,
+  frost_on~ : Bool,
+  flakes_on~ : Bool,
+  layer_opacity~ : () -> Double = fn() { 1.0 },
+) -> Option[WsEngine] {
   let shaders : Array[ui::CustomShader] = []
-  for src in [ws_atlas_shader_src(), ws_bokeh_shader_src(), ws_crest_shader_src(), ws_pointer_shader_src(), ws_frost_shader_src()] {
+  for src in [ws_atlas_shader_src(), ws_bokeh_shader_src(), ws_crest_shader_src(), ws_pointer_shader_src(), ws_blur_shader_src(), ws_frost_shader_src()] {
     match ws_compile(src) {
       Some(s) => shaders.push(s)
       None => {
@@ -1043,13 +1159,16 @@ fn WsEngine::new(w : Double, h : Double, lane : String, crests_on~ : Bool, frost
   let mw = ws_mask_tiles_x * ws_mask_tile_w
   let mh = ws_mask_tiles_y * ws_mask_tile_h
   let mask_tgt = ui::ShaderTarget::new(mw, mh)
-  let frost_a = ui::ShaderTarget::new(pw, ph)
-  let frost_b = ui::ShaderTarget::new(pw, ph)
+  let blur_tmp = if frost_on { Some(ui::ShaderTarget::new(1, 1)) } else { None }
   let out_tgt = ui::ShaderTarget::new(pw, ph)
-  let targets = [atlas_tgt, bokeh_tgt, crest_tgt, pointer_tgt, mask_tgt, frost_a, frost_b, out_tgt]
+  let targets = [atlas_tgt, bokeh_tgt, crest_tgt, pointer_tgt, mask_tgt, out_tgt]
   let mut ok = true
   for t in targets {
     ok = ok && t.is_alive()
+  }
+  match blur_tmp {
+    Some(bt) => ok = ok && bt.is_alive()
+    None => ()
   }
   ok = ok && shaders[0].run(atlas_tgt) && shaders[1].run(bokeh_tgt) && shaders[2].run(crest_tgt) && shaders[3].run(pointer_tgt)
   if !ok {
@@ -1059,27 +1178,37 @@ fn WsEngine::new(w : Double, h : Double, lane : String, crests_on~ : Bool, frost
     for t in targets {
       t.destroy()
     }
+    match blur_tmp {
+      Some(bt) => bt.destroy()
+      None => ()
+    }
     return None
   }
   let max_quads = 16000
   let max_cmds = 96
+  let u_blur : Array[Double] = [0.0, 0.0, 0.0, 0.0]
   let u_frost : Array[Double] = []
-  for _i in 0..<64 {
+  for _i in 0..<12 {
     u_frost.push(0.0)
+  }
+  let card_caches : Array[Option[WsCardCache]] = []
+  for _i in 0..<ws_max_frost {
+    card_caches.push(None)
   }
   Some(WsEngine::{
     atlas_sh: shaders[0],
     bokeh_sh: shaders[1],
     crest_sh: shaders[2],
     pointer_sh: shaders[3],
-    frost_sh: shaders[4],
+    blur_sh: shaders[4],
+    frost_sh: shaders[5],
     atlas_tgt,
     bokeh_tgt,
     crest_tgt,
     pointer_tgt,
     mask_tgt,
-    frost_a,
-    frost_b,
+    blur_tmp,
+    card_caches,
     out_tgt,
     mask_bytes: Bytes::new(mw * mh * 4),
     sim: WsSim::new(if h > 0.0 { w / h } else { 1.0 }),
@@ -1090,7 +1219,9 @@ fn WsEngine::new(w : Double, h : Double, lane : String, crests_on~ : Bool, frost
     cmds: FixedArray::make(max_cmds * hostapi::mesh_cmd_stride, Float::from_double(0.0)),
     max_quads,
     max_cmds,
+    u_blur,
     u_frost,
+    ins1: [0],
     ins2: [0, 0],
     nv: 0,
     ni: 0,
@@ -1112,6 +1243,7 @@ fn WsEngine::new(w : Double, h : Double, lane : String, crests_on~ : Bool, frost
     crests_on,
     frost_on,
     flakes_on,
+    layer_opacity,
     ox: 0.0,
     oy: 0.0,
     clock: 0.0,
@@ -1133,6 +1265,19 @@ fn ws_quality(w : Double, h : Double) -> Double {
 }
 
 ///|
+fn WsEngine::drop_card_cache(self : WsEngine, slot : Int) -> Unit {
+  if slot >= 0 && slot < self.card_caches.length() {
+    match self.card_caches[slot] {
+      Some(cc) => {
+        cc.destroy()
+        self.card_caches[slot] = None
+      }
+      None => ()
+    }
+  }
+}
+
+///|
 fn WsEngine::dispose(self : WsEngine) -> Unit {
   guard !self.gone else { return }
   self.gone = true
@@ -1140,9 +1285,17 @@ fn WsEngine::dispose(self : WsEngine) -> Unit {
   self.bokeh_sh.destroy()
   self.crest_sh.destroy()
   self.pointer_sh.destroy()
+  self.blur_sh.destroy()
   self.frost_sh.destroy()
-  for t in [self.atlas_tgt, self.bokeh_tgt, self.crest_tgt, self.pointer_tgt, self.mask_tgt, self.frost_a, self.frost_b, self.out_tgt] {
+  for t in [self.atlas_tgt, self.bokeh_tgt, self.crest_tgt, self.pointer_tgt, self.mask_tgt, self.out_tgt] {
     t.destroy()
+  }
+  match self.blur_tmp {
+    Some(bt) => bt.destroy()
+    None => ()
+  }
+  for i in 0..<self.card_caches.length() {
+    self.drop_card_cache(i)
   }
 }
 
@@ -1156,8 +1309,6 @@ fn WsEngine::resize(self : WsEngine, w : Double, h : Double) -> Unit {
   self.q = ws_quality(w, h)
   let pw = (w * self.q).ceil().to_int()
   let ph = (h * self.q).ceil().to_int()
-  self.frost_a.resize(pw, ph)
-  self.frost_b.resize(pw, ph)
   self.out_tgt.resize(pw, ph)
   if h > 0.0 {
     self.sim.r = w / h
@@ -1286,7 +1437,7 @@ fn WsEngine::finish(self : WsEngine, tex : Int, blend : Int, alpha : Double, tr 
 
 ///|
 /// Where the controls registered in `lane` are drawn now, those seen at all, in the layer's own points (its origin at
-/// `(ox, oy)` in the window).
+/// `(ox, oy)` in the window). Keeps both full layout box `(bx, by, bw, bh)` and visible clipped rect `(sx, sy, sw, sh)`.
 fn ws_places(lane : String, ox : Double, oy : Double) -> Array[WsPlace] {
   let out : Array[WsPlace] = []
   for s in ws_world.untracked().sites {
@@ -1298,19 +1449,23 @@ fn ws_places(lane : String, ox : Double, oy : Double) -> Array[WsPlace] {
       match sp.seen {
         Some((sx, sy, sw, sh)) => {
           let (bx, by, bw, bh) = sp.box
-          // (a card scrolled under its column's head: only what is seen of it; its crest only if its top is)
-          let top_seen = sy <= by + 0.5
-          if sw > 4.0 && sh > 4.0 {
+          let top_seen = sy <= by + 0.5 && (sw - bw).abs() < 1.0
+          if sw > 4.0 && sh > 4.0 && bw > 4.0 && bh > 4.0 {
             out.push(WsPlace::{
-              x: sx - ox,
-              y: sy - oy,
-              w: sw,
-              h: sh,
-              radius: s.radius.min(sh * 0.5).min(sw * 0.5),
-              crest: if top_seen && (sw - bw).abs() < 1.0 { s.crest } else { WsCrest::new("") },
+              view: s.view,
+              bx: bx - ox,
+              by: by - oy,
+              bw,
+              bh,
+              sx: sx - ox,
+              sy: sy - oy,
+              sw,
+              sh,
+              radius: s.radius.min(bh * 0.5).min(bw * 0.5),
+              top_seen,
+              crest: s.crest,
               frost: s.frost,
             })
-            ignore(bh)
           }
         }
         None => ()
@@ -1344,26 +1499,26 @@ fn WsEngine::wipe(self : WsEngine, places : Array[WsPlace], ax : Double, ay : Do
         if f.melting {
           continue
         }
-        let x0 = ax.min(bx) - rad
-        let x1 = ax.max(bx) + rad
-        let y0 = ay.min(by) - rad
-        let y1 = ay.max(by) + rad
-        if x1 < p.x || x0 > p.x + p.w || y1 < p.y || y0 > p.y + p.h {
-          continue
-        }
-        let rng = self.rng
-        let took = f.rub(p.x, p.y, p.w, p.h, ax, ay, bx, by, rad, jitter=fn() { rng.next(lo=0.9, hi=1.08) })
-        // (a piece for every so much scraped off, eight a frame at most, from where the brush just went)
-        self.loose = self.loose + took * 0.095 * self.budget.emit_scale()
-        let n = self.loose.floor().to_int().min(8)
-        self.loose = (self.loose - n.to_double()).min(1.0)
-        for _j in 0..<n {
-          let t = self.rng.next()
-          let ex = ax + dx * t + self.rng.next(lo=-rad, hi=rad) * 0.7
-          let ey = ay + dy * t + self.rng.next(lo=-rad, hi=rad) * 0.5
-          if ex >= p.x && ex <= p.x + p.w && ey >= p.y && ey <= p.y + p.h {
-            self.emit_bit(ex, ey, dir_x, true)
+        match ws_clip_segment(ax, ay, bx, by, p.sx, p.sy, p.sw, p.sh) {
+          Some((cax, cay, cbx, cby)) => {
+            let rng = self.rng
+            let took = f.rub(p.bx, p.by, p.bw, p.bh, cax, cay, cbx, cby, rad, clip=(p.sx, p.sy, p.sw, p.sh), jitter=fn() { rng.next(lo=0.9, hi=1.08) })
+            // (a piece for every so much scraped off, eight a frame at most, from where the brush just went)
+            self.loose = self.loose + took * 0.095 * self.budget.emit_scale()
+            let n = self.loose.floor().to_int().min(8)
+            self.loose = (self.loose - n.to_double()).min(1.0)
+            let cdx = cbx - cax
+            let cdy = cby - cay
+            for _j in 0..<n {
+              let t = self.rng.next()
+              let ex = cax + cdx * t + self.rng.next(lo=-rad, hi=rad) * 0.7
+              let ey = cay + cdy * t + self.rng.next(lo=-rad, hi=rad) * 0.5
+              if ex >= p.sx && ex <= p.sx + p.sw && ey >= p.sy && ey <= p.sy + p.sh {
+                self.emit_bit(ex, ey, dir_x, true)
+              }
+            }
           }
+          None => ()
         }
       }
       None => ()
@@ -1385,10 +1540,13 @@ fn WsEngine::sweep(self : WsEngine, places : Array[WsPlace], ax : Double, ay : D
   let steps = (len / 4.0).ceil().to_int().max(1)
   let dir_x = if len > 0.01 { dx / len } else { 0.0 }
   for p in places {
+    if !p.top_seen {
+      continue
+    }
     let cap = p.crest.cap
-    let top = p.y - cap - 12.0
-    let bottom = p.y + 9.0
-    if ax.max(bx) < p.x - 8.0 || ax.min(bx) > p.x + p.w + 8.0 || ay.max(by) < top || ay.min(by) > bottom {
+    let top = p.by - cap - 12.0
+    let bottom = p.by + 9.0
+    if ax.max(bx) < p.bx - 8.0 || ax.min(bx) > p.bx + p.bw + 8.0 || ay.max(by) < top || ay.min(by) > bottom {
       continue
     }
     let mut lifted = 0.0
@@ -1398,11 +1556,11 @@ fn WsEngine::sweep(self : WsEngine, places : Array[WsPlace], ax : Double, ay : D
       let t = k.to_double() / steps.to_double()
       let cx = ax + dx * t
       let cy = ay + dy * t
-      if cy < top || cy > bottom || cx < p.x - 6.0 || cx > p.x + p.w + 6.0 {
+      if cy < top || cy > bottom || cx < p.bx - 6.0 || cx > p.bx + p.bw + 6.0 {
         continue
       }
-      let u = (cx - p.x) / p.w
-      let reach = 15.0 / p.w * (ws_cells - 1).to_double()
+      let u = (cx - p.bx) / p.bw
+      let reach = 15.0 / p.bw * (ws_cells - 1).to_double()
       lifted = lifted + p.crest.brush(u, reach, strength / steps.to_double() * 3.0)
       at_x = at_x + cx
       at_n += 1
@@ -1416,9 +1574,9 @@ fn WsEngine::sweep(self : WsEngine, places : Array[WsPlace], ax : Double, ay : D
     self.loose = (self.loose - n.to_double()).min(1.0)
     let mid = at_x / at_n.to_double()
     for _j in 0..<n {
-      let sx = ws_clamp(mid + self.rng.next(lo=-14.0, hi=14.0), p.x + 4.0, p.x + p.w - 4.0)
-      let u = (sx - p.x) / p.w
-      let sy = p.y - p.crest.height_at(u) * self.rng.next(lo=0.2, hi=0.9)
+      let sx = ws_clamp(mid + self.rng.next(lo=-14.0, hi=14.0), p.bx + 4.0, p.bx + p.bw - 4.0)
+      let u = (sx - p.bx) / p.bw
+      let sy = p.by - p.crest.height_at(u) * self.rng.next(lo=0.2, hi=0.9)
       self.emit_bit(sx, sy, dir_x, false)
     }
   }
@@ -1443,13 +1601,16 @@ fn WsEngine::land(self : WsEngine, places : Array[WsPlace], before : FixedArray[
       continue
     }
     for p in places {
-      let r = p.radius
-      if sx < p.x + r * 0.6 || sx > p.x + p.w - r * 0.6 {
+      if !p.top_seen {
         continue
       }
-      let u = (sx - p.x) / p.w
-      let surf = p.y - p.crest.height_at(u)
-      if prev_y <= surf && sy >= surf - 0.5 && sy <= p.y + 6.0 {
+      let r = p.radius
+      if sx < p.bx + r * 0.6 || sx > p.bx + p.bw - r * 0.6 {
+        continue
+      }
+      let u = (sx - p.bx) / p.bw
+      let surf = p.by - p.crest.height_at(u)
+      if prev_y <= surf && sy >= surf - 0.5 && sy <= p.by + 6.0 {
         if self.rng.next() < 0.7 {
           p.crest.catch_flake(u, 0.35 + 0.6 * d.size * d.depth)
           d.y = 1.09 - self.rng.next() * 0.05
@@ -1480,7 +1641,9 @@ fn WsEngine::step(self : WsEngine, now_ms : Double, dark : Bool) -> Unit {
   let world = ws_world.untracked()
   let places = ws_places(self.lane, self.ox, self.oy)
   for p in places {
-    p.crest.fit(p.w)
+    if p.top_seen {
+      p.crest.fit(p.bw)
+    }
   }
 
   // motion reduced: still, a thin frost and the crests at rest, drawn once, nothing falling
@@ -1492,6 +1655,9 @@ fn WsEngine::step(self : WsEngine, now_ms : Double, dark : Bool) -> Unit {
     self.ptr_prev = self.ptr
     if self.crests_on {
       for p in places {
+        if !p.top_seen {
+          continue
+        }
         for i in 0..<ws_cells {
           p.crest.h[i] = p.crest.cap * ws_crest_rest
         }
@@ -1580,7 +1746,11 @@ fn WsEngine::step(self : WsEngine, now_ms : Double, dark : Bool) -> Unit {
               for k in 0..<n {
                 let (u, v) = spots[k % spots.length()]
                 let jx = self.rng.next(lo=-3.0, hi=3.0)
-                self.emit_bit(p.x + u * p.w + jx, p.y + v * p.h, 0.0, true)
+                let ex = p.bx + u * p.bw + jx
+                let ey = p.by + v * p.bh
+                if ex >= p.sx && ex <= p.sx + p.sw && ey >= p.sy && ey <= p.sy + p.sh {
+                  self.emit_bit(ex, ey, 0.0, true)
+                }
               }
             }
           }
@@ -1596,9 +1766,8 @@ fn WsEngine::step(self : WsEngine, now_ms : Double, dark : Bool) -> Unit {
     if !shed_done[f.slot] {
       f.thaw(dt)
     }
-    let b = f.blur_now()
-    if b != f.blur.untracked() {
-      f.blur.set(b)
+    if f.melting && f.melt >= 1.35 {
+      self.drop_card_cache(f.slot)
     }
   }
 
@@ -1624,6 +1793,9 @@ fn WsEngine::step(self : WsEngine, now_ms : Double, dark : Bool) -> Unit {
   let mut moving = false
   if self.crests_on {
     for p in places {
+      if !p.top_seen {
+        continue
+      }
       p.crest.settle(dt)
       moving = moving || p.crest.moving()
     }
@@ -1708,6 +1880,9 @@ fn ws_touch_drain(
 fn WsEngine::refill(self : WsEngine, places : Array[WsPlace], dt : Double) -> Unit {
   let mut owed = false
   for p in places {
+    if !p.top_seen {
+      continue
+    }
     let rest = p.crest.cap * ws_crest_rest - 0.15
     let thin : Array[Int] = []
     for i in 0..<ws_cells {
@@ -1725,8 +1900,8 @@ fn WsEngine::refill(self : WsEngine, places : Array[WsPlace], dt : Double) -> Un
       self.refill_acc = self.refill_acc - 1.0
       let ci = thin[self.rng.next(lo=0.0, hi=thin.length().to_double() - 0.01).to_int()]
       let u = ws_clamp((ci.to_double() + self.rng.next(lo=-0.4, hi=0.4)) / (ws_cells - 1).to_double(), 0.02, 0.98)
-      let x = p.x + u * p.w
-      let y0 = p.y - self.rng.next(lo=55.0, hi=125.0)
+      let x = p.bx + u * p.bw
+      let y0 = p.by - self.rng.next(lo=55.0, hi=125.0)
       let b = ws_bit_new(self.rng, x, y0, 0.0, true)
       b.vy = self.rng.next(lo=10.0, hi=40.0)
       self.refills.push(WsRefill::{ bit: b, crest: p.crest, start_y: y0, deposit: 0.45 + 0.1 * b.size })
@@ -1741,9 +1916,9 @@ fn WsEngine::refill(self : WsEngine, places : Array[WsPlace], dt : Double) -> Un
     r.bit.fall(dt)
     let mut done = true
     for p in places {
-      if p.crest.key == r.crest.key {
-        let u = ws_clamp((r.bit.x - p.x) / p.w, 0.0, 1.0)
-        if r.bit.y >= p.y - p.crest.height_at(u) - 1.0 {
+      if p.top_seen && p.crest.key == r.crest.key {
+        let u = ws_clamp((r.bit.x - p.bx) / p.bw, 0.0, 1.0)
+        if r.bit.y >= p.by - p.crest.height_at(u) - 1.0 {
           p.crest.catch_flake_to(u, r.deposit, p.crest.cap * ws_crest_rest)
         } else if r.bit.age < 4.0 {
           done = false
@@ -1790,75 +1965,92 @@ fn WsEngine::upload_masks(self : WsEngine) -> Unit {
 }
 
 ///|
-/// The frost over every frosted card seen, a pass per `ws_frost_batch`: the target the last pass drew, None if none.
-fn WsEngine::frost(self : WsEngine, places : Array[WsPlace], dark : Bool, reduced : Bool) -> Option[ui::ShaderTarget] {
-  let cards : Array[WsPlace] = []
-  let mut radius = 0.0
-  for p in places {
-    match p.frost {
-      Some(f) if !(f.melting && f.melt >= 1.3) => {
-        cards.push(p)
-        radius = radius.max(p.radius)
+/// Ensures per-card GPU cache (`frost_tgt` + separable Gaussian blurred snapshot `blur_tgt`) for card `p` / `f`.
+fn WsEngine::ensure_card_blur(self : WsEngine, p : WsPlace, f : WsFrost, dark : Bool, reduced : Bool) -> Option[WsCardCache] {
+  if f.slot < 0 || f.slot >= self.card_caches.length() {
+    return None
+  }
+  let fw = (p.bw * self.q).ceil().to_int().max(1)
+  let fh = (p.bh * self.q).ceil().to_int().max(1)
+  let cc = match self.card_caches[f.slot] {
+    Some(c) if c.key == f.key && c.blur_tgt.is_alive() && c.frost_tgt.is_alive() => c
+    _ => {
+      self.drop_card_cache(f.slot)
+      let blur_tgt = ui::ShaderTarget::new(1, 1)
+      let frost_tgt = ui::ShaderTarget::new(fw, fh)
+      if !blur_tgt.is_alive() || !frost_tgt.is_alive() {
+        blur_tgt.destroy()
+        frost_tgt.destroy()
+        return None
       }
-      _ => ()
+      let c = WsCardCache::{
+        key: f.key,
+        blur_tgt,
+        frost_tgt,
+        fw,
+        fh,
+        bw: 0.0,
+        bh: 0.0,
+        dark,
+        complete: false,
+        retries: 0,
+        full_alpha: false,
+        blur_ok: false,
+      }
+      self.card_caches[f.slot] = Some(c)
+      c
     }
   }
-  guard cards.length() > 0 else { return None }
-  self.upload_masks()
-  let mw = (ws_mask_tiles_x * ws_mask_tile_w).to_double()
-  let mh = (ws_mask_tiles_y * ws_mask_tile_h).to_double()
-  let mut done = 0
-  let mut last : Option[ui::ShaderTarget] = None
-  let mut round_n = 0
-  while done < cards.length() {
-    let n = (cards.length() - done).min(ws_frost_batch)
-    let u = self.u_frost
-    u[0] = self.w
-    u[1] = self.h
-    // (motion reduced: its clock still, and the shader told to draw it thin and still: dark + 2)
-    u[2] = if reduced { 0.0 } else { self.clock }
-    u[3] = (if dark { 1.0 } else { 0.0 }) + (if reduced { 2.0 } else { 0.0 })
-    u[4] = radius
-    u[5] = n.to_double()
-    u[6] = self.q
-    u[7] = if last is Some(_) { 1.0 } else { 0.0 }
-    u[8] = mw
-    u[9] = mh
-    u[10] = ws_mask_tile_w.to_double()
-    u[11] = ws_mask_tile_h.to_double()
-    for k in 0..<ws_frost_batch {
-      let b = 12 + k * 4
-      if k < n {
-        let p = cards[done + k]
-        let slot = match p.frost {
-          Some(f) => f.slot
-          None => 0
+  if cc.fw != fw || cc.fh != fh {
+    cc.frost_tgt.resize(fw, fh)
+    cc.fw = fw
+    cc.fh = fh
+  }
+  if reduced || ui::screen_reader_on() {
+    return Some(cc)
+  }
+  let op = (self.layer_opacity)()
+  if op < 0.15 {
+    cc.blur_ok = false
+    return Some(cc)
+  }
+  if !cc.blur_ok || (cc.bw - p.bw).abs() > 0.5 || (cc.bh - p.bh).abs() > 0.5 || cc.dark != dark || (!cc.complete && cc.retries < 4) || (!cc.full_alpha && op >= 0.99) {
+    match ui::capture_node_snapshot(p.view, scale=1.0, bg=(0.0, 0.0, 0.0, 0.0)) {
+      Some(snap) => {
+        let (sw, sh) = snap.phys_size()
+        let snap_complete = snap.complete()
+        let mut ok = false
+        match self.blur_tmp {
+          Some(tmp) if sw > 0 && sh > 0 => {
+            tmp.resize(sw, sh)
+            cc.blur_tgt.resize(sw, sh)
+            self.u_blur[0] = 1.0 / sw.to_double()
+            self.u_blur[1] = 0.0
+            self.u_blur[2] = ws_blur_sigma
+            self.u_blur[3] = 0.0
+            self.ins1[0] = snap.texture_id()
+            let ok1 = self.blur_sh.run(tmp, uniforms=self.u_blur, inputs=self.ins1)
+            self.u_blur[0] = 0.0
+            self.u_blur[1] = 1.0 / sh.to_double()
+            self.ins1[0] = tmp.texture_id()
+            let ok2 = ok1 && self.blur_sh.run(cc.blur_tgt, uniforms=self.u_blur, inputs=self.ins1)
+            ok = ok2
+          }
+          _ => ()
         }
-        u[b] = p.x.max(0.0) + slot.to_double() * 4096.0
-        u[b + 1] = p.y
-        u[b + 2] = p.w
-        u[b + 3] = p.h
-      } else {
-        u[b] = 0.0
-        u[b + 1] = 0.0
-        u[b + 2] = 0.0
-        u[b + 3] = 0.0
+        snap.release()
+        cc.bw = p.bw
+        cc.bh = p.bh
+        cc.dark = dark
+        cc.complete = snap_complete
+        cc.retries = if snap_complete { 0 } else { cc.retries + 1 }
+        cc.full_alpha = op >= 0.99
+        cc.blur_ok = ok
       }
+      None => cc.blur_ok = false
     }
-    let target = if round_n % 2 == 0 { self.frost_a } else { self.frost_b }
-    self.ins2[0] = self.mask_tgt.texture_id()
-    self.ins2[1] = match last {
-      Some(t) => t.texture_id()
-      None => self.mask_tgt.texture_id()
-    }
-    if !self.frost_sh.run(target, uniforms=u, inputs=self.ins2) {
-      return last
-    }
-    last = Some(target)
-    done = done + n
-    round_n += 1
   }
-  last
+  Some(cc)
 }
 
 ///|
@@ -1870,14 +2062,53 @@ fn WsEngine::draw(self : WsEngine, places : Array[WsPlace], dark : Bool, reduced
   let h = self.h
   let premul = hostapi::mesh_blend_premul
 
-  // 1. frost over the cards
-  match if self.frost_on { self.frost(places, dark, reduced) } else { None } {
-    Some(t) => {
-      self.begin()
-      self.quad(0.0, 0.0, w, 0.0, w, h, 0.0, h, 0.0, 0.0, 1.0, 1.0)
-      self.finish(t.texture_id(), premul, 1.0, 1.0, 1.0, 1.0)
+  // 1. frost + shared-mask blurred card texture, rendered per card into its own frost_tgt and drawn clipped to seen
+  if self.frost_on {
+    let mut uploaded = false
+    let mw = (ws_mask_tiles_x * ws_mask_tile_w).to_double()
+    let mh = (ws_mask_tiles_y * ws_mask_tile_h).to_double()
+    let reader = ui::screen_reader_on()
+    for p in places {
+      match p.frost {
+        Some(f) if !(f.melting && f.melt >= 1.35) => {
+          if !uploaded {
+            self.upload_masks()
+            uploaded = true
+          }
+          match self.ensure_card_blur(p, f, dark, reduced) {
+            Some(cc) => {
+              let has_blur = ws_card_blur_active(cc.blur_ok, reduced, reader)
+              let u = self.u_frost
+              u[0] = p.bw
+              u[1] = p.bh
+              u[2] = if reduced { 0.0 } else { self.clock }
+              u[3] = (if dark { 1.0 } else { 0.0 }) + (if reduced { 2.0 } else { 0.0 })
+              u[4] = p.radius
+              u[5] = f.slot.to_double()
+              u[6] = self.q
+              u[7] = if has_blur { 1.0 } else { 0.0 }
+              u[8] = mw
+              u[9] = mh
+              u[10] = ws_mask_tile_w.to_double()
+              u[11] = ws_mask_tile_h.to_double()
+              self.ins2[0] = self.mask_tgt.texture_id()
+              self.ins2[1] = if has_blur { cc.blur_tgt.texture_id() } else { self.mask_tgt.texture_id() }
+              if self.frost_sh.run(cc.frost_tgt, uniforms=u, inputs=self.ins2) {
+                let u0 = ws_clamp((p.sx - p.bx) / p.bw, 0.0, 1.0)
+                let v0 = ws_clamp((p.sy - p.by) / p.bh, 0.0, 1.0)
+                let u1 = ws_clamp((p.sx + p.sw - p.bx) / p.bw, 0.0, 1.0)
+                let v1 = ws_clamp((p.sy + p.sh - p.by) / p.bh, 0.0, 1.0)
+                self.begin()
+                self.quad(p.sx, p.sy, p.sx + p.sw, p.sy, p.sx + p.sw, p.sy + p.sh, p.sx, p.sy + p.sh, u0, v0, u1, v1)
+                self.finish(cc.frost_tgt.texture_id(), premul, 1.0, 1.0, 1.0, 1.0)
+              }
+            }
+            None => ()
+          }
+        }
+        _ => ()
+      }
     }
-    None => ()
   }
 
   // 2. the crests: their contact shadow, an outline on light grounds, the snow
@@ -1889,13 +2120,16 @@ fn WsEngine::draw(self : WsEngine, places : Array[WsPlace], dark : Bool, reduced
     }
     self.begin()
     for p in places {
+      if !p.top_seen {
+        continue
+      }
       let r = p.radius
-      let x0 = p.x
-      let x1 = p.x + p.w
+      let x0 = p.bx
+      let x1 = p.bx + p.bw
       let mut prev : Option[(Double, Double, Double, Double, Double)] = None
       for j in 0..=segs {
         let t = j.to_double() / segs.to_double()
-        let x = x0 + p.w * t
+        let x = x0 + p.bw * t
         // (on the rounded corners the snow sits on the arc, thinning to nothing at the side)
         let dl = (x0 + r) - x
         let dr = x - (x1 - r)
@@ -1908,7 +2142,7 @@ fn WsEngine::draw(self : WsEngine, places : Array[WsPlace], dark : Bool, reduced
         }
         let edge = (x - x0).min(x1 - x)
         let taper = ws_ss(0.0, r * 1.15 + 3.0, edge)
-        let base = p.y + drop
+        let base = p.by + drop
         let ht = p.crest.height_at(t) * taper
         let top = base - ht
         let u = 0.03 + 0.94 * t
@@ -2133,11 +2367,18 @@ fn WsEngine::flake_quad(self : WsEngine, d : WsFlake, look : WsLook, cx : Double
 /// Mounts a winter snow layer in `n` (laid over what it draws on, every press passing through it): it follows the
 /// pointer anywhere in the window, and draws the controls of `lane` (their crests, their frost) each frame while
 /// anything of it moves, none after.
-fn ws_layer_mount(n : view::View, lane : String, crests_on~ : Bool, frost_on~ : Bool, dark : () -> Bool) -> Unit {
+fn ws_layer_mount(
+  n : view::View,
+  lane : String,
+  crests_on~ : Bool,
+  frost_on~ : Bool,
+  dark : () -> Bool,
+  opacity~ : () -> Double = fn() { 1.0 },
+) -> Unit {
   let wid = ui::reactive_window_id()
   let (_, _, w0, h0) = signals::untracked(fn() { n.rect() })
   let (w, h) = if w0 > 0.0 && h0 > 0.0 { (w0, h0) } else { signals::untracked(fn() { n.window() }) }
-  let eng = match WsEngine::new(w, h, lane, crests_on=crests_on, frost_on=frost_on, flakes_on=false) {
+  let eng = match WsEngine::new(w, h, lane, crests_on=crests_on, frost_on=frost_on, flakes_on=false, layer_opacity=opacity) {
     Some(e) => e
     None => return
   }
@@ -2146,6 +2387,7 @@ fn ws_layer_mount(n : view::View, lane : String, crests_on~ : Bool, frost_on~ : 
   if frost_on {
     world.frost_ready.set(true)
     n.reacts(fn() { world.touch_seq.get() }, fn(_) { eng.busy.set(true) })
+    n.reacts(fn() { opacity() }, fn(_) { eng.busy.set(true) })
   }
   n.reacts(fn() { ui::reduced_motion() }, fn(_) { eng.busy.set(true) })
   n.box(fn(img) {
@@ -2210,14 +2452,15 @@ pub fn winter_snow_overlay_node(root : view::View, sides? : () -> (Double, Doubl
 ///|
 /// Mounts the recap's frost layer over `parent` (the year summary's panel): the frost on the cards registered with
 /// `snow_frost_card(…, lane=ws_lane_recap)`, wiped clear where the pointer passes. Off (`winter_snow_on`), nothing.
-pub fn winter_snow_frost_layer_node(parent : view::View) -> Unit {
+pub fn winter_snow_frost_layer_node(parent : view::View, opacity? : () -> Double) -> Unit {
   guard winter_snow_on() else { return }
+  let op_fn = opacity.unwrap_or(fn() { 1.0 })
   parent.box(fn(layer) {
     layer
     .over(.Is(true), edges=(Some(0.0), Some(0.0), Some(0.0), Some(0.0)), loc=ws_loc)
     .presses(.Is(false))
     |> ignore
-    ws_layer_mount(layer, ws_lane_recap, crests_on=false, frost_on=true, fn() { true })
+    ws_layer_mount(layer, ws_lane_recap, crests_on=false, frost_on=true, fn() { true }, opacity=op_fn)
   }, loc=ws_loc)
   |> ignore
 }
