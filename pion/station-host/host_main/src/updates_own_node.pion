@@ -277,6 +277,10 @@ fn install_own_node_with(
   remove_tree : (String, String) -> Result[Unit, String],
 ) -> Result[Unit, host_upkeep::Said] {
   let _ = lock.lock()
+  if host_runtime::cancelled(stop) {
+    lock.unlock()
+    return Err(host_upkeep::Said::Text("cancelled"))
+  }
   let res = place_own_node_with(stop, data, node, node_dist, os, on_progress, fetch_sums, download_archive, extract_archive, remove_tree)
   lock.unlock()
   res

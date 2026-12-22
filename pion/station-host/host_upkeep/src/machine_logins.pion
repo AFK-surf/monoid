@@ -445,13 +445,52 @@ fn MachineLogins::probe_detail(self : MachineLogins, w : World, runtime : String
   }
 }
 
-// The PATH `cli` is found on (shell-path.ts `withShellCommand`): the station's own where it is there; else its user's
-// shell's (`$SHELL`, else /bin/sh), interactive first, then a login one, before the station's own; none: not found.
+/// Clears cached login-shell and Windows registry PATH lookups (`station/src/ops/shell-path.ts` `forgetShellPaths`).
+pub fn MachineLogins::forget_shell_paths(self : MachineLogins) -> Unit {
+  self.known.with_lock(fn(b) {
+    let _ = b.remove("shell:0")
+    let _ = b.remove("shell:1")
+    let _ = b.remove("shell-at:0")
+    let _ = b.remove("shell-at:1")
+  })
+  host_runtime::forget_windows_saved_path()
+}
+
+/// On Windows, appends registry `saved_path` directories not already on `own` and probes `cli`.
+fn MachineLogins::path_for_windows_with(
+  _self : MachineLogins,
+  own : String,
+  cli : String,
+  now_ms : Int64,
+  read_saved : () -> Option[Array[String]],
+  found : (String, String) -> Bool,
+) -> Option[String] {
+  let dirs = match host_runtime::windows_saved_path_with(now_ms, read_saved) {
+    Some(ds) => ds
+    None => return None
+  }
+  let mut candidate = own
+  for d in dirs {
+    candidate = append_path_for_os(candidate, d, "win32")
+  }
+  if candidate != own && found(candidate, cli) { Some(candidate) } else { None }
+}
+
+// The PATH `cli` is found on (shell-path.ts `withShellCommand`): the station's own where it is there; else on Windows
+// the registry's saved PATH appended behind it, or on Unix its user's shell's (`$SHELL`, else /bin/sh), interactive
+// first, then a login one, before the station's own; none: not found.
 fn MachineLogins::path_for(self : MachineLogins, w : World, cli : String) -> Option[String] {
   let own = env_of(w,"PATH").unwrap_or("")
   if found_on(w,own,cli) { return Some(own) }
-  // (Windows: the station's own PATH alone, as Node's withShellCommand takes it there: no login shell to ask)
-  if windows() { return None }
+  if windows() {
+    return self.path_for_windows_with(
+      own,
+      cli,
+      clock_monotonic_us() / 1000L,
+      host_runtime::windows_saved_path_raw,
+      fn(p : String, c : String) -> Bool { found_on(w, p, c) },
+    )
+  }
   for login in [false,true] {
     match self.shell_path(w,login) {
       Some(dirs) => { let candidate = if own == "" { dirs } else { dirs + ":" + own }; if found_on(w,candidate,cli) { return Some(candidate) } }

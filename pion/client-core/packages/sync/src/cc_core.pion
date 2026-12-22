@@ -235,6 +235,7 @@ pub struct ClientCore {
   chat_move_reads : Map[String, ChatMoveRead]
   station_contacts : Map[String, StationContact]
   software_batches : Map[String, SoftwareBatch]
+  software_item_gen : Map[String, Int64]
   profile_pace : Map[String, PaceHeld]
   pace_slots : ReadSlots
   /// Bounded in-memory conditional GET ETag/304 cache for `station_read_k` and `fetch_jobs_k`.
@@ -793,6 +794,7 @@ pub fn ClientCore::new(
     chat_move_reads,
     station_contacts: Map::new(),
     software_batches: Map::new(),
+    software_item_gen: Map::new(),
     profile_pace: Map::new(),
     pace_slots: ReadSlots::new(PACE_BUDGET),
     etag_cache: GetEtagCache::new(),

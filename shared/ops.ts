@@ -187,6 +187,7 @@ export const PARAMS: Record<string, string> = {
   "process.end": "pid:number session:string",
   "software.update": "id?:string repair?:boolean to?:string",
   "software.uninstall": "id:string",
+  "software.cancel": "id:string",
   "software.updateAll": "",
   "software.check": "",
   "software.channel": "channel?:string",

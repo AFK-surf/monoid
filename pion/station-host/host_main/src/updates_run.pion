@@ -51,6 +51,9 @@ fn Updates::new(w : World, data : String, app : String, door : host_upkeep::Upda
     logins: logins,
     node_install_lock: Mutex::new(0),
     runtime_gen: Map::new(),
+    runtime_cancels: Map::new(),
+    runtime_cancel_gen: Map::new(),
+    runtime_done: Map::new(),
   }
   // The station itself is there from the start: what it runs and whether it is updated from here are its own.
   match u.items.get("station") {
@@ -94,6 +97,10 @@ fn run_updates(w : World, s : Scope, data : String, app : String, door : host_up
     if setting != u.last_setting { u.last_setting = setting; u.changed(w) }
     u.arm_until(w)
   }
+  for k in u.runtime_cancels.keys() {
+    if let Some(tok) = u.runtime_cancels.get(k) { host_runtime::cancel(tok) }
+  }
+  u.runtime_cancels.clear()
   for c in u.waiters { let _ = c.send(Err((503, "station stopping", None))) }
   for c in u.waiters_again { let _ = c.send(Err((503, "station stopping", None))) }
   match u.planning { Some(c) => { let _ = c.send(Err((503, "station stopping", None))) }; None => () }
@@ -222,6 +229,7 @@ fn Updates::check(self : Updates, w : World, s : Scope, station : Bool, runtimes
   let when = self.auto_when(w)
   let wants_included = match when { Some(x) => needs_included(x.wait); None => false }
   let logins = self.logins
+  if runtimes { logins.forget_shell_paths() }
   let kinds : Array[(String, Int)] = []
   if runtimes { for k in self.kinds { if k != "station" { kinds.push((k, self.runtime_gen.get(k).unwrap_or(0))) } } }
   let stop = self.stop
@@ -359,7 +367,8 @@ fn Updates::worked(self : Updates, w : World, s : Scope, work : Work) -> Unit {
       match self.planning { Some(r) => { self.planning = None; let _ = r.send(Ok(())) }; None => () }
     }
     Started(at, outcome) => self.started(w, at, outcome)
-    Progress(kind, words, percent) => {
+    Progress(kind, gen, words, percent) => {
+      if self.runtime_gen.get(kind).unwrap_or(0) != gen { return }
       match self.items.get(kind) {
         Some(i) if i.updating is Some(_) => {
           let same = match i.progress { Some(p) => p.same(words); None => false }
@@ -368,7 +377,7 @@ fn Updates::worked(self : Updates, w : World, s : Scope, work : Work) -> Unit {
         _ => ()
       }
     }
-    RuntimeEnded(kind, failed, read, removal) => self.runtime_ended(w, s, kind, failed, read, removal)
+    RuntimeEnded(kind, gen, failed, read, removal, cancelled) => self.runtime_ended(w, s, kind, gen, failed, read, removal, cancelled)
   }
 }
 
@@ -382,7 +391,13 @@ fn Updates::check_waiting(self : Updates, w : World, s : Scope, runtimes : Bool)
 }
 
 fn Updates::bump_runtime_gen(self : Updates, kind : String) -> Unit {
-  self.runtime_gen.set(kind, self.runtime_gen.get(kind).unwrap_or(0) + 1)
+  let _ = self.bump_runtime_gen_next(kind)
+}
+
+fn Updates::bump_runtime_gen_next(self : Updates, kind : String) -> Int {
+  let next = self.runtime_gen.get(kind).unwrap_or(0) + 1
+  self.runtime_gen.set(kind, next)
+  next
 }
 
 fn Updates::apply_runtime_read(self : Updates, kind : String, gen : Int, read : Item) -> Unit {

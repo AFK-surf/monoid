@@ -492,21 +492,31 @@ export async function linkBesideNpm(kind: Kind, how: How, env: Env): Promise<boo
 /// A command that did not end in time.
 export class NotFinished extends Error {}
 
+/// A runtime command cancelled by its caller (POST /updates/cancel).
+export class Cancelled extends Error {
+  constructor() {
+    super("cancelled");
+    this.name = "Cancelled";
+  }
+}
+
 /// Runs a command to its end: whether it succeeded, and what it said (stdout and stderr), each line told as it is said.
 /// Out of any repository (npm and claude look around them) and in its own process group (npm's children end with it
 /// when it runs too long). The environment is exactly `env`.
 /// Its exit code too (none for a signal), unsigned as Windows has it (winget's 0x8A15002B, not negative).
-export function runLines(program: string, args: string[], env: Env, timeoutMs: number, onLine: (line: string) => void = () => {}, lang: Lang = "zh"): Promise<[boolean, string, number | null]> {
-  return runBoth(program, args, env, timeoutMs, onLine, lang).then(([ok, said, , , code]) => [ok, said, code === null ? null : code >>> 0]);
+export function runLines(program: string, args: string[], env: Env, timeoutMs: number, onLine: (line: string) => void = () => {}, lang: Lang = "zh", signal?: AbortSignal): Promise<[boolean, string, number | null]> {
+  return runBoth(program, args, env, timeoutMs, onLine, lang, signal).then(([ok, said, , , code]) => [ok, said, code === null ? null : code >>> 0]);
 }
 
 /// Runs a command to its end as `runLines` does; what it said as `run` has it: stdout, then stderr.
-export function run(program: string, args: string[], env: Env, timeoutMs: number, lang: Lang = "zh"): Promise<[boolean, string]> {
-  return runBoth(program, args, env, timeoutMs, () => {}, lang).then(([ok, , out, err]) => [ok, out + err]);
+export function run(program: string, args: string[], env: Env, timeoutMs: number, lang: Lang = "zh", signal?: AbortSignal): Promise<[boolean, string]> {
+  return runBoth(program, args, env, timeoutMs, () => {}, lang, signal).then(([ok, , out, err]) => [ok, out + err]);
 }
 
-async function runBoth(program: string, args: string[], env: Env, timeoutMs: number, onLine: (line: string) => void, lang: Lang): Promise<[boolean, string, string, string, number | null]> {
+async function runBoth(program: string, args: string[], env: Env, timeoutMs: number, onLine: (line: string) => void, lang: Lang, signal?: AbortSignal): Promise<[boolean, string, string, string, number | null]> {
+  if (signal?.aborted) throw new Cancelled();
   env = await withShellCommand(program, env);
+  if (signal?.aborted) throw new Cancelled();
   return new Promise((resolve, reject) => {
     const clean: Record<string, string> = {};
     for (const [k, v] of Object.entries(env)) if (v !== undefined) clean[k] = v;
@@ -515,6 +525,7 @@ async function runBoth(program: string, args: string[], env: Env, timeoutMs: num
     const child = startCommand(program, args, { env: clean, cwd: tmpdir(), stdio: ["ignore", "pipe", "pipe"] });
     let said = "";
     const whole = ["", ""];
+    let settled = false;
     const take = (stream: NodeJS.ReadableStream, which: 0 | 1) => {
       let carry = "";
       stream.setEncoding("utf8");
@@ -538,17 +549,45 @@ async function runBoth(program: string, args: string[], env: Env, timeoutMs: num
         }),
       );
     };
+    const cleanup = () => {
+      timer();
+      signal?.removeEventListener("abort", onAbort);
+    };
+    const onAbort = () => {
+      if (settled || aborting) return;
+      aborting = true;
+      timer();
+      endCommand(child, "SIGKILL");
+      if (child.exitCode !== null || child.signalCode !== null) {
+        settled = true;
+        cleanup();
+        reject(new Cancelled());
+      }
+    };
+    let aborting = false;
     const timer = wall.after(timeoutMs, () => {
+      if (settled || aborting) return;
+      settled = true;
+      signal?.removeEventListener("abort", onAbort);
       endCommand(child, "SIGKILL");
       reject(new NotFinished(tr(lang, "station.updates.notFinished", { program })));
     });
+    signal?.addEventListener("abort", onAbort, { once: true });
     // (heard before its streams: one not started (ENFILE, EMFILE) has none, and its error told to none ends the station)
     child.on("error", (e) => {
-      timer();
-      reject(e);
+      if (settled) return;
+      settled = true;
+      cleanup();
+      reject(aborting ? new Cancelled() : e);
     });
     child.on("close", (code) => {
-      timer();
+      if (settled) return;
+      settled = true;
+      cleanup();
+      if (aborting) {
+        reject(new Cancelled());
+        return;
+      }
       void ends.then(() => resolve([code === 0, said, whole[0]!, whole[1]!, code]));
     });
     const ends = Promise.all([child.stdout ? take(child.stdout, 0) : undefined, child.stderr ? take(child.stderr, 1) : undefined]);
