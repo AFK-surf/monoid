@@ -487,6 +487,7 @@ pub fn SttDriver::start(self : SttDriver, ask : SttAsk) -> Result[String, (Strin
         (self.wire.close)(c)
       }
       self.conns.clear()
+      self.conn_urls.clear()
       Err((code, proto::redact_secrets(self.given, msg)))
     }
   }

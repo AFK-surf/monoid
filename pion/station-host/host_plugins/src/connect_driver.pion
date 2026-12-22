@@ -621,6 +621,7 @@ pub fn ConnectDriver::drain(self : ConnectDriver) -> Unit {
   }
   self.conns.clear()
   self.pinned.clear()
+  self.conn_urls.clear()
 }
 
 fn ConnectDriver::take(self : ConnectDriver, it : InboxItem) -> Unit {

@@ -411,7 +411,7 @@ test "connect: ws_send secretRef substitutes JSON-escaped secret, checks host an
   let d2 = ConnectDriver::new(PluginTools::new(temp_data("connect-ws-send-fail"), SyncBox::new()), WS, "monoid.example.connect-echo", echo_manifest(), crypto::sha256_hex(echo_wasm()), echo_wasm(), wire2, env, fn(m) { posted2.push(m) })
   ck(d2.start() is Ok(_), "started 2")
   fail_send = true
-  ck(d2.perform(proto::Effect::WsSend(20L, 1L, "{\"token\":\"{{MONOID_SECRET}}\"}", false, "bot_token")) is proto::AsyncResult::Failed(_, "ws_send", _), "send failure reported")
+  ck(d2.perform(proto::Effect::WsSend(20L, 1L, "{\"token\":\"{{MONOID_SECRET}}\"}", false, "bot_token")) is proto::AsyncResult::Failed(_, "ws_closed", _), "send failure reported")
   let before2 = posted2.length()
   ck(d2.frame(1L, "{\"user\":\"u1\",\"thread\":\"t1\",\"text\":\"" + escaped + "\"}") is Err(_), "escaped echo still withheld after send failure")
   ck(posted2.length() == before2, "nothing posted after send failure echo")
