@@ -2065,6 +2065,18 @@ test "driver_capabilities: opening_meta, set_model, outlived, sign_in_expired, a
     Err(e) => panic(e)
   }
 
+  // On the machine's own command line over ACP: its login looked for where the terminal's is.
+  let p_acp = Profile::{ ..make_profile("p-acp", Some(RuntimeKind::Acp), "/homes/acp", true, false, None, AccessKind::Env, "", None, None, [], None), acp: Some(AcpSpec::{ builtin: None, command: "copilot", args: ["--acp"] }) }
+  let o_acp = OpenOptions::{ ..test_opts("chat:c-cap-acp", p_acp, "/ws/acp", "http://127.0.0.1:9000/mcp", "tok"), station_env: [("COPILOT_HOME", "/users/lin/copilot-work"), ("CURSOR_CONFIG_DIR", "/users/lin/cursor-work"), ("SOME_SECRET", "x")] }
+  match build_generic_acp_launch(o_acp) {
+    Ok(spec) => {
+      expect(said(spec.env, "COPILOT_HOME") == Some("/users/lin/copilot-work"), "copilot on another directory's login")
+      expect(said(spec.env, "CURSOR_CONFIG_DIR") == Some("/users/lin/cursor-work"), "cursor on another directory's login")
+      expect(said(spec.env, "SOME_SECRET") is None, "the station's environment given whole")
+    }
+    Err(e) => panic(e)
+  }
+
   let claude = driver_capabilities(RuntimeKind::Claude)
   expect(
     claude.outlived && !claude.sign_in_expired && claude.set_model && !claude.opening_meta && !claude.notice_failure,

@@ -273,7 +273,7 @@ test "an agent signed in to in the terminal that its person took off here is off
   lf_expect(asks.length() == 1 && settings::text(Some(asks[0].params), "runtime") == "claude", "not used")
 }
 
-test "the agents of the machine are the ways to one: those it has alone, signed in to with their own plan; Claude Code and Codex to install only where it has none" {
+test "the agents of the machine are the ways to one: those it has alone, signed in to with their own plan; Claude Code and Codex only where it has none, put there by the same press" {
   let r = lf_run(lf_door, mode="newchat-local-many")
   r.opened()
   for name in ["Cursor", "GitHub Copilot", "Grok Build", "使用 API key"] {
@@ -285,9 +285,15 @@ test "the agents of the machine are the ways to one: those it has alone, signed 
   r.t.tap_text("登录 Cursor")
   r.t.run_for(ui::move_most_ms)
   lf_expect(r.t.find("登录 Copilot") is None, "still on the new chat")
+  lf_expect(r.asked("software.update").length() == 0, "one there put there again")
   let none = lf_run(lf_door, mode="newchat-local-none")
   none.opened()
-  lf_expect(none.t.find("Claude Code") is Some(_) && none.t.find("Codex") is Some(_) && none.t.find("安装") is Some(_), "none to install where there is none")
+  lf_expect(none.t.find("Claude Code") is Some(_) && none.t.find("Codex") is Some(_) && none.t.find("安装") is None, "none to sign in to where there is none")
+  lf_expect(none.asked("software.update").length() == 0, "put there unasked")
+  none.t.tap_text("登录 ChatGPT")
+  none.t.run_for(ui::move_most_ms)
+  let puts = none.asked("software.update")
+  lf_expect(puts.length() == 1 && settings::text(Some(puts[0].params), "id") == "codex", "Codex not put there by the press")
 }
 
 test "signed in, this machine in a workspace and nothing open of its own: the app's station runs as the app opens, an installed one is let be" {

@@ -165,6 +165,7 @@ fn MachineLogins::read_some(self : MachineLogins, w : World, runtimes : Array[St
       self.waiters.with_lock(tell)
       if last {
         let _ = k.remove("reading")
+        k.set("whole","1")
         self.enders.with_lock(tell)
       }
       self.told.with_lock(fn(t) {
@@ -335,11 +336,13 @@ fn claude_creds_usable_for(w : World, t : host_runtime::CancelToken, os : String
   match fs_read(w, home + "/.claude/.credentials.json") { Ok(raw) => parse_claude_creds_json(raw); Err(_) => false }
 }
 
-// Last machine logins reading for `GET /admin-api/overview` (non-blocking; triggers background refresh if stale).
+// Last machine logins reading for `GET /admin-api/overview` (non-blocking; triggers background refresh if stale). Until
+// every runtime was read once, those signed in to alone: what is not found yet is never said as not there, or the first
+// screen would offer a sign-in to one while another's login is still being read.
 pub fn MachineLogins::overview_json(self : MachineLogins, w : World) -> Array[base_codec::Json] {
   let now = clock_now_ms(w)
   let raw_list : Array[String] = []
-  let begun = self.known.with_lock(fn(k) {
+  let (begun, whole) = self.known.with_lock(fn(k) {
     let have = k.contains("info:claude") || k.contains("info:codex")
     let at = match k.get("at") { Some(t) => match sql_db::parse_int64_strict(t) { Some(n) => n; None => 0L }; None => 0L }
     let reading = k.contains("reading")
@@ -351,11 +354,11 @@ pub fn MachineLogins::overview_json(self : MachineLogins, w : World) -> Array[ba
         None => ()
       }
     }
-    begun
+    (begun, k.contains("whole"))
   })
   if begun { match self.asks { Some(ch) => { let _ = ch.send(true) }; None => self.read(w) } }
   let out : Array[base_codec::Json] = []
-  for s in raw_list { match base_codec::json_parse(s) { Ok(j) => out.push(j); Err(_) => () } }
+  for s in raw_list { match base_codec::json_parse(s) { Ok(j) if whole || (jtrue(j,"loggedIn") && jtrue(j,"usable")) => out.push(j); _ => () } }
   out
 }
 

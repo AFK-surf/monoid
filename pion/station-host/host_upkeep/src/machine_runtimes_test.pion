@@ -48,3 +48,26 @@ test "an Antigravity CLI home follows the machine's login: given, kept as it ren
   mr_expect(!agy_machine_login_put(home, AgyLogin::Missing) && now() == "", "kept signed out")
   for d in ["/agy/.gemini/antigravity-cli", "/agy/.gemini", "/agy", ""] { let _ = station_sys::rmdir(home + d) }
 }
+
+test "until every runtime was read once, only the logins found are said: none is said as not there yet" (w : World) {
+  let m = MachineLogins::new()
+  let read = fn(runtime : String, signed : Bool, whole : Bool) -> Unit {
+    m.known.with_lock(fn(k) {
+      k.set("reading","1")
+      if whole { k.set("whole","1") }
+      k.set("info:" + runtime, machine_login_json(runtime, signed, signed, None, None, signed, ""))
+    })
+  }
+  let said = fn() -> String {
+    let names : Array[String] = []
+    for l in m.overview_json(w) { names.push(jstr(l,"runtime")) }
+    names.join(",")
+  }
+  read("claude", false, false)
+  read("codex", false, false)
+  mr_expect(said() == "", "none there said before the rest were read: " + said())
+  read("cursor", true, false)
+  mr_expect(said() == "cursor", "a login found kept back: " + said())
+  read("grok", false, true)
+  mr_expect(said() == "claude,codex,grok,cursor", "not all said once read: " + said())
+}
