@@ -732,7 +732,7 @@ fn pj_unsent(fallback : Bool) -> Unit {
   pj_save(core, 1, "\"note\":\"First\"")
   if fallback {
     let _ = rt.run_ready()
-    maple.answer("PUT", "/projects/info", 403, "{\"error\":\"tasks only\"}")
+    maple.answer("PUT", "/projects/info", 403, "{\"error\":\"words of the station\",\"errorCode\":{\"key\":\"station.refused.rig.tasksOnly\"}}")
   }
   core.attach_station_transport(st, next.transport(), workspace=CH_WS)
   let _ = rt.run_ready()

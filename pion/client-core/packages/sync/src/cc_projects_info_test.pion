@@ -320,14 +320,17 @@ fn pj_refused_asks(body : String) -> Int {
   maple.count("PUT", "/projects/info") + elm.count("PUT", "/projects/info")
 }
 
-test "projects write: a tasks-only refusal goes on to the next station by its code, by its text only where there is no code" {
+test "projects write: a tasks-only refusal goes on to the next station by its code alone" {
   // by its code, whatever language its text is in
   ch_must(pj_refused_asks("{\"error\":\"这是任务站点\",\"errorCode\":{\"key\":\"station.refused.rig.tasksOnly\"}}") == 2, "coded tasks-only: next station")
   // another code is no fallback, even where its text names a rig
   ch_must(pj_refused_asks("{\"error\":\"only a rig can do this\",\"errorCode\":{\"key\":\"station.refused.workspace.managersOnly\"}}") == 1, "other code: refused")
-  // a station from before codes: by its text
-  ch_must(pj_refused_asks("{\"error\":\"a tasks station does not manage projects\"}") == 2, "no code, tasks text: next station")
   ch_must(pj_refused_asks("{\"error\":\"read-only viewer\"}") == 1, "no code, other text: refused")
+}
+
+test "compat: uncoded tasks or rig 403 does not fall back to the next station" {
+  ch_must(pj_refused_asks("{\"error\":\"a tasks station does not manage projects\"}") == 1, "no code, tasks text: refused")
+  ch_must(pj_refused_asks("{\"error\":\"only a rig can do this\"}") == 1, "no code, rig text: refused")
 }
 
 test "projects recheck rig mode on retries and a refused preset write restores the station's preference" {

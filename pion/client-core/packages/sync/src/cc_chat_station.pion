@@ -794,7 +794,7 @@ fn ClientCore::with_chats_station(self : ClientCore, v : base_codec::Json, ws : 
     let opening = told.is_none() && !read && self.station_events(b.address).is_some() && !self.station_down(b.address)
     let link = told.unwrap_or(base_codec::json_obj([("state", base_codec::json_str(if b.online { "online" } else { "connecting" }))]))
     let unprotected = match safe_guard {
-      Some((named, _, _)) => !rigs.contains(b.id) && !present::ch_has(named, b.id)
+      Some((named, _)) => !rigs.contains(b.id) && !present::ch_has(named, b.id)
       None => false
     }
     let shown = views::StationTroubleIn::{ address: b.address, name: b.name, online: b.online || opening || !seen.down, link, read, unprotected }

@@ -1,8 +1,6 @@
-// The words of every `station.refused.*` key, in every language, against the English fragments the cores' text
-// matchers look for in a station's refusal (`client/core-ts/src/views/vault.ts` `requestGone`, `memberNotInLock`,
-// `rootMissingRefusal`, `views/xshare.ts` `otherShared`; `cc_vault_*.pion`, `cc_xshare.pion`). The Pion core says a code
-// by its words and compares the words, so words that held such a fragment would be taken by the wrong matcher. Read from
-// the catalog both cores are made of and from the Pion catalog generated from it.
+// The words of every `station.refused.*` key, in every language, against the station's own words the core still reads by
+// their start (`cc_calls_screen.pion`: `no route …`). The core says a code by its words, so words that began so would be
+// taken by the wrong matcher. Read from the catalog the core is made of and from the Pion catalog generated from it.
 //
 //   node --test pion/client-core/test/refusal-matcher-fragments.test.mjs
 
@@ -13,11 +11,9 @@ import { tokenize } from "../../../scripts/gen-pion-i18n.mjs";
 
 const ROOT = new URL("../../../", import.meta.url);
 const LANGS = ["zh", "zh-TW", "en", "ja", "ko"];
-/// Matchers that look anywhere in the words, and those that look at their start (`^no such .*request`, `^the request is (granted|denied|expired|withdrawn)`).
-const ANYWHERE = ["is not in the lock", "not an app device in the lock", "signed by one of its owner's devices in the lock", "another chat of this agent"];
-const AT_START = [/^no such .*request\b/i, /^the request is (?:granted|denied|expired|withdrawn)\b/i];
+const AT_START = [/^no route /];
 
-const hits = (text) => [...ANYWHERE.filter((f) => text.includes(f)), ...AT_START.filter((r) => r.test(text)).map(String)];
+const hits = (text) => AT_START.filter((r) => r.test(text)).map(String);
 
 const catalogs = LANGS.map((lang) => JSON.parse(fs.readFileSync(new URL(`client/i18n/catalog/${lang}/station.refused.json`, ROOT), "utf8")));
 
@@ -27,7 +23,7 @@ function checkWords(lang, key, words) {
   }
 }
 
-test("no language's station.refused.* words hold a fragment an English text matcher looks for", () => {
+test("no language's station.refused.* words begin as the station's own words the core reads", () => {
   let seen = 0;
   for (const [i, catalog] of catalogs.entries()) {
     for (const [key, words] of Object.entries(catalog)) {

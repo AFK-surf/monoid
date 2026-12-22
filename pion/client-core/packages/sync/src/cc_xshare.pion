@@ -883,22 +883,6 @@ fn ClientCore::xshare_share_ready(self : ClientCore, a : XshareAskingOf, k : (Re
         done(Err(protocol::CoreError::{ code: "http_404", message: i18n::tr(lang, "core-misc.xshare.oldStation") }))
         return
       }
-      XshareAnswer::Refused(409, e) => {
-        // (only a station from before says one of these three English sentences: it is said in this core's words. Any
-        // other answer, a coded one already in the reader's words or not, is the station's own: kept as it is)
-        let key = if e.message == "another chat of this agent is shared: stop sharing that one first" {
-          "core-misc.xshare.otherShared"
-        } else if e.message == "this conversation cannot be shared by itself: it goes by an agent of another chat; start a chat for this work and share it" {
-          "core-misc.xshare.notItself"
-        } else if e.message == "this chat's agent goes by more than one conversation: update the app to share it" {
-          "station.refused.xshare.updateApp"
-        } else {
-          done(Err(e))
-          return
-        }
-        done(Err(protocol::CoreError::{ code: "http_409", message: i18n::tr(lang, key) }))
-        return
-      }
       XshareAnswer::Refused(_, e) | XshareAnswer::Unreached(e) | XshareAnswer::Fenced(e) => {
         done(Err(e))
         return
@@ -980,18 +964,7 @@ fn ClientCore::xshare_share_ready(self : ClientCore, a : XshareAskingOf, k : (Re
         Some(th) => base_codec::json_obj([("thread", base_codec::json_num(th.to_double())), ("add", t)])
         None => base_codec::json_obj([("add", t)])
       }
-      // (a station from before, asking for `to`, is to be updated first: never sent a list guessed here)
-      self.xshare_request_k(station, "PUT", path, add_body, fn(r : XshareAnswer) -> Unit {
-        match r {
-          XshareAnswer::Refused(400, e) =>
-          if e.message.starts_with("to:") {
-            on_answer(XshareAnswer::NoRoute(e))
-          } else {
-            on_answer(r)
-          }
-          _ => on_answer(r)
-        }
-      })
+      self.xshare_request_k(station, "PUT", path, add_body, on_answer)
     }
     None =>
     // (an add whose workspace is none to add, the chat's own, writes nothing: never the whole list)

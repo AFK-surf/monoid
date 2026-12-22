@@ -24,10 +24,10 @@ pub let SHARED_SLIM_HEADER : String = "stillfail-shared-slim"
 /// The viewer's current UI language (`requests.ts:52` `LANG_HEADER`).
 pub let LANG_HEADER : String = "stillfail-lang"
 
-/// The oldest station build talked to (`oldest.ts` `OLDEST_STATION`); 0: any. 10157 says in its overview it changes a
-/// chat's and a connect's runtime, runs a chat on a subset of accounts, at a model's speeds and in Claude's terminal mode
-/// (`sessionRuntimeChange`, `connectRuntimeChange`, `accountSubsets`, `modelSpeeds`, `claudeTui`): the core asks none of them since.
-pub let OLDEST_STATION : Int = 10157
+/// The oldest station build talked to (`oldest.ts` `OLDEST_STATION`); 0: any. 14485 says by code (`errorCode`)
+/// why it refuses a vault, an agent's request, a shared chat and a tasks-only station's projects, and takes a key ask
+/// that names its approver: the core reads none of these by the station's English words since.
+pub let OLDEST_STATION : Int = 14485
 
 /// A build under this is no release's count of commits and is held to no floor (`oldest.ts` `COUNTED_FROM`).
 pub let BUILD_COUNTED_FROM : Int = 1000

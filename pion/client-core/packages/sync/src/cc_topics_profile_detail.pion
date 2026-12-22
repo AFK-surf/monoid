@@ -193,14 +193,14 @@ fn ClientCore::pd_machines_chats(self : ClientCore, profile : base_codec::Json, 
 
 /// A roster's station with its head as kept, as `present`'s accounts read it (where safe mode is on and it is not
 /// protected, whether it is too old to be and whether this device protects it).
-fn ClientCore::pd_station(self : ClientCore, ws : String, rs : PcRosterStation, safe : Option[(Array[String], Array[String], Bool)]) -> present::ProfilesStation {
+fn ClientCore::pd_station(self : ClientCore, ws : String, rs : PcRosterStation, safe : Option[(Array[String], Array[String])]) -> present::ProfilesStation {
   let head = match store::pc_head_of(self.db, rs.address) {
     sql::SqlResult::Ok(Some(h)) => pc_parse(h)
     _ => base_codec::Json::Null
   }
   let s = self.pc_profiles_station(rs, head)
   let unprotected = match safe {
-    Some((named, _, _)) => !present::ch_has(named, rs.id)
+    Some((named, _)) => !present::ch_has(named, rs.id)
     None => false
   }
   let _ = ws
@@ -280,7 +280,7 @@ fn ClientCore::pd_station_head(self : ClientCore, ws : String, rs : PcRosterStat
   ]
   let safe = self.choose_guard(ws)
   match safe {
-    Some((named, _, _)) => if !present::ch_has(named, rs.id) {
+    Some((named, _)) => if !present::ch_has(named, rs.id) {
       fs.push(("unprotected", base_codec::json_bool(true)))
       let block = self.choose_safe_mode_block(rs.address, Some(rs.row))
       if present::cj_is_obj(block) {

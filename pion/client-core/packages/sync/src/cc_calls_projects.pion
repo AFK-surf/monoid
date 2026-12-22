@@ -196,8 +196,7 @@ struct ProjectsAsk {
   mut last : Option[protocol::CoreError]
 }
 
-/// A tasks-only refusal's body: by its valid code (`station.refused.rig.tasksOnly`; the `error` is in the station's
-/// words), a station from before codes by its `error` text (`views/projects.ts` `askWorkspace`).
+/// A tasks-only refusal's body, identified by its valid code (`station.refused.rig.tasksOnly`).
 fn projects_tasks_refusal(said : base_codec::Json) -> Bool {
   match valid_error_code(said) {
     Some(code) =>
@@ -205,10 +204,7 @@ fn projects_tasks_refusal(said : base_codec::Json) -> Bool {
       Some(base_codec::Json::Str(k)) => k == "station.refused.rig.tasksOnly"
       _ => false
     }
-    None => {
-      let words = match base_codec::json_get(said, "error") { Some(base_codec::Json::Str(w)) => ascii_lower(w); _ => "" }
-      words.contains("rig") || words.contains("tasks")
-    }
+    None => false
   }
 }
 

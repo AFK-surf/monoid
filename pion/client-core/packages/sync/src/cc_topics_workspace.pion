@@ -570,7 +570,7 @@ fn ClientCore::profile_rows_sig(self : ClientCore, ws : String, infos : Array[pr
     }
     let row = ws_station_row(by_id, listed, s.id)
     let unprotected = match safe {
-      Some((named, _, _)) => !present::ch_has(named, s.id)
+      Some((named, _)) => !present::ch_has(named, s.id)
       None => false
     }
     let block = if unprotected { self.choose_safe_mode_block(s.address, Some(row)) } else { base_codec::Json::Null }

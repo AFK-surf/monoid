@@ -253,7 +253,7 @@ test "vault B6b-3c: expired approval and denial both drop the pending request" {
     let shown = vt_topic(core, 2, "vaults", "")
     vt_must(shown.contains(rid), "request starts pending: " + shown)
     let endpoint = if call == "approve" { "POST /vault/grants" } else { "POST /vault/denials" }
-    st.routes.set(endpoint, (409, "{\"code\":\"vault_refused\",\"error\":\"the request is expired\"}"))
+    st.routes.set(endpoint, (409, "{\"code\":\"vault_refused\",\"error\":\"words of the station\",\"errorCode\":{\"key\":\"station.refused.request.expired\"}}"))
     let failure = vt_call(core, 44, "vault." + call, "{" + vt_ws() + ",\"request\":\"" + rid + "\",\"scope\":\"once\"}")
     vt_must(vt_code(failure) == "vault_refused", "the station refused the expired request")
     vt_must(!vt_topic(core, 3, "vaults", "").contains(rid), "the still-pending reply cannot keep an expired request visible")
@@ -973,5 +973,30 @@ test "vault B6b-3c: an existing unkeyed personal vault with setUp=false reports 
   for rid in ["r_unsetup_sealed", "r_unsetup_typed", "r_unsetup_unsynced"] {
     let ans = phone.vault_ask_answer(LW_WS, rid, true, false, None)
     vt_must(vj_text(ans, "answer") == "noKey", "ask answer for " + rid + " must be noKey: " + base_codec::json_stringify(ans))
+  }
+}
+
+test "compat: uncoded request-gone refusal keeps the pending request" {
+  let rt = effect::Runtime::new()
+  let st = VtStation::new()
+  let core = vt_core(rt, "compat-req-gone", st, VtHost::new())
+  let _ = vt_topic(core, 1, "vaults", "")
+  let _ = rt.run_ready()
+  let vid = vt_made(core, st)
+  let item = vs_item(core, vid, "fixture-token")
+  for call in ["approve", "deny"] {
+    let rid = "r_uncoded_" + call
+    let request = b6b3c_request(rid, vid, item, [])
+    st.requests.clear()
+    st.requests.push(request)
+    core.station_memory_told(vt_addr(), "vault-request", request)
+    let _ = rt.run_ready()
+    let endpoint = if call == "approve" { "POST /vault/grants" } else { "POST /vault/denials" }
+    let body = if call == "approve" { "{\"code\":\"vault_refused\",\"error\":\"the request is expired\"}" } else { "{\"code\":\"vault_refused\",\"error\":\"no such request\"}" }
+    st.routes.set(endpoint, (409, body))
+    let failure = vt_call(core, 44, "vault." + call, "{" + vt_ws() + ",\"request\":\"" + rid + "\",\"scope\":\"once\"}")
+    vt_must(vt_code(failure) == "vault_refused", "station refused: " + call)
+    vt_must(vt_topic(core, 3, "vaults", "").contains(rid), "uncoded refusal must not drop " + rid)
+    st.routes.remove(endpoint)
   }
 }
