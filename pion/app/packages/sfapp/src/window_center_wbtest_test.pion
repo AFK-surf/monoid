@@ -12,8 +12,8 @@ import "ui"
 // s-c5, s-w1 waiting and s-c4 done, three of the system's rows between them.
 
 /// The app with the notice of s-c1 pressed, its window `w` by `h`: the tester, its source, the window. `asks`: the
-/// approval the inbox lists (pa-1) still open to an answer.
-fn wn_open(w? : Double, h? : Double, asks? : Bool) -> (ui::Tester, sfbase::Source, Int) {
+/// approval the inbox lists (pa-1) still open to an answer. `refused`: the calls the core refuses while it names them.
+fn wn_open(w? : Double, h? : Double, asks? : Bool, refused? : signals::Ref[String]) -> (ui::Tester, sfbase::Source, Int) {
   new_run()
   let base = sffixture::fixture("triage-phase2")
   let src = if asks == Some(true) {
@@ -32,6 +32,15 @@ fn wn_open(w? : Double, h? : Double, asks? : Bool) -> (ui::Tester, sfbase::Sourc
     }
   } else {
     base
+  }
+  let src = match refused {
+    Some(which) => sfbase::Source::{
+      ..src,
+      call: fn(name, params, done) {
+        if name == which.v { done(Err(codec::Json::Object(collections::ordered_map_new()))) } else { (src.call)(name, params, done) }
+      },
+    }
+    None => src
   }
   let t = wsw_tester(src, 60.0)
   t.set_window_beside_size(1, w.unwrap_or(560.0), h.unwrap_or(640.0))
@@ -180,6 +189,53 @@ test "notification center: what waits is answered on its last page, the next tak
   }
   wn_press(t, wid, sf::t("android-chat.archived.undo"))
   if !wn_ended(t, wid) || !cw_finds(t, wid, sf::t("web-main.attention.center.endLeft", args=[("n", "1")])) { panic("undone said as " + cw_listed(cw_words(t, wid))) }
+}
+
+///|
+test "notification center: an answer its station refused is not said of the chat, though it is dealt with after; an undo refused leaves the row put off, its 撤销 there" {
+  let refused = signals::ref_new("")
+  let (t, src, wid) = wn_open(refused=refused)
+  for _ in 0..<4 { wn_press(t, wid, wn_next()) }
+  wn_press(t, wid, sf::t("web-main.attention.snoozeNow.1h"))
+  wn_press(t, wid, sf::t("web-main.attention.snoozeNow.1h"))
+  refused.v = "decision.answer"
+  wn_press(t, wid, "先不合")
+  if !cw_finds(t, wid, sf::t("web-main.attention.center.endLeft", args=[("n", "1")])) || !cw_finds(t, wid, "按方案 A") { panic("refused: " + cw_listed(cw_words(t, wid))) }
+  // (answered in its chat instead)
+  refused.v = ""
+  let text = fn(x : String) { codec::Json::String(x) }
+  let params = collections::ordered_map_from_array([("station", text("ws2/st9")), ("thread", codec::Json::Number(31.0, None)), ("seq", codec::Json::Number(1.0, None)), ("option", text("按方案 A"))])
+  ui::as_window(0, fn() { (src.call)("decision.answer", codec::Json::Object(params), fn(_) { }) })
+  t.run_for(ui::move_most_ms)
+  if !cw_finds(t, wid, sf::t("web-main.attention.center.end")) || cw_words(t, wid).contains("先不合") { panic("dealt with elsewhere: " + cw_listed(cw_words(t, wid))) }
+  refused.v = "inbox.snooze"
+  wn_press(t, wid, sf::t("android-chat.archived.undo"))
+  if !cw_finds(t, wid, sf::t("web-main.attention.center.end")) || cw_rect_of(t, wid, sf::t("android-chat.archived.undo")) is None { panic("an undo refused: " + cw_listed(cw_words(t, wid))) }
+  refused.v = ""
+  wn_press(t, wid, sf::t("android-chat.archived.undo"))
+  if !cw_finds(t, wid, sf::t("web-main.attention.center.endLeft", args=[("n", "1")])) { panic("undone after: " + cw_listed(cw_words(t, wid))) }
+}
+
+///|
+test "notification center: an approval put off on its last page is undone in its row; dealt with from there, it is in the round's list" {
+  let (t, src, wid) = wn_open(asks=true)
+  for _ in 0..<4 { wn_press(t, wid, wn_next()) }
+  for _ in 0..<4 { wn_press(t, wid, sf::t("web-main.attention.snoozeNow.1h")) }
+  if !cw_finds(t, wid, sf::t("web-main.attention.center.end")) { panic("all put off said as " + cw_listed(cw_words(t, wid))) }
+  let undo = cw_rect_of(t, wid, sf::t("android-chat.archived.undo"))
+  t.in_window(wid, fn() {
+    guard undo is Some(u) && t.find("lin 的 iPad 等你批准") is Some((_, y)) else { panic("no row of it to undo in") }
+    t.tap(u.0 + u.2 / 2.0, y + 12.0)
+  })
+  t.run_for(ui::move_most_ms)
+  if !cw_finds(t, wid, sf::t("web-main.attention.center.endLeft", args=[("n", "1")])) { panic("undone said as " + cw_listed(cw_words(t, wid))) }
+  wn_press(t, wid, sf::t("web-main.attention.center.goWaits"))
+  t.in_window(wid, fn() { t.key(ui::key_escape) |> ignore })
+  t.run_for(ui::move_most_ms)
+  let gone = collections::ordered_map_from_array([("key", codec::Json::String("lock_pending:ws1:pa-1"))])
+  ui::as_window(0, fn() { (src.call)("inbox.dismiss", codec::Json::Object(gone), fn(_) { }) })
+  t.run_for(ui::move_most_ms)
+  if !cw_finds(t, wid, sf::t("web-main.attention.center.end")) || !cw_finds(t, wid, "lin 的 iPad 等你批准") { panic("not in the round's list: " + cw_listed(cw_words(t, wid))) }
 }
 
 ///|

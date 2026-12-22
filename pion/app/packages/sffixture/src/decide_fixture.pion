@@ -1021,27 +1021,28 @@ pub fn fix_triage_phase2_marks(
     ws1_fields.push(("snoozedCount", n(ws1_snoozed.length().to_double())))
     ws1_fields.push(("snoozedItems", codec::Json::Array(ws1_snoozed)))
   }
-  let ws2_items : Array[codec::Json] = [
+  let ws2_items : Array[codec::Json] = collections::arr_filter([
     chat("wait", "ws2", "ws2/st9", "Oak", "PR #12088 审核", "请确认合并方案", 31.0, "s-w1", 5.0, "chat:ws2/st9/s-w1", 9.0),
-  ]
+  ], fn(it) { dismissed.get(settings::text(Some(it), "dismissKey")) != Some(true) })
+  let w2 = ws2_items.length()
   let ws2 = codec::Json::Object(collections::ordered_map_from_array([
     ("workspaceName", codec::Json::String("公司")),
     ("alert", n(0.0)),
-    ("wait", n(1.0)),
+    ("wait", n(w2.to_double())),
     ("unread", n(0.0)),
     ("tone", codec::Json::String("wait")),
-    ("badge", n(1.0)),
+    ("badge", n(w2.to_double())),
     ("items", codec::Json::Array(ws2_items)),
-    ("itemCount", n(1.0)),
+    ("itemCount", n(w2.to_double())),
     ("itemTone", codec::Json::String("wait")),
-    ("actionCount", n(1.0)),
+    ("actionCount", n(w2.to_double())),
   ]))
   codec::Json::Object(collections::ordered_map_from_array([
     ("workspaces", codec::Json::Object(collections::ordered_map_from_array([
       ("ws1", codec::Json::Object(collections::ordered_map_from_array(ws1_fields))),
       ("ws2", ws2),
     ]))),
-    ("badge", n((a1 + w1 + u1 + 1).to_double())),
+    ("badge", n((a1 + w1 + u1 + w2).to_double())),
     ("badgeKinds", codec::Json::Object(collections::ordered_map_from_array([
       ("on", codec::Json::True), ("wait", codec::Json::True), ("failed", codec::Json::True),
       ("done", codec::Json::True), ("message", codec::Json::True), ("services", codec::Json::True),

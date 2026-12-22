@@ -1,6 +1,9 @@
 import "codec"
 import "collections"
 import "settings"
+import "sf"
+import "sfbase"
+import "signals"
 
 // The notification center's round (window_center.pion) as its list changes: what keeps its place, what goes to the end,
 // where 上一条 and 下一条 go and where they stop, what its last page counts.
@@ -127,4 +130,22 @@ test "notification center: its last page counts what waits and what was not look
   // (d says something more under the round's end: not seen, so left)
   let round = center_merge(round, [live[2], wc_row("d", "done", 8.0), live[4]], "")
   if left(round) != "c d" { panic("d said more at the end: " + left(round)) }
+}
+
+///|
+test "notification center: an answer given on its last page is said of that card alone, not of its chat's next" {
+  let first = wc_row("a", "wait", 1.0)
+  let round = CenterRound::{
+    rows: signals::signal([first]),
+    at: sfbase::ChatCenter::{ ended: signals::signal(true) },
+    led: signals::ref_new(""),
+    left: signals::ref_new(false),
+    until: signals::signal(collections::ordered_map_new()),
+    said: signals::signal(collections::ordered_map_new()),
+  }
+  center_note(round, first, Some("yes"))
+  let said = fn(r : CenterRow) { signals::untracked(fn() { center_outcome(round, r) }) }
+  if said(first) != "yes" { panic("said as " + said(first)) }
+  let next = wc_row("a", "wait", 2.0)
+  if said(next) != sf::t("web-main.attention.center.handled") { panic("the next card said as " + said(next)) }
 }

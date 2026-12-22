@@ -103,8 +103,8 @@ fn attention_snooze_until(src : sfbase::Source, span : String) -> Double {
 
 ///|
 /// Row `i` put off for `span` at once, the next press's too; the toast that says so has 撤销 (`undone` then done), none
-/// where its place says it (`told` false).
-fn attention_snooze_for(src : sfbase::Source, i : codec::Json, span : String, told? : Bool, undone? : () -> Unit) -> Unit {
+/// where its place says it (`told` false); `stays`: that 撤销 could not be done, the row still put off.
+fn attention_snooze_for(src : sfbase::Source, i : codec::Json, span : String, told? : Bool, undone? : () -> Unit, stays? : () -> Unit) -> Unit {
   let ws = settings::text(Some(i), "workspace")
   let until = attention_snooze_until(src, span)
   if span != signals::untracked(fn() { attention_snooze_span(src) }) {
@@ -117,13 +117,13 @@ fn attention_snooze_for(src : sfbase::Source, i : codec::Json, span : String, to
     "tomorrow" => "web-main.attention.snoozedFor.tomorrow"
     _ => "web-main.attention.snoozedFor.1h"
   }), action=sf::t("android-chat.archived.undo"), run=fn() {
-    attention_snooze_item(src, ws, i, 0.0)
     match undone { Some(f) => f(), None => () }
+    attention_snooze_item(src, ws, i, 0.0, failed?=stays)
   })
 }
 
-/// Snooze item `i` in workspace `ws` until `until_ms` (`<= 0` restores immediately).
-fn attention_snooze_item(src : sfbase::Source, ws : String, i : codec::Json, until_ms : Double) -> Unit {
+/// Snooze item `i` in workspace `ws` until `until_ms` (`<= 0` restores immediately). `failed`: it could not be done.
+fn attention_snooze_item(src : sfbase::Source, ws : String, i : codec::Json, until_ms : Double, failed? : () -> Unit) -> Unit {
   let v = Some(i)
   let dk = attention_dismiss_key(i)
   let key = attention_key(i)
@@ -145,6 +145,7 @@ fn attention_snooze_item(src : sfbase::Source, ws : String, i : codec::Json, unt
     if until_ms > 0.0 { attention_hide_ok(key) } else if !attention_in_flight.contains(key) { attention.gone.remove(key, loc="src/sfdesk/attention_inbox.pion@stillfail") }
   }, failed=fn() {
     if until_ms > 0.0 { attention_hide_failed(key) }
+    match failed { Some(f) => f(), None => () }
   })
 }
 
