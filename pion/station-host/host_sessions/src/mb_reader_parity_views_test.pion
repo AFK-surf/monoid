@@ -263,6 +263,9 @@ test "mb-reader-threads: threads, thread, and session views with opener, letters
   mb_c_session(db, "a1", "ember", Some("w"), Some("p@x"), None, 100L)
   mb_c_session(db, "sub", "ember", Some("w"), Some("p@x"), None, 100L)
   mb_c_session(db, "gone", "ember", Some("handed:w"), None, None, 100L)
+  // Full cross-station handover: writes a `handed_over` row alongside `ws='handed:<ws>'` (IM zero-file handovers without
+  // a `handed_over` row stay read-only on the source station; see `handed_no_row_get_test.pion`).
+  debug_assert(db.run("INSERT INTO handed_over(session,station,ws,thread,there,at) VALUES('gone','stB','w',1,1,100)", []).is_ok(), "insert handed_over for gone")
   let _ = db.run("UPDATE sessions SET archived_at=50 WHERE key='sub'", [])
 
   let _ = db.run("INSERT INTO threads(id,surface,channel,thread_ts,title,auto_title,created_by,created_at,home) VALUES(1,'chat','CHAT','c','Chat','Auto','p@x',1,'a1')", [])
@@ -286,7 +289,7 @@ test "mb-reader-threads: threads, thread, and session views with opener, letters
   let th_bad = mb_c_read(db, dir, "thread", base_codec::json_obj([("id", base_codec::json_str("abc")), ("viewer", v_w), ("lang", base_codec::json_str("en"))]), "en")
   debug_assert(match th_bad { Err((404, _)) => true; _ => false }, "invalid thread id 404")
   let sess_gone = mb_c_read(db, dir, "session", base_codec::json_obj([("key", base_codec::json_str("gone")), ("viewer", v_w), ("lang", base_codec::json_str("en"))]), "en")
-  debug_assert(match sess_gone { Err((404, _)) => true; _ => false }, "handed: session 404")
+  debug_assert(match sess_gone { Err((404, _)) => true; _ => false }, "handed: session with handed_over row 404")
   db.close()
   host_native::release_shell()
 }
