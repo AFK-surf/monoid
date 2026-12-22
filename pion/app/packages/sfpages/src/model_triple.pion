@@ -2803,21 +2803,7 @@ fn triple_run_chips(row : view::View, src : sfbase::Source, station : String, of
     if line { sf::style_node(x, fn() { ui::css("w=Full") }, loc="src/sfpages/model_triple.pion@stillfail") }
     let head = sf::t("web-main.model.runtime")
     let now = fn() { settings::text(settings::field(v(), "draft"), "runtime") }
-    triple_chip_node(line=sheet, column=column, only=fn() { settings::flag(v(), "runtimeFixed") || settings::items(v(), "runtimes").length() < 2 }, x, head, fn() { settings::runtime_label(now()) }, option_count=fn() { settings::items(v(), "runtimes").length() }, mark=fn() { if sheet { "" } else { now() } }, words_min_w=fn(b) {
-      if line {
-        0.0
-      } else {
-        b.words_redone() |> ignore
-        let meta = sf::node_sp(b, sf::theme().t.meta)
-        let mut mw = 0.0
-        for r in settings::items(v(), "runtimes") {
-          if r is codec::Json::String(rt) {
-            mw = sf::dmax(mw, sf::node_words_w(settings::runtime_label(rt), meta, weight=500))
-          }
-        }
-        mw.ceil()
-      }
-    }, fn(c) {
+    triple_chip_node(line=sheet, column=column, only=fn() { settings::flag(v(), "runtimeFixed") || settings::items(v(), "runtimes").length() < 2 }, x, head, fn() { settings::runtime_label(now()) }, option_count=fn() { settings::items(v(), "runtimes").length() }, mark=fn() { if sheet { "" } else { now() } }, fn(c) {
       // (one the station has not installed greyed, not to be picked, and under them the way to its settings to
       // install it: 2026-12-18 用户「如果运行时没装，应该灰掉……然后整一个跳转可以去到设置里装」)
       let missing = settings::strings(signals::untracked(v), "runtimesMissing")
@@ -3156,7 +3142,8 @@ fn triple_foot_node(f : view::View, src : sfbase::Source, station : String, of :
   let foot = fn(o : view::View) {
     sf::style_node(o, fn() { if sheet { triple_foot_stack() } else { triple_foot_bar() } }, loc="src/sfpages/model_triple.pion@stillfail")
     if !sheet { o.box(fn(row) {
-      sf::style_node(row, fn() { if settings::flag(v(), "claudeModeAvailable") { triple_mode_room() } else { triple_who_room() } }, in_row=true, loc="src/sfpages/model_triple.pion@stillfail")
+      // (who runs it and what on side by side at its start, however else it runs: the run mode is a line beside the models)
+      sf::style_node(row, fn() { triple_who_room() }, in_row=true, loc="src/sfpages/model_triple.pion@stillfail")
       row.wraps(.Is(Some(ui::Space::px(.S2))), loc="src/sfpages/model_triple.pion@stillfail").shrink(.Is(1.0), loc="src/sfpages/model_triple.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/model_triple.pion@stillfail") |> ignore
       if station.ends_with("/hub") {
         row.laid_nowhere(.By(fn() { !triple_hub_chips(v(), sheet) }), loc="src/sfpages/model_triple.pion@stillfail") |> ignore
@@ -4403,7 +4390,6 @@ fn borrow_ask(src : sfbase::Source, station : String, of : String, borrow : Opti
 // kept across runs: a value (no field of it changes)
 // Keep the first and last capsules at the panel's side insets on 小屏 sheets (where 速度/上下文 stay in the foot)
 // and when the Claude mode capsule is shown, so changing 账号's width does not shift the trailing capsule.
-// moved to 00_init_order.pion: triple_mode_room
 
 ///|
 /// Hairline separator between the first-level list and 「全部模型 >」.

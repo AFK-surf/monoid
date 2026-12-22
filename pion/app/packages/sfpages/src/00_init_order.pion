@@ -5943,11 +5943,6 @@ fn triple_who_room() -> ui::Style {
   style_kept("triple_who_room", fn() { ui::style(row=true, w=sf::grow, align=.ACenter, justify=.JStart, gap=.S2) })
 }
 
-// origin: model_triple.mbt:3569:1:36:36
-fn triple_mode_room() -> ui::Style {
-  style_kept("triple_mode_room", fn() { triple_who_room().then(ui::css("justify=JBetween")) })
-}
-
 // origin: model_triple.mbt:3574:1:38:38
 fn triple_to_all_rule() -> ui::Style {
   css_kept("w=Full py=S1_5")
