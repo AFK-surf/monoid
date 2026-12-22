@@ -16,7 +16,7 @@
   first. The stations say theirs on their presence sockets (`ways.put`), the newest record kept (`#waysPut`). A
   station's chats, sessions, runtime accounts and usage are the station's; the cloud never holds them nor passes a
   request on to a station (the root AGENTS.md, No way into a station from outside), except for the narrow zero-persistence
-  `org_rpc` (`accounts.*`) pass-through on organization-managed `agent` stations (`src/station.ts`).
+  `org_rpc` (`accounts.*`) pass-through on org-managed `agent` stations (`src/station.ts`; no zero-trust for enterprise orgs).
 - The API Worker supplies the compiled rules module at startup. Keep Wasm instantiation and RNG calls out of module evaluation.
 - Workers, each deployed on its own (`deploy.py` lists them, `wrangler*.jsonc` route them): the API
   (`src/index.ts`), the relay (`src/relay-worker.ts`: deploying it drops every relay connection, so it is deployed
@@ -46,10 +46,7 @@
   and at half its life, a signing that finished after a newer one was asked never sent.
   Monoid Hub configuration (URL, `off` / `allowlist` / `all` rollout mode, per-workspace `hub_enabled`) and its
   dynamically generated ML-DSA-87 signing seed (with 24 h overlap key rotation) live in `Directory` SQLite
-  (`src/directory/hub.ts`), never in Workers env vars; public verification keys are published at
-  `GET /.well-known/monoid-hub-keys`, changes push live to station presence sockets (`state.hub`) and admin/member
-  sockets, and stations/clients mint short-lived `monoid-hub+jwt` tokens via `POST /v1/stations/hub/token` and
-  `POST /v1/hub/token`.
+  (`src/directory/hub.ts`), never in Workers env vars; public keys live at `GET /.well-known/monoid-hub-keys`, changes push via `state.hub` and admin/member sockets, and stations/clients mint `monoid-hub+jwt` via `POST /v1/stations/hub/token` and `POST /v1/hub/token`.
   Hub pods send operational counters to `POST /v1/hub/load` and serverless wake requests to `POST /v1/hub/wake`.
   Hub's last wake attempt reads the sandbox once more (3 s, within Hub's 15 s) to say why, never the token or target.
   Both routes authenticate Hub pods with zero static secrets: Hub signs short-lived, request-bound ML-DSA-87 JWTs
@@ -63,7 +60,7 @@
   Hub and client metrics each coalesce notifications for a minute, with independent due times on RelayLoad's shared alarm.
   A workspace's L4ES binding (`src/l4es.ts`, `src/directory/l4es.ts`) uses OAuth 2.0 (PKCE S256, RFC 8414, RFC 7009 via `oauth4webapi`) as a confidential client (`client_secret_basic`), never its identity provider and never pasted tokens. `/v1/l4es/callback` exchanges nothing; core finishes via `/l4es/finish` (RFC 9700 §4.7) and seals tokens (`src/sealed.ts`). Serverless stations record `(station, provider, sandbox_id)` (Linux `station/l4es` custom image, macOS boot command); a wake goes by that record, never by what a station advertises. Replaced, disconnected, or workspace-deleted bindings retire tokens via triggers into `l4es_retired` for immediate and cron revocation: L4ES never revokes earlier tokens itself. Only the API Worker calls L4ES; Directory never returns tokens to clients. Unknown-outcome creates stay `failed` for manager retry. Removing what Monoid keeps never depends on L4ES: `force` deletes unreachable stations from Monoid alone, while disconnect/workspace/account deletes refuse while managed stations remain (`managedGuard`).
   A workspace's Monoid Garden binding (`src/garden.ts`, `src/directory/garden.ts`, `workspace_garden`, `garden_grants`) uses device flow (`POST /garden/connect`, `POST /garden/finish`, `DELETE /garden`), seals `token` (`garden-token`) and `device_code` (`garden-grant`), shows read-only `{ origin, tenant_slug, handle, updated_at }` to all members, keeps a hydrated mirror for full-station `state` frames (never rigs, `oneway`, or lock-excluded stations), and best-effort revokes on disconnect or reconnect.
-  Organization workspaces trust cloud membership. Refuse locks and adoption of locked workspaces.
+  Organization workspaces trust cloud membership and do not aim for zero-trust; refuse locks and adopting locked workspaces.
   Personal locks (`src/personal-lock.ts`, `src/account.ts`, `/v1/me/personal-lock`) and workspace locks
   (`src/lock.ts`, `src/directory/locks.ts`, `/v1/workspaces/:id/lock`) are checked by `pion/rules` Wasm (`shared/lock.ts`)
   without trusting the cloud: devices and stations verify signatures locally and pin monotonically. Both locks always use linear CAS. For personal locks,
@@ -127,8 +124,6 @@
 - Tests run in Miniflare with everything outside mocked: `pnpm run types && pnpm run check && pnpm test`, one file
   `pnpm exec tsx --test test/<file>.test.ts` (or `pnpm test test/<file>.test.ts`). `pnpm test` is `test/run.ts`: it
   bundles the tests' Workers once for every file (`test/bundles.ts`) and, on Linux, gives them a temporary directory
-  in memory, where the Durable Objects' SQLite syncs cost nothing. What the Directory tells after a change answers is
-  waited for with `h.settled()` (test/harness.ts), never a while; a socket is read after `h.heard(ws)`, never after a ping of a
-  test's own (what a station says on its socket is answered by a call to the Directory, later than a pong).
-  `test/dev.ts` runs every Worker locally (`docs/development.md`). Deploying is main's pipeline's, never by hand
-  from a branch.
+  in memory, where the Durable Objects' SQLite syncs cost nothing. Wait for post-reply Directory effects with
+  `h.settled()` (`test/harness.ts`); read sockets after `h.heard(ws)`, never a ping.
+  `test/dev.ts` runs all Workers locally (`docs/development.md`); deploy only via main's pipeline.

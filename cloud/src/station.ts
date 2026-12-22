@@ -263,7 +263,7 @@ export class Station extends DurableObject<Env> {
     }
     const waitMs = Math.min(RPC_MAX_TIMEOUT_MS, Math.max(RPC_MIN_TIMEOUT_MS, Math.floor(Number.isFinite(timeoutMs) ? timeoutMs : RPC_DEFAULT_TIMEOUT_MS)));
     return await new Promise<StationRpcResult>((resolve) => {
-      const timer = setTimeout(() => {
+      const timer = setTimeout(() => { // timer: bound single-shot org_rpc request timeout
         const entry = this.#pendingRpcs.get(id);
         if (!entry) return;
         this.#pendingRpcs.delete(id);
