@@ -82,7 +82,14 @@ fn key_in_lock_state(st : lock::LockState, key : String) -> Bool {
 }
 
 // Whether `key` (not in the active lock state) was removed by an in-force removal in moved workspace `ws`, and when
-// `collect_hashes` is true, the removal chains' hashes to tell it (`Cloud.outOf`).
+// `collect_hashes` is true, the removal chains' hashes to tell it (`Cloud.outOf`). Returns `Unknown` when the
+// lock state cannot be determined (fail-closed for callers such as `bootstrap_waiting_peer`).
+enum MovedOutCheck {
+  NotRemoved
+  Removed(Array[String])
+  Unknown
+}
+
 fn moved_out_of(
   store : station_cloud::CloudStore,
   ws : String,
@@ -90,16 +97,16 @@ fn moved_out_of(
   key : String,
   now_d : Double,
   collect_hashes : Bool = true,
-) -> Option[Array[String]] {
-  if key.length() == 0 { return None }
+) -> MovedOutCheck {
+  if key.length() == 0 { return MovedOutCheck::Unknown }
   let st = match store.list(now_d, ws=ws_opt) {
-    Some(eff) if !eff.waiting => match eff.state { Some(s) => s; None => return None }
-    _ => return None
+    Some(eff) if !eff.waiting => match eff.state { Some(s) => s; None => return MovedOutCheck::Unknown }
+    _ => return MovedOutCheck::Unknown
   }
-  if key_in_lock_state(st, key) { return None }
+  if key_in_lock_state(st, key) { return MovedOutCheck::NotRemoved }
   let kl = match store.chain(ws=ws_opt) {
-    Some(l) => match l.state { Some(s) if s.moved is Some(_) => l; _ => return None }
-    None => return None
+    Some(l) => match l.state { Some(s) if s.moved is Some(_) => l; _ => return MovedOutCheck::Unknown }
+    None => return MovedOutCheck::Unknown
   }
   let chains : Array[Array[form::Json]] = []
   for kv in store.person_chains { chains.push(kv.1) }
@@ -150,7 +157,7 @@ fn moved_out_of(
       for ck in r.carried_keys { if ck.0 == key { matches_key = true; break } }
     }
     if !matches_key { continue }
-    if !collect_hashes { return Some([]) }
+    if !collect_hashes { return MovedOutCheck::Removed([]) }
     found = true
     for ke in kept_entries {
       let (h, b) = ke
@@ -177,7 +184,7 @@ fn moved_out_of(
       }
     }
   }
-  if found { Some(out_hashes) } else { None }
+  if found { MovedOutCheck::Removed(out_hashes) } else { MovedOutCheck::NotRemoved }
 }
 
 fn lock_given_to(store : station_cloud::CloudStore, ws : String, ws_opt : Option[String], key : String, now_d : Double) -> LockGivenTo {
@@ -188,8 +195,8 @@ fn lock_given_to(store : station_cloud::CloudStore, ws : String, ws_opt : Option
   }
   if key_in_lock_state(st, key) { return LockGivenTo::All }
   match moved_out_of(store, ws, ws_opt, key, now_d, collect_hashes=true) {
-    Some(hs) => LockGivenTo::Hashes(hs)
-    None => LockGivenTo::Hashes([])
+    MovedOutCheck::Removed(hs) => LockGivenTo::Hashes(hs)
+    MovedOutCheck::NotRemoved | MovedOutCheck::Unknown => LockGivenTo::Hashes([])
   }
 }
 

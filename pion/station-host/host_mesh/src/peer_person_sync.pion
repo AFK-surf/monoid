@@ -203,8 +203,8 @@ fn take_peer_bodies(store : station_cloud::CloudStore, ws : String, raw : Array[
   Ok(res.taken)
 }
 
-// What a station of the roster may ask of a rig waiting for its workspace's lock of the persons' logs and the bodies:
-// what it keeps, nothing given back (rig/AGENTS.md, peer.ts `answerLockBootstrap`).
+// What a station of the roster may ask of a station or rig waiting for its workspace's moved lock of the persons' logs
+// and the bodies: what it keeps, nothing given back (rig/AGENTS.md, peer.ts `answerLockBootstrap`).
 fn bootstrap_person_method(method : String) -> Bool {
   method == "lock.person.kept" || method == "lock.person.heads" || method == "lock.person.offer" || method == "lock.person.put" || method == "lock.bodies.kept" || method == "lock.bodies.offer"
 }
@@ -248,9 +248,10 @@ fn bootstrap_promote(store : station_cloud::CloudStore, ws : String, now_d : Dou
 }
 
 // A `lock.person.*` or `lock.bodies.*` request of station `peer` of `ws` (the transport admitted it), with whether it
-// changed what is kept; None for another method. `bootstrap`: of a station of the roster while this rig waits for the
-// workspace's lock (peer.ts `answerLockBootstrap`): told nothing (`reveal: false`), its entries taken only on from the
-// heads kept (`fork: false`), only the logs that lock binds kept, the others aside until a body binds them.
+// changed what is kept; None for another method. `bootstrap`: of a station of the roster while this station or rig
+// waits for the workspace's moved lock (peer.ts `answerLockBootstrap`): told nothing (`reveal: false`), its entries
+// taken only on from the heads kept (`fork: false`), only the logs that lock binds kept, the others aside until a body
+// binds them.
 fn handle_peer_person_rpc_in_store(store : station_cloud::CloudStore, ws : String, peer : String, req : base_codec::Json, secs : Int64, bootstrap : Bool = false) -> Option[Result[(base_codec::Json, Bool), String]] {
   let method = station_common::json_str_field(req, "method").unwrap_or("")
   // (a person's log: wherever the chain did not move, `person_cloud_level`; a body: only where the chain is pinned and

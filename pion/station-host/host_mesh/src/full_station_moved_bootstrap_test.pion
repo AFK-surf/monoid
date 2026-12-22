@@ -232,7 +232,7 @@ fn fsb_run_scenario(joined : Bool, seed_base : Int) -> Unit {
     Err(e) => panic("keep_lock failed: " + e)
   }
   let b = lo_plane(store_b, st_b_tag, st_b, true)
-  let secs = host_shim::wall_ms() / 1000L
+  let secs = 1800000000L
   let now = secs * 1000L
   let mode = if joined { "joined" } else { "home" }
 
@@ -262,12 +262,42 @@ fn fsb_run_scenario(joined : Bool, seed_base : Int) -> Unit {
   debug_assert(exchange_admitted(store_b, st_b, q_boot, secs), mode + ": exchange_admitted admits waiting full-station bootstrap peer")
   debug_assert(fsb_answered_check(b, -9001L, ws, st_new, now) is Ok(_), mode + ": Plane::answered admits waiting full-station bootstrap peer")
   let q_keep = exchange_for(st_new, "", Bytes::new(0), None, None, None, 31L, AcceptStream, now + ANSWER_MS)
+  q_keep.call_id = 9002L
   b.net.active.set(9002L, q_keep)
   b.peer_exchanges_check(secs)
   debug_assert(b.net.active.contains(9002L), mode + ": peer_exchanges_check keeps waiting bootstrap AcceptStream alive")
   let _ = b.net.active.remove(9002L)
 
+  // Accept st_r while waiting_for_lock == true (in pre-move roster and not yet removed); keep conn open to verify
+  // pool_check_revocations evicts it once !eff.waiting && moved_out_of detects station.remove(st_r).
+  match b.front {
+    Some(front) => {
+      front.remotes.set(109L, st_r)
+      front.alpns.set(109L, station_mesh::PEER_BYTES_ALPN)
+    }
+    None => panic("missing front")
+  }
+  b.accepted(109L, now, secs)
+  debug_assert(match b.net.pool.inbound.get(109L) { Some(ic) => !ic.outsider; None => false }, mode + ": st_r accepted while waiting")
+  let q_off_new = exchange_for(st_new, ws, Bytes::new(0), None, None, None, 33L, Read, now + ANSWER_MS, method="lock.person.offer")
+  q_off_new.call_id = 9004L
+  q_off_new.bootstrap_peer = true
+  q_off_new.allow_lock_off = true
+  b.net.active.set(9004L, q_off_new)
+  let q_off_removed = exchange_for(st_r, ws, Bytes::new(0), None, None, None, 34L, Read, now + ANSWER_MS, method="lock.person.offer")
+  q_off_removed.call_id = 9005L
+  q_off_removed.bootstrap_peer = true
+  q_off_removed.allow_lock_off = true
+  b.net.active.set(9005L, q_off_removed)
+  b.peer_exchanges_check(secs)
+  debug_assert(b.net.pool.inbound.contains(109L), mode + ": st_r inbound conn kept while waiting")
+  debug_assert(b.net.active.contains(9004L) && b.net.active.contains(9005L), mode + ": allow_lock_off bootstrap exchanges kept while waiting")
+
   // 3. Adversarial method refusals during full-station waiting bootstrap (including rig.added/rig.proof and bytes).
+  let q_rig_on_full = exchange_for(st_new, ws, Bytes::new(0), None, None, None, 35L, AcceptStream, now + ANSWER_MS, method="rig.added")
+  q_rig_on_full.bootstrap_peer = true
+  q_rig_on_full.allow_rig = true
+  debug_assert(!exchange_admitted(store_b, st_b, q_rig_on_full, secs), mode + ": exchange_admitted denies rig.added on full station")
   for m in ["describe", "task.list", "lock.kept", "lock.offer", "lock.get", "lock.head", "lock.person.get", "lock.bodies.get", "rig.added", "rig.proof"] {
     fsb_assert_denied(b, st_new, ws, base_codec::json_obj([("method", base_codec::json_str(m))]), now, secs, mode + ": " + m)
   }
@@ -321,7 +351,12 @@ fn fsb_run_scenario(joined : Bool, seed_base : Int) -> Unit {
   debug_assert(store_b.syncing_moved(secs.to_double(), ws=ws_opt), mode + ": syncing_moved still true while bob body bb1 missing")
   debug_assert(fsb_person_head_hash(store_b, b_root) == station_cloud::hash_of_entry(be1), mode + ": bob staged log promoted")
 
-  // 5. While !eff.waiting && syncing_moved: removed peer st_r must be denied everywhere, while st_new stays admitted.
+  // 5. While !eff.waiting && syncing_moved: removed peer st_r must be evicted and denied everywhere, while st_new stays admitted.
+  b.peer_exchanges_check(secs)
+  debug_assert(!b.net.pool.inbound.contains(109L), mode + ": pool_check_revocations evicted st_r after station.remove")
+  debug_assert(!b.net.active.contains(9005L), mode + ": peer_exchanges_check evicted st_r allow_lock_off bootstrap exchange")
+  debug_assert(b.net.active.contains(9004L), mode + ": peer_exchanges_check kept st_new allow_lock_off bootstrap exchange")
+  let _ = b.net.active.remove(9004L)
   debug_assert(fsb_accept_outsider(b, 104L, st_r, now, secs), mode + ": removed st_r rejected as outsider")
   fsb_assert_denied(b, st_r, ws, base_codec::json_obj([("method", base_codec::json_str("lock.person.kept"))]), now, secs, mode + ": removed st_r lock.person.kept")
   let q_removed = exchange_for(st_r, ws, Bytes::new(0), None, None, None, 32L, AcceptStream, now + ANSWER_MS, method="lock.person.kept")
@@ -354,4 +389,65 @@ test "regression(#14896): full station in moved home workspace admits bootstrap 
 
 test "regression(#14896): full station in moved joined workspace admits bootstrap sync and isolates cross-workspace peers" {
   fsb_run_scenario(true, 8200)
+}
+
+test "regression(#14896): home rig with lock-pending.json stays admitted for rig.added and refuses task.list and stranger" {
+  let ws = "ws-fsb-r11-home"
+  let rig_tag = 8301
+  let rig_id = lp_pub_hex(lp_seed(rig_tag))
+  let st_peer = lp_pub_hex(lp_seed(8302))
+  let st_out = lp_pub_hex(lp_seed(8303))
+  let alice_s = lp_seed(8310)
+  let a_gen = lp_person_genesis("alice", alice_s, "alice")
+  let a_root = station_cloud::hash_of_entry(a_gen)
+  let fs = FaultFs::new()
+  fs.files.set(
+    "/rig/mesh/cloud.json",
+    "{\"origin\":\"http://127.0.0.1\",\"station\":\"" + rig_id + "\",\"workspace\":\"" + ws + "\",\"workspace_name\":\"HomeRig\",\"name\":\"r\"," +
+    "\"relay_url\":\"\",\"relay_urls\":[],\"grant_keys\":{\"keys\":[]},\"peers\":" + fsb_peers_json([rig_id, st_peer]) + ",\"revocations\":[]," +
+    "\"rig\":{\"owner\":\"alice\",\"owner_email\":\"alice@example.com\",\"owner_name\":\"Alice\",\"person\":\"" + a_root + "\"}}",
+  )
+  let store_r = station_cloud::CloudStore::open("/rig", fs.as_fs())
+  store_r.peers_current = true
+  let fake_hash = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  fs.files.set("/rig/mesh/lock-pending.json", "{\"hash\":\"" + fake_hash + "\"}")
+  let r = lo_plane(store_r, rig_tag, rig_id, true)
+  let secs = 1800000000L
+  let now = secs * 1000L
+
+  debug_assert(store_r.rig_in(ws).is_some(), "home rig recognized in ws")
+  debug_assert(waiting_for_lock(store_r, ws, secs), "lock-pending.json puts home rig in waiting_for_lock")
+  debug_assert(!store_r.syncing_moved(secs.to_double(), ws=None), "home rig with lock-pending.json is not syncing_moved")
+
+  // Control-plane peer must be accepted (not outsider) and kept alive by still_any / pool_check_revocations.
+  match r.front {
+    Some(front) => {
+      front.remotes.set(201L, st_peer)
+      front.alpns.set(201L, station_mesh::PEER_BYTES_ALPN)
+    }
+    None => panic("missing front")
+  }
+  r.accepted(201L, now, secs)
+  debug_assert(match r.net.pool.inbound.get(201L) { Some(ic) => !ic.outsider; None => false }, "home rig with lock-pending.json accepts roster peer, not outsider")
+  let q_keep = exchange_for(st_peer, "", Bytes::new(0), None, None, None, 201L, AcceptStream, now + ANSWER_MS)
+  q_keep.call_id = 9101L
+  r.net.active.set(9101L, q_keep)
+  r.peer_exchanges_check(secs)
+  debug_assert(r.net.pool.inbound.contains(201L), "still_any keeps home rig peer connection alive after lock-pending.json")
+  debug_assert(r.net.active.contains(9101L), "peer_exchanges_check keeps AcceptStream alive on home rig")
+  let _ = r.net.active.remove(9101L)
+  r.pool_inbound_closed(201L, "test cleanup")
+
+  // Non-bootstrap RPCs and untrusted stranger are denied; rig.added from roster peer passes admission door.
+  fsb_assert_denied(r, st_peer, ws, base_codec::json_obj([("method", base_codec::json_str("task.list"))]), now, secs, "home rig lock-pending task.list")
+  fsb_assert_denied(r, st_peer, ws, base_codec::json_obj([("method", base_codec::json_str("describe"))]), now, secs, "home rig lock-pending describe")
+  fsb_assert_denied(r, st_out, ws, base_codec::json_obj([("method", base_codec::json_str("rig.added"))]), now, secs, "home rig lock-pending stranger rig.added")
+  match fsb_send(r, st_peer, ws, base_codec::json_obj([("method", base_codec::json_str("rig.added"))]), now, secs) {
+    Err(e) => debug_assert(e != "peer not admitted", "home rig lock-pending roster rig.added passed admission door, got " + e)
+    Ok(_) => ()
+  }
+  match fsb_send(r, st_peer, ws, base_codec::json_obj([("method", base_codec::json_str("rig.proof"))]), now, secs) {
+    Err(e) => debug_assert(e != "peer not admitted", "home rig lock-pending roster rig.proof passed admission door, got " + e)
+    Ok(_) => ()
+  }
 }
