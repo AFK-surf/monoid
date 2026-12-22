@@ -619,6 +619,8 @@ fn MoveHandle::drain(self : MoveHandle, w : World, data : String, plane : host_m
               failed.push(base_codec::json_obj([("id",base_codec::json_str(id)),("error",base_codec::json_str("connect " + id + " is moving already"))]))
               continue
             }
+            // `/connects/drain` moves only connects (chats stay on this station), so `awaiting` is intentionally empty
+            // (matching Node `station/src/connects/workspace.ts:2334`).
             let r = host_upkeep::connect_move(w,data,here,home,id,to,there,stopped.get(id),fn(req : base_codec::Json) -> Result[base_codec::Json,host_upkeep::PeerFail] { ask_peer(lang,plane,ws,to,req) },tell_of(plane),stations_in(plane,ws))
             host_upkeep::connect_asking_end(data,id)
             match r {

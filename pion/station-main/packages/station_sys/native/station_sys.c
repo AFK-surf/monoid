@@ -2548,6 +2548,8 @@ void *sts_machine_stats(int64_t *out_len) {
     sb_fmt_u64(&b, (unsigned long long)mem.ullTotalPhys);
     sb_str(&b, ",\"freemem\":");
     sb_fmt_u64(&b, (unsigned long long)mem.ullAvailPhys);
+    /* Align with Node station/src/platform/windows.ts:468: Windows does not expose true swap-out bytes. */
+    sb_str(&b, ",\"swapused\":null");
     sb_str(&b, ",\"loadavg\":[0,0,0],\"uptime\":");
     sb_fmt_u64(&b, (unsigned long long)(GetTickCount64() / 1000ULL));
     sb_str(&b, ",\"parallelism\":");
@@ -4952,6 +4954,12 @@ static void posix_mem_part(sbuf_t *b) {
         sb_str(b, ",\"freemem\":");
         sb_fmt_f64(b, "%.0f", free_b);
     }
+    struct xsw_usage xsw;
+    size_t xsw_sz = sizeof(xsw);
+    if (sysctlbyname("vm.swapusage", &xsw, &xsw_sz, NULL, 0) == 0) {
+        sb_str(b, ",\"swapused\":");
+        sb_fmt_u64(b, (unsigned long long)xsw.xsu_used);
+    }
     struct timeval boot;
     sz = sizeof(boot);
     int mib[2] = { CTL_KERN, KERN_BOOTTIME };
@@ -5044,6 +5052,13 @@ static void posix_mem_part(sbuf_t *b) {
     sb_fmt_f64(b, "%.0f", total < 0 ? 0.0 : total);
     sb_str(b, ",\"freemem\":");
     sb_fmt_f64(b, "%.0f", avail < 0 ? 0.0 : avail);
+    double swap_total = linux_meminfo_bytes("SwapTotal");
+    double swap_free = linux_meminfo_bytes("SwapFree");
+    if (swap_total >= 0.0 && swap_free >= 0.0) {
+        double swap_used = swap_total > swap_free ? swap_total - swap_free : 0.0;
+        sb_str(b, ",\"swapused\":");
+        sb_fmt_f64(b, "%.0f", swap_used);
+    }
     double up = 0;
     FILE *f = fopen("/proc/uptime", "r");
     if (f != NULL) {

@@ -466,7 +466,8 @@ test "FB-198: non-routed single-session and Telegram/Group/Comma stay refused wh
   let refused_local = platform_chats(dir, "ws-1", "ws-1")
   debug_assert(field(refused_local, "item") == "chats s-local-arch" && field(refused_local, "error") == PLATFORM_STAYS, "platform_chats refuses local connect chat")
 
-  // Removing local chat and adding Telegram chat makes platform_chats refuse Telegram with PLATFORM_STAYS.
+  // Local non-routed connects (Telegram/Comma/Weixin/Group/single-session) move before their chats in whole move
+  // (Node `station/src/move/connects.ts:91-103`), so `platform_chats` allows Telegram `tg-1`.
   debug_assert(
     fb198_seed(db,
       "DELETE FROM thread_sessions WHERE session='s-local-arch'; DELETE FROM sessions WHERE key='s-local-arch'; " +
@@ -476,8 +477,8 @@ test "FB-198: non-routed single-session and Telegram/Group/Comma stay refused wh
     ).is_ok(),
     "seed telegram chat",
   )
-  let refused = platform_chats(dir, "ws-1", "ws-1")
-  debug_assert(field(refused, "item") == "chats s-tg" && field(refused, "error") == PLATFORM_STAYS, "platform_chats refuses telegram chat")
+  let tg_whole = platform_chats(dir, "ws-1", "ws-1")
+  debug_assert(tg_whole is Null, "platform_chats allows local non-routed telegram chat in whole move: " + base_codec::json_stringify(tg_whole))
 
   db.close()
   let _ = (station_jobs::sys_fs().remove_dir_all)(dir)

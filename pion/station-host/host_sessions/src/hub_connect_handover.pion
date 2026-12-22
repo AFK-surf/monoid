@@ -149,6 +149,8 @@ fn pack_chat_connects_described(
   lang : host_upkeep::Words,
   chat_label : String,
   platform_rows : Array[(String, String)],
+  to~ : String = "",
+  moved_connects~ : Array[String] = [],
 ) -> Result[Array[base_codec::Json], String] {
   // Deduplicate by local connect id while preserving first-seen order and preferring a non-empty surface team.
   let order : Array[String] = []
@@ -200,6 +202,9 @@ fn pack_chat_connects_described(
         ]))
       }
       Some((_, described)) => {
+        if non_routed_connect_held_by_target(data, here, ws, local, to, moved_connects=moved_connects) {
+          continue
+        }
         return Err(refuse_connect(local, surface, field(described, "name"), field(described, "kind"), field(described, "mode")))
       }
       None => match local_connect_entry(data, local) {
@@ -216,11 +221,44 @@ fn pack_chat_connects_described(
         Some(entry) => {
           return Err(refuse_connect(local, surface, entry.name, entry.kind, entry.mode))
         }
-        None => return Err(refuse_connect(local, surface, "", "", ""))
+        None => {
+          // If this non-routed connect was already moved to destination `to` (in this whole-move's
+          // `moved_connects` or an earlier attempt before retry), allow the chat to follow without a remote `described` entry.
+          if non_routed_connect_held_by_target(data, here, ws, local, to, moved_connects=moved_connects) {
+            continue
+          }
+          return Err(refuse_connect(local, surface, "", "", ""))
+        }
       }
     }
   }
   Ok(out)
+}
+
+/// Shared check for whether non-routed connect `local` is already held by destination station `to` in `ws`
+/// (either moved to `to` during this whole-move via `moved_connects` or recorded in the connect directory).
+fn non_routed_connect_held_by_target(
+  data : String,
+  here : String,
+  ws : String,
+  local : String,
+  to : String,
+  moved_connects~ : Array[String] = [],
+) -> Bool {
+  if local == "" || ws == "" || to == "" { return false }
+  let (id, origin) = connect_known_of(local, here)
+  match remote_connect_of(data, local) {
+    Some((station, described)) => {
+      if station == station_mesh::HUB_PEER || is_routed_station_connect_kind(field(described, "kind"), field(described, "mode")) {
+        return false
+      }
+      field(described, "workspace") == ws && station == to && host_upkeep::directory_holder_is(data, ws, id, origin, to)
+    }
+    None => {
+      if moved_connects.contains(local) { return true }
+      host_upkeep::directory_holder_is(data, ws, id, origin, to)
+    }
+  }
 }
 
 /// Fail-closed capability negotiation for `handover.begin` answers when carrying Hub or Station connects.
