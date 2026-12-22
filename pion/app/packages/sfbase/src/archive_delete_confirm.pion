@@ -56,6 +56,14 @@ pub fn archive_delete_confirm_item(item : core_bus::TypedArchiveItem, title : St
     }
   }
   let kept = fn() { count("protectedCount") + count("unreachableCount") + count("outdatedCount") + count("truncatedCount") }
+  let kept_reasons = fn() -> String {
+    let parts : Array[String] = []
+    if count("protectedCount") > 0 { parts.push(sf::t("web-pages.archive.cascade.reasonProtected", args=[("n", count("protectedCount").to_string())])) }
+    if count("unreachableCount") > 0 { parts.push(sf::t("web-pages.archive.cascade.reasonOffline", args=[("n", count("unreachableCount").to_string())])) }
+    if count("outdatedCount") > 0 { parts.push(sf::t("web-pages.archive.cascade.reasonOutdated", args=[("n", count("outdatedCount").to_string())])) }
+    if count("truncatedCount") > 0 { parts.push(sf::t("web-pages.archive.cascade.reasonOverLimit", args=[("n", count("truncatedCount").to_string())])) }
+    parts.join(sf::t("web-pages.archive.cascade.noteSep"))
+  }
   sf::confirm(title, "", sf::t("common.delete"), danger=true, facts=facts, disabled=fn() { loading.get() }, body=fn(b) {
     sf::style_node(b, fn() { adc_body() }, loc="src/sfbase/archive_delete_confirm.pion@stillfail")
     b.box(fn(row) {
@@ -96,7 +104,7 @@ pub fn archive_delete_confirm_item(item : core_bus::TypedArchiveItem, title : St
         "choices" => {
           sf::style_node(p, fn() { adc_sec() }, loc="src/sfbase/archive_delete_confirm.pion@stillfail")
           sf::dialog_group_node(p, inset_out=false, fn(g) {
-            sf::choice_row_node(g, fn() { sf::t("web-pages.archive.cascade.withSubchats", args=[("n", count("deletableCount").to_string())]) }, fn() { with_them.get() }, press=fn() { with_them.set(true) }, note=fn() {
+            sf::choice_row_node(g, fn() { sf::t(if kept() > 0 { "web-pages.archive.cascade.withSubchatsOnly" } else { "web-pages.archive.cascade.withSubchats" }, args=[("n", count("deletableCount").to_string())]) }, fn() { with_them.get() }, press=fn() { with_them.set(true) }, note=fn() {
               let parts : Array[String] = []
               if count("remoteCount") > 0 { parts.push(sf::t("web-pages.archive.cascade.remote", args=[("n", count("remoteCount").to_string())])) }
               if count("runningCount") > 0 { parts.push(sf::t("web-pages.archive.cascade.running", args=[("n", count("runningCount").to_string())])) }
@@ -107,7 +115,7 @@ pub fn archive_delete_confirm_item(item : core_bus::TypedArchiveItem, title : St
           }, loc="src/sfbase/archive_delete_confirm.pion@stillfail")
           p.pick(fn() { if with_them.get() && kept() > 0 { "kept" } else { "delete_words" } }, fn(w, note_state) {
             if note_state == "kept" {
-              adc_said(w, fn() { sf::t("web-pages.archive.cascade.kept", args=[("n", kept().to_string())]) }, true)
+              adc_said(w, fn() { sf::t("web-pages.archive.cascade.kept", args=[("n", kept().to_string()), ("reasons", kept_reasons())]) }, true)
             } else {
               adc_said(w, fn() { words }, false)
             }
@@ -116,7 +124,7 @@ pub fn archive_delete_confirm_item(item : core_bus::TypedArchiveItem, title : St
         _ => {
           sf::style_node(p, fn() { adc_sec_tight() }, loc="src/sfbase/archive_delete_confirm.pion@stillfail")
           p.show(fn() { kept() + count("independentCount") > 0 }, fn(w) {
-            adc_said(w, fn() { sf::t(if kept() > 0 { "web-pages.archive.cascade.keptAlone" } else { "web-pages.archive.cascade.onlyMainNote" }, args=[("n", kept().to_string())]) }, kept() > 0)
+            adc_said(w, fn() { sf::t(if kept() > 0 { "web-pages.archive.cascade.keptAlone" } else { "web-pages.archive.cascade.onlyMainNote" }, args=[("n", kept().to_string()), ("reasons", kept_reasons())]) }, kept() > 0)
           }, loc="src/sfbase/archive_delete_confirm.pion@stillfail")
           adc_said(p, fn() { words }, false)
         }

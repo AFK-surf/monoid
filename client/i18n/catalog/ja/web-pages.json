@@ -549,17 +549,33 @@
   "web-pages.archive.about": "手動でアーカイブしたチャット、および完了後に 1 日以上アイドル状態のチャット（実行中でない・ブロックされていない・未読なし）が表示されます。新しいメッセージが届くと自動的に一覧へ戻ります。",
   "web-pages.archive.cascade.checking": "開かれたサブチャットを確認しています…",
   "web-pages.archive.cascade.kept": {
-    "one": "ほか 1 件のサブチャットは削除できないため、メインチャットも残ります。削除可能なサブチャットは完全に削除されます。",
-    "other": "ほか {n} 件のサブチャットは削除できないため、メインチャットも残ります。削除可能なサブチャットは完全に削除されます。"
+    "one": "1 件は削除できないため（{reasons}）、メインチャットは残ります。",
+    "other": "{n} 件は削除できないため（{reasons}）、メインチャットは残ります。"
   },
   "web-pages.archive.cascade.keptAlone": {
-    "one": "1 件のサブチャットは削除できないため、独立したチャットとして残ります。",
-    "other": "{n} 件のサブチャットは削除できないため、独立したチャットとして残ります。"
+    "one": "1 件のサブチャットは削除できないため（{reasons}）、独立したチャットとして残ります。",
+    "other": "{n} 件のサブチャットは削除できないため（{reasons}）、独立したチャットとして残ります。"
   },
   "web-pages.archive.cascade.noteSep": "、",
   "web-pages.archive.cascade.onlyMain": "メインチャットのみ削除",
   "web-pages.archive.cascade.onlyMainNote": "サブチャットは独立したチャットとして残ります",
   "web-pages.archive.cascade.previewFailed": "サブチャットを確認できませんでした：{error}。メインチャットのみ削除され、サブチャットは独立したチャットとして残ります。",
+  "web-pages.archive.cascade.reasonOffline": {
+    "one": "1 件接続不可",
+    "other": "{n} 件接続不可"
+  },
+  "web-pages.archive.cascade.reasonOutdated": {
+    "one": "1 件バージョン不足",
+    "other": "{n} 件バージョン不足"
+  },
+  "web-pages.archive.cascade.reasonOverLimit": {
+    "one": "1 件上限超過",
+    "other": "{n} 件上限超過"
+  },
+  "web-pages.archive.cascade.reasonProtected": {
+    "one": "1 件保護中",
+    "other": "{n} 件保護中"
+  },
   "web-pages.archive.cascade.remote": {
     "one": "1 件が別の Station",
     "other": "{n} 件が他の Station"
@@ -576,6 +592,10 @@
   "web-pages.archive.cascade.withSubchats": {
     "one": "1 件のサブチャットも一緒に削除",
     "other": "{n} 件のサブチャットも一緒に削除"
+  },
+  "web-pages.archive.cascade.withSubchatsOnly": {
+    "one": "削除できるサブチャット 1 件のみ削除",
+    "other": "削除できるサブチャット {n} 件のみ削除"
   },
   "web-pages.archive.deleteConfirm": "アーカイブ済みチャットを削除",
   "web-pages.archive.deleteNamed": "「{title}」を削除",

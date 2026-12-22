@@ -549,17 +549,33 @@
   "web-pages.archive.about": "手动归档的对话，以及空闲超过一天且已完成的对话（未在运行、未停在 block、无未读）。对话收到新消息时会自动回到列表。",
   "web-pages.archive.cascade.checking": "正在查看它开出的子会话…",
   "web-pages.archive.cascade.kept": {
-    "one": "另 1 个子会话无法删除，主对话保留；其余永久删除。",
-    "other": "另 {n} 个子会话无法删除，主对话保留；其余永久删除。"
+    "one": "1 个无法删除（{reasons}），主对话保留。",
+    "other": "{n} 个无法删除（{reasons}），主对话保留。"
   },
   "web-pages.archive.cascade.keptAlone": {
-    "one": "1 个子会话无法删除，将保留为独立对话。",
-    "other": "{n} 个子会话无法删除，将保留为独立对话。"
+    "one": "1 个子会话无法删除（{reasons}），将保留为独立对话。",
+    "other": "{n} 个子会话无法删除（{reasons}），将保留为独立对话。"
   },
   "web-pages.archive.cascade.noteSep": "，",
   "web-pages.archive.cascade.onlyMain": "仅删除主对话",
   "web-pages.archive.cascade.onlyMainNote": "子会话保留，成为独立对话",
   "web-pages.archive.cascade.previewFailed": "没能查到它的子会话：{error}。只会删除主对话，子会话保留为独立对话。",
+  "web-pages.archive.cascade.reasonOffline": {
+    "one": "1 个无法连接",
+    "other": "{n} 个无法连接"
+  },
+  "web-pages.archive.cascade.reasonOutdated": {
+    "one": "1 个版本过旧",
+    "other": "{n} 个版本过旧"
+  },
+  "web-pages.archive.cascade.reasonOverLimit": {
+    "one": "1 个超出上限",
+    "other": "{n} 个超出上限"
+  },
+  "web-pages.archive.cascade.reasonProtected": {
+    "one": "1 个受保护",
+    "other": "{n} 个受保护"
+  },
   "web-pages.archive.cascade.remote": {
     "one": "1 个在其他 Station",
     "other": "{n} 个在其他 Station"
@@ -576,6 +592,10 @@
   "web-pages.archive.cascade.withSubchats": {
     "one": "连同 1 个子会话一起删除",
     "other": "连同 {n} 个子会话一起删除"
+  },
+  "web-pages.archive.cascade.withSubchatsOnly": {
+    "one": "只删除 1 个可删子会话",
+    "other": "只删除 {n} 个可删子会话"
   },
   "web-pages.archive.clearSubchatsFilter": "隐藏子会话",
   "web-pages.archive.deleteConfirm": "删除归档对话",
