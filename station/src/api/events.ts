@@ -42,6 +42,7 @@
 // summary, a job) is read by the station's own reader (`told`: read/pool.ts), which nothing a device asks
 // takes: on a station (2026-11-02) both shared two readers, and a message just said was told 50 s late.
 import { sharedSlim, sharedSlimFrame } from "./shared-slim.ts";
+import { SHARED_FOLDER_VIEWER } from "../../../shared/workspace-settings.ts";
 import { type FSWatcher, watch } from "node:fs";
 import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
@@ -2395,10 +2396,19 @@ export class Events {
       case "pins":
       case "dismissed":
         // What the viewer wrote, as written, to their own streams: a device puts it in place in its rows (`pin`,
-        // `dismiss`, `kept`).
-        if (change.type === "pins" && change.session !== undefined) this.emit("pin", change.folder && change.at != null
-          ? { session: change.session, pinned: false, at: null, folder: change.folder, folderAt: change.at }
-          : { session: change.session, pinned: change.at != null, at: change.at ?? null, folder: null }, { email: change.viewer });
+        // `dismiss`, `kept`). Shared folder pins go to every connected member of the workspace.
+        if (change.type === "pins" && change.session !== undefined) {
+          const isShared = change.sharedFolder === true || change.viewer === SHARED_FOLDER_VIEWER;
+          const payload = change.folder && change.at != null
+            ? { session: change.session, pinned: false, at: null, folder: change.folder, folderAt: change.at, ...(isShared ? { sharedFolder: true } : {}) }
+            : { session: change.session, pinned: !isShared && change.at != null, at: isShared ? null : (change.at ?? null), folder: null, ...(isShared ? { sharedFolder: true } : {}) };
+          if (isShared) {
+            this.emit("pin", payload, change.ws ? { workspace: change.ws } : { sees: { session: change.session } });
+            this.rowsChanged(null, true);
+            break;
+          }
+          this.emit("pin", payload, { email: change.viewer });
+        }
         if (change.type === "dismissed" && change.card !== undefined) this.emit("dismiss", change.card, { email: change.viewer, sees: { thread: change.card.thread } });
         if (change.type === "dismissed" && change.kept !== undefined) this.emit("kept", change.kept, { email: change.viewer, sees: { thread: change.kept.thread } });
         this.rowsChanged(change.viewer, (change.type === "pins" && change.session !== undefined) || (change.type === "dismissed" && (change.card !== undefined || change.kept !== undefined)));

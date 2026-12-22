@@ -340,6 +340,9 @@ fn ClientCore::call_folders_decide_organize(self : ClientCore, id : Int64, param
   let check_path = base_path + "/check"
   let decide_path = base_path + "/decide"
 
+  if allow && self.folders_read_only_for_viewer(ws) {
+    return refused(protocol::CoreError::{ code: "http_403", message: i18n::tr(self.lang, "core-misc.cloud.forbidden") })
+  }
   if !allow {
     let f0 = self.rig_fence_unsigned(ws)
     let body = b::json_obj([("allow", b::json_bool(false))])

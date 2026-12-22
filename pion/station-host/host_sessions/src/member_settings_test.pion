@@ -46,6 +46,12 @@ test "workspace settings: any member reads, owners and admins change the newer, 
   let _ = workspace_settings(db, ev, sask(owner, "PUT", "{\"workspaceSettings\":{\"agyFileInput\":true,\"rev\":2,\"at\":5}}"))
   debug_assert(ev.log.at() == told, "the same not told again")
   debug_assert(workspace_settings(db, ev, sask(viewer_of("w2", false, "member"), "GET", "")).body == "{\"workspaceSettings\":null}", "another workspace's is its own")
+  let bad_shared = workspace_settings(db, ev, sask(owner, "PUT", "{\"workspaceSettings\":{\"agyFileInput\":true,\"sharedFolders\":1,\"rev\":3,\"at\":10}}"))
+  debug_assert(bad_shared.status == 400 && error_of(bad_shared) == "workspaceSettings: sharedFolders is a boolean", "sharedFolders validated")
+  let on = workspace_settings(db, ev, sask(owner, "PUT", "{\"workspaceSettings\":{\"agyFileInput\":true,\"sharedFolders\":true,\"rev\":3,\"at\":10}}"))
+  debug_assert(on.status == 200 && on.body == "{\"workspaceSettings\":{\"agyFileInput\":true,\"sharedFolders\":true,\"rev\":3,\"at\":10}}", "sharedFolders persisted: " + on.body)
+  let off = workspace_settings(db, ev, sask(owner, "PUT", "{\"workspaceSettings\":{\"agyFileInput\":true,\"sharedFolders\":false,\"rev\":4,\"at\":11}}"))
+  debug_assert(off.status == 200 && off.body == "{\"workspaceSettings\":{\"agyFileInput\":true,\"rev\":4,\"at\":11}}", "sharedFolders omitted when false: " + off.body)
   db.close()
 }
 

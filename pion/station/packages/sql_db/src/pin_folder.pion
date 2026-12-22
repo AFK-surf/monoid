@@ -1,5 +1,33 @@
 import "base_codec"
 
+/// Reserved `user_folders.sub` key for workspace-shared folders (cannot collide with any auth subject).
+pub let SHARED_FOLDERS_SUB : String = "*shared*"
+
+/// Reserved `pins.viewer` key for workspace-shared folder assignments (cannot collide with any member email).
+pub let SHARED_FOLDER_VIEWER : String = "*shared*"
+
+/// Whether workspace `ws` keeps sidebar folders and folder assignments shared across all members.
+pub fn ws_shared_folders(db : Db, ws : String) -> Result[Bool, SqlError] {
+  if ws == "" { return Ok(false) }
+  if !db.has_schema("table", "workspace_settings")? { return Ok(false) }
+  match db.first("SELECT json FROM workspace_settings WHERE ws = ?1", [base_codec::json_str(ws)])? {
+    None => Ok(false)
+    Some(row) => {
+      let raw = match row_val(row, "json") {
+        base_codec::Json::Str(s) => s
+        _ => return Ok(false)
+      }
+      match base_codec::json_parse(raw) {
+        base_codec::JsonParseResult::Ok(j) => match base_codec::json_get(j, "sharedFolders") {
+          Some(base_codec::Json::Bool(true)) => Ok(true)
+          _ => Ok(false)
+        }
+        _ => Ok(false)
+      }
+    }
+  }
+}
+
 /// Missing, null and empty mean a top-level pin. None is a malformed request.
 pub fn pin_folder(value : base_codec::Json) -> Option[base_codec::Json] {
   match value {

@@ -35,6 +35,7 @@ fn legacy_folder(name : String,info : b::Json,now : Int64) -> b::Json {
 }
 
 fn ClientCore::migrate_presets(self : ClientCore,ws : String,folders : b::Json) -> Unit {
+  if self.shared_folders(ws) { return }
   let updates : Array[(String,b::Json)] = []
   for pair in self.pp_held(ws).unwrap_or([]) {
     guard present::cj_text(pair.1,"project") is Some(name) && name != "" && !j_has(pair.1,"folder") else { continue }

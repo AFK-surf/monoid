@@ -28,6 +28,7 @@ import { readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { tr, untitled, type Api, configOf, given, titleOf, type Names, authorNames, pictureView, declaredView, entryViews } from "../../src/read/views.ts";
 import { CMFT_CHANNEL_PREFIX, cmftChannelAuthorName, extractLegacyCmftDisplay, isGenericChannelAuthor } from "../../../shared/cmft-display.ts";
+import { SHARED_FOLDER_VIEWER } from "../../../shared/workspace-settings.ts";
 
 export * from "../../src/read/views.ts";
 export { HttpError, tr, untitled, type Api, given, titleOf, type Names, authorNames, pictureView, declaredView, entryViews };
@@ -475,6 +476,18 @@ export function chatMarks(station: Store, viewer: Viewer, scope: { sessions: str
   const ids = own.map((t) => t.thread.id);
   const dismissed = store.dismissed(s, viewer.email, ids);
   const kept = [...store.keptChats(s, viewer.email, ids)];
+  const sharedFolders = (() => {
+    const ws = viewer.workspace;
+    if (!ws) return false;
+    try {
+      const has = s.db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='workspace_settings'").get();
+      if (!has) return false;
+      const row = s.db.prepare("SELECT json FROM workspace_settings WHERE ws = ?1").get(ws) as { json?: string } | undefined;
+      return typeof row?.json === "string" && JSON.parse(row.json)?.sharedFolders === true;
+    } catch {
+      return false;
+    }
+  })();
   const folderMap = new Map<string,{folder:string;at:number}>();
   const pinMap = new Map<string, number>();
   const pinScope = scope === null ? null : (() => {
@@ -487,6 +500,7 @@ export function chatMarks(station: Store, viewer: Viewer, scope: { sessions: str
     return [...out];
   })();
   for (const [k, at, folder] of store.pinRows(s, viewer.email, pinScope)) {
+    if (sharedFolders && folder) continue;
     const row = store.getSession(s, k);
     const anchor = typeof row?.conv === "string" && row.conv !== "" ? row.conv : k;
     if (!seesPin(k, anchor)) continue;
@@ -498,6 +512,22 @@ export function chatMarks(station: Store, viewer: Viewer, scope: { sessions: str
     }
   }
   for (const key of folderMap.keys()) pinMap.delete(key);
+  if (sharedFolders) {
+    const sharedTimes = new Map<string, number>();
+    for (const [k, at, folder] of store.pinRows(s, SHARED_FOLDER_VIEWER, pinScope)) {
+      if (!folder) continue;
+      const row = store.getSession(s, k);
+      const anchor = typeof row?.conv === "string" && row.conv !== "" ? row.conv : k;
+      if (pinMap.has(anchor)) continue;
+      const targetRow = store.getSession(s, anchor) ?? (k !== anchor ? row : null);
+      if (targetRow === null || !sees(viewer, targetRow.ws)) continue;
+      const prev = sharedTimes.get(anchor);
+      if (prev === undefined || at < prev) {
+        sharedTimes.set(anchor, at);
+        folderMap.set(anchor, { folder, at });
+      }
+    }
+  }
   const pins = Object.fromEntries(pinMap);
   const extra = folderMap.size ? { pinFolders: Object.fromEntries(folderMap) } : {};
   const selves = store.slackIdentities(s, viewer.email);

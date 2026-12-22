@@ -2,9 +2,11 @@
 // pins, keeping, dismissing, closing a card, widget states. What needs a running session (messages, archiving, stopping)
 // is the hub's (routes/hub.ts).
 import { FOLDER_BYTES, folderId, userFoldersOf } from "../../../../shared/folder-records.ts";
+import { SHARED_FOLDERS_SUB } from "../../../../shared/workspace-settings.ts";
 import { EVENT_HEADER } from "../events.ts";
 import { checkWrite, members, sessionSeen } from "../seen.ts";
 import { type Request, type Answer, codedError, codedRefusal, genericRefusal, segment, ok, Refused, input, saidRefusal, thrownAnswer } from "../request.ts";
+import { CodedRefusal } from "../../ops/notice-code.ts";
 import type { Route, Tools } from "../admin.ts";
 import { STILLFAIL_SURFACE, cardOfEntry } from "../../store/rows.ts";
 import type { Store } from "../../store/store.ts";
@@ -55,6 +57,9 @@ export const routes = ({ read, store, cardChoice, events }: Tools): Route[] => {
     try {
       return await f(store);
     } catch (e) {
+      if (!(e instanceof Refused) && e instanceof CodedRefusal && e.errorCode?.key === "station.refused.readOnly") {
+        return codedError(403, e.message, "station.refused.readOnly");
+      }
       return thrownAnswer(e, 500);
     }
   };
@@ -107,31 +112,38 @@ export const routes = ({ read, store, cardChoice, events }: Tools): Route[] => {
     {
       method: "POST", pattern: /^\/folders\/migrate-from-projects$/,
       handle: r => write(s => {
-        const { workspace, home, email, sub } = r.viewer;
+        const { workspace, home, email, sub, role } = r.viewer;
         if (!sub) throw genericRefusal(403, "folders are a person's own");
+        const shared = s.sharedFolders(workspace);
+        if (shared && role === "viewer") throw codedRefusal(403, "read-only members cannot change this station", "station.refused.readOnly");
         const body = input(r);
         const { singleMember = false, extraSessions: manualSessions = body.manualSessions ?? [] } = body;
         if (typeof singleMember !== "boolean" || !Array.isArray(manualSessions) || manualSessions.length > 10000 ||
             manualSessions.some(k => typeof k !== "string" || !k)) throw genericRefusal(400, "invalid folder migration");
-        return marked(ok(s.migrateFolders(workspace, home !== false, sub, email, singleMember, manualSessions, key => sessionSeen(s, r.viewer, key))));
+        return marked(ok(s.migrateFolders(workspace, home !== false, sub, email, singleMember, manualSessions, key => sessionSeen(s, r.viewer, key), shared)));
       }),
     },
     ...["GET", "PUT"].map((method): Route => ({
       method, pattern: /^\/folders$/,
       handle: r => write(s => {
-        const { workspace, sub, email } = r.viewer;
+        const { workspace, sub, email, role } = r.viewer;
         if (!sub) throw genericRefusal(403, "folders are a person's own");
-        if (method === "GET") return ok(s.userFolders(workspace, sub));
+        const shared = s.sharedFolders(workspace);
+        if (method === "GET") return ok(s.userFolders(workspace, shared ? SHARED_FOLDERS_SUB : sub));
+        if (shared && role === "viewer") throw codedRefusal(403, "read-only members cannot change this station", "station.refused.readOnly");
         let result;
         const raw = input(r, FOLDER_BYTES);
         try {
-          result = s.putUserFolders(workspace, sub, email, userFoldersOf(raw), r.viewer.home !== false);
+          result = s.putUserFolders(workspace, sub, email, userFoldersOf(raw), r.viewer.home !== false, shared);
         } catch (e) {
           if (e instanceof RangeError) throw genericRefusal(413, "request too large");
           if (e instanceof Error && e.message === "invalid folder record") throw genericRefusal(400, e.message);
           throw e;
         }
-        if (result.changed) events?.tell("folders", { workspace }, `folders\0${workspace}\0${sub}`, { workspace, subs: [sub] });
+        if (result.changed) {
+          if (shared) events?.tell("folders", { workspace }, `folders\0${workspace}\0${SHARED_FOLDERS_SUB}`, { workspace });
+          else events?.tell("folders", { workspace }, `folders\0${workspace}\0${sub}`, { workspace, subs: [sub] });
+        }
         return marked(ok(result.doc));
       }),
     })),
@@ -147,7 +159,7 @@ export const routes = ({ read, store, cardChoice, events }: Tools): Route[] => {
           session(s, item.session);
           return { session: item.session, pinned: item.pinned, folder: pinFolder(item.folder),
             expectPinned: item.expectPinned, expectFolder: item.expectFolder === undefined ? undefined : pinFolder(item.expectFolder) };
-        }))));
+        }), { ws: r.viewer.workspace, readOnly: r.viewer.role === "viewer" })));
       }),
     },
     // A chat kept at the top of the viewer's list (PUT), or let go: by its item's id, its session's key.
@@ -162,7 +174,7 @@ export const routes = ({ read, store, cardChoice, events }: Tools): Route[] => {
             const anchor = s.conversationOf(key);
             const pinned = method === "PUT";
             const folder = pinned ? pinFolder(input(r).folder) : null;
-            s.setPin(r.viewer.email, key, pinned, folder);
+            s.setPin(r.viewer.email, key, pinned, folder, { ws: r.viewer.workspace, readOnly: r.viewer.role === "viewer" });
             return marked(ok({ session: anchor, pinned, ...(pinned ? { folder } : {}) }));
           }),
       }),

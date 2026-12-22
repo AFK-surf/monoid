@@ -54,6 +54,18 @@ pub fn ClientCore::agy_file_input(self : ClientCore, ws : String) -> Bool {
   self.workspace_settings_shown(ws).0
 }
 
+/// `sharedFolders`: whether sidebar folders and folder assignments are shared across workspace `ws`.
+pub fn ClientCore::shared_folders(self : ClientCore, ws : String) -> Bool {
+  match self.ws_settings_held(ws) {
+    Some(h) =>
+    match h.settings {
+      Some(s) => s.shared_folders
+      None => false
+    }
+    None => false
+  }
+}
+
 fn ClientCore::ws_settings_write(self : ClientCore, ws : String, held : views::WorkspaceSettingsHeld) -> Unit {
   let _ = self.put_workspace_pref_soon(ws, WS_SETTINGS_PREF, base_codec::json_stringify(views::workspace_settings_held_json(held)))
 }
@@ -98,17 +110,25 @@ fn ClientCore::ws_settings_take(self : ClientCore, ws : String, given : views::W
     Some(h) => h
     None => return
   }
-  match held.settings {
-    Some(was) => if views::workspace_settings_same(views::newer_workspace_settings(was, given), was) { return }
-    None => ()
+  let was_shared = match held.settings {
+    Some(was) => {
+      if views::workspace_settings_same(views::newer_workspace_settings(was, given), was) { return }
+      was.shared_folders
+    }
+    None => false
   }
   self.ws_settings_seq += 1
-  // (the workspace's ways page says whether its Antigravity messages go as files)
+  // (the workspace's ways page says whether its Antigravity messages go as files and whether folders are shared)
   self.ways.touched = true
   let reached : Array[String] = []
   let owed = held.owed.copy()
-  if self.ws_settings_manager(ws) { self.carry_stations(ws, besides, owed, reached) }
+  let manager = self.ws_settings_manager(ws)
+  if manager { self.carry_stations(ws, besides, owed, reached) }
   self.ws_settings_write(ws, views::WorkspaceSettingsHeld::{ sub: held.sub, settings: Some(given), owed, met: held.met })
+  let shared_changed = was_shared != given.shared_folders
+  if shared_changed {
+    self.folders_mode_changed(ws, refresh_now=besides.is_some() || !manager)
+  }
   for address in reached { self.carry_workspace_settings(address) }
 }
 
@@ -153,6 +173,7 @@ fn ClientCore::carry_workspace_settings(self : ClientCore, address : String) -> 
           Some(h) => h.settings
           None => None
         }
+        let there_shared = match there { Some(t) => t.shared_folders; None => false }
         let bring = match (now, there) {
           (Some(n), None) => Some(n)
           (Some(n), Some(t)) => if views::workspace_settings_same(views::newer_workspace_settings(t, n), t) { None } else { Some(n) }
@@ -171,6 +192,9 @@ fn ClientCore::carry_workspace_settings(self : ClientCore, address : String) -> 
                     None => ()
                   }
                   self.ws_settings_mark(ws, true, id, false)
+                  if there_shared != n.shared_folders {
+                    self.folders_refresh_station(address)
+                  }
                 } else {
                   // (a non-manager's is not taken: nothing to bring again)
                   self.ws_settings_mark(ws, true, id, s2 != 403 && !stars_from_before(s2, back))
@@ -186,6 +210,10 @@ fn ClientCore::carry_workspace_settings(self : ClientCore, address : String) -> 
           None => ()
         }
         self.ws_settings_mark(ws, true, id, false)
+        match self.folder_lanes.get(address) {
+          Some(lane) if !lane.settled => self.folders_refresh_station(address)
+          _ => ()
+        }
       }
     }
   })
@@ -241,6 +269,10 @@ fn ClientCore::ws_settings_set(self : ClientCore, ws : String, params : base_cod
     Some(s) => s.agy_file_input
     None => false
   }
+  let was_shared = match held.settings {
+    Some(s) => s.shared_folders
+    None => false
+  }
   let was_rev = match held.settings {
     Some(s) => s.rev
     None => 0L
@@ -252,11 +284,15 @@ fn ClientCore::ws_settings_set(self : ClientCore, ws : String, params : base_cod
     None | Some(base_codec::Json::Null) => base_codec::json_bool(was_agy)
     Some(v) => v
   }
-  let now = match views::workspace_settings_of(base_codec::json_obj([("agyFileInput", asked), ("rev", base_codec::json_int64(rev)), ("at", base_codec::json_int64(at))])) {
+  let asked_shared = match base_codec::json_get(params, "sharedFolders") {
+    None | Some(base_codec::Json::Null) => base_codec::json_bool(was_shared)
+    Some(v) => v
+  }
+  let now = match views::workspace_settings_of(base_codec::json_obj([("agyFileInput", asked), ("sharedFolders", asked_shared), ("rev", base_codec::json_int64(rev)), ("at", base_codec::json_int64(at))])) {
     Ok(s) => s
     Err(why) => return Err(invalid_params(i18n::tr(self.lang, "core-misc.params.invalid", [("error", why)])))
   }
-  if now.agy_file_input == was_agy {
+  if now.agy_file_input == was_agy && now.shared_folders == was_shared {
     return Ok(self.ws_settings_seq)
   }
   self.ws_settings_take(ws, now, None)

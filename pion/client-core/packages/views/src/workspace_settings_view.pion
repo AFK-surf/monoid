@@ -8,6 +8,7 @@ import "protocol"
 /// A workspace's settings as kept: `at` when changed, `rev` strictly above what it replaced so the latest change wins.
 pub struct WorkspaceSettings {
   pub agy_file_input : Bool
+  pub shared_folders : Bool
   pub rev : Int64
   pub at : Int64
 }
@@ -43,19 +44,28 @@ pub fn workspace_settings_of(raw : base_codec::Json) -> Result[WorkspaceSettings
     Some(base_codec::Json::Bool(b)) => b
     _ => return Err("workspaceSettings: agyFileInput is a boolean")
   }
+  let shared_folders = match base_codec::json_get(raw, "sharedFolders") {
+    None => false
+    Some(base_codec::Json::Bool(b)) => b
+    Some(_) => return Err("workspaceSettings: sharedFolders is a boolean")
+  }
   match (ws_count(base_codec::json_get(raw, "rev"), 1.0), ws_count(base_codec::json_get(raw, "at"), 0.0)) {
-    (Some(rev), Some(at)) => Ok(WorkspaceSettings::{ agy_file_input: agy, rev, at })
+    (Some(rev), Some(at)) => Ok(WorkspaceSettings::{ agy_file_input: agy, shared_folders, rev, at })
     _ => Err("workspaceSettings: rev and at are whole numbers")
   }
 }
 
 /// The record as it is written and sent.
 pub fn workspace_settings_json(s : WorkspaceSettings) -> base_codec::Json {
-  base_codec::json_obj([
+  let fields : Array[(String, base_codec::Json)] = [
     ("agyFileInput", base_codec::json_bool(s.agy_file_input)),
-    ("rev", base_codec::json_int64(s.rev)),
-    ("at", base_codec::json_int64(s.at)),
-  ])
+  ]
+  if s.shared_folders {
+    fields.push(("sharedFolders", base_codec::json_bool(true)))
+  }
+  fields.push(("rev", base_codec::json_int64(s.rev)))
+  fields.push(("at", base_codec::json_int64(s.at)))
+  base_codec::json_obj(fields)
 }
 
 fn ws_canonical(s : WorkspaceSettings) -> String {

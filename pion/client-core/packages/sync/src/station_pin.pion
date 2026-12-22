@@ -36,7 +36,9 @@ fn StationEvents::apply_sse_pin(
   changed_chats : Array[String],
 ) -> sql::SqlResult[Int] {
   let sess = match j_opt_str(payload, "session") { Some(s) => s; None => return sql::SqlResult::Ok(0) }
+  let shared_folder = j_bool(payload, "sharedFolder")
   let at_val = j_opt_u64(payload, "at")
+  let folder_mark = pin_event_folder(payload)
   // (read whole before any is written: what is read is the rows as they were)
   match store::rows_typed(b.db, CHAT_OF_ID_OR_SESSION, [sql::SqlParam::Text(self.station), sql::SqlParam::Text(sess)], fn(r : sql::SqlRow) -> (Int, String, String) {
     (r.col_int(0), r.col_text(1), r.col_text(2))
@@ -47,7 +49,24 @@ fn StationEvents::apply_sse_pin(
         let (arch, cid, json) = rows[ri]
         match base_codec::json_parse(json) {
           base_codec::JsonParseResult::Ok(cj) => {
-            let updated = with_folder_mark(j_set_field(cj,"pinned",opt_i64_json(at_val)),pin_event_folder(payload))
+            if shared_folder {
+              // Shared folder updates must never overwrite a viewer's personal top-level pin.
+              if j_opt_u64(cj, "pinned").is_some() { continue }
+              let updated = with_folder_mark(cj, folder_mark)
+              match put_chat_edit(b, self.station, cid, arch, updated, store::sql_chat_json_put("", "station = ?2 AND archived = ?3 AND id = ?4"), [
+                sql::SqlParam::Text(self.station),
+                sql::SqlParam::Int(arch),
+                sql::SqlParam::Text(cid),
+              ]) {
+                sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+                sql::SqlResult::Ok(_) => {
+                  self.note_untracked_chat_row(1L, cid, session=j_str(cj, "session"), thread=cm_opt_int(cj, "thread"))
+                  changed_chats.push(cid)
+                }
+              }
+              continue
+            }
+            let updated = with_folder_mark(j_set_field(cj,"pinned",opt_i64_json(at_val)),folder_mark)
             match put_chat_edit(b, self.station, cid, arch, updated, store::sql_chat_json_put(", pinned_at = ?2", "station = ?3 AND archived = ?4 AND id = ?5"), [
               match at_val { Some(v) => sql::SqlParam::Int64(v); None => sql::SqlParam::Null },
               sql::SqlParam::Text(self.station),

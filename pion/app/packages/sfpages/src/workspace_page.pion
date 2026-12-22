@@ -172,8 +172,42 @@ fn workspace_block_node(b : view::View, core : settings::Core, here : () -> sett
         ws_people_row_node(card, core, here, view, lock, ws, who, fn() { collections::opt_map(now(), fn(n) { n.1 }) }, stint, tips)
       }, loc="src/sfpages/workspace_page.pion@stillfail")
     }
+    // workspace-wide sidebar folder mode (shared across all members vs personal per member)
+    "folders" =>
+    sf::group_node(b, fn(g) {
+      g.box(fn(at) {
+        sf::link_row_node(at, fn() { sf::t("web-pages.workspace.folders.title") }, fn() {
+          let (x, y, w, h) = at.placed_window_now()
+          ws_folders_panel(core, signals::untracked(here), .At(x, y, w, h))
+        }, value=fn() {
+          if settings::flag(ways(), "sharedFolders") {
+            sf::t("web-pages.workspace.folders.shared")
+          } else {
+            sf::t("web-pages.workspace.folders.personal")
+          }
+        }, loc="src/sfpages/workspace_page.pion@stillfail")
+      }, loc="src/sfpages/workspace_page.pion@stillfail")
+      |> ignore
+    }, loc="src/sfpages/workspace_page.pion@stillfail")
     // workspace-wide automatic assignment allowlist: one row; pressed, its stations in a panel (ws_auto_chats_panel),
     // which subscribes to `stations` only while open so cold workspace open reads nothing extra
+    // workspace-wide sidebar folder mode (shared across all members vs personal per member)
+    "folders" =>
+    sf::group_node(b, fn(g) {
+      g.box(fn(at) {
+        sf::link_row_node(at, fn() { sf::t("web-pages.workspace.folders.title") }, fn() {
+          let (x, y, w, h) = at.placed_window_now()
+          ws_folders_panel(core, signals::untracked(here), .At(x, y, w, h))
+        }, value=fn() {
+          if settings::flag(ways(), "sharedFolders") {
+            sf::t("web-pages.workspace.folders.shared")
+          } else {
+            sf::t("web-pages.workspace.folders.personal")
+          }
+        }, loc="src/sfpages/workspace_page.pion@stillfail")
+      }, loc="src/sfpages/workspace_page.pion@stillfail")
+      |> ignore
+    }, loc="src/sfpages/workspace_page.pion@stillfail")
     // workspace-wide automatic assignment allowlist: one row; pressed, its stations in a panel (ws_auto_chats_panel),
     // which subscribes to `stations` only while open so cold workspace open reads nothing extra
     "autoChats" =>
@@ -289,6 +323,7 @@ fn ws_block_keys(people : Array[(String, codec::Json)], ways : Bool, auto_chats?
   for p in people {
     out.push("p/" + p.0)
   }
+  out.push("folders")
   if auto_chats {
     out.push("autoChats")
   }
@@ -774,6 +809,41 @@ fn ws_ways_panel(core : settings::Core, here : settings::Here, from : sf::Anchor
         sf::switch_node(e, ours_on, fn(on) {
           settings::act(core, sf::t("android-settings.ways.setWhat"), "workspace.setWay", settings::obj([("workspace", settings::str(signals::untracked(ws))), ("way", settings::str("ours")), ("on", (if on { codec::Json::True } else { codec::Json::False })), ("account", settings::str(here.sub))]))
         }, title, disabled=fn() { !manager() || busy() || (relays().is_empty() && ours_on()) }, loc="src/sfpages/workspace_page.pion@stillfail")
+      })
+    }, loc="src/sfpages/workspace_page.pion@stillfail")
+    |> ignore
+  })
+}
+
+///|
+/// Workspace-level sidebar folder mode panel: lets owners and admins switch between shared workspace folders and
+/// personal per-member folders (`workspaceSettings.set`), while keeping non-managers read-only.
+fn ws_folders_panel(core : settings::Core, here : settings::Here, from : sf::Anchor) -> Unit {
+  sf::panel_nodes(sf::t("web-pages.workspace.folders.title"), from=from, form=true, description=sf::t("web-pages.workspace.folders.lead"), fn(v, _close) {
+    let view = fn() { settings::workspace_view(core, here).value }
+    let manager = fn() {
+      let role = settings::text(view(), "role")
+      role == "owner" || role == "admin"
+    }
+    let ws = fn() { settings::text(view(), "id") }
+    let ways = fn() { (core.topic)("workspaceWays", ({ let pairs : Array[(String, codec::Json)] = [("workspace", settings::str(ws()))]; collections::ordered_map_from_array(pairs) })).get().value }
+    let shared = fn() { settings::flag(ways(), "sharedFolders") }
+    let busy = fn() { settings::is_doing(core, ["workspaceSettings.set"], [("workspace", ws())]) }
+    let title = fn() { sf::t("web-pages.workspace.folders.sharedLabel") }
+    let note = fn() {
+      if !manager() {
+        sf::t("web-pages.workspace.folders.readOnly")
+      } else {
+        sf::t("web-pages.workspace.folders.sharedNote")
+      }
+    }
+    v.box(fn(body) {
+      sf::style_node(body, fn() { ws_way_body() }, loc="src/sfpages/workspace_page.pion@stillfail")
+      ws_way_row_node(body, title, note, last=true, fn(e) {
+        e.show(busy, fn(s) { sf::spinner_node(s, size=sf::spinner_size, loc="src/sfpages/workspace_page.pion@stillfail") |> ignore }, loc="src/sfpages/workspace_page.pion@stillfail")
+        sf::switch_node(e, shared, fn(on) {
+          settings::act(core, sf::t("web-pages.workspace.folders.setWhat"), "workspaceSettings.set", settings::obj([("workspace", settings::str(signals::untracked(ws))), ("sharedFolders", (if on { codec::Json::True } else { codec::Json::False }))]))
+        }, title, disabled=fn() { !manager() || busy() }, loc="src/sfpages/workspace_page.pion@stillfail")
       })
     }, loc="src/sfpages/workspace_page.pion@stillfail")
     |> ignore

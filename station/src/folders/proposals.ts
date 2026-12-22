@@ -8,6 +8,7 @@ import { randomBytes } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import type { Clock } from "effect";
 import { folderId, folderName, userFoldersOf, type FolderRecord, type UserFoldersDoc } from "../../../shared/folder-records.ts";
+import { SHARED_FOLDERS_SUB, SHARED_FOLDER_VIEWER } from "../../../shared/workspace-settings.ts";
 import { Fibers } from "../ops/fibers.ts";
 import { stationLang, tr } from "../ops/i18n.ts";
 import { CodedRefusal } from "../ops/notice-code.ts";
@@ -514,15 +515,26 @@ export class FolderOrganizeProposals {
     return null;
   }
 
+  #isSharedFolders(ws: string): boolean {
+    if (!ws) return false;
+    try {
+      const row = this.#d.db.prepare("SELECT json FROM workspace_settings WHERE ws = ?").get(ws) as { json?: string } | undefined;
+      return typeof row?.json === "string" && JSON.parse(row.json)?.sharedFolders === true;
+    } catch {
+      return false;
+    }
+  }
+
   #readFolders(ws: string, sub: string | null): Map<string, FolderRecord> {
     const out = new Map<string, FolderRecord>();
-    if (!sub) return out;
+    const ownerSub = this.#isSharedFolders(ws) ? SHARED_FOLDERS_SUB : sub;
+    if (!ownerSub) return out;
     let doc: UserFoldersDoc = { folders: {} };
     try {
       if (this.#d.hub.store.userFolders) {
-        doc = this.#d.hub.store.userFolders(ws, sub);
+        doc = this.#d.hub.store.userFolders(ws, ownerSub);
       } else {
-        const row = this.#d.db.prepare("SELECT json FROM user_folders WHERE ws = ? AND sub = ?").get(ws, sub) as { json: string } | undefined;
+        const row = this.#d.db.prepare("SELECT json FROM user_folders WHERE ws = ? AND sub = ?").get(ws, ownerSub) as { json: string } | undefined;
         if (row) doc = userFoldersOf(JSON.parse(row.json));
       }
     } catch {
@@ -560,7 +572,8 @@ export class FolderOrganizeProposals {
     if (email === "") {
       throw new Refused("cannot determine the starter of this chat to read their personal folders");
     }
-    const sub = this.#resolveSub(session, email);
+    const shared = this.#isSharedFolders(ws);
+    const sub = shared ? SHARED_FOLDERS_SUB : this.#resolveSub(session, email);
     const live = this.#readFolders(ws, sub);
     const folders = [...live.values()]
       .sort((a, b) => a.name.localeCompare(b.name))
@@ -574,24 +587,43 @@ export class FolderOrganizeProposals {
     const home = this.#d.homeWs?.() === ws;
     let pins: { session: string; folder: string | null; title: string }[] = [];
     try {
-      const rows = this.#d.db
-        .prepare(
-          `SELECT p.session AS session, p.folder AS folder,
-                  COALESCE(NULLIF(t.title, ''), NULLIF(t.auto_title, ''), NULLIF(s.title, ''), '') AS title
-           FROM pins p
-           JOIN sessions s ON (s.key = p.session AND (s.conv IS NULL OR s.conv = '')) OR (p.session != '' AND s.conv = p.session)
-           LEFT JOIN thread_sessions ts ON ts.session = s.key
-           LEFT JOIN threads t ON t.id = ts.thread
-           WHERE lower(p.viewer) = ?1 AND s.archived_at IS NULL AND (t.archived_at IS NULL OR t.id IS NULL)
-             AND (s.ws = ?2 OR (?3 AND s.ws IS NULL))
-           GROUP BY p.session
-           ORDER BY p.at DESC
-           LIMIT ?4`,
-        )
-        .all(email, ws, home ? 1 : 0, LIST_PINS_MAX) as { session: string; folder: string | null; title: string }[];
+      const rows = (shared
+        ? this.#d.db
+            .prepare(
+              `SELECT p.session AS session,
+                      CASE WHEN p.viewer = ?1 THEN p.folder ELSE NULL END AS folder,
+                      COALESCE(NULLIF(t.title, ''), NULLIF(t.auto_title, ''), NULLIF(s.title, ''), '') AS title,
+                      MAX(CASE WHEN lower(p.viewer) = ?2 AND (p.folder IS NULL OR p.folder = '') THEN 1 ELSE 0 END) AS personal_top
+               FROM pins p
+               JOIN sessions s ON (s.key = p.session AND (s.conv IS NULL OR s.conv = '')) OR (p.session != '' AND s.conv = p.session)
+               LEFT JOIN thread_sessions ts ON ts.session = s.key
+               LEFT JOIN threads t ON t.id = ts.thread
+               WHERE ((p.viewer = ?1 AND p.folder IS NOT NULL AND p.folder != '') OR (lower(p.viewer) = ?2 AND (p.folder IS NULL OR p.folder = '')))
+                 AND s.archived_at IS NULL AND (t.archived_at IS NULL OR t.id IS NULL)
+                 AND (s.ws = ?3 OR (?4 AND s.ws IS NULL))
+               GROUP BY p.session
+               ORDER BY MAX(p.at) DESC
+               LIMIT ?5`,
+            )
+            .all(SHARED_FOLDER_VIEWER, email, ws, home ? 1 : 0, LIST_PINS_MAX)
+        : this.#d.db
+            .prepare(
+              `SELECT p.session AS session, p.folder AS folder,
+                      COALESCE(NULLIF(t.title, ''), NULLIF(t.auto_title, ''), NULLIF(s.title, ''), '') AS title
+               FROM pins p
+               JOIN sessions s ON (s.key = p.session AND (s.conv IS NULL OR s.conv = '')) OR (p.session != '' AND s.conv = p.session)
+               LEFT JOIN thread_sessions ts ON ts.session = s.key
+               LEFT JOIN threads t ON t.id = ts.thread
+               WHERE lower(p.viewer) = ?1 AND s.archived_at IS NULL AND (t.archived_at IS NULL OR t.id IS NULL)
+                 AND (s.ws = ?2 OR (?3 AND s.ws IS NULL))
+               GROUP BY p.session
+               ORDER BY p.at DESC
+               LIMIT ?4`,
+            )
+            .all(email, ws, home ? 1 : 0, LIST_PINS_MAX)) as { session: string; folder: string | null; title: string; personal_top?: number }[];
       pins = rows.map((r) => ({
         session: r.session,
-        folder: r.folder && r.folder !== "" ? r.folder : null,
+        folder: r.personal_top === 1 ? null : (r.folder && r.folder !== "" ? r.folder : null),
         title: (r.title ?? "").trim(),
       }));
     } catch {
@@ -601,9 +633,10 @@ export class FolderOrganizeProposals {
       workspace: ws,
       ...(selfId ? { station: `${ws}/${selfId}` } : {}),
       person: email,
+      ...(shared ? { sharedFolders: true } : {}),
       folders,
       pins,
-      ...(sub === null ? { note: "No personal folder record is synced on this station for this account yet; folders may be empty until the app syncs." } : {}),
+      ...(!shared && sub === null ? { note: "No personal folder record is synced on this station for this account yet; folders may be empty until the app syncs." } : {}),
     });
   }
 

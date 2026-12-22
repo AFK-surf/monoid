@@ -131,3 +131,53 @@ test "workspace settings carried as a station's stream opens: once a run, then w
   core.clear_account_scoped_runtime_state()
   wss_must(core.ws_settings_read.length() == 0 && core.agy_texts.texts.length() == 0, "the account's let go of")
 }
+
+test "sharedFolders mode: isolated local caches, workspaceWays flag, viewer write refusal, and SSE sharedFolder pin preservation" {
+  let rt = effect::Runtime::new()
+  let st1 = ChStation::new()
+  let core = ch_core(rt, st1)
+  wss_must(!core.shared_folders(CH_WS), "sharedFolders off by default")
+  // Create a personal folder while in personal mode.
+  let f1 = ch_ok(core, 1, "folder.create", "{\"scope\":\"" + CH_WS + "\",\"id\":\"mine\",\"name\":\"Mine\"}")
+  wss_must(j_has(f1, "ok"), "personal folder created")
+  wss_must(j_str(shared_field(shared_field(core.folder_doc(CH_WS), "folders"), "mine"), "name") == "Mine", "personal folder readable")
+  // Owner switches workspace to sharedFolders mode.
+  let sw = ch_ok(core, 2, "workspaceSettings.set", "{\"workspace\":\"" + CH_WS + "\",\"sharedFolders\":true}")
+  wss_must(base_codec::json_stringify(sw) == "{\"ok\":true,\"seq\":2}", "seq incremented: " + base_codec::json_stringify(sw))
+  wss_must(core.shared_folders(CH_WS), "sharedFolders enabled")
+  // Personal folder is isolated and does NOT leak into shared folder cache.
+  wss_must(!j_has(shared_field(core.folder_doc(CH_WS), "folders"), "mine"), "personal cache isolated from shared cache")
+  // Create a shared folder.
+  let f2 = ch_ok(core, 3, "folder.create", "{\"scope\":\"" + CH_WS + "\",\"id\":\"team\",\"name\":\"Team\"}")
+  wss_must(j_has(f2, "ok"), "shared folder created")
+  let _ = rt.run_ready()
+  st1.answer("GET", "/workspace-settings", 200, "{\"workspaceSettings\":null}")
+  let _ = rt.run_ready()
+  let put = st1.body_of("PUT", "/workspace-settings")
+  wss_must(put.contains("\"sharedFolders\":true"), "PUT carries sharedFolders:true: " + put)
+  st1.answer("PUT", "/workspace-settings", 200, put)
+  let _ = rt.run_ready()
+  // Viewer cannot mutate shared folders.
+  core.set_viewer("viewer@example.com", sub="u-alice", role="viewer")
+  let (v_err, _) = ch_refused(core, 4, "folder.create", "{\"scope\":\"" + CH_WS + "\",\"id\":\"nope\",\"name\":\"Nope\"}")
+  wss_must(v_err == "http_403", "viewer refused folder.create in shared mode: " + v_err)
+  // Switching back to personal restores personal folder cache intact.
+  core.set_viewer("lin@example.com", sub="u-alice", role="owner")
+  let _ = ch_ok(core, 5, "workspaceSettings.set", "{\"workspace\":\"" + CH_WS + "\",\"sharedFolders\":false}")
+  wss_must(!core.shared_folders(CH_WS), "sharedFolders disabled")
+  wss_must(j_str(shared_field(shared_field(core.folder_doc(CH_WS), "folders"), "mine"), "name") == "Mine", "personal folder preserved")
+  wss_must(!j_has(shared_field(core.folder_doc(CH_WS), "folders"), "team"), "shared folder stays isolated")
+  // SSE sharedFolder pin change maps to pinFolder only (never touches personal pin mark).
+  let shared_ev = base_codec::json_obj([
+    ("session", base_codec::json_str("s1")),
+    ("pinned", base_codec::json_bool(false)),
+    ("at", base_codec::json_null()),
+    ("folder", base_codec::json_str("team")),
+    ("folderAt", base_codec::json_int64(99L)),
+    ("sharedFolder", base_codec::json_bool(true)),
+  ])
+  match station_mark_change("pin", shared_ev) {
+    Some(m) => wss_must(m.kind == "pinFolder" && m.key == "s1" && m.value.unwrap_or("").contains("\"team\""), "sharedFolder pin mark only")
+    None => wss_must(false, "expected pinFolder mark")
+  }
+}

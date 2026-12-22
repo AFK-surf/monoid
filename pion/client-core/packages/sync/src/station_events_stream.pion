@@ -249,6 +249,8 @@ fn StationEvents::apply_sse_batch_parsed(self : StationEvents, events : Array[Pa
               sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
               sql::SqlResult::Ok(current) => if self.marks_reads.length() > 0 { retold_marks.push(current) }
             }
+          } else if mark.kind == "pinFolder" {
+            pin_events.push(payload)
           }
           match write_station_mark(b, self.station, mark) {
             sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)

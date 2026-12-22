@@ -236,8 +236,10 @@ fn fp_resolve_sub(db : sql_db::Db, session : String, email : String) -> String {
 
 fn fp_read_live_folders(db : sql_db::Db, ws : String, sub : String) -> Map[String, base_codec::Json] {
   let out : Map[String, base_codec::Json] = Map::new()
-  if sub == "" { return out }
-  let doc = match folder_doc(db, [base_codec::json_str(ws), base_codec::json_str(sub)]) {
+  let shared = match sql_db::ws_shared_folders(db, ws) { Ok(b) => b; Err(_) => false }
+  let owner_sub = if shared { sql_db::SHARED_FOLDERS_SUB } else { sub }
+  if owner_sub == "" { return out }
+  let doc = match folder_doc(db, [base_codec::json_str(ws), base_codec::json_str(owner_sub)]) {
     Ok(d) => d
     Err(_) => return out
   }
@@ -767,7 +769,8 @@ fn folder_proposals_list(w : World, db : sql_db::Db, owner : TurnOwner, session 
   if fp_session_archived(db, session) { return Err("this chat is archived or gone") }
   let email = fp_session_starter(db, session)
   if email == "" { return Err("cannot determine the starter of this chat to read their personal folders") }
-  let sub = fp_resolve_sub(db, session, email)
+  let shared = match sql_db::ws_shared_folders(db, ws) { Ok(b) => b; Err(_) => false }
+  let sub = if shared { sql_db::SHARED_FOLDERS_SUB } else { fp_resolve_sub(db, session, email) }
   let live = fp_read_live_folders(db, ws, sub)
   let ids = live.keys()
   ids.sort()
@@ -791,13 +794,21 @@ fn folder_proposals_list(w : World, db : sql_db::Db, owner : TurnOwner, session 
   let self_id = self_station_id(w, owner.data)
   let home = home_workspace(w, owner.data) == Some(ws)
   let pins : Array[base_codec::Json] = []
-  match db.all(
-    "SELECT p.session AS session, COALESCE(p.folder, '') AS folder, COALESCE(NULLIF(t.title, ''), NULLIF(t.auto_title, ''), NULLIF(s.title, ''), '') AS title FROM pins p JOIN sessions s ON (s.key = p.session AND (s.conv IS NULL OR s.conv = '')) OR (p.session != '' AND s.conv = p.session) LEFT JOIN thread_sessions ts ON ts.session = s.key LEFT JOIN threads t ON t.id = ts.thread WHERE lower(p.viewer) = ?1 AND s.archived_at IS NULL AND (t.archived_at IS NULL OR t.id IS NULL) AND (s.ws = ?2 OR (?3 AND s.ws IS NULL)) GROUP BY p.session ORDER BY p.at DESC LIMIT ?4",
-    [base_codec::json_str(email), base_codec::json_str(ws), base_codec::json_bool(home), base_codec::json_int64(FP_LIST_PINS_MAX)],
-  ) {
+  let pin_res = if shared {
+    db.all(
+      "SELECT p.session AS session, COALESCE(CASE WHEN p.viewer = ?1 THEN p.folder ELSE '' END, '') AS folder, COALESCE(NULLIF(t.title, ''), NULLIF(t.auto_title, ''), NULLIF(s.title, ''), '') AS title, MAX(CASE WHEN lower(p.viewer) = ?2 AND (p.folder IS NULL OR p.folder = '') THEN 1 ELSE 0 END) AS personal_top FROM pins p JOIN sessions s ON (s.key = p.session AND (s.conv IS NULL OR s.conv = '')) OR (p.session != '' AND s.conv = p.session) LEFT JOIN thread_sessions ts ON ts.session = s.key LEFT JOIN threads t ON t.id = ts.thread WHERE ((p.viewer = ?1 AND p.folder IS NOT NULL AND p.folder != '') OR (lower(p.viewer) = ?2 AND (p.folder IS NULL OR p.folder = ''))) AND s.archived_at IS NULL AND (t.archived_at IS NULL OR t.id IS NULL) AND (s.ws = ?3 OR (?4 AND s.ws IS NULL)) GROUP BY p.session ORDER BY MAX(p.at) DESC LIMIT ?5",
+      [base_codec::json_str(sql_db::SHARED_FOLDER_VIEWER), base_codec::json_str(email), base_codec::json_str(ws), base_codec::json_bool(home), base_codec::json_int64(FP_LIST_PINS_MAX)],
+    )
+  } else {
+    db.all(
+      "SELECT p.session AS session, COALESCE(p.folder, '') AS folder, COALESCE(NULLIF(t.title, ''), NULLIF(t.auto_title, ''), NULLIF(s.title, ''), '') AS title, 0 AS personal_top FROM pins p JOIN sessions s ON (s.key = p.session AND (s.conv IS NULL OR s.conv = '')) OR (p.session != '' AND s.conv = p.session) LEFT JOIN thread_sessions ts ON ts.session = s.key LEFT JOIN threads t ON t.id = ts.thread WHERE lower(p.viewer) = ?1 AND s.archived_at IS NULL AND (t.archived_at IS NULL OR t.id IS NULL) AND (s.ws = ?2 OR (?3 AND s.ws IS NULL)) GROUP BY p.session ORDER BY p.at DESC LIMIT ?4",
+      [base_codec::json_str(email), base_codec::json_str(ws), base_codec::json_bool(home), base_codec::json_int64(FP_LIST_PINS_MAX)],
+    )
+  }
+  match pin_res {
     Ok(rows) => {
       for r in rows {
-        let f = text_column(r, "folder")
+        let f = if int_column(r, "personal_top") == 1L { "" } else { text_column(r, "folder") }
         pins.push(base_codec::json_obj([
           ("session", base_codec::json_str(text_column(r, "session"))),
           ("folder", if f != "" { base_codec::json_str(f) } else { base_codec::json_null() }),
@@ -810,9 +821,10 @@ fn folder_proposals_list(w : World, db : sql_db::Db, owner : TurnOwner, session 
   let out : Array[(String, base_codec::Json)] = [("workspace", base_codec::json_str(ws))]
   if self_id != "" { out.push(("station", base_codec::json_str(ws + "/" + self_id))) }
   out.push(("person", base_codec::json_str(email)))
+  if shared { out.push(("sharedFolders", base_codec::json_bool(true))) }
   out.push(("folders", base_codec::json_arr(folders)))
   out.push(("pins", base_codec::json_arr(pins)))
-  if sub == "" {
+  if !shared && sub == "" {
     out.push(("note", base_codec::json_str("No personal folder record is synced on this station for this account yet; folders may be empty until the app syncs.")))
   }
   Ok(base_codec::json_obj(out))

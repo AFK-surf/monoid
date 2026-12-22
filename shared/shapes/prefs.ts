@@ -334,6 +334,7 @@ export const PREF_SHAPES: Record<string, Shape> = {
     ["offLabel", "String", { doc: "全部开启, 已关闭 2 项: the workspace page's 中继 row says it." }],
     ["gitIdentity", opt("GitIdentityShown"), { doc: "The person's own Git commit identity in the workspace, shown on its settings page (views/git-identity.ts `shown`)." }],
     ["agyFileInput", "bool", { default: true, doc: "Experimental: send Antigravity chat messages as temporary pasted-text files read by the agent (`workspaceSettings.set`)." }],
+    ["sharedFolders", "bool", { default: true, doc: "Whether sidebar folders and folder assignments are shared across all members of this workspace (`workspaceSettings.set`)." }],
   ], { doc: "How a workspace's members' devices reach its stations (the `workspaceWays` view, views/ways.ts): still.fail's relays,\nthe workspace's own, the ways straight to a station; each on or turned off. As its stations keep them\n(views/ways-stations.ts), else from `/v1/me`; kept on the device." }),
   GitIdentityShown: struct([
     ["gitName", "String", { doc: "Its `user.name`: this device's edit not yet taken by every station, else what they confirmed; \"\" for none." }],

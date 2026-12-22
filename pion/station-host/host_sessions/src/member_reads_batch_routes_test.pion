@@ -40,7 +40,7 @@ test "member gate: batch-pin through the gate pins the member's own chat and ref
   let inbox = host_mesh::PlaneInbox::new()
   let own = move_ask(inbox,1L,"/sessions/batch-pin",body="{\"items\":[{\"session\":\"home\",\"pinned\":true,\"folder\":\"p_a\"}]}")
   debug_assert(member_refused(w,data,db,own).is_none(),"own batch passes the gate")
-  let applied = match db.tx(fn(t : sql_db::Db) -> Result[b::Json,sql_db::SqlError] { batch_pin(t,own,[]) }) { Ok(v) => v; Err(e) => panic(e.message) }
+  let applied = match db.tx(fn(t : sql_db::Db) -> Result[b::Json,sql_db::SqlError] { batch_pin(t,own,false,[]) }) { Ok(v) => v; Err(e) => panic(e.message) }
   debug_assert(json_count(prop(applied,"applied"),0L) == Some(1L),b::json_stringify(applied))
   match db.first("SELECT folder FROM pins WHERE viewer=?1 AND session='home'",[b::json_str(own.viewer.email)]) {
     Ok(Some(row)) => debug_assert(text_column(row,"folder") == "p_a","folder kept")
@@ -49,7 +49,7 @@ test "member gate: batch-pin through the gate pins the member's own chat and ref
   for session in ["there","nowhere"] {
     let other = move_ask(inbox,2L,"/sessions/batch-pin",body="{\"items\":[{\"session\":\"" + session + "\",\"pinned\":true}]}")
     debug_assert(member_refused(w,data,db,other).is_none(),"the gate leaves items to the route")
-    guard db.tx(fn(t : sql_db::Db) -> Result[b::Json,sql_db::SqlError] { batch_pin(t,other,[]) }) is Err(e) && e.code == -404 else { panic(session + " was pinned") }
+    guard db.tx(fn(t : sql_db::Db) -> Result[b::Json,sql_db::SqlError] { batch_pin(t,other,false,[]) }) is Err(e) && e.code == -404 else { panic(session + " was pinned") }
   }
   match db.first("SELECT COUNT(*) AS n FROM pins",[]) {
     Ok(Some(row)) => debug_assert(json_count(sql_db::row_val(row,"n"),0L) == Some(1L),"no pin beside the member's own")

@@ -9,10 +9,65 @@ import "ws_records"
 /// How many workspaces' folders' records `folder_doc` keeps parsed.
 let FOLDER_DOCS_KEPT : Int = 16
 
+/// Separate local cache keys keep personal and shared folders isolated across mode toggles.
+fn ClientCore::folder_pref_name(self : ClientCore, ws : String) -> String {
+  if self.shared_folders(ws) { "choice:sharedFolders" } else { "choice:folders" }
+}
+
+fn ClientCore::folder_record_key(self : ClientCore, ws : String) -> String {
+  if self.shared_folders(ws) { "ws:" + ws + ":sharedFolders" } else { "ws:" + ws + ":folders" }
+}
+
+fn ClientCore::folders_read_only_for_viewer(self : ClientCore, ws : String) -> Bool {
+  self.shared_folders(ws) && self.choose_role(ws) == "viewer"
+}
+
 fn ClientCore::folders_changed(self : ClientCore, ws : String) -> Unit {
   self.choose_record_changed("ws:" + ws + ":folders")
+  self.choose_record_changed("ws:" + ws + ":sharedFolders")
   self.chats_grouped_said_again(ws)
   self.push_subs_where(fn(t : protocol::Topic) { (t.name == "folder" || t.name == "folders") && (topic_text(t,"scope") == ws || topic_text(t,"scope") == "") })
+}
+
+fn ClientCore::folders_refresh_station(self : ClientCore, st : String) -> Unit {
+  if self.folder_lanes.get(st) is Some(lane) {
+    lane.settled = false
+    self.folders_carry(st)
+  }
+  let _ = store::clear_sync_tag(self.db, st, "marks")
+  match self.station_sync(st) {
+    Some(sy) => self.schedule_marks_read(st, sy, [], [], true, at_once=true)
+    None => ()
+  }
+}
+
+fn ClientCore::folders_mode_changed(self : ClientCore, ws : String, refresh_now : Bool = true) -> Unit {
+  self.chats_windows.folder_docs.remove("ws:" + ws + ":folders")
+  self.chats_windows.folder_docs.remove("ws:" + ws + ":sharedFolders")
+  self.folders_changed(ws)
+  for st in self.folder_lanes.keys() {
+    if choose_scope_of(st) == ws {
+      if self.folder_lanes.get(st) is Some(lane) { lane.settled = false }
+    }
+  }
+  if !refresh_now { return }
+  let seen : Map[String, Bool] = Map::new()
+  for st in self.folder_lanes.keys() {
+    if choose_scope_of(st) == ws {
+      seen.set(st, true)
+      self.folders_refresh_station(st)
+    }
+  }
+  if self.station.length() > 0 && choose_scope_of(self.station) == ws && !seen.contains(self.station) {
+    seen.set(self.station, true)
+    self.folders_refresh_station(self.station)
+  }
+  for st in self.extra_sync.keys() {
+    if choose_scope_of(st) == ws && !seen.contains(st) {
+      seen.set(st, true)
+      self.folders_refresh_station(st)
+    }
+  }
 }
 
 /// A later successful batch cannot restore an earlier failed write. Remove all
@@ -28,6 +83,7 @@ pub fn ClientCore::folders_sync_soon_losses(self : ClientCore) -> Unit {
     if losses != mark.0 {
       pending.remove(ws)
       self.chats_windows.folder_docs.remove("ws:" + ws + ":folders")
+      self.chats_windows.folder_docs.remove("ws:" + ws + ":sharedFolders")
       lost.push(ws)
     } else if commits != mark.1 { pending.remove(ws) }
   }
@@ -38,7 +94,7 @@ pub fn ClientCore::folders_sync_soon_losses(self : ClientCore) -> Unit {
 /// the same text before (`ChatsWindows.folder_docs`), so what is made of it is told the same by reference.
 fn ClientCore::folder_doc(self : ClientCore,ws : String) -> b::Json {
   self.folders_sync_soon_losses()
-  let key = "ws:" + ws + ":folders"
+  let key = self.folder_record_key(ws)
   self.observe_choice_record(key)
   let (owner,name) = match choose_record_at(key) { Some(at) => at; None => return ws_records::empty_folders() }
   if owner.length() == 0 || !self.can_read_workspace(owner) { return ws_records::empty_folders() }
@@ -58,7 +114,8 @@ fn ClientCore::folder_take(self : ClientCore,ws : String,remote : b::Json, defer
   guard ws_records::merge_folders(old,remote,views::newer_record_json) is Ok(next) else { return None }
   if !present::cj_eq(old,next) {
     let raw = b::json_stringify(next)
-    let saved = if defer_commit { self.put_workspace_pref_soon_staged(ws, "choice:folders", raw) } else { store::put_workspace_pref(self.db, ws, "choice:folders", raw) }
+    let pref = self.folder_pref_name(ws)
+    let saved = if defer_commit { self.put_workspace_pref_soon_staged(ws, pref, raw) } else { store::put_workspace_pref(self.db, ws, pref, raw) }
     guard saved is sql::SqlResult::Ok(_) else { return None }
     if defer_commit && self.db.has_soon_open() {
       self.chats_windows.folder_soon_ws.set(ws, (self.db.soon_rollback_count(), self.db.soon_commit_count()))
@@ -100,11 +157,13 @@ fn ClientCore::folders_carry(self : ClientCore,st : String) -> Unit {
   guard self.progress_who(ws) is Some(sub) && self.db_account_sub == Some(sub) && self.stars_reached(st) else { return }
   if lane.busy { lane.again = true; return }
   lane.busy = true
+  let shared = self.shared_folders(ws)
   let epoch = self.local_outbox.station_epoch(st)
   let current = fn() -> Bool { self.folder_lanes.get(st) is Some(active) && physical_equal(active,lane) }
   let stands = fn() -> Bool {
     current() && self.local_outbox.station_epoch(st) == epoch && lane.auth == self.station_gen(st) && lane.sub == sub &&
-    self.db_account_sub == Some(sub) && self.progress_who(ws) == Some(sub) && self.stars_reached(st) && self.folders_enabled(st)
+    self.db_account_sub == Some(sub) && self.progress_who(ws) == Some(sub) && self.stars_reached(st) && self.folders_enabled(st) &&
+    self.shared_folders(ws) == shared
   }
   let finish = fn() {
     lane.busy = false
@@ -112,6 +171,7 @@ fn ClientCore::folders_carry(self : ClientCore,st : String) -> Unit {
   }
   let after = fn(doc : b::Json) {
     if !stands() { finish(); return }
+    if shared { lane.settled = true; finish(); return }
     let sid = st.slice(ws.length()+1,st.length())
     if !j_has(shared_field(doc,"migratedStations"),sid) {
       self.migrate_station_folders(ws,st,stands,finish)
@@ -121,6 +181,24 @@ fn ClientCore::folders_carry(self : ClientCore,st : String) -> Unit {
     guard stands() && got is StationGot::Answered(200,remote) else { finish(); return }
     let old = self.folder_doc(ws)
     guard self.folder_take(ws,remote, defer_commit=true) is Some(merged) else { finish(); return }
+    if shared {
+      if !present::cj_eq(old,merged) { self.folders_carry_all(ws,Some(st)) }
+      if self.folders_read_only_for_viewer(ws) || (lane.settled && present::cj_eq(remote,merged)) {
+        lane.settled = true
+        finish()
+        return
+      }
+      let put = self.station_send_k(st,"PUT","/folders",merged,"folders-put",fn(reply) {
+        guard stands() && reply is StationGot::Answered(200,back) else { finish(); return }
+        let before = self.folder_doc(ws)
+        guard self.folder_take(ws,back, defer_commit=true) is Some(next) else { finish(); return }
+        if !present::cj_eq(before,next) { self.folders_carry_all(ws,Some(st)) }
+        if !present::cj_eq(next,back) { lane.again = true }
+        after(next)
+      },may=stands,on_drop=finish,reads=true,require_json=true)
+      if !put { finish() }
+      return
+    }
     self.migrate_collapsed(ws)
     let mut local = merged
     if !j_has(merged,"migratedFromProjects") || !j_has(shared_field(merged,"migratedStations"),st.slice(ws.length()+1,st.length())) {

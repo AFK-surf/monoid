@@ -443,6 +443,7 @@ fn fixture_reset() -> Unit {
   fx_git_outdated.v = []
   fx_git_error.v = ""
   fx_agy_file_input.clear()
+  fx_shared_folders.clear()
   fx.names.clear()
   fx.archive_offers = true
   fx_connect_stations.clear()
@@ -4114,7 +4115,7 @@ pub fn fixture_topic(mode : String, name : String, params : collections::Ordered
       ])
 
       let off = if fx.ours_off { 3 } else { 1 }
-      Some(obj([("ways", codec::Json::Array(ways)), ("off", codec::Json::Number(off.to_double(), Option::None)), ("offLabel", str("已关闭 \{off} 项")), ("gitIdentity", fx_git_identity_json(ws_id)), ("agyFileInput", (if fx_agy_file_input.get(ws_id).unwrap_or(false) { codec::Json::True } else { codec::Json::False }))]),)
+      Some(obj([("ways", codec::Json::Array(ways)), ("off", codec::Json::Number(off.to_double(), Option::None)), ("offLabel", str("已关闭 \{off} 项")), ("gitIdentity", fx_git_identity_json(ws_id)), ("agyFileInput", (if fx_agy_file_input.get(ws_id).unwrap_or(false) { codec::Json::True } else { codec::Json::False })), ("sharedFolders", (if fx_shared_folders.get(ws_id).unwrap_or(false) { codec::Json::True } else { codec::Json::False }))]),)
     }
     // (the stations' overview of a workspace of real size: fleet_fixture.pion)
     "stations" if fleet_mode(mode) => Some(fleet_stations_topic())
@@ -5163,7 +5164,8 @@ pub fn fixture_call(name : String, params : codec::Json) -> Option[Result[codec:
         Some(codec::Json::String(w)) if w != "" => w
         _ => "ws1"
       }
-      fx_agy_file_input.set(ws_id, flag(p, "agyFileInput"))
+      if has(p, "agyFileInput") { fx_agy_file_input.set(ws_id, flag(p, "agyFileInput")) }
+      if has(p, "sharedFolders") { fx_shared_folders.set(ws_id, flag(p, "sharedFolders")) }
       fx_changed()
       Some(Ok(obj([("ok", codec::Json::True), ("seq", codec::Json::Number(2.0, Option::None))])))
     }

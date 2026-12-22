@@ -457,8 +457,17 @@ fn viewer_chats(
       mentioned.set(readops_core::js_text(readops_core::field(mn_rows[i], "thread")), readops_core::field(mn_rows[i], "n"))
     }
   }
+  let viewer_ws = match readops_core::json_val(viewer, "workspace") {
+    Some(base_codec::Json::Str(w)) => w
+    _ => ""
+  }
+  let shared_folders = match sql_db::ws_shared_folders(db, viewer_ws) {
+    Ok(b) => b
+    Err(e) => return Err(readops_core::map_sql_err(e))
+  }
   let pin_folders : Map[String, base_codec::Json] = Map::new()
   let pins : Map[String, base_codec::Json] = Map::new()
+  let mut pin_keys : Array[String] = []
   let pin_rows = match chat_scope {
     None => {
       match db.all("SELECT * FROM pins WHERE viewer = ?", [base_codec::json_str(email)]) {
@@ -467,7 +476,6 @@ fn viewer_chats(
       }
     }
     Some(_) => {
-      let pin_keys : Array[String] = []
       let seen_pk : Map[String, Bool] = Map::new()
       for i in 0..<rows.length() {
         let r = rows[i]
@@ -500,11 +508,41 @@ fn viewer_chats(
       }
     }
   }
+  let shared_pin_rows : Array[Map[String, base_codec::Json]] = if !shared_folders {
+    []
+  } else {
+    match chat_scope {
+      None => {
+        match db.all("SELECT * FROM pins WHERE viewer = ?", [base_codec::json_str(sql_db::SHARED_FOLDER_VIEWER)]) {
+          Ok(v) => v
+          Err(e) => return Err(readops_core::map_sql_err(e))
+        }
+      }
+      Some(_) => {
+        if pin_keys.length() == 0 {
+          []
+        } else {
+          match db.all(
+            "SELECT p.* FROM (SELECT 1 WHERE EXISTS (SELECT 1 FROM pins WHERE viewer = ?1)) g CROSS JOIN json_each(?2) j CROSS JOIN pins p ON p.viewer = ?1 AND p.session = j.value",
+            [base_codec::json_str(sql_db::SHARED_FOLDER_VIEWER), readops_core::key_set_json(pin_keys)],
+          ) {
+            Ok(v) => v
+            Err(e) => return Err(readops_core::map_sql_err(e))
+          }
+        }
+      }
+    }
+  }
   let pin_conv : Map[String, String] = Map::new()
-  if pin_rows.length() > 1 {
+  let total_pin_rows = pin_rows.length() + shared_pin_rows.length()
+  if total_pin_rows > 1 {
     let raw_keys : Array[String] = []
+    let raw_seen : Map[String, Bool] = Map::new()
     for i in 0..<pin_rows.length() {
-      raw_keys.push(readops_core::js_text(readops_core::field(pin_rows[i], "session")))
+      push_new(raw_keys, raw_seen, readops_core::js_text(readops_core::field(pin_rows[i], "session")))
+    }
+    for i in 0..<shared_pin_rows.length() {
+      push_new(raw_keys, raw_seen, readops_core::js_text(readops_core::field(shared_pin_rows[i], "session")))
     }
     let c_rows = match db.all(
       "SELECT s.key, s.conv FROM json_each(?1) j CROSS JOIN sessions s ON s.key = j.value",
@@ -525,8 +563,14 @@ fn viewer_chats(
   }
   for i in 0..<pin_rows.length() {
     let r = pin_rows[i]
+    if shared_folders {
+      match readops_core::field(r, "folder") {
+        Str(id) if id != "" => continue
+        _ => ()
+      }
+    }
     let raw_key = readops_core::js_text(readops_core::field(r, "session"))
-    let anchor = if pin_rows.length() > 1 {
+    let anchor = if total_pin_rows > 1 {
       match pin_conv.get(raw_key) {
         Some(a) => a
         None => raw_key
@@ -546,6 +590,35 @@ fn viewer_chats(
     match readops_core::field(r, "folder") {
       Str(id) if id != "" => pin_folders.set(anchor, base_codec::json_str(id))
       _ => { let _ = pin_folders.remove(anchor) }
+    }
+  }
+  if shared_folders && shared_pin_rows.length() > 0 {
+    let shared_times : Map[String, Double] = Map::new()
+    for i in 0..<shared_pin_rows.length() {
+      let r = shared_pin_rows[i]
+      let fid = match readops_core::field(r, "folder") {
+        Str(id) if id != "" => id
+        _ => continue
+      }
+      let raw_key = readops_core::js_text(readops_core::field(r, "session"))
+      let anchor = if total_pin_rows > 1 {
+        match pin_conv.get(raw_key) {
+          Some(a) => a
+          None => raw_key
+        }
+      } else {
+        match sql_db::conversation_of(db, raw_key) {
+          Ok(a) => a
+          Err(e) => return Err(readops_core::map_sql_err(e))
+        }
+      }
+      if pins.contains(anchor) { continue }
+      let at = readops_core::field(r, "at")
+      if let Some(prev) = shared_times.get(anchor) {
+        if readops_core::num(at) >= prev { continue }
+      }
+      shared_times.set(anchor, readops_core::num(at))
+      pin_folders.set(anchor, base_codec::json_str(fid))
     }
   }
   let slack_rows = match db.all("SELECT slack_user FROM identities WHERE viewer = ? ORDER BY at", [base_codec::json_str(email)]) {

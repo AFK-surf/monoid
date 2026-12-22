@@ -1792,8 +1792,9 @@ pub fn reset() -> Unit {
     workspace_org_known.clear()
     workspace_org_version.set(workspace_org_version.untracked() + 1)
   }
-  if !workspace_ui_config_known.is_empty() {
+  if !workspace_ui_config_known.is_empty() || !workspace_viewer_known.is_empty() {
     workspace_ui_config_known.clear()
+    workspace_viewer_known.clear()
     workspace_ui_config_version.set(workspace_ui_config_version.untracked() + 1)
   }
   if workspace_policy_reset() {

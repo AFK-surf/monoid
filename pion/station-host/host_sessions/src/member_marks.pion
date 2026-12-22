@@ -33,13 +33,21 @@ fn Remoting::personal_mark(self : Remoting, ask : host_mesh::MemberAsk, path : S
       Some(v) => v
       None => return Some(said(400, "invalid folder"))
     }
-    let changed = self.db.tx(fn(db : sql_db::Db) -> Result[base_codec::Json,sql_db::SqlError] {
-      write_pin(db,viewer,session,anchor,pinned,folder,now)
+    let ws = base_codec::json_str(ask.viewer.workspace)
+    let emitted : Array[(base_codec::Json,Bool)] = []
+    let changed = self.db.tx(fn(db : sql_db::Db) -> Result[Unit,sql_db::SqlError] {
+      let shared = sql_db::ws_shared_folders(db, ask.viewer.workspace)?
+      write_pin_events(db, viewer, ask.viewer.read_only(), session, anchor, pinned, folder, now, shared, emitted)
     })
     match changed {
+      Err(e) if e.code == -403 => return Some(coded(403,"read-only members cannot change this station","station.refused.readOnly"))
       Err(_) => return Some(said(500,"cannot save the chat's pin"))
-      Ok(at) => self.events.tell("pin",folder_pin_event(key,at,folder),
-        base_codec::json_obj([("email",viewer),("workspace",base_codec::json_str(ask.viewer.workspace))]),None)
+      Ok(_) => {
+        for item in emitted {
+          let to = if item.1 { base_codec::json_obj([("workspace",ws)]) } else { base_codec::json_obj([("email",viewer),("workspace",ws)]) }
+          self.events.tell("pin",item.0,to,None)
+        }
+      }
     }
     return Some(reply(200,base_codec::json_stringify(sql_db::pin_answer(key,pinned,folder))))
   }
@@ -97,4 +105,79 @@ fn write_pin(db : sql_db::Db,viewer : base_codec::Json,session : String,anchor :
   members.push(session)
   for id in members { let _ = db.run("DELETE FROM pins WHERE viewer=?1 AND session=?2",[viewer,base_codec::json_str(id)])? }
   Ok(base_codec::json_null())
+}
+
+fn pin_targets(db : sql_db::Db, session : String, anchor : String) -> Result[Array[String],sql_db::SqlError] {
+  let out : Array[String] = [anchor]
+  if session != anchor { out.push(session) }
+  let mems = sql_db::members_of(db,anchor)?
+  for m in mems {
+    if !out.contains(m) { out.push(m) }
+  }
+  Ok(out)
+}
+
+fn has_personal_top_pin(db : sql_db::Db, viewer : base_codec::Json, targets : Array[String]) -> Result[Bool,sql_db::SqlError] {
+  for id in targets {
+    if db.first("SELECT 1 AS x FROM pins WHERE viewer=?1 AND session=?2 AND (folder IS NULL OR folder='')",[viewer,base_codec::json_str(id)])?.is_some() {
+      return Ok(true)
+    }
+  }
+  Ok(false)
+}
+
+fn write_pin_events(
+  db : sql_db::Db,
+  viewer : base_codec::Json,
+  read_only : Bool,
+  session : String,
+  anchor : String,
+  pinned : Bool,
+  folder : base_codec::Json,
+  now : base_codec::Json,
+  shared : Bool,
+  emitted : Array[(base_codec::Json,Bool)],
+) -> Result[Unit,sql_db::SqlError] {
+  let key = base_codec::json_str(anchor)
+  if !shared {
+    let at = write_pin(db,viewer,session,anchor,pinned,folder,now)?
+    emitted.push((folder_pin_event(key,at,if pinned { folder } else { base_codec::json_null() }),false))
+    return Ok(())
+  }
+  let shared_viewer = base_codec::json_str(sql_db::SHARED_FOLDER_VIEWER)
+  let targets = pin_targets(db,session,anchor)?
+  let has_top = has_personal_top_pin(db,viewer,targets)?
+  if pinned {
+    if folder is Null {
+      let at = write_pin(db,viewer,session,anchor,true,base_codec::json_null(),now)?
+      emitted.push((folder_pin_event(key,at,base_codec::json_null()),false))
+      return Ok(())
+    }
+    if read_only { return Err(sql_db::sql_error(-403,"read-only members cannot change this station")) }
+    let at = write_pin(db,shared_viewer,session,anchor,true,folder,now)?
+    if has_top {
+      for id in targets { let _ = db.run("DELETE FROM pins WHERE viewer=?1 AND session=?2 AND (folder IS NULL OR folder='')",[viewer,base_codec::json_str(id)])? }
+      emitted.push((folder_pin_event(key,at,folder),false))
+    }
+    emitted.push((folder_pin_event(key,at,folder,shared=true),true))
+    return Ok(())
+  }
+  if has_top {
+    for id in targets { let _ = db.run("DELETE FROM pins WHERE viewer=?1 AND session=?2 AND (folder IS NULL OR folder='')",[viewer,base_codec::json_str(id)])? }
+    let mut shared_at = base_codec::json_null()
+    let mut shared_fid = base_codec::json_null()
+    for id in targets {
+      if let Some(row) = db.first("SELECT at,folder FROM pins WHERE viewer=?1 AND session=?2 AND folder IS NOT NULL AND folder!='' ORDER BY at LIMIT 1",[shared_viewer,base_codec::json_str(id)])? {
+        shared_at = sql_db::row_val(row,"at")
+        shared_fid = sql_db::row_val(row,"folder")
+        break
+      }
+    }
+    emitted.push((folder_pin_event(key,shared_at,shared_fid),false))
+    return Ok(())
+  }
+  if read_only { return Err(sql_db::sql_error(-403,"read-only members cannot change this station")) }
+  for id in targets { let _ = db.run("DELETE FROM pins WHERE viewer=?1 AND session=?2",[shared_viewer,base_codec::json_str(id)])? }
+  emitted.push((folder_pin_event(key,base_codec::json_null(),base_codec::json_null(),shared=true),true))
+  Ok(())
 }

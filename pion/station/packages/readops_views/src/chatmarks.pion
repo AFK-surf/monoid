@@ -933,9 +933,18 @@ pub fn chat_marks(
     selves.push(su)
     selves_json.push(base_codec::json_str(su))
   }
+  let viewer_ws = match readops_core::json_val(viewer, "workspace") {
+    Some(base_codec::Json::Str(w)) => w
+    _ => ""
+  }
+  let shared_folders = match sql_db::ws_shared_folders(db, viewer_ws) {
+    Ok(b) => b
+    Err(e) => return Err(readops_core::ReadError::Sql(e))
+  }
   let mut pin_folders : Array[(String, base_codec::Json)] = []
   let times : Map[String,Double] = Map::new()
   let mut pins : Array[(String, base_codec::Json)] = []
+  let mut pin_keys : Array[String] = []
   let pin_rows = match scope_opt {
     None => {
       match db.all("SELECT * FROM pins WHERE viewer = ?", [base_codec::json_str(email)]) {
@@ -947,7 +956,6 @@ pub fn chat_marks(
       if keys.length() == 0 {
         []
       } else {
-        let pin_keys : Array[String] = []
         let pin_seen : Map[String, Bool] = Map::new()
         for i in 0..<keys.length() {
           readops_chats::push_new(pin_keys, pin_seen, keys[i])
@@ -966,11 +974,36 @@ pub fn chat_marks(
       }
     }
   }
-  if pin_rows.length() > 0 {
+  let shared_pin_rows : Array[Map[String, base_codec::Json]] = if !shared_folders {
+    []
+  } else {
+    match scope_opt {
+      None => {
+        match db.all("SELECT * FROM pins WHERE viewer = ?", [base_codec::json_str(sql_db::SHARED_FOLDER_VIEWER)]) {
+          Ok(rs) => rs
+          Err(e) => return Err(readops_core::ReadError::Sql(e))
+        }
+      }
+      Some(_) => {
+        if pin_keys.length() == 0 {
+          []
+        } else {
+          match db.all(PINS_OF_SQL, [base_codec::json_str(sql_db::SHARED_FOLDER_VIEWER), readops_core::key_set_json(pin_keys)]) {
+            Ok(rs) => rs
+            Err(e) => return Err(readops_core::ReadError::Sql(e))
+          }
+        }
+      }
+    }
+  }
+  if pin_rows.length() > 0 || shared_pin_rows.length() > 0 {
     let raw_keys : Array[String] = []
     let raw_seen : Map[String, Bool] = Map::new()
     for i in 0..<pin_rows.length() {
       readops_chats::push_new(raw_keys, raw_seen, readops_core::js_text(readops_core::field(pin_rows[i], "session")))
+    }
+    for i in 0..<shared_pin_rows.length() {
+      readops_chats::push_new(raw_keys, raw_seen, readops_core::js_text(readops_core::field(shared_pin_rows[i], "session")))
     }
     let pin_ws : Map[String, base_codec::Json] = Map::new()
     let pin_conv : Map[String, String] = Map::new()
@@ -1016,8 +1049,15 @@ pub fn chat_marks(
         pin_ws.set(readops_core::js_text(readops_core::field(r, "key")), readops_core::field(r, "ws"))
       }
     }
+    let personal_pinned : Map[String, Bool] = Map::new()
     for i in 0..<pin_rows.length() {
       let r = pin_rows[i]
+      if shared_folders {
+        match readops_core::field(r, "folder") {
+          Str(id) if id != "" => continue
+          _ => ()
+        }
+      }
       let raw_key = readops_core::js_text(readops_core::field(r, "session"))
       let anchor = match pin_conv.get(raw_key) {
         Some(a) => a
@@ -1048,7 +1088,47 @@ pub fn chat_marks(
       times.set(anchor,readops_core::num(at))
       match readops_core::field(r,"folder") {
         Str(id) if id != "" => pin_folders.push((anchor,base_codec::json_obj([("folder",base_codec::json_str(id)),("at",at)])))
-        _ => pins.push((anchor,at))
+        _ => {
+          pins.push((anchor,at))
+          personal_pinned.set(anchor, true)
+        }
+      }
+    }
+    if shared_folders && shared_pin_rows.length() > 0 {
+      let shared_times : Map[String, Double] = Map::new()
+      for i in 0..<shared_pin_rows.length() {
+        let r = shared_pin_rows[i]
+        let fid = match readops_core::field(r, "folder") {
+          Str(id) if id != "" => id
+          _ => continue
+        }
+        let raw_key = readops_core::js_text(readops_core::field(r, "session"))
+        let anchor = match pin_conv.get(raw_key) {
+          Some(a) => a
+          None => raw_key
+        }
+        if personal_pinned.contains(anchor) { continue }
+        let can_see = match pin_ws.get(anchor) {
+          Some(ws) => readops_chats::sees(viewer, ws)
+          None => {
+            if raw_key != anchor {
+              match pin_ws.get(raw_key) {
+                Some(ws) => readops_chats::sees(viewer, ws)
+                None => false
+              }
+            } else {
+              false
+            }
+          }
+        }
+        if !can_see { continue }
+        let at = readops_core::field(r, "at")
+        if let Some(prev) = shared_times.get(anchor) {
+          if readops_core::num(at) >= prev { continue }
+          pin_folders = readops_chats::obj_remove(pin_folders, anchor)
+        }
+        shared_times.set(anchor, readops_core::num(at))
+        pin_folders.push((anchor, base_codec::json_obj([("folder", base_codec::json_str(fid)), ("at", at)])))
       }
     }
   }

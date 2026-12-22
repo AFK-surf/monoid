@@ -783,7 +783,7 @@ export function agentsRoutes(agents: AgentsParts, deps: { store?: Store; events?
     ...(agents.hub ? sidebarOrderRoutes({ kept: agents.hub.store, told: (ws, sub) => deps.events?.tell("sidebarOrder", { workspace: ws }, `sidebarOrder\0${ws}\0${sub}`, { workspace: ws, subs: [sub] }) }) : []),
     ...(agents.hub ? progressRoutes({ kept: agents.hub.store, told: (ws, sub) => deps.events?.tell("progress", { workspace: ws }, `progress\0${ws}\0${sub}`, { workspace: ws, subs: [sub] }) }) : []),
     ...(agents.hub ? inboxStateRoutes({ kept: agents.hub.store, told: (ws, sub) => deps.events?.tell("inboxState", { workspace: ws }, `inboxState\0${ws}\0${sub}`, { workspace: ws, subs: [sub] }), now: () => liveClock.currentTimeMillisUnsafe(), aside: (session, email) => agents.hub?.chatSeen?.({ session }, email), self: () => agents.place()?.station ?? null }) : []),
-    ...(agents.hub ? workspaceSettingsRoutes({ kept: agents.hub.store, told: (ws) => deps.events?.tell("workspaceSettings", { workspace: ws }, `workspaceSettings\0${ws}`, { workspace: ws }) }) : []),
+    ...(agents.hub ? workspaceSettingsRoutes({ kept: agents.hub.store, told: (ws) => { deps.events?.rowsChanged(null, true); deps.events?.tell("workspaceSettings", { workspace: ws }, `workspaceSettings\0${ws}`, { workspace: ws }); } }) : []),
     ...(agents.hub
       ? presetProjectRoutes({
           kept: agents.hub.store,

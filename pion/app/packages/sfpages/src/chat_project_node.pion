@@ -12,14 +12,17 @@ fn pin_picker(body : view::View, close : () -> Unit, src : sfbase::Source, stati
   let ws = settings::workspace_of(station)
   let chain = sfbase::FolderListChain::new(ws)
   chain.bind(body, src)
+  let writable = fn() { folders_writable(src, ws) }
   let keys = fn() {
     let snap = chain.read(src)
     let out = ["top"]
-    for item in snap.items { out.push("f/" + item.id) }
-    if snap.has_more { out.push("more") }
-    if snap.error.is_some() { out.push("retry") }
-    out.push("new")
-    if pinned || folder.is_some() { out.push("unpin") }
+    if writable() {
+      for item in snap.items { out.push("f/" + item.id) }
+      if snap.has_more { out.push("more") }
+      if snap.error.is_some() { out.push("retry") }
+      out.push("new")
+    }
+    if pinned || (writable() && folder.is_some()) { out.push("unpin") }
     out
   }
   let change = fn(on : Bool, id : String) {

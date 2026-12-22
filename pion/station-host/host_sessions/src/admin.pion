@@ -489,13 +489,17 @@ fn open_local(w : World, db : sql_db::Db, owner : TurnOwner, body : String, crea
   }
   let effort = match req.effort { Some(s) => base_codec::json_str(s); None => base_codec::json_null() }
   let pin_at = sql_db::int64_to_json(owner.wall_ms(w))
+  let mut shared_pin = false
   let opened = db.tx(fn(t : sql_db::Db) -> Result[(String,Int64),sql_db::SqlError] {
     let pair = new_chat(w,t,owner.data,req.title.unwrap_or(""),base_codec::json_str(creator),base_codec::json_str(mode),base_codec::json_str(profile.id),model,effort,match ws { Some(v) => base_codec::json_str(v); None => base_codec::json_null() },owner.wall_ms(w),fixed_id=fixed_id)?
     let (key,tid) = pair
     apply_open_local_options(t, key, mode, creator, creator_sub, opts)?
     if let Some(id) = folder {
       let _ = t.run("UPDATE session_creators SET initial_folder=?1 WHERE session_key=?2",[id,base_codec::json_str(key)])?
-      let _ = t.run(sql_db::PUT_PIN,[base_codec::json_str(creator),base_codec::json_str(key),pin_at,id])?
+      let shared = sql_db::ws_shared_folders(t, ws_key)?
+      shared_pin = shared
+      let pin_viewer = base_codec::json_str(if shared { sql_db::SHARED_FOLDER_VIEWER } else { creator })
+      let _ = t.run(sql_db::PUT_PIN,[pin_viewer,base_codec::json_str(key),pin_at,id])?
     }
     if wanted.length()>0 {
       let ids : Array[base_codec::Json] = []
@@ -517,7 +521,8 @@ fn open_local(w : World, db : sql_db::Db, owner : TurnOwner, body : String, crea
     Ok(pair) => {
       let (key,tid) = pair
       if folder is Some(id) && events is Some(ev) {
-        ev.tell("pin",folder_pin_event(base_codec::json_str(key),pin_at,id),base_codec::json_obj([("email",base_codec::json_str(creator)),("workspace",base_codec::json_str(ws_key))]),None)
+        let to = if shared_pin { base_codec::json_obj([("workspace",base_codec::json_str(ws_key))]) } else { base_codec::json_obj([("email",base_codec::json_str(creator)),("workspace",base_codec::json_str(ws_key))]) }
+        ev.tell("pin",folder_pin_event(base_codec::json_str(key),pin_at,id,shared=shared_pin),to,None)
       }
       register_initial_project(db, events, home_dir, ws_key, initial_project, owner.wall_ms(w))
       told_session(owner,key)

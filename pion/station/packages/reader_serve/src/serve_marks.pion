@@ -53,8 +53,9 @@ fn ServeRunner::mark(
     return Ok(Done::Give)
   }
   let viewer = who.viewer
-  let own = what == "read" || what == "hidden" || what == "muted" || what == "dismissed"
-  if opt_is_json_str(builders_core::json_get_last(viewer, "role"), "viewer") && !own {
+  let is_viewer = opt_is_json_str(builders_core::json_get_last(viewer, "role"), "viewer")
+  let own = what == "read" || what == "hidden" || what == "muted" || what == "dismissed" || what == "pin"
+  if is_viewer && !own {
     return Ok(Done::Text(403, error_coded_json("read-only members cannot change this station", readops_core::refusal_code("station.refused.readOnly"))))
   }
   match self.unseen(route, viewer, true, words) {
@@ -161,68 +162,142 @@ fn ServeRunner::mark(
       Some(v) => v
       None => return Ok(Done::Text(400, generic_json(400, "invalid folder")))
     }
+    let viewer_ws = match builders_core::json_get_last(viewer, "workspace") {
+      Some(base_codec::Json::Str(w)) => w
+      _ => ""
+    }
+    let shared_folders = match sql_db::ws_shared_folders(db, viewer_ws) {
+      Ok(b) => b
+      Err(e) => return Err(e.message)
+    }
     let anchor = match sql_db::conversation_of(db, id) {
       Ok(a) => a
       Err(e) => return Err(e.message)
     }
     let key = base_codec::json_str(anchor)
     let email_j = base_codec::json_str(email)
-    let at = match db.tx_err(
-      fn(tx : sql_db::Db) -> Result[base_codec::Json, String] {
+    let shared_j = base_codec::json_str(sql_db::SHARED_FOLDER_VIEWER)
+    let ws_j = base_codec::json_str(viewer_ws)
+    let emitted : Array[base_codec::Json] = []
+    let tx_res = db.tx_err(
+      fn(tx : sql_db::Db) -> Result[Bool, String] {
+        let targets : Array[String] = [anchor]
+        if id != anchor { targets.push(id) }
+        let mems = match sql_db::members_of(tx, anchor) {
+          Ok(ms) => ms
+          Err(e) => return Err(e.message)
+        }
+        for i in 0..<mems.length() {
+          let m = mems[i]
+          let mut seen = false
+          for j in 0..<targets.length() {
+            if targets[j] == m { seen = true; break }
+          }
+          if !seen { targets.push(m) }
+        }
+        if !shared_folders {
+          if pinned {
+            match tx.run(sql_db::PUT_PIN, [email_j, key, now, folder]) {
+              Ok(_) => ()
+              Err(e) => return Err(e.message)
+            }
+            let at = match tx.all("SELECT at FROM pins WHERE viewer = ? AND session = ?", [email_j, key]) {
+              Ok(rs) => if rs.length() > 0 { sql_db::row_val(rs[0], "at") } else { base_codec::json_null() }
+              Err(e) => return Err(e.message)
+            }
+            emitted.push(base_codec::json_obj([("type", base_codec::json_str("pins")), ("viewer", email_j), ("session", key), ("at", at), ("folder", folder)]))
+          } else {
+            for i in 0..<targets.length() {
+              match tx.run("DELETE FROM pins WHERE viewer = ? AND session = ?", [email_j, base_codec::json_str(targets[i])]) {
+                Ok(_) => ()
+                Err(e) => return Err(e.message)
+              }
+            }
+            emitted.push(base_codec::json_obj([("type", base_codec::json_str("pins")), ("viewer", email_j), ("session", key), ("at", base_codec::json_null()), ("folder", base_codec::json_null())]))
+          }
+          return Ok(true)
+        }
+        let mut has_personal_top = false
+        for i in 0..<targets.length() {
+          match tx.all("SELECT 1 AS x FROM pins WHERE viewer = ? AND session = ? AND (folder IS NULL OR folder = '')", [email_j, base_codec::json_str(targets[i])]) {
+            Ok(rs) => if rs.length() > 0 { has_personal_top = true; break }
+            Err(e) => return Err(e.message)
+          }
+        }
         if pinned {
-          match tx.run(sql_db::PUT_PIN, [email_j, key, now, folder]) {
+          if sql_db::is_json_null(folder) {
+            match tx.run(sql_db::PUT_PIN, [email_j, key, now, base_codec::json_null()]) {
+              Ok(_) => ()
+              Err(e) => return Err(e.message)
+            }
+            let at = match tx.all("SELECT at FROM pins WHERE viewer = ? AND session = ?", [email_j, key]) {
+              Ok(rs) => if rs.length() > 0 { sql_db::row_val(rs[0], "at") } else { base_codec::json_null() }
+              Err(e) => return Err(e.message)
+            }
+            emitted.push(base_codec::json_obj([("type", base_codec::json_str("pins")), ("viewer", email_j), ("session", key), ("at", at), ("folder", base_codec::json_null())]))
+            return Ok(true)
+          }
+          if is_viewer { return Ok(false) }
+          match tx.run(sql_db::PUT_PIN, [shared_j, key, now, folder]) {
             Ok(_) => ()
             Err(e) => return Err(e.message)
           }
-          match tx.all("SELECT at FROM pins WHERE viewer = ? AND session = ?", [email_j, key]) {
-            Ok(rs) => Ok(if rs.length() > 0 { sql_db::row_val(rs[0], "at") } else { base_codec::json_null() })
-            Err(e) => Err(e.message)
-          }
-        } else {
-          let targets : Array[String] = [anchor]
-          if id != anchor {
-            targets.push(id)
-          }
-          let mems = match sql_db::members_of(tx, anchor) {
-            Ok(ms) => ms
+          let at = match tx.all("SELECT at FROM pins WHERE viewer = ? AND session = ?", [shared_j, key]) {
+            Ok(rs) => if rs.length() > 0 { sql_db::row_val(rs[0], "at") } else { base_codec::json_null() }
             Err(e) => return Err(e.message)
           }
-          for i in 0..<mems.length() {
-            let m = mems[i]
-            let mut seen = false
-            for j in 0..<targets.length() {
-              if targets[j] == m {
-                seen = true
-                break
+          if has_personal_top {
+            for i in 0..<targets.length() {
+              match tx.run("DELETE FROM pins WHERE viewer = ? AND session = ? AND (folder IS NULL OR folder = '')", [email_j, base_codec::json_str(targets[i])]) {
+                Ok(_) => ()
+                Err(e) => return Err(e.message)
               }
             }
-            if !seen {
-              targets.push(m)
-            }
+            emitted.push(base_codec::json_obj([("type", base_codec::json_str("pins")), ("viewer", email_j), ("session", key), ("at", at), ("folder", folder)]))
           }
+          emitted.push(base_codec::json_obj([("type", base_codec::json_str("pins")), ("viewer", shared_j), ("ws", ws_j), ("session", key), ("at", at), ("folder", folder), ("sharedFolder", base_codec::json_bool(true))]))
+          return Ok(true)
+        }
+        if has_personal_top {
           for i in 0..<targets.length() {
-            match tx.run("DELETE FROM pins WHERE viewer = ? AND session = ?", [email_j, base_codec::json_str(targets[i])]) {
+            match tx.run("DELETE FROM pins WHERE viewer = ? AND session = ? AND (folder IS NULL OR folder = '')", [email_j, base_codec::json_str(targets[i])]) {
               Ok(_) => ()
               Err(e) => return Err(e.message)
             }
           }
-          Ok(base_codec::json_null())
+          let mut shared_at = base_codec::json_null()
+          let mut shared_fid = base_codec::json_null()
+          for i in 0..<targets.length() {
+            match tx.all("SELECT at, folder FROM pins WHERE viewer = ? AND session = ? AND folder IS NOT NULL AND folder != '' ORDER BY at LIMIT 1", [shared_j, base_codec::json_str(targets[i])]) {
+              Ok(rs) => if rs.length() > 0 {
+                shared_at = sql_db::row_val(rs[0], "at")
+                shared_fid = sql_db::row_val(rs[0], "folder")
+                break
+              }
+              Err(e) => return Err(e.message)
+            }
+          }
+          emitted.push(base_codec::json_obj([("type", base_codec::json_str("pins")), ("viewer", email_j), ("session", key), ("at", shared_at), ("folder", shared_fid)]))
+          return Ok(true)
         }
+        if is_viewer { return Ok(false) }
+        for i in 0..<targets.length() {
+          match tx.run("DELETE FROM pins WHERE viewer = ? AND session = ?", [shared_j, base_codec::json_str(targets[i])]) {
+            Ok(_) => ()
+            Err(e) => return Err(e.message)
+          }
+        }
+        emitted.push(base_codec::json_obj([("type", base_codec::json_str("pins")), ("viewer", shared_j), ("ws", ws_j), ("session", key), ("at", base_codec::json_null()), ("folder", base_codec::json_null()), ("sharedFolder", base_codec::json_bool(true))]))
+        Ok(true)
       },
       fn(e : sql_db::SqlError) -> String { e.message },
-    ) {
-      Ok(a) => a
+    )
+    match tx_res {
       Err(e) => return Err(e)
+      Ok(false) => return Ok(Done::Text(403, error_coded_json("read-only members cannot change this station", readops_core::refusal_code("station.refused.readOnly"))))
+      Ok(true) => ()
     }
-    self.emit_changes([
-      base_codec::json_obj([
-        ("type", base_codec::json_str("pins")),
-        ("viewer", email_j),
-        ("session", key),
-        ("at", at),
-        ("folder", folder),
-      ]),
-    ])
+    self.emit_changes(emitted)
     return Ok(
       Done::Text(
         200,

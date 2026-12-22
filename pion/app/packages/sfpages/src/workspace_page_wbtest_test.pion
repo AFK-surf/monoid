@@ -886,3 +886,47 @@ test "Monoid Garden workspace settings: member visibility (hidden when unbound, 
   if !(t2.audit() == []) { panic("member Garden panel audit must be clean") }
   sf::presenters_reset()
 }
+
+///|
+test "workspace folder mode row and panel: owner toggles shared folders, non-manager sees read-only state" {
+  for case in page_cases {
+    let (w, platform) = case
+    let at = "\{dmath::format_double_shortest(w)} platform \{platform}"
+    let calls : Array[(String, codec::Json)] = []
+    let t = setting_tester(.Workspace, w, platform=platform, h=2400.0, over=fn(s) {
+      ws_changing(s, calls)
+    })
+    if !(t.find("文件夹模式") is Some(_)) { panic("folder mode row missing: " + at) }
+    if !(t.find("个人") is Some(_)) { panic("default personal value missing: " + at) }
+    t.tap_text("文件夹模式")
+    t.run_for(ui::move_most_ms)
+    if !sf::presenting() { panic("folder mode panel must open: " + at) }
+    let sw = t.get(.Switch, label="共享工作区文件夹")
+    if sw.disabled { panic("owner switch must be enabled: " + at) }
+    if !(sw.check == Some(.Off)) { panic("owner switch must start off: " + at) }
+    if !(t.audit() == []) { panic("owner folder mode panel audit must be clean: " + at) }
+    t.click(.Switch, label="共享工作区文件夹")
+    t.draw()
+    if !(calls.length() == 1) { panic("expected 1 call: " + at) }
+    if !(calls[0].0 == "workspaceSettings.set") { panic("expected workspaceSettings.set: " + at) }
+    if !(settings::text(Some(calls[0].1), "workspace") == "ws1") { panic("expected ws1: " + at) }
+    if !(settings::flag(Some(calls[0].1), "sharedFolders")) { panic("expected sharedFolders=true: " + at) }
+    if !(t.get(.Switch, label="共享工作区文件夹").check == Some(view::Check::On)) { panic("switch must reflect shared state: " + at) }
+    sf::presenters_reset()
+    t.draw()
+    if !(t.find("共享") is Some(_)) { panic("row value must reflect shared state: " + at) }
+
+    // Non-manager sees the switch disabled and managers-only note.
+    let member_calls : Array[(String, codec::Json)] = []
+    let tm = setting_tester(.Workspace, w, platform=platform, h=2400.0, over=fn(s) {
+      ws_changing(s, member_calls, workspace=fn(v) { ws_said(v, "role", codec::Json::String("member")) })
+    })
+    tm.tap_text("文件夹模式")
+    tm.run_for(ui::move_most_ms)
+    if !sf::presenting() { panic("member folder mode panel must open: " + at) }
+    if !(tm.get(.Switch, label="共享工作区文件夹").disabled) { panic("member switch must be disabled: " + at) }
+    if !(tm.find("仅管理员可修改") is Some(_)) { panic("member read-only note missing: " + at) }
+    if !(tm.audit() == []) { panic("member folder mode panel audit must be clean: " + at) }
+    sf::presenters_reset()
+  }
+}

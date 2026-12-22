@@ -13,6 +13,9 @@ fn station_mark_change(name : String, payload : base_codec::Json) -> Option[Shar
   if name == "pin" {
     return match j_opt_str(payload, "session") {
       Some(key) => {
+        if j_bool(payload, "sharedFolder") {
+          return Some(SharedMarkChange::{ kind: "pinFolder", key, value: pin_event_folder(payload) })
+        }
         let value = match j_opt_u64(payload, "at") { Some(n) => Some(n.to_string()); None => None }
         Some(SharedMarkChange::{ kind: "pin", key, value })
       }

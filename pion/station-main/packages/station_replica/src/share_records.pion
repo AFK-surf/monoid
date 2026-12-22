@@ -312,6 +312,7 @@ pub fn newer_progress(a : ProgressPrefs, b : ProgressPrefs) -> ProgressPrefs {
 
 pub struct WorkspaceSettings {
   pub agy_file_input : Bool
+  pub shared_folders : Bool
   pub rev : Int64
   pub at : Int64
 }
@@ -327,7 +328,8 @@ pub fn validate_workspace_settings(s : WorkspaceSettings) -> Result[WorkspaceSet
 
 fn workspace_settings_canonical(s : WorkspaceSettings) -> String {
   let flag = if s.agy_file_input { "true" } else { "false" }
-  "{\"agyFileInput\":" + flag + ",\"at\":" + s.at.to_string() + ",\"rev\":" + s.rev.to_string() + "}"
+  let shared = if s.shared_folders { ",\"sharedFolders\":true" } else { "" }
+  "{\"agyFileInput\":" + flag + ",\"at\":" + s.at.to_string() + ",\"rev\":" + s.rev.to_string() + shared + "}"
 }
 
 pub fn newer_workspace_settings(a : WorkspaceSettings, b : WorkspaceSettings) -> WorkspaceSettings {

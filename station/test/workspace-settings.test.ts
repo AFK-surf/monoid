@@ -57,9 +57,22 @@ test("workspace settings keep newer record per workspace, gate writes to manager
   assert.deepEqual(told, ["w1", "w1"]);
 
   // Bad bodies and 413 cap.
-  for (const bad of [null, {}, { agyFileInput: "yes", rev: 1, at: 1 }, { agyFileInput: true, rev: 0, at: 1 }, { agyFileInput: true, rev: 1, at: -1 }]) {
+  for (const bad of [null, {}, { agyFileInput: "yes", rev: 1, at: 1 }, { agyFileInput: false, sharedFolders: "yes", rev: 1, at: 1 }, { agyFileInput: true, rev: 0, at: 1 }, { agyFileInput: true, rev: 1, at: -1 }]) {
     assert.equal((await ask("PUT", { workspaceSettings: bad }, owner)).status, 400);
   }
   assert.equal((await ask("PUT", "x".repeat(5000), owner)).status, 413);
+
+  // sharedFolders round-trips when true and is omitted when false (rolling-upgrade compatible).
+  const rev2 = rev1 + 2;
+  assert.deepEqual((await ask("PUT", { workspaceSettings: { agyFileInput: false, sharedFolders: true, rev: rev2, at: rev2 } }, owner)).body, {
+    workspaceSettings: { agyFileInput: false, sharedFolders: true, rev: rev2, at: rev2 },
+  });
+  assert.equal(r.store.sharedFolders("w1"), true);
+  assert.equal(r.store.sharedFolders("w2"), false);
+  const rev3 = rev2 + 1;
+  assert.deepEqual((await ask("PUT", { workspaceSettings: { agyFileInput: false, sharedFolders: false, rev: rev3, at: rev3 } }, admin)).body, {
+    workspaceSettings: { agyFileInput: false, rev: rev3, at: rev3 },
+  });
+  assert.equal(r.store.sharedFolders("w1"), false);
   await r.close();
 });

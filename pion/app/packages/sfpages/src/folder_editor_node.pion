@@ -229,7 +229,12 @@ fn open_folder_draft(ws : String, folder : Option[String]) -> Unit {
 ///|
 /// Whether workspace `ws`'s folders may be changed here (a member who may write, a station that takes it).
 pub fn folders_writable(src : sfbase::Source, ws : String) -> Bool {
-  !src.read_only && ws != ""
+  if src.read_only || ws == "" { return false }
+  if sfbase::workspace_is_viewer(ws) {
+    let ways = src.topic("workspaceWays", collections::ordered_map_from_array([("workspace", settings::str(ws))])).get().value
+    if settings::flag(ways, "sharedFolders") { return false }
+  }
+  true
 }
 
 ///|

@@ -401,6 +401,8 @@ let fx_git_error : signals::Ref[String] = signals::ref_new("")
 // origin: fixture.mbt:725:1:45:64
 let fx_agy_file_input : collections::OrderedMap[String, Bool] = collections::ordered_map_new()
 
+let fx_shared_folders : collections::OrderedMap[String, Bool] = collections::ordered_map_new()
+
 // origin: fixture.mbt:969:1:46:46
 let fixture_changes : signals::Signal[Int] = signals::signal(0)
 
@@ -3573,6 +3575,14 @@ let words_keys : String =
 "web-pages.workspace.autoChats.readOnly\u{1e}" +
 "web-pages.workspace.autoChats.tasksOnly\u{1e}" +
 "web-pages.workspace.autoChats.title\u{1e}" +
+"web-pages.workspace.folders.lead\u{1e}" +
+"web-pages.workspace.folders.personal\u{1e}" +
+"web-pages.workspace.folders.readOnly\u{1e}" +
+"web-pages.workspace.folders.setWhat\u{1e}" +
+"web-pages.workspace.folders.shared\u{1e}" +
+"web-pages.workspace.folders.sharedLabel\u{1e}" +
+"web-pages.workspace.folders.sharedNote\u{1e}" +
+"web-pages.workspace.folders.title\u{1e}" +
 ""
 
 let zh_cache : signals::Ref[Option[WordsTable]] = signals::ref_new(Option::None)
@@ -5662,6 +5672,14 @@ let en_packed : String =
 "Managers only\u{1e}" +
 "Tasks-only rig; does not run chats\u{1e}" +
 "Auto-assign allowlist\u{1e}" +
+"Choose whether sidebar folders are shared across everyone in this workspace or kept personal per member. Only workspace managers can change this; top-level pinned chats always stay personal.\u{1e}" +
+"Personal\u{1e}" +
+"Managers only\u{1e}" +
+"change folder mode\u{1e}" +
+"Shared\u{1e}" +
+"Share folders across workspace\u{1e}" +
+"Members see and organize the same folders. Read-only viewers can browse them. Switching keeps personal folders intact.\u{1e}" +
+"Folder mode\u{1e}" +
 ""
 
 // origin: strings_ja.mbt:7:1:26:26
@@ -7739,6 +7757,14 @@ let ja_packed : String =
 "管理者のみ変更可能\u{1e}" +
 "タスク専用機のため、チャットは実行しません\u{1e}" +
 "自動割り当ての許可リスト\u{1e}" +
+"サイドバーのフォルダを workspace のメンバー全員で共有するか、各自で管理するかを選びます。管理者のみ変更でき、トップレベルのピン留めチャットは常に個人のままです。\u{1e}" +
+"個人\u{1e}" +
+"管理者のみ変更可能\u{1e}" +
+"フォルダモードの変更\u{1e}" +
+"共有\u{1e}" +
+"workspace でフォルダを共有\u{1e}" +
+"全メンバーが同じフォルダ構成と分類を共有し、閲覧専用メンバーは閲覧のみできます。切り替えても既存の個人フォルダは消えません。\u{1e}" +
+"フォルダモード\u{1e}" +
 ""
 
 // origin: strings_ko.mbt:7:1:26:26
@@ -9816,6 +9842,14 @@ let ko_packed : String =
 "관리자만 수정 가능\u{1e}" +
 "작업 전용 머신이므로 대화를 실행하지 않습니다\u{1e}" +
 "자동 배정 허용 목록\u{1e}" +
+"사이드바 폴더를 workspace 모든 멤버가 공유할지, 각자 개별 관리할지 선택합니다. 관리자만 변경할 수 있으며, 상단 고정 대화는 항상 개인 설정으로 유지됩니다.\u{1e}" +
+"개인\u{1e}" +
+"관리자만 수정 가능\u{1e}" +
+"폴더 모드 변경\u{1e}" +
+"공유\u{1e}" +
+"workspace 폴더 공유\u{1e}" +
+"모든 멤버가 같은 폴더와 분류를 공유하며 읽기 전용 멤버는 보기만 할 수 있습니다. 전환해도 기존 개인 폴더는 유지됩니다.\u{1e}" +
+"폴더 모드\u{1e}" +
 ""
 
 // origin: strings_zh.mbt:7:1:32:51
@@ -11893,6 +11927,14 @@ let zh_packed : String =
 "仅管理员可修改\u{1e}" +
 "仅任务机，不运行会话\u{1e}" +
 "自动分配白名单\u{1e}" +
+"选择侧边栏文件夹由 workspace 所有成员共享，还是各自独立管理。只有管理员能修改；置顶对话始终归个人所有。\u{1e}" +
+"个人\u{1e}" +
+"仅管理员可修改\u{1e}" +
+"修改文件夹模式\u{1e}" +
+"共享\u{1e}" +
+"共享工作区文件夹\u{1e}" +
+"所有成员共享同一套文件夹和归类，只读成员仅可查看。切换时不会删除原有个人文件夹。\u{1e}" +
+"文件夹模式\u{1e}" +
 ""
 
 // origin: strings_zh_tw.mbt:7:1:29:29
@@ -13970,6 +14012,14 @@ let zh_tw_packed : String =
 "僅管理員可修改\u{1e}" +
 "僅任務機，不執行對話\u{1e}" +
 "自動分配白名單\u{1e}" +
+"選擇側邊欄資料夾由 workspace 所有成員共享，還是各自獨立管理。只有管理員能修改；置頂對話始終歸個人所有。\u{1e}" +
+"個人\u{1e}" +
+"僅管理員可修改\u{1e}" +
+"修改資料夾模式\u{1e}" +
+"共享\u{1e}" +
+"共享工作區資料夾\u{1e}" +
+"所有成員共享同一套資料夾與歸類，唯讀成員僅可檢視。切換時不會刪除原有個人資料夾。\u{1e}" +
+"資料夾模式\u{1e}" +
 ""
 
 // origin: vault.mbt:8:5:39:39

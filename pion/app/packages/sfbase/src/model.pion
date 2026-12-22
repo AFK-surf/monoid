@@ -715,8 +715,18 @@ pub fn workspace_org_name(ws : String) -> String {
 // all windows of the account: only workspaces with a switch on are held.
 let workspace_ui_config_known : collections::OrderedMap[String, Bool] = collections::ordered_map_new()
 
+// monoid-process-global: Workspaces where the signed-in person has read-only `viewer` role, by workspace ID.
+let workspace_viewer_known : collections::OrderedMap[String, Bool] = collections::ordered_map_new()
+
 // monoid-process-global: Invalidates readers across windows when only a workspace's `ui_config` changed.
 let workspace_ui_config_version : signals::Signal[Int] = signals::signal(0)
+
+///|
+/// Whether the signed-in person has the read-only `viewer` role in workspace `ws`.
+pub fn workspace_is_viewer(ws : String) -> Bool {
+  let _ = workspace_ui_config_version.get()
+  ws != "" && collections::ordered_map_get_mapkey(workspace_viewer_known, ws).unwrap_or(false)
+}
 
 ///|
 /// Whether workspace `ws`'s operator made its chat lists the person's own chats alone (`ui_config.chats_mine_only`):
@@ -782,6 +792,11 @@ fn workspaces_read(v : Option[codec::Json]) -> (Array[Workspace], Bool, Bool) {
           }
           // (it holds members alone: an owner or admin a core or cloud from before told it still sees every chat)
           let role = settings::text(Some(w), "role")
+          let is_viewer = role == "viewer"
+          if collections::ordered_map_get_mapkey(workspace_viewer_known, id).unwrap_or(false) != is_viewer {
+            if is_viewer { workspace_viewer_known.set(id, true) } else { workspace_viewer_known.remove(id) }
+            ui_changed = true
+          }
           let mine_only = role != "owner" && role != "admin" && settings::flag(settings::field(Some(w), "ui_config"), "chats_mine_only")
           if collections::ordered_map_get_mapkey(workspace_ui_config_known, id).unwrap_or(false) != mine_only {
             if mine_only { workspace_ui_config_known.set(id, true) } else { workspace_ui_config_known.remove(id) }
@@ -814,6 +829,11 @@ fn workspaces_read(v : Option[codec::Json]) -> (Array[Workspace], Bool, Bool) {
     let gone = collections::ordered_map_keys_iter(workspace_ui_config_known).filter(fn(id) { seen.get(id).is_none() }).collect()
     for id in gone {
       workspace_ui_config_known.remove(id)
+      ui_changed = true
+    }
+    let gone_v = collections::ordered_map_keys_iter(workspace_viewer_known).filter(fn(id) { seen.get(id).is_none() }).collect()
+    for id in gone_v {
+      workspace_viewer_known.remove(id)
       ui_changed = true
     }
   }

@@ -23,7 +23,7 @@ test "personal folders: offline migration and tombstone cleanup survive replay" 
   let ask = move_ask(inbox,1L,"/folders/migrate-from-projects",body="{\"singleMember\":true}")
   let email = b::json_str(ask.viewer.email)
   let keys = [b::json_str(ask.viewer.workspace),b::json_str(ask.viewer.sub)]
-  let pins : Array[b::Json] = []
+  let pins : Array[(b::Json,Bool)] = []
   let live = b::json_obj([("id",b::json_str(id)),("name",b::json_str("设计📚")),("prompt",b::json_str("Write plainly.")),("refs",b::json_arr([b::json_str("https://example.com/guide")])),("updatedAt",b::json_int64(9L)),("rev",b::json_int64(1L))])
   let gone = b::json_obj([("id",b::json_str(id)),("gone",b::json_bool(true)),("updatedAt",b::json_int64(1L)),("rev",b::json_int64(1L))])
   let wrap = fn(v : b::Json) { b::json_obj([("folders",b::json_obj([(id,v)]))]) }
@@ -32,15 +32,15 @@ test "personal folders: offline migration and tombstone cleanup survive replay" 
     let _ = t.run("INSERT INTO pins(viewer,session,at) VALUES(?1,'home',4)",[email])?
     let _ = t.run("UPDATE threads SET project='Private' WHERE id=2",[])?
     let foreign = move_ask(inbox,3L,"/sessions/batch-pin",body="{\"items\":[{\"session\":\"there\",\"pinned\":true}]}")
-    guard batch_pin(t,foreign,[]) is Err(e) && e.code == -404 else { panic("cross-workspace batch") }
-    let migrated = migrate_folders(t,ask,keys,pins)?
+    guard batch_pin(t,foreign,false,[]) is Err(e) && e.code == -404 else { panic("cross-workspace batch") }
+    let migrated = migrate_folders(t,ask,keys,false,pins)?
     if b::json_stringify(migrated).contains("Private") { panic("cross-workspace discovery") }
-    let _ = migrate_folders(t,ask,keys,pins)?
-    if pins.length() != 1 || field(pins[0],"folder") != id || record_at(live) != 9L || json_count(prop(pins[0],"folderAt"),1L) != Some(4L) { panic(b::json_stringify(b::json_arr(pins))) }
+    let _ = migrate_folders(t,ask,keys,false,pins)?
+    if pins.length() != 1 || field(pins[0].0,"folder") != id || record_at(live) != 9L || json_count(prop(pins[0].0,"folderAt"),1L) != Some(4L) { panic("unexpected pin") }
     let undo = move_ask(inbox,2L,"/sessions/batch-pin",body="{\"items\":[{\"session\":\"home\",\"pinned\":false,\"expectFolder\":null}]}")
-    let result = batch_pin(t,undo,[])?
+    let result = batch_pin(t,undo,false,[])?
     if json_count(prop(result,"skipped"),0L) != Some(1L) { panic("undo overwrote a newer move") }
-    let _ = save_folders(t,keys,email,ask.viewer.home,wrap(live),pins)?
+    let _ = save_folders(t,keys,email,ask.viewer.home,wrap(live),false,pins)?
     let _ = t.run("INSERT INTO turns(id,session_key,kind,started_at,ended_at,outcome,declared) VALUES('r1','home','message',1,2,'completed','all_done')",[])?
     if initial_folder_instructions(t,"home",ask.viewer.workspace).is_some() { panic("move injected a prompt") }
     let _ = t.run("INSERT INTO session_creators(session_key,email_lower,sub,initial_folder) VALUES('home',?1,?2,?3)",[email,keys[1],b::json_str(id)])?
@@ -50,14 +50,82 @@ test "personal folders: offline migration and tombstone cleanup survive replay" 
     let _ = t.run("INSERT INTO preset_projects(workspace,sub,json) VALUES(?1,?2,?3)",[keys[0],keys[1],b::json_str("{\"preset\":{\"project\":null,\"folder\":\"" + id + "\",\"rev\":1,\"at\":5}}")])?
     let chosen : Array[String] = []
     if resolve_initial_project(t,Some(ask.viewer.workspace),None,b::json_obj([]),"preset",ask.viewer.sub,use_folder=fn(fid) { chosen.push(fid) }) != Ok(None) || chosen != [id] { panic("preset did not select folder") }
-    let _ = save_folders(t,keys,email,ask.viewer.home,wrap(gone),pins)?
-    let (final_doc,changed) = save_folders(t,keys,email,ask.viewer.home,wrap(live),pins)?
+    let _ = save_folders(t,keys,email,ask.viewer.home,wrap(gone),false,pins)?
+    let (final_doc,changed) = save_folders(t,keys,email,ask.viewer.home,wrap(live),false,pins)?
     guard t.first("SELECT folder FROM pins WHERE session='there'",[]) is Ok(Some(kept)) && text_column(kept,"folder") == id else { panic("deleted another workspace pin") }
     if changed || pins.length() != 2 || !is_gone_record(prop(prop(final_doc,"folders"),id)) { panic("folder revived") }
     let _ = t.run("DELETE FROM folder_migrations",[])?
     let _ = t.run("UPDATE threads SET project='bad' || char(128)",[])?
-    let invalid = migrate_folders(t,ask,keys,[])?
+    let invalid = migrate_folders(t,ask,keys,false,[])?
     if b::json_stringify(invalid).contains("bad") { panic("invalid project") }
+    Ok(())
+  })
+  if let Err(e) = check { panic(e.message) }
+  db.close()
+}
+
+test "shared workspace folders: shared doc, shared pins, personal top-level pin coexistence, viewer 403, and non-destructive toggle" (w : World) {
+  station_sys::set_world(w)
+  let dir = scratch("shared-folders")
+  let db = events_db(dir)
+  let ws = "w1"
+  let ws_j = b::json_str(ws)
+  let alice = b::json_str("alice@example.com")
+  let bob = b::json_str("bob@example.com")
+  let shared_v = b::json_str(sql_db::SHARED_FOLDER_VIEWER)
+  let f_shared = b::json_obj([("folders",b::json_obj([("f_team",b::json_obj([("id",b::json_str("f_team")),("name",b::json_str("Team")),("prompt",b::json_str("Shared guide.")),("rev",b::json_int64(1L)),("updatedAt",b::json_int64(10L))]))]))])
+  let f_personal = b::json_obj([("folders",b::json_obj([("f_mine",b::json_obj([("id",b::json_str("f_mine")),("name",b::json_str("Mine")),("rev",b::json_int64(1L)),("updatedAt",b::json_int64(5L))]))]))])
+  let check = db.tx(fn(t : sql_db::Db) -> Result[Unit,sql_db::SqlError] {
+    // Personal folder saved before enabling shared mode stays intact.
+    let _ = save_folders(t,[ws_j,b::json_str("sub-a")],alice,true,f_personal,false,[])?
+    let _ = write_pin(t,alice,"home","home",true,b::json_str("f_mine"),b::json_int64(5L))?
+    // Enable sharedFolders on w1.
+    let _ = t.run("INSERT INTO workspace_settings(ws,json) VALUES(?1,?2)",[ws_j,b::json_str("{\"agyFileInput\":false,\"sharedFolders\":true,\"rev\":2,\"at\":10}")])?
+    if !sql_db::ws_shared_folders(t,ws)? { panic("sharedFolders should be enabled") }
+    // Save shared folder doc under *shared*.
+    let shared_keys = [ws_j,b::json_str(sql_db::SHARED_FOLDERS_SUB)]
+    let _ = save_folders(t,shared_keys,alice,true,f_shared,true,[])?
+    // Viewer cannot assign chat to shared folder, but CAN pin/unpin top-level.
+    let mut emitted : Array[(b::Json,Bool)] = []
+    match write_pin_events(t,bob,true,"home","home",true,b::json_str("f_team"),b::json_int64(20L),true,emitted) {
+      Err(e) if e.code == -403 => ()
+      _ => panic("viewer must be refused shared folder pin")
+    }
+    // Non-viewer assigns chat to shared folder -> emits workspace-shared pin event.
+    write_pin_events(t,alice,false,"home","home",true,b::json_str("f_team"),b::json_int64(21L),true,emitted)?
+    if emitted.length() != 1 || !emitted[0].1 || !b::json_eq(prop(emitted[0].0,"sharedFolder"),b::json_bool(true)) || field(emitted[0].0,"folder") != "f_team" {
+      panic("expected workspace-shared pin event")
+    }
+    // Viewer pins the same chat to their personal top-level pins -> allowed, personal event only, leaves *shared* intact.
+    emitted = []
+    write_pin_events(t,bob,true,"home","home",true,b::json_null(),b::json_int64(22L),true,emitted)?
+    if emitted.length() != 1 || emitted[0].1 || !b::json_eq(prop(emitted[0].0,"pinned"),b::json_bool(true)) {
+      panic("expected personal top-level pin event")
+    }
+    // Viewer unpins their personal top-level pin -> reveals underlying shared folder f_team in personal event.
+    emitted = []
+    write_pin_events(t,bob,true,"home","home",false,b::json_null(),b::json_int64(23L),true,emitted)?
+    if emitted.length() != 1 || emitted[0].1 || field(emitted[0].0,"folder") != "f_team" {
+      panic("unpinning personal top-level should reveal shared folder")
+    }
+    // Viewer trying to remove from shared folder now gets 403.
+    match write_pin_events(t,bob,true,"home","home",false,b::json_null(),b::json_int64(24L),true,emitted) {
+      Err(e) if e.code == -403 => ()
+      _ => panic("viewer must be refused removing shared folder pin")
+    }
+    // initial_folder_instructions reads shared folder doc in shared mode.
+    let _ = t.run("INSERT INTO session_creators(session_key,email_lower,sub,initial_folder) VALUES('home',?1,'sub-a','f_team')",[alice])?
+    guard initial_folder_instructions(t,"home",ws) is Some(txt) && txt.contains("Shared guide.") else { panic("missing shared folder instructions") }
+    // Personal folder doc & personal folder pin are still untouched.
+    let personal_back = folder_doc(t,[ws_j,b::json_str("sub-a")])?
+    if field(prop(prop(personal_back,"folders"),"f_mine"),"name") != "Mine" { panic("personal folder lost") }
+    guard t.first("SELECT folder FROM pins WHERE viewer=?1 AND session='home'",[alice])? is Some(pr) && text_column(pr,"folder") == "f_mine" else { panic("personal pin lost") }
+    // Tombstoning shared folder removes *shared* pin and emits shared unpin event.
+    let gone_team = b::json_obj([("folders",b::json_obj([("f_team",b::json_obj([("id",b::json_str("f_team")),("gone",b::json_bool(true)),("rev",b::json_int64(2L)),("updatedAt",b::json_int64(30L))]))]))])
+    let gone_pins : Array[(b::Json,Bool)] = []
+    let _ = save_folders(t,shared_keys,alice,true,gone_team,true,gone_pins)?
+    if gone_pins.length() != 1 || !gone_pins[0].1 || !b::json_eq(prop(gone_pins[0].0,"sharedFolder"),b::json_bool(true)) { panic("expected shared tombstone pin removal") }
+    if t.first("SELECT 1 FROM pins WHERE viewer=?1 AND session='home'",[shared_v])?.is_some() { panic("shared pin should be deleted") }
     Ok(())
   })
   if let Err(e) = check { panic(e.message) }
