@@ -783,7 +783,7 @@ fn screen_ended_node(b : view::View, pg : ScreenPage) -> Unit {
       (settings::field(access, "capture") == Some(codec::Json::False) || settings::field(access, "control") == Some(codec::Json::False))
       let linux_setup = os.starts_with("linux") && settings::text(access, "help") == "linux-desktop"
       let ks : Array[String] = []
-      if phase == "ended" || phase == "denied" || phase == "failed" {
+      if phase == "ended" || phase == "away" || phase == "denied" || phase == "failed" {
         ks.push("again")
         if granting {
           ks.push("grants")
@@ -799,7 +799,14 @@ fn screen_ended_node(b : view::View, pg : ScreenPage) -> Unit {
       row.wraps(.Is(Some(ui::Space::S2.px())), loc="src/sfpages/screen_stage.pion@stillfail") |> ignore
       row.each(at_once=true, keys, fn(k) { k }, fn(slot, k) {
         match k.untracked() {
-          "again" => again_key_node(slot, sf::t("web-pages.screen.again"), fn() { s.open(s.src) })
+          "again" =>
+          again_key_node(slot, sf::t("web-pages.screen.again"), fn() {
+            // (a view waiting for its device is still open: let go of, so the list is read again)
+            if s.phase_now() == "away" {
+              s.pause(s.src)
+            }
+            s.open(s.src)
+          })
           "grants" =>
           again_key_node(slot, sf::t("web-pages.screen.toGrants"), fn() {
             settings::station_parts.put(s.station, "settings")

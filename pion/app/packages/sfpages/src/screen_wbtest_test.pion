@@ -4466,3 +4466,82 @@ test "screen_node blocked states (pending/revoked) render cleanly, emit zero scr
     check_case(900.0, 600.0, pending, false, true)
   }
 }
+
+///|
+let away_why : String = "请在 station 上启动模拟器或重新连接手机。设备恢复后会自动打开此屏幕。"
+
+///|
+test "an Android device disconnected: said with why and 重新打开, out of 全屏; pressed, connecting on a view of its own; shown again, looked for once more" {
+  let r = screen_rig(screen="android:emulator-5554")
+  r.live()
+  r.ui().full.set(true)
+  r.t.draw()
+  r.state("away", others=[], message=away_why)
+  if !(r.t.find("安卓设备已断开连接") is Some(_)) { panic("the headline says the device went") }
+  if !(r.t.find(away_why) is Some(_)) { panic("why, and what to do, said") }
+  if !(r.t.find("重新打开") is Some(_)) { panic("重新打开 offered") }
+  if r.ui().full.untracked() { panic("out of 全屏") }
+  // (its call still open: nothing opened or let go of by itself)
+  if !(r.told("screen.view").length() == 1 && r.cancelled.is_empty()) { panic("kept open") }
+  r.t.tap_text("重新打开")
+  r.t.run_for(sf::later_ms)
+  if !(r.told("screen.view").length() == 2 && r.cancelled.length() == 1) { panic("let go of and opened anew") }
+  if !(r.t.find(sf::t("common.connecting")) is Some(_)) { panic("said connecting") }
+  if !(r.t.find("安卓设备已断开连接") is Option::None) { panic("not still saying how the last one was") }
+  r.state("away", others=[], message=away_why)
+  r.t.app_state(false, false)
+  r.t.draw()
+  r.t.app_state(true, true)
+  r.t.draw()
+  if !(r.told("screen.view").length() == 3 && r.cancelled.length() == 2) { panic("shown again, looked for once more") }
+  screen_done(r.t)
+}
+
+///|
+test "a screen opened until it is gone goes back by itself once its Android device is disconnected" {
+  let r = screen_rig(screen="android:emulator-5554", until_gone=true)
+  r.live()
+  r.state("away", others=[], message=away_why)
+  nav_rested(r.t)
+  if sfbase::app.nav.top() is sfbase::Page::Screen(_) { panic("gone back") }
+  r.t.draw()
+  screen_done(r.t)
+}
+
+///|
+/// A view's `state` as the core says it of a device back, nothing yet seen of it.
+fn back_state(r : ScreenRig) -> Unit {
+  r.say(codec::Json::Object(collections::ordered_map_from_array([("state", codec::Json::Object(collections::ordered_map_from_array([("phase", codec::Json::String("connecting")), ("title", codec::Json::String("Pixel Tablet")), ("control", codec::Json::True), ("may", codec::Json::True), ("others", codec::Json::Array([])), ("line", codec::Json::String("控制"))])))])))
+}
+
+///|
+test "an Android device back after it was disconnected: no size nor picture of the one before, what was done to that view not said of this one; a person's 只看 kept" {
+  for case_ in ["passive", "chosen", "pressed"] {
+    let r = screen_rig(screen="android:emulator-5554")
+    r.live()
+    r.frame(1000.0)
+    if case_ == "chosen" {
+      control_chosen(r.sess(), r.ui(), false)
+    }
+    r.state("live", control=false, more=collections::ordered_map_from_array([("watchOnly", codec::Json::Number(1.0, Option::None))]))
+    r.state("away", others=[], control=false, message=away_why, more=collections::ordered_map_from_array([("watchOnly", codec::Json::Number(1.0, Option::None))]))
+    if !(r.sess().frame_size() is Some(_)) { panic(case_ + ": the last frame stays under the dark") }
+    if case_ == "pressed" {
+      r.t.tap_text("重新打开")
+      r.t.run_for(sf::later_ms)
+    }
+    back_state(r)
+    let s = r.sess()
+    if !(s.frame_size() is Option::None) { panic(case_ + ": the size of the one before") }
+    if s.shown_any { panic(case_ + ": the picture of the one before") }
+    if case_ == "chosen" {
+      if !(s.wants_control == Some(false)) { panic(case_ + ": their own 只看 kept") }
+    } else if !(s.wants_control is Option::None) {
+      panic(case_ + ": made to only look on the one before")
+    }
+    r.config()
+    r.frame(1.0)
+    if !(r.sess().frame_size() is Some(_) && r.sess().shown_any) { panic(case_ + ": its own picture shown") }
+    screen_done(r.t)
+  }
+}

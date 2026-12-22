@@ -62,6 +62,7 @@ fn vr_open_screen(core : ClientCore, id : Int64, view : String) -> Unit {
     look: fn(_ : Option[Region], _ : Int, _ : Int) -> Unit { () },
     clipboard: fn(_ : String, _ : Bytes, _ : Bool, _ : Option[String]) -> Option[protocol::CoreError] { None },
     listed: fn() -> Unit { () },
+    follows: fn() -> Bool { false },
   })
 }
 

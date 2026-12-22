@@ -1652,3 +1652,24 @@ test "大屏 远程: unavailable workspace with pinned window refuses reopen and
     panic("expected unavailable open_page to fall back locally to open_page_here")
   }
 }
+
+///|
+test "小屏 远程: an Android screen keeps its tab as its device goes: the view away, and the list without it" {
+  new_run()
+  let screens = signals::signal(bc_screens_topic([bc_screen_item("android:emulator-5554", "Pixel 9", true), bc_screen_item("browser:LIVE1", "Live Tab", true)], 1))
+  let closed : Array[String] = []
+  let answers : Array[(codec::Json, Option[Bytes]) -> Unit] = []
+  let src = bc_fixture(screens, closed, answers)
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2, loc="src/sfapp/remote_wbtest_test.pion:bc-away")
+  t.run_for(first_page_ms + ui::move_most_ms)
+  sfbase::remote_space_open("ws1", .Screen(sfbase::ScreenAt::{ station: "ws1/st1", screen: "browser:LIVE1", title: "Live Tab", until_gone: false })) |> ignore
+  sfbase::open_page(.Screen(sfbase::ScreenAt::{ station: "ws1/st1", screen: "android:emulator-5554", title: "Pixel 9", until_gone: false }))
+  t.run_for(ui::move_most_ms)
+  (answers[answers.length() - 1])(bc_screen_state("away", "Pixel 9"), Option::None)
+  t.run_for(ui::move_most_ms)
+  if !sfbase::remote_space_has_screen("ws1/st1", "android:emulator-5554") { panic("a view away keeps its tab") }
+  screens.set(bc_screens_topic([], 2, confirmed=true))
+  t.run_for(ui::move_most_ms)
+  if !sfbase::remote_space_has_screen("ws1/st1", "android:emulator-5554") { panic("the list without it keeps its tab") }
+  if sfbase::remote_space_has_screen("ws1/st1", "browser:LIVE1") { panic("a browser tab gone from the list is still evicted") }
+}
