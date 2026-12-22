@@ -630,6 +630,20 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
       let take_inbound = fn(ev : host_connects::ConnectInboundEvent) -> Bool {
         take_awaited_event(ev, fn(e : host_connects::ConnectInboundEvent) -> Unit { take_slack_stop(w, db, data, owner, remoting, connects, plane, connect_pool, waits, stop, e) }, fn(e : host_connects::ConnectInboundEvent) -> Bool { dispatch_connect_inbound(w, db, owner, remoting, connects, plane, connect_pool, waits, stop, e) })
       }
+      let run_publish_overview = fn(is_serving : Bool) -> Unit {
+        // Only refresh agent-home skills off-actor when config.json actually changed.
+        let _ = skills_sync.maybe_sync(waits, data, owner.assets)
+        account_summary_due()
+        if is_serving { publish(); owner.comma_bridge.push_metadata_all() }
+      }
+      let run_thread_command = fn(key : String, cmd : ThreadCommand, thread : Int64, n : Int64) -> Unit {
+        if thread_command_ready(owner,key,cmd) { thread_command_asked(db, key, thread, n, clock_now_ms(w), fn() -> Unit {
+          let upto = thread_command_bound(db, thread, n)
+          do_thread_command(w, db, owner, key, cmd, fn() -> Result[Unit, (Int, String)] { stop_session(w, db, owner, key, remoting.jobs, upto=upto) }, fn() -> Result[Unit, CompactRefusal] { compact_chat(w, s, engine, db, owner, key) })
+        }, fn() -> Unit {
+          match deliver_pending(w,s,engine,db,owner) { Err(e) => io_eprintln(w,e); _ => () }
+        }, owner=Some(owner)) }
+      }
       let active_ids : Map[String, Array[String]] = Map::new()
       // (what it keeps, told once a round for `stillfail heap`: actor_live.pion)
       let live = ActorLive::new()
@@ -910,6 +924,9 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
           let batch_left = owner.failover.handoff_batch_retry_next_mono - owner.mono_ms()
           let batch_wait = if batch_left > 0L { batch_left } else { 0L }
           if wait_ms < 0L || batch_wait < wait_ms { wait_ms = batch_wait }
+        }
+        if owner.rooms.has_pending_cascade_steps() || owner.rooms.has_pending_publish_overview() || owner.rooms.has_pending_thread_commands() {
+          wait_ms = 0L
         }
         if wait_ms < 0L || wait_ms > 30000L { wait_ms = 30000L }
         watch.at(STEP_WAITING)
@@ -1314,12 +1331,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
                   let _ = deliver_pending(w, s, engine, db, owner, only_keys=Some(cleared))
                 }
               }
-              Some(PublishOverview) => {
-                // Only refresh agent-home skills off-actor when config.json actually changed.
-                let _ = skills_sync.maybe_sync(waits, data, owner.assets)
-                account_summary_due()
-                if serving { publish(); owner.comma_bridge.push_metadata_all() }
-              }
+              Some(PublishOverview) => run_publish_overview(serving)
               Some(CatalogRepriced(keys_raw)) => {
                 let rows : Array[base_codec::Json] = []
                 for k in keys_raw.split("\n") {
@@ -1372,12 +1384,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
               Some(RemoteJobsEndsDone(req_id, res)) => remoting.finish_jobs_ends(req_id, res)
               Some(PlaceDrain) => remoting.drain_place_checks()
               Some(PostFiled(pf)) => finish_post_filed(w, db, owner, pf)
-              Some(ThreadCommandAsked(key, cmd, thread, n)) => if thread_command_ready(owner,key,cmd) { thread_command_asked(db, key, thread, n, clock_now_ms(w), fn() -> Unit {
-                let upto = thread_command_bound(db, thread, n)
-                do_thread_command(w, db, owner, key, cmd, fn() -> Result[Unit, (Int, String)] { stop_session(w, db, owner, key, remoting.jobs, upto=upto) }, fn() -> Result[Unit, CompactRefusal] { compact_chat(w, s, engine, db, owner, key) })
-              }, fn() -> Unit {
-                match deliver_pending(w,s,engine,db,owner) { Err(e) => io_eprintln(w,e); _ => () }
-              }, owner=Some(owner)) }
+              Some(ThreadCommandAsked(key, cmd, thread, n)) => run_thread_command(key, cmd, thread, n)
               Some(RunnerReady(key, turn, bin)) => if let Some(err_opt) = handle_runner_ready(w, s, owner, key, turn, bin) { settle_ended(key, turn, err_opt, TurnFailKind::Other) }
               Some(RigDowngrade(due_csv, home_ws, rig_only, persons_json, reply_ch)) => {
                 let due_ws : Array[String] = []
@@ -1792,7 +1799,19 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
           Some(ShellDone(d)) => engine.tr.on_shell_done(d)
           Some(ev) => engine.app.host.dispatch_event(ev)
         }
+        watch.at(STEP_ROUND)
         drain_delete_usage_flushes(Some(w), clock_now_ms(w), db, jobs, owner, connects, passwords, copies, devices=devices, remoting=Some(remoting)); upkeep_gate.poll(waits, box, data, jobs, clock_now_ms(w))
+        match owner.rooms.take_pending_cascade_step() {
+          Some(op_id) => cascade_delete_step_at(Some(w), clock_now_ms(w), db, jobs, owner, op_id, connects, passwords, copies, devices=devices, waits=Some(waits), remoting=Some(remoting))
+          None => ()
+        }
+        if owner.rooms.take_pending_publish_overview() {
+          run_publish_overview(serving)
+        }
+        match owner.rooms.take_pending_thread_command() {
+          Some((key, cmd, thread, n)) => run_thread_command(key, cmd, thread, n)
+          None => ()
+        }
         match owner.mcp { Some(m) => m.poll_completed(w, db, owner.data); None => () }
         say_station_said(w, db, owner, sayer, take_station_said(db))
       }

@@ -668,6 +668,13 @@ fn finish_connect_inbound_with_quoted(
   }
 }
 
+fn handle_telegram_pair(w : World, owner : TurnOwner, ev : host_connects::ConnectInboundEvent) -> Bool {
+  let ok = telegram_redeem(w, owner.data, ev)
+  match ev.ack { Some(ch) => { let _ = ch.send(ok) }; None => () }
+  if ok { owner.rooms.schedule_publish_overview() }
+  ok
+}
+
 /// Dispatches an inbound Slack/Feishu connect event, notifying `feishu_card_delivery_done` once
 /// the owning station (local or remote via `connect.event`) confirms or fails delivery of a Feishu card answer.
 fn dispatch_connect_inbound(
@@ -684,9 +691,7 @@ fn dispatch_connect_inbound(
 ) -> Bool {
   // (a person not paired sends a Telegram connect's pairing code: no chat, so never a message of any thread)
   if ev.kind == "telegram-pair" {
-    let ok = telegram_redeem(w, owner.data, ev)
-    match ev.ack { Some(ch) => { let _ = ch.send(ok) }; None => () }
-    if ok && owner.box.send(Request::PublishOverview) { wake() }
+    let _ = handle_telegram_pair(w, owner, ev)
     return false
   }
   // (a Telegram message changed is an edit as a Slack one is)
