@@ -55,6 +55,8 @@ fn FirstFrameWays::stop(self : FirstFrameWays) -> Unit {
     }
   }
   self.unhook()
+  self.start = 0.0
+  self.ms = 0.0
 }
 
 ///|

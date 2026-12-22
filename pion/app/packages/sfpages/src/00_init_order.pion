@@ -1476,7 +1476,6 @@ let composing : Composing = Composing::{
   taking: signals::signal(false, same=fn(a, b) { a == b }),
   cc_open: false,
   cold_open: signals::signal("", same=fn(a, b) { a == b }),
-  wanted: false,
   grounds: collections::ordered_map_new(),
   corners: sf::LiveMap::new(),
 }
@@ -1556,16 +1555,21 @@ let composer_width_last : signals::Ref[(String, String, Double, Double)] = signa
 let composer_foot_wide : Double = 16.0
 
 // origin: composer_node.mbt:37:1:38:38
-let composing_node : ComposingNode = ComposingNode::{
-  held: sf::LiveMap::new(),
-  warmed: collections::ordered_map_new(),
-  shown: "",
-  quiet: false,
-  quiet_n: signals::signal(0),
-  focus_waits: "",
-  choosing_cache: sf::LiveMap::new(),
-  submitting: collections::ordered_set_new(),
-}
+// monoid-process-global: session.warm rate-limits per session across all windows
+let composing_warmed : collections::OrderedMap[String, (Int, Double)] = collections::ordered_map_new()
+
+// monoid-process-global: guards duplicate submit per draft key across all windows
+let composing_submitting : collections::OrderedSet[String] = collections::ordered_set_new()
+
+let composing_node : ui::WindowSlot[ComposingNode] = ui::WindowSlot::new(fn() {
+  ComposingNode::{
+    shown: "",
+    side_shown: "",
+    focus_waits: "",
+    wanted: Option::None,
+    choosing_cache: sf::LiveMap::new(),
+  }
+})
 
 // origin: composer_node.mbt:51:1:43:43
 let composer_move_flight : view::Flight = motion::flight_scaled(fn(far) { if far <= 0.5 { 0.0 } else { ui::move_ms(far) } }, ease=.Move)
