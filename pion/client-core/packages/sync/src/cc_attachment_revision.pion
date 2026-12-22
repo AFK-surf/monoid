@@ -223,6 +223,12 @@ fn ClientCore::revision_page(
       return sql::SqlResult::Ok(false)
     }
     let table = if letters { "letter" } else { "entry" }
+    if letters {
+      match store::flush_letter_pending_in_burst(b) {
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        sql::SqlResult::Ok(_) => ()
+      }
+    }
     for row in rows {
       let n = j_int(row, "n")
       let args = [base_codec::json_str(st), base_codec::json_int(th), base_codec::json_int(n)]
@@ -441,6 +447,9 @@ let LEGACY_ATTACHMENT_LIST : String = "SELECT 1 FROM list WHERE station = ?1 AND
 "AND NOT EXISTS (SELECT 1 FROM list WHERE station = ?1 AND list = 'attachmentRevisions') " +
 "AND (EXISTS (SELECT 1 FROM entry WHERE station = ?1) OR EXISTS (SELECT 1 FROM letter WHERE station = ?1))"
 
+let LEGACY_ATTACHMENT_LIST_PENDING : String = "SELECT 1 FROM list WHERE station = ?1 AND list = 'threads' " +
+"AND NOT EXISTS (SELECT 1 FROM list WHERE station = ?1 AND list = 'attachmentRevisions')"
+
 // A previous core may have acknowledged chat-changed before it understood
 // attachment revisions. Only a restored cursor needs this one-time check.
 // Start history first. The list is independent of cursor debt and its retries.
@@ -453,7 +462,12 @@ fn ClientCore::check_legacy_attachment_list(self : ClientCore, st : String) -> U
   self.entry_later(fn() -> Unit {
     if ev.stopped || ev.live_epoch() != live_epoch || !self.history_stands(st, f) ||
     link.lists_turn != turn || link.lists_left > 0 || ev.revisions.checking_list == Some(live_epoch) { return }
-    guard ev.db.all(LEGACY_ATTACHMENT_LIST, params=[base_codec::json_str(st)]) is sql::SqlResult::Ok(rows) else { return }
+    let q = if store::letter_pending_has_station(ev.db, st) {
+      LEGACY_ATTACHMENT_LIST_PENDING
+    } else {
+      LEGACY_ATTACHMENT_LIST
+    }
+    guard ev.db.all(q, params=[base_codec::json_str(st)]) is sql::SqlResult::Ok(rows) else { return }
     if rows.length() == 0 { return }
     ev.revisions.checking_list = Some(live_epoch)
     self.read_threads_list(st, f, turn, None, 0, fn(_ : Bool) -> Unit {
