@@ -924,7 +924,7 @@ fn ClientCore::persist_thread_digests(
     let mut params : Array[base_codec::Json] = []
     for pair in fresh_sums {
       let (id, dig) = pair
-      if writes.rows.contains(id) || writes.water.contains(id) || writes.absent.contains(id) {
+      if writes.rows.contains(id) || writes.water.contains(id) || writes.absent.contains(id) || store::thread_json_is_pending(self.db, st, id) {
         continue
       }
       params.push(st_json)

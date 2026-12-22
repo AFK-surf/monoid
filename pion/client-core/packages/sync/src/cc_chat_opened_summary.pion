@@ -80,10 +80,6 @@ struct OpenedSummaryHeld {
   stations : Map[String, Bool]
 }
 
-fn OpenedKeptState::holds_summary(self : OpenedKeptState, h : OpenedSummaryHeld) -> Bool {
-  self.summaries.get(h.parent_key) is Some(other) && physical_equal(h, other)
-}
-
 fn OpenedKeptState::drop_summary(self : OpenedKeptState, key : String) -> Unit {
   self.summaries.remove(key)
   remove_opened_key(self.summary_order, key)
@@ -145,7 +141,6 @@ fn ClientCore::with_opened_summary(
   if empty {
     if self.opened_kept.summaries.contains(key) { self.opened_kept.drop_summary(key) }
     if draw is Some(d) {
-      d.opened_summary_held = None
       d.opened_summary = Map::new()
       d.opened_summary_stations = Map::new()
     }
@@ -157,7 +152,7 @@ fn ClientCore::with_opened_summary(
     let k = self.opened_kept
     let held = k.summaries.get(key)
     if held is Some(h) && self.summary_current(h, station, key, inline, split) && self.patch_summary(h) {
-      if draw is Some(d) { d.opened_summary = h.deps; d.opened_summary_stations = h.stations; d.opened_summary_held = held }
+      if draw is Some(d) { d.opened_summary = h.deps; d.opened_summary_stations = h.stations }
       if k.summary_order[k.summary_order.length() - 1] != key {
         remove_opened_key(k.summary_order, key)
         k.summary_order.push(key)
@@ -178,7 +173,7 @@ fn ClientCore::with_opened_summary(
       k.summaries.set(key, h)
       k.summary_order.push(key)
     }
-    if draw is Some(d) { d.opened_summary = h.deps; d.opened_summary_stations = h.stations; d.opened_summary_held = if keep { Some(h) } else { None } }
+    if draw is Some(d) { d.opened_summary = h.deps; d.opened_summary_stations = h.stations }
     h.result
   })
   if count == 0 { return related }

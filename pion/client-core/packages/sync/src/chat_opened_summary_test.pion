@@ -2,6 +2,7 @@ import "base_codec"
 import "effect"
 import "present"
 import "protocol"
+import "sql"
 import "sqlite_shell"
 import "store"
 import "wire"
@@ -188,7 +189,8 @@ test "opened summary: page reuse follows aliases, access, moves and direct write
   om_must(read(parent) == "run" && sh.ran.length() == next, "unrelated write")
   for name in ["sub-2", "alias"] {
     let _ = c.forget_drawn_chats_pages(CO_ST, [name])
-    om_must(d.opened_summary_held.is_none() && read(parent) == "run", "invalidate " + name)
+    guard c.opened_kept.summaries.get(c.opened_parent_keys(CO_ST, parent, c.lang).3) is Some(h) else { panic("missing parent") }
+    om_must(h.dirty_reqs.length() == 1 && read(parent) == "run", "invalidate " + name)
   }
   c.membership.set_unauthenticated(true)
   om_must(read(parent) == "", "lost access")
@@ -213,7 +215,7 @@ test "opened summary: page reuse follows aliases, access, moves and direct write
   let first_split = opened_table_gen(c.db)
   om_run(c.db, "UPDATE chat_opened SET json='[{\"session\":\"sub-2\",\"led\":true}]' WHERE id='split'")
   c.advance_opened_table(CO_ST, [opened_raw_key(CO_ST, "split", 0)], first_split, opened_table_gen(c.db))
-  om_must(d.opened_summary_held.is_none() && read(split) == "", "tracked split replacement")
+  om_must(!c.opened_kept.summaries.contains(c.opened_parent_keys(CO_ST, split, c.lang).3) && read(split) == "", "tracked split replacement")
   om_run(c.db, "UPDATE chat_opened SET json='[{\"session\":\"sub-3\",\"led\":true}]' WHERE id='split'")
   om_must(read(split) == "run", "direct split replacement")
   om_run(c.db, "UPDATE chat_opened SET json='[]' WHERE id='split'")
@@ -362,5 +364,116 @@ test "opened summary: LRU touches, evictions and invalidation after the page is 
   let _ = summary_read(c, parents[0])
   k.clear()
   om_must(k.summary_order.length() == 0 && k.summaries.length() == 0, "clear cache")
+  sh.dispose()
+}
+
+fn summary_held(c : ClientCore, parent : base_codec::Json) -> OpenedSummaryHeld {
+  let key = c.opened_parent_keys(CO_ST, parent, c.lang).3
+  guard c.opened_kept.summaries.get(key) is Some(h) else { panic("missing kept summary") }
+  h
+}
+
+test "opened summary: a stale generation drops off-page dependencies without a session query" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let c = co_open(rt, sh, "summary-stale", 0)
+  let parent = co_parent("stale", 7, [pack_child(2, led=true)])
+  let _ = summary_read(c, parent)
+  let h = summary_held(c, parent)
+  om_run(c.db, "UPDATE chat SET title='changed' WHERE id='sub-3'")
+  om_must(h.chat_gen != c.chat_gen_now(), "untracked update")
+  let start = sh.ran.length()
+  let _ = c.forget_drawn_chats_pages(CO_ST, ["sub-3"])
+  om_must(!c.opened_kept.summaries.contains(h.parent_key) && co_ran(sh, start, CHAT_SESSIONS_OF_IDS) == 0, "stale session lookup")
+  sh.dispose()
+}
+
+test "opened summary: sixteen point lookups and seventeen changes rebuild" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let c = co_open(rt, sh, "summary-limit", 0)
+  let parent = summary_fixture(c, 400)
+  let expected = summary_read(c, parent)
+  for n in [16, 17] {
+    let ids : Array[String] = []
+    for i in 0..<n { ids.push("sub-" + i.to_string()) }
+    let _ = c.forget_drawn_chats_pages(CO_ST, ids, known_sessions=Some(Map::new()))
+    if n == 16 { om_must(summary_held(c, parent).dirty_reqs.length() == 16, "sixteen distinct requests") }
+    let start = sh.ran.length()
+    om_must(summary_read(c, parent) == expected, "boundary bytes")
+    if n == 16 {
+      om_must(co_ran(sh, start, "SELECT c.station, c.id, c.id FROM json_each") > 0 && co_ran(sh, start, "INDEXED BY chat_listed") == 0, "point patch")
+    } else { om_must(co_ran(sh, start, "INDEXED BY chat_listed") > 0, "cold rebuild") }
+  }
+  sh.dispose()
+}
+
+test "opened summary: a child id marks both its direct request and its session alias" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let c = co_open(rt, sh, "summary-two-names", 0)
+  carry_sse(c, summary_child("both", "alias", "run", false))
+  let parent = co_parent("two-names", 7, [b6a_q("{'session':'both','led':true}"), b6a_q("{'session':'alias','led':true}")])
+  om_must(j_str(b6a_q(summary_read(c, parent)), "tone") == "run", "initial tone")
+  let h = summary_held(c, parent)
+  carry_sse(c, summary_child("both", "alias", "fail", false))
+  om_must(h.dirty_reqs.contains(CO_ST + "\u{1}both") && h.dirty_reqs.contains(CO_ST + "\u{1}alias"), "both dirty")
+  let patched = summary_read(c, parent)
+  om_must(h.dirty_reqs.length() == 0 && h.active_tones.length() == 2 && j_str(b6a_q(patched), "tone") == "fail", "both patched")
+  for key in h.active_tones.keys() { om_must(h.active_tones.get(key) == Some("fail"), "alias tone") }
+  c.opened_kept.drop_summary(h.parent_key)
+  om_must(summary_read(c, parent) == patched, "cold agreement")
+  sh.dispose()
+}
+
+test "opened summary: a failed point query leaves no partial patch or failed cached result" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let c = co_open(rt, sh, "summary-read-error", 0)
+  let parent = co_parent("query-error", 7, [pack_child(2, led=true)])
+  let expected = summary_read(c, parent)
+  let h = summary_held(c, parent)
+  let _ = c.forget_drawn_chats_pages(CO_ST, ["sub-2"])
+  let old = h.result
+  sh.refuse.set("sql.all", "point query refused")
+  om_must(!c.patch_summary(h) && h.dirty_reqs.length() == 1 && h.result == old, "failed patch")
+  let _ = summary_read(c, parent)
+  sh.refuse.remove("sql.all")
+  om_must(!c.opened_kept.summaries.contains(h.parent_key), "failed rebuild cached")
+  let start = sh.ran.length()
+  om_must(summary_read(c, parent) == expected && sh.ran.length() > start, "retry reads source")
+  sh.dispose()
+}
+
+test "opened summary: a rolled back soon transaction forces a fresh read" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let c = co_open(rt, sh, "summary-rollback", 0)
+  let parent = co_parent("rollback", 7, [pack_child(2, led=true)])
+  let expected = summary_read(c, parent)
+  let _ = pcb_ok(c.db.run_soon("UPDATE chat SET archived=1 WHERE id='sub-2'", [], history_commit_timer(rt)))
+  om_must(summary_read(c, parent) != expected, "transaction visible")
+  let h = summary_held(c, parent)
+  sh.fail_commits = 1
+  om_must(c.db.flush_soon() is sql::SqlResult::Err(_), "forced rollback")
+  let start = sh.ran.length()
+  om_must(summary_read(c, parent) == expected && sh.ran.length() > start && !physical_equal(h, summary_held(c, parent)), "rolled back summary reused")
+  sh.dispose()
+}
+
+test "opened summary: forgetting only a moved child's workspace drops its parent dependency" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let c = co_open(rt, sh, "summary-child-workspace", 0)
+  om_run(c.db, "INSERT INTO moved(station,session,there_station) VALUES ('ws/a','sub-2','other/b')")
+  let parent = co_parent("moved-child", 7, [pack_child(2, led=true)])
+  let local = co_parent("local-child", 8, [pack_child(3, led=true)])
+  let _ = summary_read(c, parent)
+  let _ = summary_read(c, local)
+  let h = summary_held(c, parent)
+  let kept = summary_held(c, local)
+  om_must(h.station == CO_ST && h.auth.contains("other/b"), "child dependency")
+  c.opened_kept_forget_workspace("other", ["other/b"])
+  om_must(!c.opened_kept.summaries.contains(h.parent_key) && c.opened_kept.summaries.contains(kept.parent_key), "only affected parent")
   sh.dispose()
 }

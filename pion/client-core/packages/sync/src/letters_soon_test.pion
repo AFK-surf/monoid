@@ -170,3 +170,125 @@ test "letters soon: a cold list drops the old digest once and rollback restores 
   cws_must(td_has(db, OR_ST, 11), "rollback survived commit")
   sh.dispose()
 }
+
+test "letters soon: direct writes cover settlement and the following statement separately" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let c = or_core(rt, sh, "letter-direct")
+  let db = c.db
+  letters_seed(db)
+  prb_exec(db, "INSERT INTO thread(station,id,listed,last,json) VALUES ('ws/a',12,1,1,'{}')")
+  guard store::watch_thread_list(db, OR_ST) is Some(watch) else { panic("watch") }
+  let gen = fn() -> Int64 { batch_ok(store::read_thread(db, OR_ST, 11)).gen }
+  c.letters_told(OR_ST, cws_letters_payload(11, 1, 1))
+  let since = gen()
+  store::history_raise_last(db, OR_ST, 11, 5)
+  cws_must(gen() == since + 2L && store::thread_covered(db, OR_ST, since), "settle and raise")
+  guard store::thread_since(db, OR_ST, since) is Some(delta) else { panic("lost watch") }
+  cws_must(delta.rows.length() == 0 && delta.water.length() == 1 && delta.water.contains(11), "only last changed")
+  c.letters_told(OR_ST, cws_letters_payload(11, 2, 2))
+  let other = gen()
+  let _ = batch_ok(store::put_thread_json(db, OR_ST, 12, "{\"id\":12}"))
+  cws_must(gen() == other + 2L && store::thread_covered(db, OR_ST, other), "settle before another thread")
+  guard store::thread_since(db, OR_ST, other) is Some(rows) else { panic("other watch") }
+  cws_must(rows.rows.length() == 1 && rows.rows.contains(12), "only the other row")
+  c.letters_told(OR_ST, cws_letters_payload(11, 3, 3))
+  let staged = gen()
+  store::thread_settle_soon(db)
+  let settled = gen()
+  store::history_raise_last(db, OR_ST, 11, 6)
+  cws_must(settled == staged + 1L && gen() == settled + 1L && store::thread_covered(db, OR_ST, staged), "one step each")
+  watch.release()
+  sh.dispose()
+}
+
+test "letters soon: flush carries coverage without publishing a second row" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let c = or_core(rt, sh, "letter-watch")
+  let db = c.db
+  letters_seed(db)
+  guard store::watch_thread_list(db, OR_ST) is Some(watch) else { panic("watch") }
+  c.letters_told(OR_ST, cws_letters_payload(11, 1, 1))
+  let since = batch_ok(store::read_thread(db, OR_ST, 11)).gen
+  cws_must(store::thread_json_is_pending(db, OR_ST, 11), "pending")
+  batch_ok(db.flush_soon())
+  cws_must(store::thread_covered(db, OR_ST, since) && !store::thread_json_is_pending(db, OR_ST, 11), "covered")
+  guard store::thread_since(db, OR_ST, since) is Some(delta) else { panic("lost watch") }
+  cws_must(delta.rows.length() == 0 && delta.water.length() == 0, "flush duplicated a staged change")
+  watch.release()
+  sh.dispose()
+}
+
+test "letters soon: thread_digest skips pending rows even for a list started after staging" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let fs = FileStation::new()
+  let c = dk_open(rt, sh, fs)
+  let db = c.db
+  let ans = tl_read_at(c, DL_ST, fs, "af.1", "GET /threads?archived=0&page=")
+  fs.reply(200, [], base_codec::json_stringify(base_codec::json_arr(tl_rows(2, false))).to_bytes())
+  let _ = rt.run_ready()
+  batch_ok(db.flush_soon())
+  cws_must(ans == [true] && td_count(db, DL_ST) == 2, "seed digests")
+  guard c.history_link(DL_ST).thread_held is Some(h) else { panic("missing list") }
+  let _ = batch_ok(db.run("DELETE FROM thread_digest WHERE id=2"))
+  c.letters_told(DL_ST, cws_letters_payload(1, 1, 1))
+  h.gen = batch_ok(store::read_thread(db, DL_ST, 1)).gen
+  cws_must(store::thread_json_is_pending(db, DL_ST, 1) && td_count(db, DL_ST) == 0, "digest invalidated")
+  c.persist_thread_digests(DL_ST, h, [(1, "old"), (2, "fresh")], fn() -> Bool { true })
+  cws_must(!td_has(db, DL_ST, 1) && td_has(db, DL_ST, 2), "only the unaffected row")
+  batch_ok(db.flush_soon())
+  sh.dispose()
+}
+
+test "letters soon: failed summary callback restores digest and leaves no pending batch" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let c = or_core(rt, sh, "letter-failure")
+  let db = c.db
+  letters_seed(db)
+  prb_exec(db, "INSERT INTO thread_digest(station,id,digest) VALUES ('ws/a',11,'previous')")
+  let old = letters_raw(db)
+  c.letters_told(OR_ST, cws_letters_payload(11, 1, 1))
+  cws_must(letters_raw(db) != old && !td_has(db, OR_ST, 11), "staged")
+  let losses = db.soon_rollback_count()
+  sh.refuse.set("sql.run", "summary write refused")
+  store::thread_settle_soon(db)
+  cws_must(store::thread_json_is_pending(db, OR_ST, 11), "failed settlement lost pending row")
+  let failed = db.flush_soon()
+  sh.refuse.remove("sql.run")
+  cws_must(failed is sql::SqlResult::Err(_) && db.soon_rollback_count() == losses + 1L, "rollback")
+  cws_must(letters_raw(db) == old && prb_count(db, "SELECT count(*) FROM thread_digest WHERE digest='previous'") == 1, "restored")
+  // The rolled-back first letter is missing. A gap must not advance the summary.
+  c.letters_told(OR_ST, cws_letters_payload(11, 2, 2))
+  batch_ok(db.flush_soon())
+  cws_must(letters_raw(db) == old, "gap advanced the summary")
+  cws_must(td_has(db, OR_ST, 11), "gap removed the digest")
+  c.letters_told(OR_ST, cws_letters_payload(11, 1, 2))
+  batch_ok(db.flush_soon())
+  cws_must(letters_raw(db).contains("\"lettersLast\":2"), "contiguous replay")
+  cws_must(!td_has(db, OR_ST, 11), "replay left a stale digest")
+  sh.dispose()
+}
+
+test "letters soon: a failed lazy burst resets both dirty limits" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let c = or_core(rt, sh, "letter-lazy")
+  let db = c.db
+  letters_seed(db)
+  let q = "UPDATE thread SET json=? WHERE id=11"
+  let failed = c.cache_step_in_soon_tx(fn(b : sql::Burst) -> sql::SqlResult[Int] {
+    let _ = batch_ok(b.run(q, params=[base_codec::json_str(b5a_repeat("x", 1048576))]))
+    b.run("UPDATE thread SET missing_column=1")
+  })
+  cws_must(failed is sql::SqlResult::Err(_) && !db.has_soon_open(), "lazy rollback")
+  for _ in 0..<999 { let _ = batch_ok(db.run_soon(q, [base_codec::json_str("{}")], history_commit_timer(rt))) }
+  batch_ok(db.flush_due_soon())
+  cws_must(db.has_soon_open(), "previous bytes or writes leaked")
+  let _ = batch_ok(db.run_soon(q, [base_codec::json_str("{}")], history_commit_timer(rt)))
+  batch_ok(db.flush_due_soon())
+  cws_must(!db.has_soon_open(), "new batch reached its own limit")
+  sh.dispose()
+}
