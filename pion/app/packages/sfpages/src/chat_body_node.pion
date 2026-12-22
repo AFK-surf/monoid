@@ -866,12 +866,6 @@ fn here_agent_of(v : view::View, here : MessageNodeHere) -> (String) -> String {
 }
 
 ///|
-/// The agent of chat `here` whose message `m` is (its by), as the chat's view says it now; none for another's.
-fn chat_agent_of(here : MessageNodeHere, m : sfbase::Message) -> Option[sfbase::Agent] {
-  chat_agent_of_key(here, m.by.agent)
-}
-
-///|
 fn chat_agent_of_key(here : MessageNodeHere, agent_key : String) -> Option[sfbase::Agent] {
   signals::untracked(fn() {
     let k = message_agent_of(here, agent_key)
@@ -1315,45 +1309,12 @@ fn chat_body_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, 
   let listed_was : signals::Ref[Array[String]] = signals::ref_new([])
   let raw_ingested : signals::Ref[Array[String]] = signals::ref_new([])
   let raw_cache : signals::Ref[Option[(Array[String], Array[String])]] = signals::ref_new(Option::None)
-  let row_of_listed = fn(k : String) -> Option[ChatBodyRow] {
-    if k == "feedback" {
-      return if has_feedback() {
-        Some(ChatBodyRow::new(sfbase::Entry::Feedback, if listed_was.v.is_empty() { .NoGap } else { .Apart }))
-      } else {
-        Option::None
-      }
-    }
-    let r = (listed.row)(k)
-    match r {
-      Some(row) if row.entry is .Working(_) => act_rows.set(k, row)
-      _ => ()
-    }
-    r
+  let row_of_listed = chat_stage_row(listed, has_feedback, listed_was, act_rows)
+  let row_meta_of_listed = chat_stage_metadata(listed, has_feedback, row_of_listed)
+  let input = ChatStageInput::{
+    stage, row_meta_of_listed, here, listed, faces: keeps.faces, queue, out_taken, out_plans, held_by, act_rows, linger_rows,
   }
-  let row_meta_of_listed = fn(k : String) -> Option[ChatRowMeta] {
-    if k == "feedback" {
-      return if has_feedback() { Some(chat_row_meta_of_entry(.Feedback)) } else { Option::None }
-    }
-    let m = (listed.row_meta)(k)
-    if m is Some(meta) && meta.is_working { row_of_listed(k) |> ignore }
-    m
-  }
-  let recompute_bridged_pairs = fn() {
-    stage.recompute_bridged(fn(a, b) {
-      let (ra, rb) = signals::untracked(fn() { (row_of_listed(a), row_of_listed(b)) })
-      let a_mine = match ra {
-        Option::Some(pos) if (match pos.entry { sfbase::Entry::Said(m) => true, _ => false }) => match pos.entry { sfbase::Entry::Said(m) => m.mine && !m.system, _ => panic("unreachable") }
-        Option::Some(at2) if (match at2.entry { sfbase::Entry::Out(o) => true, _ => false }) => match at2.entry { sfbase::Entry::Out(o) => o.state != "failed" && !o.held, _ => panic("unreachable") }
-        _ => false
-      }
-      let b_mine = match rb {
-        Option::Some(pos) if (match pos.entry { sfbase::Entry::Out(o2) => true, _ => false }) => match pos.entry { sfbase::Entry::Out(o2) => o2.joined, _ => panic("unreachable") }
-        Option::Some(at2) if (match at2.entry { sfbase::Entry::Said(m2) => true, _ => false }) => match at2.entry { sfbase::Entry::Said(m2) => m2.mine && !m2.system && collections::ordered_map_contains_mapkey(kept.here, b), _ => panic("unreachable") }
-        _ => false
-      }
-      a_mine && b_mine
-    })
-  }
+  let recompute_bridged_pairs = fn() { chat_stage_bridges(stage, kept, row_meta_of_listed) }
   // Single scheduling entry point for all staged holds: at most one active `v.at_moment` timer for `stage.next_due_at()`.
   let due_token : signals::Ref[Int] = signals::ref_new(0)
   let due_at : signals::Ref[Option[Double]] = signals::ref_new(Option::None)
@@ -1425,95 +1386,10 @@ fn chat_body_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, 
         }
       }
       let pending_faces : Array[(String, AgentFace, AgentOutPlan)] = []
-      let step = stage.ingest(raw_ks, now, can_stage, fn(k) {
-        let row_opt = signals::untracked(fn() { row_of_listed(k) })
-        match row_opt {
-          Option::None =>
-          motion::StageIngestItem::{
-            policy: motion::StagePolicy::{
-              lane: .Content,
-              during_barrier: .Keep,
-              rekey_on_prev_change: false,
-              hold_as_anchor: true,
-              live_removable: true,
-            },
-            starts_barrier_until: Option::None,
-            custom_hold: Option::None,
-          }
-          Option::Some(pos) => match pos.entry { entry => {
-            let pol = chat_entry_policy(entry)
-            let follows = can_stage &&
-            (following_foot.v || signals::untracked(fn() { scroll.glides_to_foot() })) &&
-            !ui::reduced_motion()
-            let instant = sfbase::classic_on_station_now(here.station, "instantReply")
-            let starts_barrier_until = match entry {
-              // (held as long as what was sent flies: Comma's flight is longer than the desktop's, and what comes
-              // in before it lands (an answer, an agent's line) must not move it on its way)
-              sfbase::Entry::Out(_) | sfbase::Entry::Said(_) if can_stage && !instant && sfbase::sent_from_waits(k) =>
-              Some(now + (if sf::comma_look_now() { comma_send_duration_ms } else { sfbase::flight_desk_ms }))
-              _ => Option::None
-            }
-            let custom_hold : Option[motion::StageHoldPlan] = { let subject = entry; match subject {
-              sfbase::Entry::Said(m) if follows && !instant && !m.mine && !collections::ordered_map_contains_mapkey(out_taken, k) && ((m.author_kind == "agent" && pol.comes) || stage.barrier_until() > now) => {
-                let face = if m.author_kind == "agent" {
-                  collections::ordered_map_get_mapkey(keeps.faces, signals::untracked(fn() { message_agent_of(here, m.by.agent) }))
-                } else {
-                  None
-                }
-                let agent = signals::untracked(fn() { message_agent_of(here, m.by.agent) })
-                let from = sf::dmax(now, stage.barrier_until())
-                let plan = match face {
-                  Some(f) => agent_out_plan(f, queue.next_at(agent, from, lead=sfbase::Pose::Fold.ms()))
-                  Option::None => agent_out_plan_faceless(queue.next_at(agent, from))
-                }
-                queue.commit(agent, plan.spit_end)
-                out_plans.set(k, plan)
-                if face is Some(_) || plan.float_at > now {
-                  let ends = if face is Some(_) && m.ending != "" && !m.system {
-                    chat_agent_of(here, m)
-                  } else {
-                    None
-                  }
-                  match face {
-                    Some(f) => {
-                      held_by.set(k, (f, ends))
-                      pending_faces.push((k, f, plan))
-                    }
-                    Option::None => ()
-                  }
-                  let linger_key = match ends {
-                    Some(a) => {
-                      let ak = "act:" + a.key
-                      let row = match signals::untracked(fn() { (listed.row)(ak) }) {
-                        Some(r) => Some(r)
-                        Option::None => collections::ordered_map_get_mapkey(act_rows, ak)
-                      }
-                      match row {
-                        Some(r) => {
-                          linger_rows.set(ak, r)
-                          Some(ak)
-                        }
-                        Option::None => Option::None
-                      }
-                    }
-                    Option::None => Option::None
-                  }
-                  Some(motion::StageHoldPlan::{ release_at: plan.float_at, has_custom_plan: face is Some(_), linger_key: linger_key })
-                } else {
-                  Option::None
-                }
-              }
-              _ => Option::None
-            } }
-            let stage_policy = if follows {
-              pol.stage
-            } else {
-              motion::StagePolicy::{ ..pol.stage, during_barrier: .Keep }
-            }
-            motion::StageIngestItem::{ policy: stage_policy, starts_barrier_until: starts_barrier_until, custom_hold: custom_hold }
-          }, _ => panic("unreachable") }
-        }
-      })
+      let step = input.ingest(raw_ks, now, can_stage, fn() {
+        let follows = can_stage && (following_foot.v || signals::untracked(fn() { scroll.glides_to_foot() })) && !ui::reduced_motion()
+        (follows, sfbase::classic_on_station_now(here.station, "instantReply"))
+      }, pending_faces)
       let dropped_faces : Array[AgentFace] = []
       for dk in step.dropped_held {
         match collections::ordered_map_get_mapkey(held_by, dk) {
@@ -3159,4 +3035,144 @@ fn chat_stage_rows(stage : motion::ListStage, staged_keys : () -> Array[String],
       clear_list_keys_index()
     },
   }
+}
+
+///|
+fn chat_stage_row(listed : ChatBodyList, has_feedback : () -> Bool, listed_was : signals::Ref[Array[String]], act_rows : collections::OrderedMap[String, ChatBodyRow]) -> (String) -> Option[ChatBodyRow] {
+  fn(k : String) -> Option[ChatBodyRow] {
+    if k == "feedback" {
+      return if has_feedback() {
+        Some(ChatBodyRow::new(sfbase::Entry::Feedback, if listed_was.v.is_empty() { .NoGap } else { .Apart }))
+      } else {
+        Option::None
+      }
+    }
+    let r = (listed.row)(k)
+    match r {
+      Some(row) if row.entry is .Working(_) => act_rows.set(k, row)
+      _ => ()
+    }
+    r
+  }
+}
+
+///|
+fn chat_stage_metadata(listed : ChatBodyList, has_feedback : () -> Bool, row_of_listed : (String) -> Option[ChatBodyRow]) -> (String) -> Option[ChatRowMeta] {
+  fn(k : String) -> Option[ChatRowMeta] {
+    if k == "feedback" {
+      return if has_feedback() { Some(chat_row_meta_of_entry(.Feedback)) } else { Option::None }
+    }
+    let m = (listed.row_meta)(k)
+    if m is Some(meta) && meta.is_working { row_of_listed(k) |> ignore }
+    m
+  }
+}
+
+///|
+fn chat_stage_bridges(stage : motion::ListStage, kept : ChatBodyKept, row_meta_of_listed : (String) -> Option[ChatRowMeta]) -> Unit {
+  stage.recompute_bridged(fn(a, b) {
+    let (ma, mb) = signals::untracked(fn() { (row_meta_of_listed(a), row_meta_of_listed(b)) })
+    guard ma is Some(left) && mb is Some(right) else { return false }
+    left.bridge_left && (right.bridge_right_out || (right.bridge_right_said && collections::ordered_map_contains_mapkey(kept.here, b)))
+  })
+}
+
+///|
+struct ChatStageInput {
+  stage : motion::ListStage
+  row_meta_of_listed : (String) -> Option[ChatRowMeta]
+  here : MessageNodeHere
+  listed : ChatBodyList
+  faces : collections::OrderedMap[String, AgentFace]
+  queue : motion::SerialQueue
+  out_taken : collections::OrderedMap[String, AgentOutPlan]
+  out_plans : collections::OrderedMap[String, AgentOutPlan]
+  held_by : collections::OrderedMap[String, (AgentFace, Option[sfbase::Agent])]
+  act_rows : collections::OrderedMap[String, ChatBodyRow]
+  linger_rows : collections::OrderedMap[String, ChatBodyRow]
+}
+
+///|
+fn ChatStageInput::ingest(
+  self : ChatStageInput,
+  raw_ks : Array[String],
+  now : Double,
+  can_stage : Bool,
+  flags : () -> (Bool, Bool),
+  pending_faces : Array[(String, AgentFace, AgentOutPlan)],
+) -> motion::StageStepResult {
+  // Read preferences only when the stage inspects an existing row.
+  let mut cached_flags : Option[(Bool, Bool)] = None
+  self.stage.ingest(raw_ks, now, can_stage, fn(k) {
+    guard signals::untracked(fn() { (self.row_meta_of_listed)(k) }) is Some(meta) else {
+      return motion::StageIngestItem::{ policy: chat_content_stage(), starts_barrier_until: None, custom_hold: None }
+    }
+    let (follows, instant) = match cached_flags {
+      Some(pair) => pair
+      None => {
+        let pair = flags()
+        cached_flags = Some(pair)
+        pair
+      }
+    }
+    // Keep the flight in place until it lands, even when the reader has left the foot.
+    let starts_barrier_until = if meta.instant_msg && can_stage && !instant && sfbase::sent_from_waits(k) {
+      Some(now + (if sf::comma_look_now() { comma_send_duration_ms } else { sfbase::flight_desk_ms }))
+    } else {
+      None
+    }
+    let custom_hold : Option[motion::StageHoldPlan] = if meta.hold_said && follows && !instant && !collections::ordered_map_contains_mapkey(self.out_taken, k) && ((meta.is_agent_said && meta.comes) || self.stage.barrier_until() > now) {
+      let face = if meta.is_agent_said {
+        collections::ordered_map_get_mapkey(self.faces, signals::untracked(fn() { message_agent_of(self.here, meta.by_agent) }))
+      } else {
+        None
+      }
+      let agent = signals::untracked(fn() { message_agent_of(self.here, meta.by_agent) })
+      let from = sf::dmax(now, self.stage.barrier_until())
+      let plan = match face {
+        Some(f) => agent_out_plan(f, self.queue.next_at(agent, from, lead=sfbase::Pose::Fold.ms()))
+        Option::None => agent_out_plan_faceless(self.queue.next_at(agent, from))
+      }
+      self.queue.commit(agent, plan.spit_end)
+      self.out_plans.set(k, plan)
+      if face is Some(_) || plan.float_at > now {
+        let ends = if face is Some(_) && meta.said_ends_turn {
+          chat_agent_of_key(self.here, meta.by_agent)
+        } else {
+          None
+        }
+        match face {
+          Some(f) => {
+            self.held_by.set(k, (f, ends))
+            pending_faces.push((k, f, plan))
+          }
+          Option::None => ()
+        }
+        let linger_key = match ends {
+          Some(a) => {
+            let ak = "act:" + a.key
+            let row = match signals::untracked(fn() { (self.listed.row)(ak) }) {
+              Some(r) => Some(r)
+              Option::None => collections::ordered_map_get_mapkey(self.act_rows, ak)
+            }
+            match row {
+              Some(r) => {
+                self.linger_rows.set(ak, r)
+                Some(ak)
+              }
+              Option::None => Option::None
+            }
+          }
+          Option::None => Option::None
+        }
+        Some(motion::StageHoldPlan::{ release_at: plan.float_at, has_custom_plan: face is Some(_), linger_key: linger_key })
+      } else {
+        Option::None
+      }
+    } else {
+      None
+    }
+    let stage_policy = if follows { meta.stage } else { motion::StagePolicy::{ ..meta.stage, during_barrier: .Keep } }
+    motion::StageIngestItem::{ policy: stage_policy, starts_barrier_until, custom_hold }
+  })
 }
