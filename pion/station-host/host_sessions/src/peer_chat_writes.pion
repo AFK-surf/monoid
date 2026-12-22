@@ -297,19 +297,18 @@ fn peer_notice_at(db : sql_db::Db, cloud : base_codec::Json, ws : String, peer :
     None => ()
   }
   let state = field(ask,"state")
-  if !["all_done","need_human","failed","stopped"].contains(state) { return Err(reject("state must be all_done, need_human, failed or stopped")) }
+  if !["all_done","need_human","failed","stopped",OPENER_COMPACT_FAILED].contains(state) { return Err(reject("state must be all_done, need_human, failed, stopped or compact_failed")) }
   let record = match opened_notice_record(db,cloud,ws,peer,ask)? {
     Some(row) => row
     None => return Err(reject(parent+" opened no chat "+child+" on that station"))
   }
   let lead = sql_db::row_val(record,"led")
   if lead is Num(n,_) && n == 0.0 { return Ok(base_codec::json_obj([("told",base_codec::json_bool(false))])) }
-  let compact = prop(ask,"compactFailed") is Bool(true)
-  let set = if compact { 0 } else { db.run_opened_view_child("UPDATE opened_chats SET state=?1 WHERE child_station=?2 AND child=?3",[base_codec::json_str(state),sql_db::row_val(record,"child_station"),base_codec::json_str(child)],child,true)? }
+  let set = if state == OPENER_COMPACT_FAILED { 0 } else { db.run_opened_view_child("UPDATE opened_chats SET state=?1 WHERE child_station=?2 AND child=?3",[base_codec::json_str(state),sql_db::row_val(record,"child_station"),base_codec::json_str(child)],child,true)? }
   // (the opener, a session here, told its led chat's state: store.ts `setOpenedState`)
   if set > 0 { on_changed(parent) }
   let title = optional(field(ask,"title")).unwrap_or(optional(text_column(record,"title")).unwrap_or(child))
-  on_notify(parent,opener_notice_text(title,text_column(record,"link"),if compact { OPENER_COMPACT_FAILED } else { state },field(ask,"words"),lead is Num(n,_) && n == 1.0))
+  on_notify(parent,opener_notice_text(title,text_column(record,"link"),state,field(ask,"words"),lead is Num(n,_) && n == 1.0))
   Ok(base_codec::json_obj([("told",base_codec::json_bool(true))]))
 }
 

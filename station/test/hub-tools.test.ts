@@ -1855,6 +1855,12 @@ test("a chat opened here and moved to another station since: that station tells 
   await settle();
   const told = [...runtimeOf(near, keyA).steers, ...runtimeOf(near, keyA).prompts.slice(1)].join("\n");
   assert.ok(matches(told, ["演练", "ended its turn all_done", "读回 drill.txt"]), told);
+  // Its context could not be compacted there: told why, its state as it was.
+  assert.deepEqual(noticeForPeer(near.hub, "far", { session: child, to: keyA, state: "compact_failed", words: "太短" }), { told: true });
+  assert.equal(near.store.openedBy(keyA)[0]!.state, "all_done");
+  await settle();
+  const compact = [...runtimeOf(near, keyA).steers, ...runtimeOf(near, keyA).prompts.slice(1)].join("\n");
+  assert.ok(matches(compact, ["its context could not be compacted: 太短"]), compact);
   // Only the station it went to.
   assert.throws(() => noticeForPeer(near.hub, "elsewhere", { session: child, to: keyA, state: "all_done" }), /opened no chat/);
   // Handed to a person since (led false): its opener is told no more of it, its row's state left as it was (the Pion
