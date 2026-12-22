@@ -114,7 +114,7 @@ fn finish_with(w_opt : Option[World], e : SessionEngine, db : sql_db::Db, key : 
     _ => ()
   }
   let decl = text_column(row,"declared")
-  match (opener,opener_state(decl,error,text_column(row,"need"))) {
+  match (opener,opener_state(decl,error,text_column(row,"need"),kind=text_column(row,"kind"))) {
     (Some(tell),Some((state,words))) => tell(turn,key,state,words)
     _ => ()
   }

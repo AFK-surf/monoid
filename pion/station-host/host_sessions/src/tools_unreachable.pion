@@ -429,6 +429,12 @@ fn handle_tools_unheard_turn_end(
     Some(r) => host_runtime::cancel(r.stop)
     None => ()
   }
+  // A followed turn can return its runner to left before we receive Ended.
+  end_left_of(owner, key)
+  // Keep tracking a runner that did not exit, but never attach to it for the retry.
+  for id in owner.left.keys() {
+    if owner.left[id].key == key { mark_who_stale(station_drivers::runners_dir(owner.data, "/"), id) }
+  }
   let restarts = owner.failover.tools.restarts.get(key).unwrap_or(0)
   if restarts == 0 {
     owner.failover.tools.restarts.set(key, 1)
