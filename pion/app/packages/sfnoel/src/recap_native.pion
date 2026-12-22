@@ -716,7 +716,7 @@ fn recap_native_bottom_node(slot : view::View, nat : RecapNative, sides : () -> 
     }), loc=nr_loc)
     |> ignore
 
-    // 1. Caption or end title (`Merry Christmas` + `monoid · 2026`), faded and lifted via compositor offset.
+    // 1. Caption or end title (`Merry Christmas` + `Monoid · 2026`), faded and lifted via compositor offset.
     bot.show(at_once=true, cap_shown, fn(cap) {
       cap
       .max_width(.By(fn() { Some(nr_inner_w(cap.window().0, sides)) }), loc=nr_loc)
@@ -747,7 +747,7 @@ fn recap_native_bottom_node(slot : view::View, nat : RecapNative, sides : () -> 
             let sz = nr_clamp(sf::dmin(w * 0.092, h * 0.068) / fs, 22.0, sf::dmax(22.0, 54.0 / fs))
             view::WordsLook::{ ..view::words_plain, size: sz, weight: 300, line: sz * 1.35, wrap: false }
           }, recap_ivory_ink)
-          nr_words_by(c, fn() { "monoid · 2026" }, fn() {
+          nr_words_by(c, fn() { "Monoid · 2026" }, fn() {
             let (w, h) = c.window()
             let fs = sf::dmax(1.0, ui::font_scale())
             let merry_sz = nr_clamp(sf::dmin(w * 0.092, h * 0.068) / fs, 22.0, sf::dmax(22.0, 54.0 / fs))
@@ -981,7 +981,10 @@ fn recap_native_year_node(slot : view::View, sess : RecapSession, nat : RecapNat
       .radius(.By(fn() { if compact_panel() { 18.0 } else { 24.0 } }), loc=nr_loc)
       |> ignore
       card.scrolls(view::Scroll::new(), slop=ui::touch_slop(), bar=ui::tree_scroll_bar(), fn(sc) {
-        sc.pick(fn() { sess.summary_sig.get() }, fn(c, _) {
+        sc.pick(fn() {
+          let (_, wh) = panel.window()
+          sess.summary_sig.get() + "|" + (panel_avail_w().floor().to_int() / 4).to_string() + "x" + (wh.floor().to_int() / 4).to_string()
+        }, fn(c, _) {
           recap_poster_canvas_node(c, sess.summary, false, avail_w=Some(panel_avail_w), frosted=winter_snow_on())
         }, loc=nr_loc)
       })

@@ -895,6 +895,66 @@ fn ClientCore::evaluate_usage_workload_topic(self : ClientCore, id : Int64, topi
   }
 }
 
+/// The `usageRecap` topic: personal full-year recap aggregated across stations.
+fn ClientCore::evaluate_usage_recap_topic(self : ClientCore, id : Int64, topic : protocol::Topic) -> Option[protocol::CoreEvent] {
+  let ws_scope = match topic.param("scope") {
+    Some(base_codec::Json::Str(s)) => s
+    _ => self.workspace
+  }
+  let year_raw = match topic.param("year") {
+    Some(base_codec::Json::Num(n, _)) => n.to_int()
+    _ => 2026
+  }
+  let year = if year_raw >= 2000 && year_raw <= 2100 { year_raw } else { 2026 }
+  let tz = self.utc_offset_min
+  let scope_ok = !self.membership.is_unauthenticated() && !self.membership.is_session_invalidated() && (ws_scope.length() == 0 || self.can_read_confirmed_key(ws_scope, "workspace:" + ws_scope))
+  let ws_doc_ok = ws_scope.length() > 0 && self.can_read_confirmed_key(ws_scope, "workspace:" + ws_scope)
+  let briefs = self.briefs_or_overview_fallback(ws_scope, scope_ok)
+  let stations_pending = self.live && !self.membership.is_unauthenticated() && !self.membership.is_session_invalidated() && (
+    !scope_ok || (briefs.length() == 0 && (!ws_doc_ok || !present::cj_is_obj(self.workspace_doc_json(ws_scope))))
+  )
+  if scope_ok && briefs.length() > 0 {
+    self.preload_station_recaps_from_db(ws_scope, year, tz)
+  }
+  let sources : Array[present::UsageRecapSource] = []
+  for i in 0..<briefs.length() {
+    let b = briefs[i]
+    let allowed = scope_ok && self.can_read_station_key(b.address, "chats:" + b.address)
+    if !allowed {
+      continue
+    }
+    let k = recap_cache_key_cc(b.address, year, tz)
+    if self.live && b.online {
+      if self.station_recaps_live.get(k) != Some(true) && self.station_recaps_refused.get(k) != Some(404) {
+        self.want_station_recap(b.address, year, tz, false)
+      }
+    }
+    let refused_code = self.station_recaps_refused.get(k)
+    let refused_404 = refused_code == Some(404)
+    let failed = match refused_code {
+      Some(code) => code != 404
+      None => false
+    }
+    let is_live = self.station_recaps_live.get(k) == Some(true)
+    let loading = self.live && b.online && !is_live && !refused_404 && !failed
+    sources.push(present::UsageRecapSource::{
+      station: b.address,
+      online: b.online,
+      doc: self.station_recaps.get(k),
+      refused_404,
+      failed,
+      loading,
+    })
+  }
+  let raw_view = present::usage_recap_view(sources, year, self.rt.now(), tz, self.lang)
+  let view = if stations_pending {
+    present::as_shaped("UsageRecapView", present::cj_with(raw_view, "reading", base_codec::json_bool(true)))
+  } else {
+    raw_view
+  }
+  Some(protocol::CoreEvent::Value(id, view, None))
+}
+
 /// The `agentRates` topic (`views.ts` `#agentRates` + `agent-rates.ts`).
 fn ClientCore::evaluate_agent_rates_topic(self : ClientCore, id : Int64, topic : protocol::Topic) -> Option[protocol::CoreEvent] {
   let ws_scope = match topic.param("scope") {

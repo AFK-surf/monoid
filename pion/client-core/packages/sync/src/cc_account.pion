@@ -356,6 +356,7 @@ pub fn ClientCore::clear_account_scoped_runtime_state(self : ClientCore) -> Unit
   self.workload_waiting.clear()
   self.workload_tags.clear()
   self.workload_nearest.clear()
+  self.clear_all_recaps()
   self.stale_build_armed_for = 0L
   self.station_usage.clear()
   self.usage_memo.clear()

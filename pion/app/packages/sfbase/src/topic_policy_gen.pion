@@ -134,6 +134,7 @@ fn topic_policy_known(name : String, _params : codec::Json) -> Bool {
     "stationRates" => true
     "usage" => true
     "usageWorkload" => true
+    "usageRecap" => true
     "agentRates" => true
     "fleet" => true
     "stationUpdates" => true
@@ -277,6 +278,7 @@ pub fn topic_policy_keep_by(name : String, params : codec::Json, views : Bool, p
     "chatGpus" => if views && !topic_policy_typed(params) { 16 } else { 0 }
     "chatOutline" => if views && !topic_policy_typed(params) { 8 } else { 0 }
     "usageWorkload" => if views && policy && !topic_policy_typed(params) { 8 } else { 0 }
+    "usageRecap" => if views && policy && !topic_policy_typed(params) { 8 } else { 0 }
     "agentRates" => if views && !topic_policy_typed(params) { 4 } else { 0 }
     "drivePlace" => if views && !topic_policy_typed(params) { 24 } else { 0 }
     "releases" => if views && policy && !topic_policy_typed(params) { 4 } else { 0 }
@@ -309,7 +311,7 @@ pub fn topic_policy_show_kept_by(name : String, params : codec::Json, views : Bo
   }
   match name {
     "folders" | "folder" | "tags" | "chatRow" | "station" | "profile" | "profileDetail" | "connect" | "connectCandidates" | "agentCard" | "pick" | "chatJobs" | "chatGpus" | "chatOutline" | "agentRates" | "drivePlace" => true
-    "presets" | "profilesOverview" | "modelCache" | "otherPresets" | "usageWorkload" | "releases" | "fonts" => policy
+    "presets" | "profilesOverview" | "modelCache" | "otherPresets" | "usageWorkload" | "usageRecap" | "releases" | "fonts" => policy
     "stationMove" =>
     match topic_policy_param_str(params, "to") {
       Some("") => policy

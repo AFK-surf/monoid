@@ -267,7 +267,7 @@ export const ARGS_ONLY: ReadonlySet<string> = new Set([...MOVED_ARGS_ONLY, "memo
 /// `HISTORY`, `PLACE_OPS`, `TAIL_READ`, and the checkpoint, every read there is.
 const MOVED = new Set([
   ...MOVED_ARGS_ONLY, "sharedOf", "sharedChats", "chatMarks", "entries", "letters", "summary", "sessions", "session", "threads",
-  "thread", "turnNotices", "saidNotices", "chats", "chatRows", "outflowChats", "openJobs", "resourceChats", "usage",
+  "thread", "turnNotices", "saidNotices", "chats", "chatRows", "outflowChats", "openJobs", "resourceChats", "usage", "usageRecap",
   "outflowUsage", "changed",
 ]);
 /// Every read the reader answers, by its name: what the scale gate's coverage is counted of (test/scale-reads.test.ts).

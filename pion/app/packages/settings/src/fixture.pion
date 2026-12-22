@@ -4522,6 +4522,11 @@ pub fn fixture_topic(mode : String, name : String, params : collections::Ordered
       Some(codec::Json::String(s)) => s
       _ => ""
     }, details_pending=mode == "settings-usage-details-pending", fleet=mode.contains("stations-overview-fleet")),)
+    "usageRecap" =>
+    Some(fx_usage_recap(match params.get("year") {
+      Some(codec::Json::Number(n, _)) => n.to_int()
+      _ => 2026
+    }))
     "archive" =>
     Some(fx_archive(q=match params.get("q") {
       Some(codec::Json::String(q)) => q
@@ -6642,6 +6647,85 @@ fn fx_newest_series(which : String) -> Array[(String, Array[(String, String)])] 
       ("Haiku", [("claude-haiku-5-5", "Haiku 5.5"), ("claude-haiku-4-5-20251001", "Haiku 4.5")]),
     ]
   }
+}
+
+fn fx_usage_recap(year : Int) -> codec::Json {
+  let y = if year >= 2000 && year <= 2100 { year } else { 2026 }
+  let daily : Array[codec::Json] = []
+  let mut active_days = 0
+  let mut cur_streak = 0
+  let mut max_streak = 0
+  for i in 0..<356 {
+    let wd = (4 + i) % 7
+    let is_weekend = wd == 0 || wd == 6
+    let season = if i < 60 { 0.42 } else if i < 150 { 0.65 } else if i < 230 { 0.52 } else if i < 310 { 0.78 } else { 0.88 }
+    let in_streak = i >= 288 && i < 330
+    let is_peak = i == 327 || i == 328 || i == 312 || i == 298 || i == 254 || i == 140
+    let v = if is_peak {
+      0.96
+    } else if in_streak {
+      let wave = ((i * 19 + 7) % 10).to_double() / 18.0
+      if 0.42 + wave > 0.90 { 0.90 } else { 0.42 + wave }
+    } else if is_weekend && (i % 3 != 0) {
+      0.0
+    } else if !is_weekend && (i % 13 == 0) {
+      0.0
+    } else {
+      let jitter = ((i * 37 + 11) % 100).to_double() / 220.0
+      let raw = season * 0.68 + jitter
+      if raw > 0.89 { 0.89 } else if raw < 0.08 { 0.08 } else { raw }
+    }
+    let rounded = (v * 1000.0 + 0.5).floor() / 1000.0
+    if rounded > 0.0 {
+      active_days += 1
+      cur_streak += 1
+      if cur_streak > max_streak {
+        max_streak = cur_streak
+      }
+    } else {
+      cur_streak = 0
+    }
+    daily.push(codec::Json::Number(rounded, Option::None))
+  }
+  let monthly : Array[codec::Json] = []
+  for x in [0.38, 0.44, 0.62, 0.58, 0.71, 0.54, 0.49, 0.66, 0.78, 0.85, 1.0, 0.82] {
+    monthly.push(codec::Json::Number(x, Option::None))
+  }
+  let is_en = sf::language() == "en"
+  let calls_text = if is_en { "112K calls" } else { "11.2 万 次" }
+  let tokens_text = if is_en { "16.8B" } else { "168 亿" }
+  obj([
+    ("year", codec::Json::Number(y.to_double(), Option::None)),
+    ("startDay", str("2026-01-01")),
+    ("endDay", str("2026-12-22")),
+    ("startWeekday", codec::Json::Number(4.0, Option::None)),
+    ("yearDays", codec::Json::Number(365.0, Option::None)),
+    ("endsToday", codec::Json::True),
+    ("costText", str("$14,820")),
+    ("callsText", str(calls_text)),
+    ("tokensText", str(tokens_text)),
+    ("activeDays", codec::Json::Number(active_days.to_double(), Option::None)),
+    ("streakDays", codec::Json::Number(max_streak.to_double(), Option::None)),
+    ("busiestLabel", str("11/24")),
+    ("busiestValue", str("$248")),
+    ("dailyBars", codec::Json::Array(daily)),
+    ("monthlyBars", codec::Json::Array(monthly)),
+    ("models", codec::Json::Array([
+      obj([("title", str("Opus 5.5")), ("share", codec::Json::Number(0.48, Option::None)), ("costText", str("$7,114")), ("tokensText", str("7.9B"))]),
+      obj([("title", str("Gemini 4 Neon")), ("share", codec::Json::Number(0.24, Option::None)), ("costText", str("$3,557")), ("tokensText", str("4.2B"))]),
+      obj([("title", str("Sonnet 5.5")), ("share", codec::Json::Number(0.16, Option::None)), ("costText", str("$2,371")), ("tokensText", str("2.8B"))]),
+      obj([("title", str("GPT-6.2 Sol")), ("share", codec::Json::Number(0.08, Option::None)), ("costText", str("$1,186")), ("tokensText", str("1.3B"))]),
+      obj([("title", str("Haiku 5.5")), ("share", codec::Json::Number(0.04, Option::None)), ("costText", str("$592")), ("tokensText", str("0.6B"))]),
+    ])),
+    ("topChats", codec::Json::Array([
+      obj([("title", str("GPU Layout Engine Refactor")), ("valueText", str("$1,420")), ("tokensText", str("1.8B")), ("costText", str("$1,420"))]),
+      obj([("title", str("Station Sync Parity & ETag Cache")), ("valueText", str("$980")), ("tokensText", str("1.2B")), ("costText", str("$980"))]),
+      obj([("title", str("2026 Holiday Recap Poster")), ("valueText", str("$640")), ("tokensText", str("820M")), ("costText", str("$640"))]),
+    ])),
+    ("reading", codec::Json::False),
+    ("partial", codec::Json::False),
+    ("empty", codec::Json::False),
+  ])
 }
 
 ///|

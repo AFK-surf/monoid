@@ -149,6 +149,7 @@ export const TOPICS = {
   stationRates: { station: S },
   usage: { scope: S, days: ["u32", "skip"], split: ["string", "skip"], only: ["object", "skip"], day: ["string", "skip"], all: ["bool", "skip"], prices: ["bool", "skip"], autoToOwner: ["bool", "skip"] },
   usageWorkload: { scope: S, days: ["u32", "skip"], day: ["string", "skip"], station: ["string", "skip"] },
+  usageRecap: { scope: S, year: ["u32", "skip"] },
   agentRates: { scope: S },
   fleet: { scope: S },
   // The workspace's stations whose newer release waits for this person (views/station-updates.ts).

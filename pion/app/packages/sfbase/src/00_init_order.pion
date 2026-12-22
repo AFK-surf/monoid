@@ -4744,6 +4744,11 @@ let words_keys : String =
 "web-main.recap.machinesIdle\u{1e}" +
 "web-main.recap.machinesOnline\u{1e}" +
 "web-main.recap.merry\u{1e}" +
+"web-main.recap.monthApr\u{1e}" +
+"web-main.recap.monthDec\u{1e}" +
+"web-main.recap.monthJan\u{1e}" +
+"web-main.recap.monthJul\u{1e}" +
+"web-main.recap.monthOct\u{1e}" +
 "web-main.recap.noPersonalUsage\u{1e}" +
 "web-main.recap.pause\u{1e}" +
 "web-main.recap.peopleCount\u{1e}" +
@@ -4764,8 +4769,11 @@ let words_keys : String =
 "web-main.recap.topModelLabel\u{1e}" +
 "web-main.recap.totalTokens\u{1e}" +
 "web-main.recap.usageLabel\u{1e}" +
+"web-main.recap.usageUnavailable\u{1e}" +
 "web-main.recap.window30d\u{1e}" +
 "web-main.recap.window30dPartial\u{1e}" +
+"web-main.recap.windowYear\u{1e}" +
+"web-main.recap.windowYearPartial\u{1e}" +
 "web-main.recap.workDuration\u{1e}" +
 "web-main.recap.workHours\u{1e}" +
 "web-main.recap.yearBack\u{1e}" +
@@ -10063,11 +10071,11 @@ let en_packed : String =
 "Rail\u{1e}" +
 "Remove from the rail\u{1e}" +
 "Active Days\u{1e}" +
-"Watch again\u{1e}" +
-"PEAK DAY\u{1e}" +
+"Watch Again\u{1e}" +
+"Peak Day\u{1e}" +
 "{n} days\u{1e}" +
-"STATIONS\u{1e}" +
-"MODELS\u{1e}" +
+"Stations\u{1e}" +
+"Models\u{1e}" +
 "TOKENS · 30D\u{1e}" +
 "Hey, look — it's snowing!\u{1e}" +
 "I remember every catchphrase you had in 2026.\u{1e}" +
@@ -10077,12 +10085,12 @@ let en_packed : String =
 "“Think again.”\u{1e}" +
 "“Run it yourself.”\u{1e}" +
 "I'd just said “I found the root cause!”\u{1e}" +
-"and you said “Hold on, I'm just asking.”\u{1e}" +
+"And you said “Hold on, I'm just asking.”\u{1e}" +
 "This year we turned so many “maybe try this”\u{1e}" +
-"into “done!”\u{1e}" +
+"Into “done!”\u{1e}" +
 "And this star on top of the tree is for you.\u{1e}" +
 "If I helped you this year,\u{1e}" +
-"give me a star on GitHub too.\u{1e}" +
+"Give me a star on GitHub too.\u{1e}" +
 "Captions\u{1e}" +
 "Close\u{1e}" +
 "Copied\u{1e}" +
@@ -10090,15 +10098,20 @@ let en_packed : String =
 "30d ago\u{1e}" +
 "Earliest Prompt\u{1e}" +
 "Open in a 3D-capable client to watch the full 2026 Christmas Recap animation.\u{1e}" +
-"Star us on GitHub\u{1e}" +
-"{year}, together\u{1e}" +
+"Star Us on GitHub\u{1e}" +
+"{year}, Together\u{1e}" +
 "Latest Prompt\u{1e}" +
 "Could not load the Christmas Recap asset. Please try again later.\u{1e}" +
 "Preparing Christmas Recap…\u{1e}" +
 "Connected\u{1e}" +
 "Online\u{1e}" +
 "Merry Christmas\u{1e}" +
-"No personal usage from the last 30 days to export\u{1e}" +
+"Apr\u{1e}" +
+"Dec\u{1e}" +
+"Jan\u{1e}" +
+"Jul\u{1e}" +
+"Oct\u{1e}" +
+"No personal usage from this year to export\u{1e}" +
 "Pause\u{1e}" +
 "{n} members\u{1e}" +
 "Replay 2026 Christmas Recap\u{1e}" +
@@ -10109,17 +10122,20 @@ let en_packed : String =
 "Exporting…\u{1e}" +
 "Skip\u{1e}" +
 "Sound\u{1e}" +
-"Start the Christmas recap\u{1e}" +
+"Start the Christmas Recap\u{1e}" +
 "{n}-day streak\u{1e}" +
-"This year\u{1e}" +
+"This Year\u{1e}" +
 "2026 Christmas Recap\u{1e}" +
 "Today\u{1e}" +
 "Top Chats\u{1e}" +
 "Top Model\u{1e}" +
 "Total Tokens\u{1e}" +
 "Estimated Usage\u{1e}" +
+"Couldn't load this year's usage right now. Try again later.\u{1e}" +
 "Last 30 days\u{1e}" +
 "Last 30 days · Partial\u{1e}" +
+"Full Year\u{1e}" +
+"Full Year · Partial\u{1e}" +
 "Work Time\u{1e}" +
 "{n}h\u{1e}" +
 "Back\u{1e}" +
@@ -15440,7 +15456,12 @@ let ja_packed : String =
 "接続済み\u{1e}" +
 "オンライン\u{1e}" +
 "メリークリスマス\u{1e}" +
-"直近 30 日間にエクスポート可能な個人利用量がありません\u{1e}" +
+"4月\u{1e}" +
+"12月\u{1e}" +
+"1月\u{1e}" +
+"7月\u{1e}" +
+"10月\u{1e}" +
+"今年エクスポートできる個人の使用量データはありません\u{1e}" +
 "一時停止\u{1e}" +
 "{n} 人のメンバー\u{1e}" +
 "2026 クリスマス振り返りを再生\u{1e}" +
@@ -15460,8 +15481,11 @@ let ja_packed : String =
 "主力モデル\u{1e}" +
 "総トークン数\u{1e}" +
 "推定利用量\u{1e}" +
+"今年の利用データを読み込めませんでした。しばらくしてからもう一度お試しください。\u{1e}" +
 "直近 30 日間\u{1e}" +
 "直近 30 日間 · 一部データ\u{1e}" +
+"年間\u{1e}" +
+"年間 · 一部データ\u{1e}" +
 "作業時間\u{1e}" +
 "{n} 時間\u{1e}" +
 "戻る\u{1e}" +
@@ -20782,7 +20806,12 @@ let ko_packed : String =
 "연결됨\u{1e}" +
 "온라인\u{1e}" +
 "메리 크리스마스\u{1e}" +
-"최근 30일간 내보낼 개인 사용량이 없습니다\u{1e}" +
+"4월\u{1e}" +
+"12월\u{1e}" +
+"1월\u{1e}" +
+"7월\u{1e}" +
+"10월\u{1e}" +
+"올해 내보낼 수 있는 개인 사용량 데이터가 없습니다\u{1e}" +
 "일시정지\u{1e}" +
 "{n}명\u{1e}" +
 "2026 크리스마스 돌아보기 다시 재생\u{1e}" +
@@ -20802,8 +20831,11 @@ let ko_packed : String =
 "주력 모델\u{1e}" +
 "총 토큰\u{1e}" +
 "예상 사용량\u{1e}" +
+"올해 사용량을 불러오지 못했습니다. 잠시 후 다시 시도해 주세요.\u{1e}" +
 "최근 30일\u{1e}" +
 "최근 30일 · 일부 데이터\u{1e}" +
+"연간\u{1e}" +
+"연간 · 일부 데이터\u{1e}" +
 "작업 시간\u{1e}" +
 "{n}시간\u{1e}" +
 "돌아가기\u{1e}" +
@@ -26124,7 +26156,12 @@ let zh_packed : String =
 "已接入\u{1e}" +
 "在线中\u{1e}" +
 "圣诞快乐\u{1e}" +
-"近 30 天暂无可导出的个人用量\u{1e}" +
+"4月\u{1e}" +
+"12月\u{1e}" +
+"1月\u{1e}" +
+"7月\u{1e}" +
+"10月\u{1e}" +
+"今年还没有可导出的个人用量数据\u{1e}" +
 "暂停\u{1e}" +
 "{n} 位成员\u{1e}" +
 "重播 2026 圣诞回顾\u{1e}" +
@@ -26144,8 +26181,11 @@ let zh_packed : String =
 "主力模型\u{1e}" +
 "Token 总量\u{1e}" +
 "估算用量\u{1e}" +
+"暂时无法加载今年用量，请稍后重试\u{1e}" +
 "近 30 天\u{1e}" +
 "近 30 天 · 部分数据\u{1e}" +
+"全年\u{1e}" +
+"全年 · 部分数据\u{1e}" +
 "工作时长\u{1e}" +
 "{n} 小时\u{1e}" +
 "返回\u{1e}" +
@@ -31466,7 +31506,12 @@ let zh_tw_packed : String =
 "已接入\u{1e}" +
 "在線中\u{1e}" +
 "聖誕快樂\u{1e}" +
-"近 30 天暫無可匯出的個人用量\u{1e}" +
+"4月\u{1e}" +
+"12月\u{1e}" +
+"1月\u{1e}" +
+"7月\u{1e}" +
+"10月\u{1e}" +
+"今年還沒有可匯出的個人用量資料\u{1e}" +
 "暫停\u{1e}" +
 "{n} 位成員\u{1e}" +
 "重播 2026 聖誕回顧\u{1e}" +
@@ -31486,8 +31531,11 @@ let zh_tw_packed : String =
 "主力模型\u{1e}" +
 "Token 總量\u{1e}" +
 "估算用量\u{1e}" +
+"暫時無法載入今年用量，請稍後重試\u{1e}" +
 "近 30 天\u{1e}" +
 "近 30 天 · 部分資料\u{1e}" +
+"全年\u{1e}" +
+"全年 · 部分資料\u{1e}" +
 "工作時長\u{1e}" +
 "{n} 小時\u{1e}" +
 "返回\u{1e}" +

@@ -71,7 +71,7 @@ fn policy_base_of(name : String) -> PolicyBase {
   if name == "doing" {
     return pb_delta(1, None)
   }
-  if name == "presets" || name == "otherPresets" || name == "usageWorkload" || name == "folders" || name == "projects" || name == "tags" ||
+  if name == "presets" || name == "otherPresets" || name == "usageWorkload" || name == "usageRecap" || name == "folders" || name == "projects" || name == "tags" ||
   name == "connectCandidates" || name == "chatOutline" {
     return pb_view_kept(8)
   }
@@ -143,11 +143,11 @@ fn has_search_param(t : Topic) -> Bool {
 /// the ceiling, what is typed for (`q`, a `query`) never kept nor shown kept and a `swr` one `live`.
 pub fn evaluate_topic_policy(t : Topic, topic_policy : Bool = true) -> TopicPolicy {
   let lazy_when_idle = match t.name {
-    "agentRates" | "archive" | "fleet" | "modelCache" | "newChat" | "pick" | "profilesOverview" | "usage" | "usageWorkload" => true
+    "agentRates" | "archive" | "fleet" | "modelCache" | "newChat" | "pick" | "profilesOverview" | "usage" | "usageRecap" | "usageWorkload" => true
     _ => false
   }
   let gated = match t.name {
-    "chatFeedback" | "fonts" | "jobLog" | "modelCache" | "otherPresets" | "presets" | "profilesOverview" | "releases" | "usageWorkload" => true
+    "chatFeedback" | "fonts" | "jobLog" | "modelCache" | "otherPresets" | "presets" | "profilesOverview" | "releases" | "usageRecap" | "usageWorkload" => true
     "stationMove" => match t.param("to") {
       Some(base_codec::Json::Str(to)) => to == ""
       _ => false

@@ -312,7 +312,7 @@ pub fn recap_overlay_node(root : view::View, src : sfbase::Source, sides? : () -
           recap_fallback_card_node(slot, src, sess, sides)
         }
         if state == 5 || state == 3 {
-          // (`workspaces`/`accounts` or personal 30d `usage` come after the recap opened:
+          // (`workspaces`/`accounts` or personal full-year `usageRecap` come after the recap opened:
           // both 3D year view and fallback card follow every snapshot change, including
           // same-account reload or confirmed empty, without keeping stale cached values)
           slot.reacts(fn() {

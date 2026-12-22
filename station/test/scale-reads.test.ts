@@ -164,6 +164,7 @@ function asks(size: ScaleSize, thread: number, mid = ""): [string, string, Recor
     ["outflowChats", "outflowChats", { ws: { workspace: SCALE_WS, home: false }, since, limit: 1000 }],
     ["openJobs", "openJobs", { viewer }],
     ["usage", "usage", { from: now - DAY, to: now, tz: 0, viewer }],
+    ["usageRecap", "usageRecap", { year: String(new Date(now).getUTCFullYear()), tz: "0", reading: false, viewer: { ...viewer, email: "pat@example.com" } }],
     ["usageWorkload", "usageWorkload", { from: String(now - DAY), to: String(now), stepMs: String(15 * 60_000), asOf: String(now), viewer }],
     ["outflowUsage", "outflowUsage", { from: now - DAY, to: now, tz: 0, viewer }],
     ["internalCardEditPage", "internalCardEditPage", { thread, target: "1", before: null }],
