@@ -800,6 +800,119 @@ test "F-33: warm claude_agent refuses compact while resume_lost is pending, reco
   let _ = (station_jobs::sys_fs().remove_dir_all)(root)
 }
 
+test "F-33: warm claude_agent clears resume_lost only after first write succeeds" (w : World) {
+  station_sys::set_world(w)
+  let root = rsd_tmp("f33-warm-write-clear")
+  let data = root + "/data"
+  let home = root + "/home"
+  let cwd = root + "/work"
+  debug_assert(station_sys::mkdir_p(home) && station_sys::mkdir_p(cwd), "mkdir f33-warm-write-clear")
+  f33_seed_chat_db(data, cwd, home, 0)
+  let fresh_uuid = "11111111-2222-4333-8444-555555555556"
+
+  // 1. First write fails while station triggers handover (leave cancelled inside write):
+  // pending_resume_lost must remain true so warm_session_run closes the runner instead of leaving it.
+  let write_attempts = [0]
+  let fail_stop = host_runtime::CancelToken::new()
+  let fail_leave = host_runtime::CancelToken::new()
+  let fail_io = AgentIo::{
+    write: fn(_ : String) -> Result[Unit,String] {
+      write_attempts[0] = write_attempts[0] + 1
+      host_runtime::cancel(fail_leave)
+      Err("write timeout")
+    },
+    read: fn() -> Result[AgentOutput,String] {
+      panic("read must not be called when first write fails")
+    },
+    consumed: fn(_ : Int64) -> Unit {},
+    pid: 0,
+  }
+  let fail_base = warm_input("sess-missing")
+  let fail_in = RunnerInput::{ ..fail_base, data: data, key: "s-f33", profile_home: home, compact: false, turn: "t-write-fail" }
+  let fail_agent = claude_agent(w, fail_io, None, true, fresh_uuid, resume_lost=true)
+  let leave_calls = [0]
+  let close_calls = [0]
+  let fail_told : Channel[String] = Channel::new(1)
+  // non-ui: test fixture user message
+  let (_, left, exited) = warm_session_run(
+    fail_stop,
+    fail_leave,
+    WarmTurn::{ mar: None, input: fail_in, prompt: user_line("继续"), warm_only: false },
+    fail_agent,
+    fail_told,
+    fn() -> Bool { false },
+    fn() -> Option[WarmTurn] { None },
+    fn() -> Unit {},
+    fn(ib : host_runtime::Mailbox[String]) -> Unit { ib.release(w) },
+    fn() -> Unit { leave_calls[0] = leave_calls[0] + 1 },
+    fn() -> Bool { close_calls[0] = close_calls[0] + 1; true },
+  )
+  debug_assert(write_attempts[0] == 1, "expected exactly 1 write attempt, got " + write_attempts[0].to_string())
+  debug_assert(!(fail_agent.leavable)(), "agent must remain non-leavable after first write failure")
+  debug_assert(!left && exited, "write failure during handover must force left=false and exited=true")
+  debug_assert(leave_calls[0] == 0 && close_calls[0] == 1, "handover after failed write must call close_link once and never leave_link")
+  let mut ended_count = 0
+  let mut ended_ok = false
+  for req in rdl_drain_requests(fail_in.sessions) {
+    match req {
+      Written(_, _) => panic("failed first write must not emit Written")
+      RuntimeId(_, _, rid) => panic("failed first write must not emit RuntimeId: " + rid)
+      Ended(k, t, err, _) => {
+        ended_count = ended_count + 1
+        ended_ok = k == "s-f33" && t == "t-write-fail" && err == Some("station stopped")
+      }
+      _ => ()
+    }
+  }
+  debug_assert(ended_count == 1 && ended_ok, "expected exactly 1 Ended(s-f33, t-write-fail, Some(station stopped))")
+  fail_base.inbox.release(w)
+  fail_base.sessions.release(w)
+  fail_base.events.release(w)
+
+  // 2. First write succeeds then read fails: pending_resume_lost clears after the write, so turn 2 does not re-inject.
+  let rf_writes : Array[String] = []
+  let rf_io = AgentIo::{
+    write: fn(s : String) -> Result[Unit,String] {
+      rf_writes.push(s)
+      Ok(())
+    },
+    read: fn() -> Result[AgentOutput,String] {
+      Err("read broken")
+    },
+    consumed: fn(_ : Int64) -> Unit {},
+    pid: 0,
+  }
+  let rf_base = warm_input("sess-missing")
+  let rf_in = RunnerInput::{ ..rf_base, data: data, key: "s-f33", profile_home: home, compact: false, turn: "t-read-fail" }
+  let rf_agent = claude_agent(w, rf_io, None, true, fresh_uuid, resume_lost=true)
+  // non-ui: test fixture user message
+  debug_assert((rf_agent.turn)(WarmTurn::{ mar: None, input: rf_in, prompt: user_line("继续"), warm_only: false }, []).is_err(), "read failure must return Err on turn 1")
+  debug_assert((rf_agent.leavable)(), "agent must become leavable once first write succeeded")
+  debug_assert(rf_writes.length() == 1 && rf_writes[0].contains("Your earlier conversation could not be restored"), "turn 1 must write resume-lost note once")
+  let mut written_count = 0
+  let mut written_ok = false
+  for req in rdl_drain_requests(rf_in.sessions) {
+    match req {
+      Written(k, t) => {
+        written_count = written_count + 1
+        written_ok = k == "s-f33" && t == "t-read-fail"
+      }
+      RuntimeId(_, _, rid) => panic("read failure before init must not emit RuntimeId: " + rid)
+      _ => ()
+    }
+  }
+  debug_assert(written_count == 1 && written_ok, "expected exactly 1 Written(s-f33, t-read-fail)")
+  let rf_in2 = RunnerInput::{ ..rf_in, turn: "t-read-fail-2" }
+  // non-ui: test fixture user message
+  debug_assert((rf_agent.turn)(WarmTurn::{ mar: None, input: rf_in2, prompt: user_line("再试"), warm_only: false }, []).is_err(), "read failure must return Err on turn 2")
+  debug_assert(rf_writes.length() == 2 && !rf_writes[1].contains("Your earlier conversation could not be restored"), "turn 2 must not re-inject resume-lost note")
+  rf_base.inbox.release(w)
+  rf_base.sessions.release(w)
+  rf_base.events.release(w)
+
+  let _ = (station_jobs::sys_fs().remove_dir_all)(root)
+}
+
 test "F-33: direct run_child_typed injects resume-lost only when transcript is missing (not Found or ReadError)" (w : World) {
   station_sys::set_world(w)
   if station_sys::os_name() == "win32" { return }

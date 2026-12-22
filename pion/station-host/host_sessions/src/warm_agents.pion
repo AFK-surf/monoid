@@ -173,7 +173,7 @@ fn warm_agent(w : World, spec : station_drivers::DriverLaunchSpec, runner : Stri
 }
 
 // Claude Code on `io`, holding `token` (`known`: as far as this station knows: runner.pion `ActiveCredential`); its
-// prompt is written as its turn starts, so it may be left at any time except while a `resume_lost` note is pending.
+// prompt is written as its turn starts, so it may be left at any time except until its `resume_lost` note has been written.
 fn claude_agent(w : World, io : AgentIo, token : Option[String], known : Bool, launched_id : String, resume_lost~ : Bool = false) -> WarmAgent {
   let credential = ActiveCredential::{token:token,known:known}
   let scanner = BoundedLineScanner::new(AGENT_FRAME_MAX_BYTES)
@@ -184,13 +184,26 @@ fn claude_agent(w : World, io : AgentIo, token : Option[String], known : Bool, l
       if pending_resume_lost[0] && t.input.compact {
         return Err(CLAUDE_COMPACT_NO_TRANSCRIPT_ERR)
       }
-      let prompt = if pending_resume_lost[0] && !t.input.compact && t.prompt != "" {
-        pending_resume_lost[0] = false
+      let injecting = pending_resume_lost[0] && !t.input.compact && t.prompt != ""
+      let prompt = if injecting {
         claude_prompt_with_resume_lost(t.prompt, t.input, true)
       } else {
         t.prompt
       }
-      stream_turn(w,prompt,t.input,credential,launched_id,io.write,io.read,scanner,io.consumed,fail_kind=fk)
+      let write_fn = if injecting {
+        let first_write : Array[Bool] = [true]
+        fn(s : String) -> Result[Unit,String] {
+          let r = (io.write)(s)
+          if first_write[0] && r.is_ok() {
+            first_write[0] = false
+            pending_resume_lost[0] = false
+          }
+          r
+        }
+      } else {
+        io.write
+      }
+      stream_turn(w,prompt,t.input,credential,launched_id,write_fn,io.read,scanner,io.consumed,fail_kind=fk)
     },
     leavable: fn() -> Bool { !pending_resume_lost[0] },
     close: fn(_ : Bool) -> String { "" },
