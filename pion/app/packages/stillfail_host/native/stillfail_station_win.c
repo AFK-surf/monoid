@@ -757,7 +757,23 @@ static WCHAR *own_release(const WCHAR *data, WCHAR *out, size_t cap) {
              L"Get-ChildItem -LiteralPath $dir -Force | Where-Object { $_.FullName -ne $to -and -not ($_.Name -match '^\\.part\\.(\\d+)$' -and (Get-Process -Id $Matches[1] -ErrorAction SilentlyContinue)) } | Remove-Item -Recurse -Force -ErrorAction SilentlyContinue\"",
              has);
   command[1535] = 0;
-  WCHAR *failed = local_run(command, NULL, data);
+  // (one app at a time: another's, unpacking now, is waited for, then found there)
+  HANDLE one = CreateMutexW(NULL, FALSE, L"Local\\stillfail-station-unpack");
+  DWORD got = one ? WaitForSingleObject(one, 120000) : WAIT_FAILED;
+  if (got != WAIT_OBJECT_0 && got != WAIT_ABANDONED) {
+    if (one) CloseHandle(one);
+    return _wcsdup(L"unpack");
+  }
+  // (and may have put a newer one there: that one is run, and never taken away for this)
+  long now = own_newest(data);
+  if (now > has) {
+    _snwprintf(out, cap, L"%ls\\bundled\\%ld\\stillfail", data, now);
+    out[cap - 1] = 0;
+    _snwprintf(bin, MAX_PATH * 2, L"%ls\\mesh\\target\\release\\stillfail-station.exe", out);
+  }
+  WCHAR *failed = local_file_exists(bin) ? NULL : local_run(command, NULL, data);
+  ReleaseMutex(one);
+  CloseHandle(one);
   if (!failed && local_file_exists(bin)) return NULL;
   free(failed);
   return _wcsdup(L"unpack");

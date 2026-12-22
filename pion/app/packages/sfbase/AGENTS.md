@@ -31,7 +31,10 @@
   `local_starts_most` times, then left to them.
 - The station the app runs (`pion/app/native/station_own.h`; Windows' twin in `stillfail_station_win.c`, changed with it)
   is a child of the app, never a login service: only 添加这台 Mac makes one. This machine's own chats go to a workspace
-  only where it is their person's alone, with no station yet (`local_join_due`); beside colleagues they stay here.
+  only where it is their person's alone, with no station yet and nobody invited (`local_join_due`), and by that join
+  alone, on the cloud's word (`alone`), never one made by hand; beside colleagues they stay
+  here. Joined, the app runs it still as it opens (`local_own_joined`), or this computer reads offline.
   Joined so unasked, it is asked about before the first other person is let in, by every way in (`settings`
   `add_people_after_carried`): nobody joins, and no link is made, until its person said whether it goes, in a step
-  of its own that asks nothing else.
+  of its own that asks nothing else; the cloud holds them to it for one that came meanwhile (`stations_changed`). One a person took out of a
+  workspace never joins it by itself again, however late the asking: the cloud keeps which (`stations_taken_out`).

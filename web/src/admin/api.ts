@@ -42,6 +42,7 @@ const WORDS = errorWords([
   "core-misc.cloud.last_station",
   "core-misc.cloud.locked_workspace",
   "core-misc.cloud.station_in_others",
+  "core-misc.cloud.stations_changed",
   "core-misc.cloud.too_many_workspaces",
   "core-misc.cloud.too_many_invitations",
   "core-misc.cloud.too_many_members",

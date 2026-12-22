@@ -385,8 +385,8 @@ export class CoreDirectory extends DurableObject<Env> {
 
   // ── members, invitations, and roles ─────────────────────────────────────
 
-  addMembers(sub: string, workspace: string, role: Role, emails: unknown, reportsSent = false): { joined: string[]; added: string[]; already: string[]; view: WorkspaceView; mail: AddedMail } {
-    return this.#members.addMembers(sub, workspace, role, emails, reportsSent);
+  addMembers(sub: string, workspace: string, role: Role, emails: unknown, reportsSent = false, seen?: unknown): { joined: string[]; added: string[]; already: string[]; view: WorkspaceView; mail: AddedMail } {
+    return this.#members.addMembers(sub, workspace, role, emails, reportsSent, seen);
   }
 
   mailFailed(workspace: string, emails: string[], sent: string[] = []): void {
@@ -397,8 +397,8 @@ export class CoreDirectory extends DurableObject<Env> {
     return this.#members.removeAdded(sub, workspace, email);
   }
 
-  invite(sub: string, workspace: string, role: Role, email: string | null): Promise<{ token: string; id: string; expires_at: number }> {
-    return this.#members.invite(sub, workspace, role, email);
+  invite(sub: string, workspace: string, role: Role, email: string | null, seen?: unknown): Promise<{ token: string; id: string; expires_at: number }> {
+    return this.#members.invite(sub, workspace, role, email, seen);
   }
 
   previewInvitation(token: string): Promise<{ workspace: string; name: string; role: Role; inviter: string; email: string | null }> {
@@ -553,8 +553,8 @@ export class CoreDirectory extends DurableObject<Env> {
   mayEnroll(sub: string, workspace: string, rig: boolean): void {
     this.#stations.mayEnroll(sub, workspace, rig);
   }
-  createEnrollment(sub: string, workspace: string, name: string): Promise<{ token: string; expires_at: number }> {
-    return this.#stations.createEnrollment(sub, workspace, name);
+  createEnrollment(sub: string, workspace: string, name: string, alone = false, station: string | null = null): Promise<{ token: string; expires_at: number }> {
+    return this.#stations.createEnrollment(sub, workspace, name, alone, station);
   }
 
   createRigEnrollment(sub: string, workspace: string, name: string): Promise<{ token: string; expires_at: number }> {
@@ -581,7 +581,7 @@ export class CoreDirectory extends DurableObject<Env> {
     return this.#stations.createProvisionedEnrollment(keyHash, name);
   }
 
-  enroll(token: string, station: string, version: string | null, join = false, locks = false, rig = false, caps = ""): Promise<{ workspace: string; workspace_name: string; name: string; home: string; rig?: { owner: string; owner_email: string; owner_name: string } }> {
+  enroll(token: string, station: string, version: string | null, join = false, locks = false, rig = false, caps = ""): Promise<{ workspace: string; workspace_name: string; name: string; home: string; alone?: true; rig?: { owner: string; owner_email: string; owner_name: string } }> {
     return this.#stations.enroll(token, station, version, join, locks, rig, caps);
   }
 

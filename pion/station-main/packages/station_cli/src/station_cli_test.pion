@@ -707,6 +707,24 @@ test "enroll: normal, token starting with --, --lock pending code, --stay join" 
   assert_eq(seen_urls[0], "https://app.still.fail/v1/stations/enroll")
   assert_eq(seen_urls[1], "https://app.still.fail/v1/stations/join")
 
+  // The workspace it came into by itself is kept only on the cloud's word, and let go of once put into one by hand
+  let came = MemFs::new()
+  let mut word = ",\"alone\":true"
+  let by_itself = make_test_ports(
+    came,
+    fn(_ : CliHttpRequest) -> Result[CliHttpResponse, String] {
+      ok_json_resp("{\"workspace\":\"ws1\",\"workspace_name\":\"Alpha\",\"name\":\"box1\",\"grant_keys\":null" + word + "}")
+    },
+    fn() -> Int64 { 1800000000000L },
+  )
+  let r_alone = dispatch_cli(["enroll", "https://app.still.fail", "tok1", "--stay", "--data", "/enr"], env, by_itself)
+  assert_eq(r_alone.exit_code, 0)
+  assert_true(by_itself.fs.exists("/enr/mesh/came-alone"))
+  word = ""
+  let r_hand = dispatch_cli(["enroll", "https://app.still.fail", "tok2", "--data", "/enr"], env, by_itself)
+  assert_eq(r_hand.exit_code, 0)
+  assert_true(!by_itself.fs.exists("/enr/mesh/came-alone"))
+
   // Refuses switching station -> rig while active in workspace
   let rig_h = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
   let r3 = dispatch_cli(["enroll", "https://app.still.fail", "tok3", "--rig", rig_h, "--data", "/enr"], env, ports)

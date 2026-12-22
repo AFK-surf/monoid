@@ -104,6 +104,34 @@ int main(void) {
   free(newest);
   sh("rm -r \"$1/bundled/130\"", data, NULL);
 
+  // another app's unpacked a newer one while this one waited for it: that one is taken, and kept
+  sh("rm \"$1/app/BUILD\"", data, NULL);
+  char *held_at = at(data, ".unpack.lock");
+  int held = open(held_at, O_RDWR | O_CREAT, 0600);
+  assert(held >= 0 && flock(held, LOCK_EX) == 0);
+  pid_t waits = fork();
+  if (waits == 0) {
+    close(held);
+    char *got = station_own_release(data, carried, &why);
+    _exit(got && strstr(got, "/bundled/131/") ? 0 : 1);
+  }
+  int waited = 0;
+  sh("cp -R \"$1/bundled/120\" \"$1/bundled/131\"", data, NULL);
+  close(held);
+  assert(waitpid(waits, &waited, 0) == waits && WIFEXITED(waited) && WEXITSTATUS(waited) == 0);
+  free(held_at);
+  sh("[ -d \"$1/bundled/131\" ] && rm -r \"$1/bundled/131\"", data, NULL);
+
+  // no locks on the disk, so another app may be at it: what is there already is never taken away for this
+  sh("mkdir -p \"$1/bundled/140/mine\"", data, NULL);
+  char *archive = at(carried, "station.tar.gz");
+  char *shared[] = {"/bin/sh", "-c", (char *)station_own_unpack_sh, "sh", data, archive, "140", "shared", NULL};
+  assert(station_own_run(shared, NULL) != 0);
+  sh("[ -d \"$1/bundled/140/mine\" ] && [ -z \"$(ls -A \"$1/bundled\" | grep part)\" ] && rm -r \"$1/bundled/140\"", data, NULL);
+  assert(station_own_run(shared, NULL) == 0);
+  sh("[ -x \"$1/bundled/140/stillfail/mesh/target/release/stillfail-station\" ] && [ -d \"$1/bundled/120\" ] && rm -r \"$1/bundled/140\"", data, NULL);
+  free(archive);
+
   // an archive cut short: nothing half unpacked is left to run
   sh("echo 121 > \"$2/station.build\"; head -c 40 \"$2/station.tar.gz\" > \"$2/cut\"; mv \"$2/cut\" \"$2/station.tar.gz\"", root, carried);
   sh("rm -r \"$1/bundled/120\"; echo 119 > \"$1/app/BUILD\"", data, NULL);

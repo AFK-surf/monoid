@@ -306,8 +306,8 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
     let local_here : Array[Bool] = [false]
     // (the workspace this machine's own chats are given to, till its first ask: local_given.pion)
     let local_to : Array[Option[LocalTo]] = [local_to_kept(w, data)]
-    // (the workspace left whose chats were taken back: looked at once)
-    let taken_back : Array[String] = [""]
+    // (the workspace left whose chats are this machine's own again: local_given.pion)
+    let local_back = LocalBack::new(w, data)
     let take_logins = fn() -> Unit {
       let ml = match machine_logins { Some(ml) if local_here[0] => ml; _ => return }
       let made = take_local_logins(w, data, ml.overview_json(w))
@@ -1048,16 +1048,16 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
                 local_here[0] = true
                 take_logins()
               }
-              if ask.viewer.workspace == host_mesh::LOCAL_WORKSPACE && app_carried(app, data) {
-                match left_workspace(w, data) {
-                  Some(ws) => if taken_back[0] != ws && local_taken_back(w, db, data, ws) { taken_back[0] = ws; publish() }
-                  None => { taken_back[0] = "" }
-                }
-              }
+              if app_carried(app, data) && local_back.look(w, db, data, ask.viewer.workspace == host_mesh::LOCAL_WORKSPACE) { publish() }
               match local_to[0] {
-                Some(to) if ask.viewer.workspace == to.workspace && station_common::ascii_lower(ask.viewer.email.trim()) == station_common::ascii_lower(to.email.trim()) => if local_given_done(w, db, data, to) {
-                  local_to[0] = None
-                  publish()
+                Some(to) if ask.viewer.workspace == to.workspace && station_common::ascii_lower(ask.viewer.email.trim()) == station_common::ascii_lower(to.email.trim()) => match local_came_alone(data, to.workspace) {
+                  Some(true) => if local_given_done(w, db, data, to) {
+                    local_to[0] = None
+                    local_back.given(to)
+                    publish()
+                  }
+                  Some(false) => if local_to_keep(w, data, None) is Ok(_) { local_to[0] = None }
+                  None => ()
                 }
                 _ => ()
               }

@@ -674,7 +674,9 @@ pub fn open_add_people(core : Core, here : Here, view : Option[codec::Json], fro
     linking: signals::signal(false, same=fn(a, b) { a == b }),
     link: signals::signal(("", "", "", Option::None), same=fn(a, b) { a == b }),
     there: signals::signal(Option::None),
-    settled: signals::signal(false, same=fn(a, b) { a == b }),
+    seen: signals::signal(codec::Json::Array([])),
+    first: signals::signal(false, same=fn(a, b) { a == b }),
+    settled: signals::signal([], same=fn(a, b) { a == b }),
     removing: signals::signal(false, same=fn(a, b) { a == b }),
     refused: signals::signal("", same=fn(a, b) { a == b }),
     going: signals::signal([], same=fn(a, b) { a == b }),
@@ -720,9 +722,13 @@ struct AddPeople {
   linking : signals::Signal[Bool]
   link : signals::Signal[(String, String, String, Option[Double])]
   /// The stations the desktop app carries that are to be asked about (add_people_carried), none known until the
-  /// workspace's are read; and whether their person said what is to be done with them.
+  /// workspace's are read; and the ids of those their person said what is to be done with.
   there : signals::Signal[Option[Array[codec::Json]]]
-  settled : signals::Signal[Bool]
+  /// The ids of every station shown there, said with who is let in (`add_people_seen`).
+  seen : signals::Signal[codec::Json]
+  /// Whether the cloud said its person is alone there, whatever `view` says.
+  first : signals::Signal[Bool]
+  settled : signals::Signal[Array[String]]
   /// Of several, the ids of those to be taken out (all at first), and of those already out: one after them may fail.
   going : signals::Signal[Array[String]]
   out : signals::Signal[Array[String]]
@@ -734,30 +740,76 @@ struct AddPeople {
 ///|
 /// The stations the desktop app carries that are in the workspace, asked about as its person lets the first other one in:
 /// they came in by themselves while nobody else could read them (sfbase's local_join_due). None of them once anyone else
-/// is in, added or invited: they were asked then. Not known (`None`) until the stations are read.
+/// is in, added or invited: they were asked then. One nothing was read of yet (away, on a device new to it) may be one, so
+/// it is asked about too (add_people_unread). Not known (`None`) until the stations are read.
 fn add_people_carried(core : Core, here : Here, st : AddPeople) -> Option[Array[codec::Json]] {
-  if items(st.view, "members").length() != 1 || items(st.view, "added").length() > 0 || items(st.view, "invitations").length() > 0 { return Some([]) }
+  if !add_people_first(st) { return Some([]) }
   match stations_of(core, here).value {
-    Some(codec::Json::Array(a)) => Some(collections::arr_filter(a, fn(s) { station_capability(Some(s), "appCarried") }))
+    Some(codec::Json::Array(a)) => Some(collections::arr_filter(a, fn(s) { station_capability(Some(s), "appCarried") || add_people_unread(s) }))
     _ => None
   }
 }
 
 ///|
+/// Whether nobody but its person is in the workspace, nor was let into it: as it was when this opened, or as the cloud
+/// said since (`first`: another's invitation taken back meanwhile, say).
+fn add_people_first(st : AddPeople) -> Bool {
+  st.first.get() || items(st.view, "members").length() == 1 && items(st.view, "added").length() == 0 && items(st.view, "invitations").length() == 0
+}
+
+///|
+/// The stations someone is let in beside, none where nothing was asked: the cloud lets no first other one in where a
+/// station that came by itself is not among them (`stations_changed`, add_people_refused).
+fn add_people_seen(core : Core, here : Here, st : AddPeople) -> codec::Json {
+  match if add_people_first(st) { stations_of(core, here).value } else { None } {
+    Some(codec::Json::Array(a)) => codec::Json::Array(collections::arr_map(a, fn(s) { str(text(Some(s), "id")) }))
+    _ => codec::Json::Array([])
+  }
+}
+
+///|
+/// Why nobody was let in, said under the form; where a station is to be asked about first, pressed again it is.
+fn add_people_refused(st : AddPeople, e : codec::Json) -> Unit {
+  if text(Some(e), "code") == "stations_changed" { st.first.set(true) }
+  st.error.set(error_text(e))
+}
+
+///|
+/// Whether it is not known who runs station `s`: nothing was read of it yet, or it is of a build the app carried before
+/// a station said so (`appCarried`).
+fn add_people_unread(s : codec::Json) -> Bool {
+  if !(field(Some(s), "overview") is Some(codec::Json::Object(_))) { return true }
+  let said = text(Some(s), "version")
+  !station_capability(Some(s), "appCarried") && said.starts_with("0.1.") && (match parse_port_int(said.slice(4, said.length()).to_string()) { Some(n) => n >= carried_unsaid_first && n < carried_said_first; None => false })
+}
+
+///|
+/// The builds between the first the app carried and the first to say so.
+let carried_unsaid_first : Int = 17155
+
+///|
+let carried_said_first : Int = 17184
+
+///|
 /// `go` (someone let in, by email or by `link`) at once where there is nothing to ask; else after a step of the panel's
 /// own that asks one thing, what becomes of the stations the app carries, its two answers the buttons that go on. The
 /// form is left as it was, under it. Of what the form followed (`st.there`), never read anew here: a topic read outside
-/// what shows it may say nothing yet.
-fn add_people_after_carried(core : Core, here : Here, st : AddPeople, link : Bool, go : () -> Unit) -> Unit {
-  let there = match st.there.untracked() { Some(xs) => xs; None => return }
-  if there.length() == 0 || st.settled.untracked() { go(); return }
-  st.refused.set("")
-  let on = fn() {
-    st.settled.set(true)
-    sf::panel_back() |> ignore
-    go()
+/// what shows it may say nothing yet. `go` is given the stations they are let in beside as they stand at that press (each
+/// answered for, or needing no question): what comes while it waits for the cloud was never asked about.
+fn add_people_after_carried(core : Core, here : Here, st : AddPeople, link : Bool, go : (codec::Json) -> Unit) -> Unit {
+  let there = match st.there.untracked() {
+    Some(xs) => collections::arr_filter(xs, fn(x) { !st.settled.untracked().contains(text(Some(x), "id")) })
+    None => return
   }
+  if there.length() == 0 { go(st.seen.untracked()); return }
+  st.refused.set("")
   let ids = fn(xs : Array[codec::Json]) { collections::arr_map(xs, fn(x) { text(Some(x), "id") }) }
+  // (of these alone: one come in meanwhile is asked about before anyone is let in)
+  let on = fn() {
+    st.settled.set(collections::arr_concat(st.settled.untracked(), ids(there)))
+    sf::panel_back() |> ignore
+    add_people_after_carried(core, here, st, link, go)
+  }
   // (what is left of them, where some went and one could not)
   let left = fn() { collections::arr_filter(there, fn(x) { !st.out.get().contains(text(Some(x), "id")) }) }
   let take = fn(which : Array[codec::Json]) {
@@ -766,7 +818,7 @@ fn add_people_after_carried(core : Core, here : Here, st : AddPeople, link : Boo
     st.removing.set(true)
     add_people_take_out(core, here, st, which, 0, on)
   }
-  if there.length() == 1 {
+  if there.length() == 1 && !add_people_unread(there[0]) {
     sf::panel_go_nodes(tr("android-settings.add.carried.title"), fn(v, _) { add_people_carried_body(v, st, there) }, foot=fn(v, _) {
       sf::button_node(v, fn() { tr(if link { "android-settings.add.carried.keepLink" } else { "android-settings.add.carried.keepAdd" }) }, fn() { if !st.removing.untracked() { on() } }, loc="src/sfapp/settings/run_more.pion@stillfail") |> ignore
       sf::button_node(v, fn() { tr(if link { "android-settings.add.carried.removeLink" } else { "android-settings.add.carried.removeAdd" }) }, fn() { take(signals::untracked(left)) }, tone=.Primary, busy=fn() { st.removing.get() }, loc="src/sfapp/settings/run_more.pion@stillfail")
@@ -774,8 +826,9 @@ fn add_people_after_carried(core : Core, here : Here, st : AddPeople, link : Boo
     })
     return
   }
-  // several: which of them go, all until said otherwise; the one button says how many
-  st.going.set(ids(signals::untracked(left)))
+  // several, or one not known: which of them go, all known to be the app's until said otherwise; the one button says how
+  // many
+  st.going.set(ids(collections::arr_filter(signals::untracked(left), fn(x) { !add_people_unread(x) })))
   let going = fn() { collections::arr_filter(left(), fn(x) { st.going.get().contains(text(Some(x), "id")) }) }
   sf::panel_go_nodes(tr("android-settings.add.carried.titleMany"), fn(v, _) { add_people_carried_many(v, st, left) }, foot=fn(v, _) {
     sf::button_node(v, fn() {
@@ -1019,6 +1072,7 @@ fn add_people_body(v : view::View, core : Core, here : Here, st : AddPeople) -> 
     }, loc="src/sfapp/settings/run_more.pion@stillfail")
     // (followed by the form, asked about in a step of its own once someone is to be let in)
     b.reacts(fn() { add_people_carried(core, here, st) }, fn(now) { st.there.set(now) }) |> ignore
+    b.reacts(fn() { add_people_seen(core, here, st) }, fn(now) { st.seen.set(now) }) |> ignore
     // the role to give, where there is more than one to choose (an org's workspace takes members alone)
     if st.roles.length() > 1 {
       b.box(fn(n) {
@@ -1044,7 +1098,7 @@ fn add_people_body(v : view::View, core : Core, here : Here, st : AddPeople) -> 
     |> ignore
     b.box(fn(n) {
       sf::style_node(n, fn() { sf::panel_words_in_node(n).then(add_people_button_line()).then(add_people_last_line()) }, loc="src/sfapp/settings/run_more.pion@stillfail")
-      sf::button_node(n, fn() { tr("android-settings.add.linkCopy") }, fn() { add_people_after_carried(core, here, st, true, fn() { add_people_link(core, here, st) }) }, busy=fn() { st.linking.get() }, disabled=fn() { add_people_link_role(st) == "" || st.there.get() is Option::None }, loc="src/sfapp/settings/run_more.pion@stillfail")
+      sf::button_node(n, fn() { tr("android-settings.add.linkCopy") }, fn() { add_people_after_carried(core, here, st, true, fn(seen) { add_people_link(core, here, st, seen) }) }, busy=fn() { st.linking.get() }, disabled=fn() { add_people_link_role(st) == "" || st.there.get() is Option::None }, loc="src/sfapp/settings/run_more.pion@stillfail")
       |> ignore
     }, loc="src/sfapp/settings/run_more.pion@stillfail")
     |> ignore
@@ -1186,7 +1240,7 @@ fn add_people_foot(v : view::View, core : Core, here : Here, st : AddPeople, clo
       }
     }, fn() {
       p.focus_let_go()
-      add_people_after_carried(core, here, st, false, fn() { add_people_go(core, here, st) })
+      add_people_after_carried(core, here, st, false, fn(seen) { add_people_go(core, here, st, seen) })
     }, tone=.Primary, busy=fn() { is_doing(core, ["workspace.addMembers"], [("account", here.sub), ("workspace", here.workspace)]) }, disabled=fn() { add_people_emails(st).length() == 0 || st.there.get() is Option::None }, loc="src/sfapp/settings/run_more.pion@stillfail")
     |> ignore
   }, loc="src/sfapp/settings/run_more.pion@stillfail")
@@ -1199,13 +1253,13 @@ fn add_people_foot(v : view::View, core : Core, here : Here, st : AddPeople, clo
 /// Those to add added (`workspace.addMembers`) with the role chosen: what came of it said in the form's place (joined,
 /// added to join at their first sign-in, in already, whose mail could not be sent; where the lock's change no station took yet, that sentence), or
 /// why not under it.
-fn add_people_go(core : Core, here : Here, st : AddPeople) -> Unit {
+fn add_people_go(core : Core, here : Here, st : AddPeople, seen : codec::Json) -> Unit {
   let emails = signals::untracked(fn() { add_people_emails(st) })
   guard emails.length() > 0 else { return }
   st.error.set("")
   (core.call)(
     "workspace.addMembers",
-    obj([("workspace", str(here.workspace)), ("role", str(st.role.untracked())), ("emails", codec::Json::Array(collections::arr_map(emails, str))), ("account", str(here.sub))]),
+    obj([("workspace", str(here.workspace)), ("role", str(st.role.untracked())), ("emails", codec::Json::Array(collections::arr_map(emails, str))), ("stations", seen), ("account", str(here.sub))]),
     fn(r) {
       match r {
         // (a change of the lock no station took yet: its sentence in the done words' place)
@@ -1216,7 +1270,7 @@ fn add_people_go(core : Core, here : Here, st : AddPeople) -> Unit {
           st.done.set(fill("android-settings.add.done", [("list", join([if n("joined") > 0 { fill("android-settings.add.joined", [("n", n("joined").to_string())]) } else { "" }, if n("added") > 0 { fill("android-settings.add.added", [("n", n("added").to_string()), ("app", sf::product())]) } else { "" }, if n("already") > 0 { fill("android-settings.add.already", [("n", n("already").to_string())]) } else { "" }, // (the cloud mails each one added; one it could not is sent again as they are added again)
             if n("unmailed") > 0 { fill("android-settings.add.unmailed", [("n", n("unmailed").to_string())]) } else { "" }], tr("android-settings.add.sep")))]))
         }
-        Err(e) => st.error.set(error_text(e))
+        Err(e) => add_people_refused(st, e)
       }
     },
   )
@@ -1248,7 +1302,7 @@ fn add_people_link_said(st : AddPeople) -> String {
 /// A link to whoever opens it first, of the role it may have, put on the system's clipboard and shown under its button:
 /// reuse the same role's link while it can still hold a seat, or replace it with a new one. Take back the old link first
 /// so the replacement holds just one seat even if this device's clock is ahead of the cloud.
-fn add_people_link(core : Core, here : Here, st : AddPeople) -> Unit {
+fn add_people_link(core : Core, here : Here, st : AddPeople, seen : codec::Json) -> Unit {
   let role = signals::untracked(fn() { add_people_link_role(st) })
   guard role != "" && !st.linking.untracked() else { return }
   let (held_role, held_id, held_url, held_expiry) = st.link.untracked()
@@ -1263,7 +1317,7 @@ fn add_people_link(core : Core, here : Here, st : AddPeople) -> Unit {
   st.error.set("")
   st.linking.set(true)
   if held_id == "" {
-    add_people_link_make(core, here, st, role)
+    add_people_link_make(core, here, st, role, seen)
     return
   }
   (core.call)("workspace.revokeInvitation", obj([("workspace", str(here.workspace)), ("invitation", str(held_id)), ("account", str(here.sub))]), fn(r) {
@@ -1274,7 +1328,7 @@ fn add_people_link(core : Core, here : Here, st : AddPeople) -> Unit {
       }
       _ => {
         st.link.set(("", "", "", Option::None))
-        add_people_link_make(core, here, st, role)
+        add_people_link_make(core, here, st, role, seen)
       }
     }
   })
@@ -1282,8 +1336,8 @@ fn add_people_link(core : Core, here : Here, st : AddPeople) -> Unit {
 
 ///|
 /// add_people_link's link of `role` made, kept with its role, id and expiry, and copied.
-fn add_people_link_make(core : Core, here : Here, st : AddPeople, role : String) -> Unit {
-  (core.call)("workspace.invite", obj([("workspace", str(here.workspace)), ("role", str(role)), ("account", str(here.sub))]), fn(r) {
+fn add_people_link_make(core : Core, here : Here, st : AddPeople, role : String, seen : codec::Json) -> Unit {
+  (core.call)("workspace.invite", obj([("workspace", str(here.workspace)), ("role", str(role)), ("stations", seen), ("account", str(here.sub))]), fn(r) {
     st.linking.set(false)
     match r {
       Ok(v) => {
@@ -1295,7 +1349,7 @@ fn add_people_link_make(core : Core, here : Here, st : AddPeople, role : String)
         st.link.set((role, text(Some(v), "id"), url, expires_at))
         add_people_link_copy(core, url)
       }
-      Err(e) => st.error.set(error_text(e))
+      Err(e) => add_people_refused(st, e)
     }
   })
 }

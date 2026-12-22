@@ -364,12 +364,12 @@ fn ops_cloud_request(op : String, params : base_codec::Json) -> OpResult {
   }
   if op == "workspace.invite" {
     let ws = match p_at(params, "workspace") { Ok(s) => s; Err(e) => return OpResult::Invalid(e) }
-    return make_cloud_op(params, "POST", "/v1/workspaces/" + ws + "/invitations", Some(p_pick(params, ["role", "email"])))
+    return make_cloud_op(params, "POST", "/v1/workspaces/" + ws + "/invitations", Some(p_pick(params, ["role", "email", "stations"])))
   }
   // (in the person's language, which the caller puts in: the cloud mails each one added in it, `api.ts` `mailAdded`)
   if op == "workspace.addMembers" {
     let ws = match p_at(params, "workspace") { Ok(s) => s; Err(e) => return OpResult::Invalid(e) }
-    return make_cloud_op(params, "POST", "/v1/workspaces/" + ws + "/members", Some(p_pick(params, ["role", "emails", "lang"])))
+    return make_cloud_op(params, "POST", "/v1/workspaces/" + ws + "/members", Some(p_pick(params, ["role", "emails", "lang", "stations"])))
   }
   if op == "workspace.removeAdded" {
     let ws = match p_at(params, "workspace") { Ok(s) => s; Err(e) => return OpResult::Invalid(e) }
@@ -394,8 +394,8 @@ fn ops_cloud_request(op : String, params : base_codec::Json) -> OpResult {
   if op == "workspace.enroll" {
     let ws = match p_at(params, "workspace") { Ok(s) => s; Err(e) => return OpResult::Invalid(e) }
     let body = match base_codec::json_get(params, "lang") {
-      Some(base_codec::Json::Str(_)) => p_pick(params, ["name", "lang"])
-      _ => j_set_field(p_pick(params, ["name"]), "lang", base_codec::json_str("zh"))
+      Some(base_codec::Json::Str(_)) => p_pick(params, ["name", "lang", "alone", "computer"])
+      _ => j_set_field(p_pick(params, ["name", "alone", "computer"]), "lang", base_codec::json_str("zh"))
     }
     return make_cloud_op(params, "POST", "/v1/workspaces/" + ws + "/enrollments", Some(body))
   }
