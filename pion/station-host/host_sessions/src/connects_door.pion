@@ -710,10 +710,12 @@ fn ConnectsDoor::start_registrar(self : ConnectsDoor, w : World, s : Scope) -> U
   spawn(s,fn() -> Unit { run_weixin_registrar(w,wjob) })
   let wx_regs = self.weixin_regs
   let wx_stop = self.stop
-  self.relay_read_pool.start(w,s,self.stop)
+  let rr_pool = self.relay_read_pool
+  rr_pool.start(w,s,self.stop)
   spawn(s,fn() -> Unit {
     while !host_runtime::cancelled(wx_stop) { sleep_watch_ms(w,wx_stop,60000) }
     wx_regs.cancel_all_polls()
+    rr_pool.close()
   })
 }
 

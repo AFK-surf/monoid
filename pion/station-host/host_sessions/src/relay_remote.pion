@@ -227,6 +227,12 @@ fn relay_connects_with(
 ) -> Array[RelayVia] {
   let out : Array[RelayVia] = []
   let remote_ids : Map[String, Bool] = Map::new()
+  let enabled_local_ids : Map[String, Bool] = Map::new()
+  for c in connects_of(cfg) {
+    if prop(c, "enabled") is Bool(false) { continue }
+    let cid = field(c, "id")
+    if cid != "" { enabled_local_ids.set(cid, true) }
+  }
   match kept {
     Obj(fs) => {
       // Pre-scan incomplete Hub connects so GET discovery fans out multiple `describe` calls concurrently.
@@ -321,7 +327,12 @@ fn relay_connects_with(
             continue
           }
           if !remote_connect_has_op(desc, "places") || !remote_connect_has_op(desc, "begin") { continue }
-          out.push(RelayVia::{ id: local_id, kind: kind, entry: desc, route: RelayRoute::Peer(st), remote_error: "" })
+          let peer_err = if enabled_local_ids.contains(local_id) {
+            "connect_refused: connect " + local_id + " conflicts with an enabled local connect on this station"
+          } else {
+            ""
+          }
+          out.push(RelayVia::{ id: local_id, kind: kind, entry: desc, route: RelayRoute::Peer(st), remote_error: peer_err })
         }
       }
     }
@@ -546,15 +557,18 @@ fn RelayReadPool::submit(self : RelayReadPool, task : RelayReadTask) -> Bool {
   self.queue.try_send(task)
 }
 
+fn RelayReadPool::close(self : RelayReadPool) -> Unit {
+  self.queue.close()
+}
+
 fn RelayReadPool::start(self : RelayReadPool, w : World, s : Scope, stop : host_runtime::CancelToken) -> Unit {
   let q = self.queue
   for _ in 0..<RELAY_READ_POOL_WORKERS {
     spawn(s, fn() -> Unit {
       while !host_runtime::cancelled(stop) {
-        match q.recv_timeout(50L) {
-          Ok(Some(task)) => run_relay_read_task(w, task)
-          Ok(None) => break
-          Err(_) => ()
+        match q.recv() {
+          Some(task) => run_relay_read_task(w, task)
+          None => break
         }
       }
     })
@@ -916,9 +930,6 @@ fn is_relay_definite_refusal_err(err : String) -> Bool {
   low.contains("that connect does not run on this station") ||
   low.contains("workspace mismatch") ||
   low.contains("single-session") ||
-  low.contains("not_in_channel") ||
-  low.contains("channel_not_found") ||
-  low.contains("is_archived") ||
   low.contains("missing app credentials") ||
   low.contains("cannot attach an interactive card") ||
   low.contains("no longer supports begin") ||

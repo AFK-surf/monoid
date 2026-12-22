@@ -1092,7 +1092,10 @@ test "T18 relay_remote: end-to-end two-station discovery, route install, and unm
   let groups = host_connects::GroupBridge::new()
   let stop = host_runtime::CancelToken::new()
 
-  // 1. Requester discovers peer Slack connect owned by `st-holder` (with identity.teamId only, no top-level team).
+  // 1. Requester discovers peer Slack connect owned by `st-holder` (with identity.teamId only, no top-level team),
+  // even when requester has a DISABLED stale local config with the same connect id (P1-3).
+  let req_disabled_cfg = "{\"workspace\":\"ws_1\",\"connects\":[{\"id\":\"sl-peer@st-holder\",\"kind\":\"slack\",\"enabled\":false,\"workspace\":\"ws_1\",\"slack\":{\"botToken\":\"xoxb-disabled-local\"}}]}"
+  debug_assert(station_sys::write_file_atomic(req_dir + "/config.json", req_disabled_cfg.to_bytes(), mode=384), "write disabled local config on requester")
   let desc = base_codec::json_obj([
     ("kind", base_codec::json_str("slack")),
     ("workspace", base_codec::json_str("ws_1")),
@@ -1100,8 +1103,24 @@ test "T18 relay_remote: end-to-end two-station discovery, route install, and unm
     ("identity", base_codec::json_obj([("teamId", base_codec::json_str("T_CHAIN")), ("team", base_codec::json_str("Chain Team")), ("url", base_codec::json_str("https://chain.slack.com/"))])),
   ])
   debug_assert(remote_connect_learn(req_dir, "sl-peer@st-holder", "st-holder", desc).is_ok(), "learn peer connect")
-  let vias = relay_connects_with(base_codec::json_obj([]), remote_connects_kept(req_dir), req_dir, "st-req", "ws_1", "ws_1", groups, stop, rr_noop_rpc())
-  debug_assert(vias.length() == 1 && vias[0].id == "sl-peer@st-holder", "requester discovered peer connect")
+  let vias = relay_connects_with(base_codec::json_obj(read_config_obj(w, req_dir)), remote_connects_kept(req_dir), req_dir, "st-req", "ws_1", "ws_1", groups, stop, rr_noop_rpc())
+  debug_assert(vias.length() == 1 && vias[0].id == "sl-peer@st-holder" && vias[0].remote_error == "", "requester discovered peer connect despite disabled local config")
+
+  // P1-3: if requester has an ENABLED local config with the same id as a non-Hub peer, relay_connects_with
+  // must mark an explicit conflict error instead of silently picking the peer (whose inbound replies would be rejected).
+  let conflict_cfg = base_codec::json_obj([
+    ("connects", base_codec::json_arr([
+      base_codec::json_obj([
+        ("id", base_codec::json_str("sl-peer@st-holder")),
+        ("kind", base_codec::json_str("slack")),
+        ("enabled", base_codec::json_bool(true)),
+        ("workspace", base_codec::json_str("ws_1")),
+        ("slack", base_codec::json_obj([("botToken", base_codec::json_str("xoxb-enabled-conflict"))])),
+      ]),
+    ])),
+  ])
+  let conflict_vias = relay_connects_with(conflict_cfg, remote_connects_kept(req_dir), req_dir, "st-req", "ws_1", "ws_1", groups, stop, rr_noop_rpc())
+  debug_assert(conflict_vias.length() == 1 && conflict_vias[0].remote_error.contains("conflicts with an enabled local connect"), "enabled local config + same-id peer must surface conflict error")
 
   // 2. Holder executes real `execute_connect_call(op="begin", routed=true)` against a local mock Slack HTTP server,
   // posting the opening message and installing `connect_threads` return route automatically (no manual DB insert).
@@ -1201,6 +1220,36 @@ test "T18 relay_remote: end-to-end two-station discovery, route install, and unm
   let _ = (station_jobs::sys_fs().remove_dir_all)(req_dir)
 }
 
+fn rr_read_http_req(w : World, fd : Int) -> (String, String) {
+  let mut acc = ""
+  while !acc.contains("\r\n\r\n") {
+    let chunk = tcp_read(w, fd, 8192)
+    if chunk == "" { break }
+    acc = acc + chunk
+    if acc.length() > 65536 { break }
+  }
+  let hdr_end = acc.index_of("\r\n\r\n")
+  let hdr_str = if hdr_end >= 0 { acc.slice(0, hdr_end) } else { acc }
+  let mut body = if hdr_end >= 0 { acc.slice(hdr_end + 4, acc.length()) } else { "" }
+  let lines = hdr_str.split("\r\n")
+  let first_line = if lines.length() > 0 { lines[0] } else { "" }
+  let mut content_len = 0
+  for i in 1..<lines.length() {
+    let line = lines[i]
+    let colon = line.index_of(":")
+    if colon > 0 && station_common::ascii_lower(line.slice(0, colon).trim()) == "content-length" {
+      let v = line.slice(colon + 1, line.length()).trim()
+      content_len = match base_codec::json_parse(v) { Ok(Num(n, _)) => n.to_int(); _ => 0 }
+    }
+  }
+  while body.length() < content_len {
+    let chunk = tcp_read(w, fd, 8192)
+    if chunk == "" { break }
+    body = body + chunk
+  }
+  (first_line, body)
+}
+
 // T19 (Round 4 + Round 5 + Round 6): fixed RelayReadPool concurrent fan-out (slow local/peer never hides
 // healthy local or local Slack joins/open, remote window <= 4 with recv_timeout(5000L) barriers), 429 deadline
 // & default retry regressions + >30s synthetic clock check, mixed-version refused:true, sent_any Unknown,
@@ -1292,6 +1341,7 @@ test "T19 relay_remote: concurrent places/open, 429 deadline+default, mixed-vers
     hook_stop.store(1)
     hook_ch.close()
     host_runtime::cancel(pool_stop)
+    read_pool.close()
     debug_assert(got_all.length() == 8, "all 8 slots present")
     debug_assert(got_all[0].is_err(), "hanging local #1 reported error")
     debug_assert(got_all[1].is_ok(), "healthy local #2 succeeded despite hanging local #1")
@@ -1337,6 +1387,7 @@ test "T19 relay_remote: concurrent places/open, 429 deadline+default, mixed-vers
     )
     hook2.close()
     host_runtime::cancel(pool_stop2)
+    read_pool2.close()
     debug_assert(got_po[0].is_err(), "hanging peer timed out")
     debug_assert(got_po[1].is_ok(), "local Slack places succeeded despite hanging peer")
     debug_assert(open_arr.length() == 2 && match open_arr[1] { Some(Ok(xs)) => xs.length() == 1 && field(xs[0], "id") == "C_OPEN"; _ => false }, "local Slack open places succeeded despite hanging peer")
@@ -1362,8 +1413,7 @@ test "T19 relay_remote: concurrent places/open, 429 deadline+default, mixed-vers
         let cfd = tcp_accept(w, lfd)
         if cfd < 0 { break }
         if srv_stop.load() != 0 { tcp_close(w, cfd); break }
-        let req_raw = tcp_read(w, cfd, 8192)
-        let first_line = req_raw.split("\r\n")[0]
+        let (first_line, req_body) = rr_read_http_req(w, cfd)
         let resp = if first_line.contains("/slack.429.fast ") {
           "HTTP/1.1 429 Too Many Requests\r\nRetry-After: 180\r\nContent-Type: application/json\r\nContent-Length: 12\r\nConnection: close\r\n\r\n{\"ok\":false}"
         } else if first_line.contains("/slack.429.default ") {
@@ -1374,6 +1424,9 @@ test "T19 relay_remote: concurrent places/open, 429 deadline+default, mixed-vers
           }
         } else if first_line.contains("/open-apis/feishu.429.fast ") {
           "HTTP/1.1 429 Too Many Requests\r\nContent-Type: application/json\r\nContent-Length: 24\r\nConnection: close\r\n\r\n{\"code\":99991400,\"msg\":\"rl\"}"
+        } else if first_line.contains("/chat.postMessage") && req_body.contains("C_500_ARCH") {
+          let b = "{\"ok\":false,\"error\":\"is_archived\"}"
+          "HTTP/1.1 500 Internal Server Error\r\nContent-Type: application/json\r\nContent-Length: " + b.length().to_string() + "\r\nConnection: close\r\n\r\n" + b
         } else {
           "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 11\r\nConnection: close\r\n\r\n{\"ok\":true}"
         }
@@ -1402,22 +1455,32 @@ test "T19 relay_remote: concurrent places/open, 429 deadline+default, mixed-vers
 
     // 2d. P1-C: slack_call_post sent_any guard on HTTP 200 {"ok":true} without ts.
     let post_res = slack_call_post(w, data, "sl-nots", "ws_1", "ws_1", "C1", "", "hello", [], None)
+    // 2e. P1-1: HTTP 500 {"ok":false,"error":"is_archived"} through slack_post_in must NOT be prefixed connect_refused: (stays 504 outcome_unknown).
+    let sl_nots_via = RelayVia::{ id: "sl-nots", kind: "slack", entry: base_codec::json_obj([("slack", base_codec::json_obj([("botToken", base_codec::json_str("xoxb-nots"))]))]), route: RelayRoute::Local, remote_error: "" }
+    let r_500_arch = slack_post_in(w, sl_nots_via, "C_500_ARCH", "", "hello", stop=Some(stop))
     srv_stop.store(1)
     let wake = tcp_connect(w, "127.0.0.1", port)
     if wake >= 0 { tcp_close(w, wake) }
     debug_assert(post_res == Err("Slack post returned no ts"), "slack_call_post returns no-ts error instead of nothing to post")
+    debug_assert(match r_500_arch { Err(e) => e.contains("HTTP 500") && !e.contains("connect_refused:") && !is_relay_definite_refusal_err(e); Ok(_) => false }, "HTTP 500 with is_archived body must not be connect_refused")
   })
   match prev_slack2 { Some(v) => { let _ = setenv("STILLFAIL_SLACK_API".as_cstr(), v.as_cstr(), 1) }; None => { let _ = unsetenv("STILLFAIL_SLACK_API".as_cstr()) } }
 
-  // 3. P1-3: Mixed-version holder replies with `refused: true`:
-  // bare "nothing to post" & "Slack post returned no ts" -> RemoteFailUnknown (504);
-  // "connect_refused: nothing to post" -> RemoteFailRefused (400).
+  // 3. P1-1 & P1-3: Mixed-version holder replies with `refused: true`:
+  // bare "nothing to post", "Slack post returned no ts", and bare "slack chat.postMessage: is_archived" -> RemoteFailUnknown (504);
+  // "connect_refused: ..." -> RemoteFailRefused (400); encoded route_failed -> RemoteFailRoute (500).
   let pr_bare = host_mesh::PeerReply::{ token: 0L, result: Err("nothing to post"), refused: true, unreached: false, stopped: false, stopping: false, no_bytes: false }
   let pr_nots = host_mesh::PeerReply::{ token: 0L, result: Err("Slack post returned no ts"), refused: true, unreached: false, stopped: false, stopping: false, no_bytes: false }
   let pr_pref = host_mesh::PeerReply::{ token: 0L, result: Err("connect_refused: nothing to post"), refused: true, unreached: false, stopped: false, stopping: false, no_bytes: false }
+  let pr_arch_bare = host_mesh::PeerReply::{ token: 0L, result: Err("slack chat.postMessage: is_archived"), refused: true, unreached: false, stopped: false, stopping: false, no_bytes: false }
+  let pr_arch_pref = host_mesh::PeerReply::{ token: 0L, result: Err("connect_refused: slack chat.postMessage: is_archived"), refused: true, unreached: false, stopped: false, stopping: false, no_bytes: false }
+  let pr_arch_route = host_mesh::PeerReply::{ token: 0L, result: Err(encode_relay_route_failed_err("C1", "100.1", "100.1", "slack chat.postMessage: is_archived")), refused: true, unreached: false, stopped: false, stopping: false, no_bytes: false }
   debug_assert(match classify_peer_begin_reply(pr_bare, "C1") { Err(RemotePostFail::RemoteFailUnknown(_)) => true; _ => false }, "bare 'nothing to post' with refused:true -> RemoteFailUnknown (504)")
   debug_assert(match classify_peer_begin_reply(pr_nots, "C1") { Err(RemotePostFail::RemoteFailUnknown(_)) => true; _ => false }, "'Slack post returned no ts' with refused:true -> RemoteFailUnknown (504)")
   debug_assert(match classify_peer_begin_reply(pr_pref, "C1") { Err(RemotePostFail::RemoteFailRefused(_)) => true; _ => false }, "'connect_refused: nothing to post' with refused:true -> RemoteFailRefused (400)")
+  debug_assert(match classify_peer_begin_reply(pr_arch_bare, "C1") { Err(RemotePostFail::RemoteFailUnknown(_)) => true; _ => false }, "bare is_archived with refused:true -> RemoteFailUnknown (504)")
+  debug_assert(match classify_peer_begin_reply(pr_arch_pref, "C1") { Err(RemotePostFail::RemoteFailRefused(_)) => true; _ => false }, "connect_refused: is_archived with refused:true -> RemoteFailRefused (400)")
+  debug_assert(match classify_peer_begin_reply(pr_arch_route, "C1") { Err(RemotePostFail::RemoteFailRoute(ch, tts, ts, _)) => ch == "C1" && tts == "100.1" && ts == "100.1"; _ => false }, "encoded route_failed with refused:true -> RemoteFailRoute (500)")
 
   // 4. P1-E: remote_connect_begin_checked with expected_station != "" refuses peer->Hub fallback and makes 0 Hub calls.
   let peer_desc = rr_slack_desc("ws_1", "T_P1E", "P1E", "https://p1e.slack.com/")
@@ -1479,26 +1542,37 @@ test "T19 relay_remote: concurrent places/open, 429 deadline+default, mixed-vers
     _ => -1L
   }
   debug_assert(committed_rows_a == 0L, "late actor observed gate==1 and committed zero rows")
-  // Branch B: actor wins gate 0->2 (reply channel not read yet -> use fresh empty ch to simulate timeout while actor is committing),
-  // production relay_commit_wait_outcome sees gate==2 -> returns Err((true, ...)) (504 unconfirmed).
+  // Branch B: actor wins gate 0->2 and pauses inside `on_enter` BEFORE sending on `race_ch_b`;
+  // production `relay_commit_wait_outcome` times out on the SAME `race_ch_b`, observes gate==2 -> returns Err((true, ...)) (504 unconfirmed).
   let race_gate_b : Mutex[Array[Int]] = Mutex::new([0])
   let race_ch_b : Channel[Result[Int64, String]] = Channel::new(1)
-  let empty_ch_b : Channel[Result[Int64, String]] = Channel::new(1)
-  let bar_b : Channel[Unit] = Channel::new(1)
+  let entered_b : Channel[Unit] = Channel::new(1)
+  let release_b : Channel[Unit] = Channel::new(1)
   let wait_unconfirmed_b = AtomicInt::new(-1)
   scope(w, fn(s : Scope) -> Unit {
     spawn(s, fn() -> Unit {
-      let _ = bar_b.recv_timeout(5000L)
-      match relay_commit_wait_outcome(empty_ch_b, race_gate_b, 1L) {
+      let _ = entered_b.recv_timeout(5000L)
+      match relay_commit_wait_outcome(race_ch_b, race_gate_b, 20L) {
         Err((unconf, _)) => wait_unconfirmed_b.store(if unconf { 1 } else { 0 })
         Ok(_) => wait_unconfirmed_b.store(2)
       }
+      let _ = release_b.send(())
     })
-    let res_b = handle_relay_commit_target_req(w, db, owner, claims, "ws_1", RelayCommitTargetReq::{ write: rw_race, gate: race_gate_b, reply: race_ch_b })
-    let _ = bar_b.send(())
+    let res_b = handle_relay_commit_target_req(
+      w,
+      db,
+      owner,
+      claims,
+      "ws_1",
+      RelayCommitTargetReq::{ write: rw_race, gate: race_gate_b, reply: race_ch_b },
+      on_enter=Some(fn() {
+        let _ = entered_b.send(())
+        let _ = release_b.recv_timeout(5000L)
+      }),
+    )
     debug_assert(res_b.is_ok(), "actor won gate 0->2 and committed target")
   })
-  debug_assert(wait_unconfirmed_b.load() == 1, "production relay_commit_wait_outcome saw gate==2 and returned unconfirmed (504)")
+  debug_assert(wait_unconfirmed_b.load() == 1, "production relay_commit_wait_outcome timed out on same race_ch_b with gate==2 -> unconfirmed (504)")
   let committed_rows_b = match db.first("SELECT COUNT(*) AS c FROM threads WHERE channel='CR' AND thread_ts='9.1'", []) {
     Ok(Some(r)) => int_column(r, "c")
     _ => -1L
@@ -1550,13 +1624,19 @@ test "T20 relay_remote: open timeout preserves places, Slack multi-segment route
   let busy_res = relay_places_collect_async(w, groups, [sl_via], "ws_1", "st-here", stop, None, timeout_ms=500L, read_pool=Some(full_pool))
   debug_assert(busy_res.length() == 1 && match busy_res[0] { Err(e) => e == "station busy: too many relay reads"; Ok(_) => false }, "full read pool rejects non-blockingly")
 
-  // 2. Real local mock Slack HTTP for P1-2 (open hangs -> places preserved), P1-4 (multi-segment partial failure -> route_failed),
-  // and P1-5 (auth.test 429 Retry-After: 180 -> slack_home returns "" in < 1s).
+  // 2. Real local mock Slack HTTP for P1-2 (open hangs -> places preserved + open_hits >= 1),
+  // P1-4 (multi-segment partial failure -> route_failed + execute_connect_call records connect_threads),
+  // P1-5 (auth.test 429 Retry-After: 180 -> slack_home returns "" in < 1s),
+  // and P1-2 cancel (429 Retry-After: 180 interrupted by cancel in < 1s with zero second POST).
+  let r6_db = rr_test_db(data)
   let lfd = tcp_listen(w, "127.0.0.1", 0)
   let port = tcp_local_port(w, lfd)
   let srv_stop = AtomicInt::new(0)
   let open_release : Channel[Unit] = Channel::new(2)
+  let open_hits = AtomicInt::new(0)
   let post_seq = AtomicInt::new(0)
+  let cancel_429_hits = AtomicInt::new(0)
+  let cancel_429_seen : Channel[Unit] = Channel::new(1)
   let prev_slack = env_get(w, "STILLFAIL_SLACK_API")
   let mock_base = "http://127.0.0.1:" + port.to_string()
   let _ = setenv("STILLFAIL_SLACK_API".as_cstr(), mock_base.as_cstr(), 1)
@@ -1566,9 +1646,9 @@ test "T20 relay_remote: open timeout preserves places, Slack multi-segment route
         let cfd = tcp_accept(w, lfd)
         if cfd < 0 { break }
         if srv_stop.load() != 0 { tcp_close(w, cfd); break }
-        let req_raw = tcp_read(w, cfd, 8192)
-        let first_line = req_raw.split("\r\n")[0]
+        let (first_line, req_body) = rr_read_http_req(w, cfd)
         if first_line.contains("/conversations.list") {
+          let _ = open_hits.fetch_add(1)
           spawn(s, fn() -> Unit {
             let _ = open_release.recv_timeout(5000L)
             let b = "{\"ok\":true,\"channels\":[]}"
@@ -1583,6 +1663,13 @@ test "T20 relay_remote: open timeout preserves places, Slack multi-segment route
           "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nX-OAuth-Scopes: channels:read,channels:join\r\nContent-Length: " + b.length().to_string() + "\r\nConnection: close\r\n\r\n" + b
         } else if first_line.contains("/auth.test") {
           "HTTP/1.1 429 Too Many Requests\r\nRetry-After: 180\r\nContent-Type: application/json\r\nContent-Length: 12\r\nConnection: close\r\n\r\n{\"ok\":false}"
+        } else if first_line.contains("/chat.postMessage") && req_body.contains("C_CANCEL_429") {
+          let _ = cancel_429_hits.fetch_add(1)
+          let resp429 = "HTTP/1.1 429 Too Many Requests\r\nRetry-After: 180\r\nContent-Type: application/json\r\nContent-Length: 12\r\nConnection: close\r\n\r\n{\"ok\":false}"
+          let _ = tcp_write(w, cfd, resp429)
+          tcp_close(w, cfd)
+          let _ = cancel_429_seen.send(())
+          continue
         } else if first_line.contains("/chat.postMessage") {
           let n = post_seq.fetch_add(1)
           if n % 2 == 0 {
@@ -1602,7 +1689,7 @@ test "T20 relay_remote: open timeout preserves places, Slack multi-segment route
     })
 
     // 2a. P1-2: `users.conversations` returns C_IN + channels:join scope, `conversations.list` hangs past 150ms deadline ->
-    // `places` MUST stay Ok([C_IN]) and `open_out[0]` MUST be None.
+    // `open_hits >= 1`, `places` MUST stay Ok([C_IN]), and `open_out[0]` MUST be None or Some(Err(_)).
     let pool_stop = host_runtime::CancelToken::new()
     let read_pool = RelayReadPool::new()
     read_pool.start(w, s, pool_stop)
@@ -1610,11 +1697,14 @@ test "T20 relay_remote: open timeout preserves places, Slack multi-segment route
     let got = relay_places_collect_async(w, groups, [sl_via], "ws_1", "st-here", stop, None, timeout_ms=150L, open_out=Some(open_out), read_pool=Some(read_pool))
     let _ = open_release.send(())
     host_runtime::cancel(pool_stop)
+    read_pool.close()
+    debug_assert(open_hits.load() >= 1, "P1-2: conversations.list actually hit mock server")
     debug_assert(got.length() == 1 && match got[0] { Ok(xs) => xs.length() == 1 && field(xs[0], "id") == "C_IN"; Err(_) => false }, "P1-2: open timeout preserves already-received places")
-    debug_assert(open_out.length() == 1 && open_out[0].is_none(), "P1-2: timed-out open stays None")
+    debug_assert(open_out.length() == 1 && match open_out[0] { None | Some(Err(_)) => true; Some(Ok(_)) => false }, "P1-2: timed-out open is not Ok")
 
     // 2b. P1-4: Multi-segment Slack post where segment 1 returns ts="100.1" and segment 2 returns is_archived ->
-    // BOTH `slack_post_in` and `slack_call_post(..., partial_route_err=true)` return `encode_relay_route_failed_err` with ts="100.1".
+    // BOTH `slack_post_in`, `slack_call_post(..., partial_route_err=true)`, and `execute_connect_call(op="begin", routed=true)`
+    // return `encode_relay_route_failed_err` with ts="100.1", and `execute_connect_call` best-effort installs `connect_threads`.
     let sb = StringBuilder()
     for _ in 0..<200 { sb.write_string("0123456789abcdef0123456789abcdef\n") }
     let two_seg_msg = sb.to_string()
@@ -1631,6 +1721,25 @@ test "T20 relay_remote: open timeout preserves places, Slack multi-segment route
       Err(e) => match decode_relay_route_failed_err(e) { Some((ch, tts, ts, err)) => ch == "C_MULTI" && tts == "100.1" && ts == "100.1" && err.contains("is_archived"); None => false }
       Ok(_) => false
     }, "P1-4: slack_call_post partial_route_err=true encodes route_failed with first ts")
+    post_seq.store(0)
+    let begin_req = base_codec::json_obj([
+      ("method", base_codec::json_str("connect.call")),
+      ("workspace", base_codec::json_str("ws_1")),
+      ("connect", base_codec::json_obj([("id", base_codec::json_str("sl-r6")), ("origin", base_codec::json_str("st-holder"))])),
+      ("op", base_codec::json_str("begin")),
+      ("routed", base_codec::json_bool(true)),
+      ("args", base_codec::json_arr([base_codec::json_str("C_MULTI"), base_codec::json_str(two_seg_msg)])),
+    ])
+    let r_exec = execute_connect_call(Some(w), data, "st-holder", Some("ws_1"), "st-req", "ws_1", None, None, Mutex::new(Map::new()), begin_req)
+    debug_assert(match r_exec {
+      Err(e) => match decode_relay_route_failed_err(e) { Some((ch, tts, ts, err)) => ch == "C_MULTI" && tts == "100.1" && ts == "100.1" && err.contains("is_archived"); None => false }
+      Ok(_) => false
+    }, "P1-4: execute_connect_call returns route_failed on partial Slack failure")
+    let routed_peer = match r6_db.first("SELECT station FROM connect_threads WHERE connect=?1 AND channel=?2 AND thread_ts=?3", [base_codec::json_str("sl-r6"), base_codec::json_str("C_MULTI"), base_codec::json_str("100.1")]) {
+      Ok(Some(r)) => match sql_db::row_val(r, "station") { Str(st) => st; _ => "" }
+      _ => ""
+    }
+    debug_assert(routed_peer == "st-req", "P1-4: execute_connect_call best-effort recorded connect_threads route on partial failure")
 
     // 2c. P1-5: slack_home on 429 Retry-After: 180 with deadline_us = now + 100ms returns "" in < 1s.
     let th0 = clock_monotonic_us()
@@ -1639,10 +1748,24 @@ test "T20 relay_remote: open timeout preserves places, Slack multi-segment route
     debug_assert(home_url == "", "P1-5: slack_home returns empty on 429 past deadline")
     debug_assert(elapsed_home_ms < 1000L, "P1-5: slack_home did not sleep 180s on 429")
 
+    // 2d. P1-2: member cancel interrupts slack_post_in 429 Retry-After: 180 in < 1s with zero second POST.
+    let req_cancel = host_runtime::CancelToken::new()
+    spawn(s, fn() -> Unit {
+      let _ = cancel_429_seen.recv_timeout(5000L)
+      host_runtime::cancel(req_cancel)
+    })
+    let tc0 = clock_monotonic_us()
+    let r_cancel = slack_post_in(w, sl_via, "C_CANCEL_429", "", "hello", stop=Some(stop), cancel=Some(req_cancel))
+    let elapsed_cancel_ms = (clock_monotonic_us() - tc0) / 1000L
+    debug_assert(match r_cancel { Err(e) => e.contains("cancelled"); Ok(_) => false }, "P1-2: slack_post_in returns cancelled on 429 interrupt")
+    debug_assert(elapsed_cancel_ms < 1000L, "P1-2: slack_post_in interrupted 429 sleep in < 1s")
+    debug_assert(cancel_429_hits.load() == 1, "P1-2: zero second POST after member cancel")
+
     srv_stop.store(1)
     let wake = tcp_connect(w, "127.0.0.1", port)
     if wake >= 0 { tcp_close(w, wake) }
   })
+  r6_db.close()
   match prev_slack { Some(v) => { let _ = setenv("STILLFAIL_SLACK_API".as_cstr(), v.as_cstr(), 1) }; None => { let _ = unsetenv("STILLFAIL_SLACK_API".as_cstr()) } }
   let _ = (station_jobs::sys_fs().remove_dir_all)(data)
 }

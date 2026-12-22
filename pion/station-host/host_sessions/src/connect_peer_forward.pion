@@ -1276,7 +1276,15 @@ fn group_call_begin(
     _ => return Err("group worker timed out")
   }
   let tts = if opened { topic } else { space }
-  let ts = group_call_post(w, Some(bridge), local, workspace, space, tts, text, kept, card_opt)?
+  let ts = match group_call_post(w, Some(bridge), local, workspace, space, tts, text, kept, card_opt) {
+    Ok(t) => t
+    Err(e) => {
+      if !opened && e == "group connect " + local + " is not connected" {
+        return Err("connect_refused: " + e)
+      }
+      return Err(e)
+    }
+  }
   Ok((space, tts, ts, true))
 }
 

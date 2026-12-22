@@ -40,7 +40,10 @@ fn feishu_raw(w : World, base : String, method : String, path : String, body : b
       30000
     }
     let (status,text,_) = match eff_cancel {
-      Some(tok) => host_connects::http_request_head_cancel(w,tok,method,base + path,headers,payload,req_timeout)?
+      Some(tok) => match host_connects::http_request_head_cancel(w,tok,method,base + path,headers,payload,req_timeout) {
+        Ok(r) => r
+        Err(e) => return Err(if host_runtime::cancelled(tok) { "HTTP request cancelled" } else { e })
+      }
       None => host_connects::http_request(method,base + path,headers,payload,req_timeout)?
     }
     if status == 429 && tries < FEISHU_TRIES {

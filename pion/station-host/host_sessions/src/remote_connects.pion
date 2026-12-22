@@ -962,6 +962,15 @@ fn decode_remote_post_ts(v : base_codec::Json) -> Result[String, String] {
   }
 }
 
+/// Shared ownership predicate for `!from_hub` inbound events: returns true only when `remote-connects.json`
+/// records `local` as owned by this exact non-Hub `peer` in the same `workspace` (and matching `kind` if set).
+fn peer_owns_learned_connect(data : String, local : String, peer : String, workspace : String, kind : String) -> Bool {
+  match remote_connect_of(data, local) {
+    Some((st, known_desc)) => st == peer && st != station_mesh::HUB_PEER && workspace != "" && field(known_desc, "workspace") == workspace && (kind == "" || field(known_desc, "kind") == kind)
+    None => false
+  }
+}
+
 /// Validates and persists a `connect.event` request (Node `connects/workspace.ts:382-417`).
 /// Returns whether a deliverable message was persisted, or why it could not be handled.
 /// `account`: a new chat's run and why it is refused where the workspace's scheduling policy is in force
@@ -1041,7 +1050,11 @@ fn handle_connect_event_db(db : sql_db::Db, data : String, here : String, home_w
       return Err("no such connect")
     }
     match local_connect_entry(data, local) {
-      Some(c) if !from_hub => return Err("that connect runs on this station")
+      Some(c) if !from_hub => {
+        if c.enabled || !peer_owns_learned_connect(data, local, peer, workspace, kind) {
+          return Err("that connect runs on this station")
+        }
+      }
       Some(c) if c.enabled => {
         if field(prop(remote_connects_kept(data),local),"connectId") != id { return Ok(false) }
       }

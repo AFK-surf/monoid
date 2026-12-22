@@ -327,14 +327,14 @@ fn is_slack_definite_refusal_err(err : String) -> Bool {
 }
 
 // `message` posted as a reply in thread (`channel`, `thread_ts`) ("": a new message, its thread's root); its ts.
-fn slack_post_in(w : World, v : RelayVia, channel : String, thread_ts : String, message : String, stop : Option[host_runtime::CancelToken] = None) -> Result[String,String] {
+fn slack_post_in(w : World, v : RelayVia, channel : String, thread_ts : String, message : String, stop : Option[host_runtime::CancelToken] = None, cancel~ : Option[host_runtime::CancelToken] = None) -> Result[String,String] {
   let mut root = thread_ts
   let mut first = ""
   for part in station_connects::split_for_slack(message,3500) {
     if part == "" { continue }
     let params : Array[(String,String)] = [("channel",channel),("text",part),("blocks",base_codec::json_stringify(base_codec::json_arr(station_connects::slack_markdown_blocks(part)))),("unfurl_links","false")]
     if root != "" { params.push(("thread_ts",root)) }
-    let posted = match slack_web(w,"chat.postMessage",field(v.own(),"botToken"),params,stop=stop) {
+    let posted = match slack_web(w,"chat.postMessage",field(v.own(),"botToken"),params,stop=stop,cancel=cancel) {
       Ok(p) => p
       Err(e) => {
         if first != "" { return Err(encode_relay_route_failed_err(channel,root,first,e)) }
@@ -413,9 +413,9 @@ fn relay_post_in(w : World, data : String, groups : host_connects::GroupBridge, 
 }
 
 // A new conversation begun with `message` in a place (`begin`): its thread (channel, ts) and its first message's ts.
-fn relay_begin(w : World, data : String, groups : host_connects::GroupBridge, v : RelayVia, ws : String, channel : String, place_kind : String, message : String, title : String, stop : Option[host_runtime::CancelToken] = None) -> Result[(String,String,String),String] {
+fn relay_begin(w : World, data : String, groups : host_connects::GroupBridge, v : RelayVia, ws : String, channel : String, place_kind : String, message : String, title : String, stop : Option[host_runtime::CancelToken] = None, cancel~ : Option[host_runtime::CancelToken] = None) -> Result[(String,String,String),String] {
   match v.kind {
-    "slack" => { let ts = slack_post_in(w,v,channel,"",message,stop=stop)?; Ok((channel,ts,ts)) }
+    "slack" => { let ts = slack_post_in(w,v,channel,"",message,stop=stop,cancel=cancel)?; Ok((channel,ts,ts)) }
     "group" => {
       let topic = "t_" + host_upkeep::random_hex(8)
       let opened : Channel[Result[Bool,String]] = Channel::new(1)
@@ -431,14 +431,14 @@ fn relay_begin(w : World, data : String, groups : host_connects::GroupBridge, v 
       Ok((ch,thread,ts))
     }
     _ => {
-      let token = feishu_token(w,v,stop=stop)?
+      let token = feishu_token(w,v,stop=stop,cancel=cancel)?
       let base = host_connects::feishu_base_url(w,field(v.own(),"domain"))
       let posts = station_connects::feishu_text_posts(message)
       if posts.length() == 0 { return Err("connect_refused: nothing to post") }
       let topics = if place_kind == "topics" {
         true
       } else if place_kind == "" && channel.starts_with("oc_") {
-        let info = match feishu_get(w,v,token,"/open-apis/im/v1/chats/" + station_common::encode_uri_component(channel),[],stop=stop) {
+        let info = match feishu_get(w,v,token,"/open-apis/im/v1/chats/" + station_common::encode_uri_component(channel),[],stop=stop,cancel=cancel) {
           Ok(i) => prop(i,"data")
           Err(_) => return Err("connect_refused: Feishu chat info lookup failed")
         }
@@ -447,7 +447,7 @@ fn relay_begin(w : World, data : String, groups : host_connects::GroupBridge, v 
       } else {
         false
       }
-      let first = feishu_raw(w,base,"POST","/open-apis/im/v1/messages?receive_id_type=chat_id",base_codec::json_obj([("receive_id",base_codec::json_str(channel)),("msg_type",base_codec::json_str("post")),("content",base_codec::json_str(posts[0]))]),token,stop=stop)?
+      let first = feishu_raw(w,base,"POST","/open-apis/im/v1/messages?receive_id_type=chat_id",base_codec::json_obj([("receive_id",base_codec::json_str(channel)),("msg_type",base_codec::json_str("post")),("content",base_codec::json_str(posts[0]))]),token,stop=stop,cancel=cancel)?
       let id = field(prop(first,"data"),"message_id")
       if id == "" { return Err("Feishu post missing message_id") }
       let mut topic = if topics { field(prop(first,"data"),"thread_id") } else { "" }

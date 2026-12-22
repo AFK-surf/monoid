@@ -571,8 +571,12 @@ fn relay_post(w : World, job : MemberConnects, asker : Asker, id : String, input
   } else {
     None
   }
+  if job.is_cancelled() {
+    release_claim()
+    return Err(RelayPostFail::RelayRefused(refusal(503,"request cancelled")))
+  }
   let (th_channel,th_ts,begun_ts) = if existing != "" {
-    match slack_post_in(w,v,channel,existing,opening,stop=Some(job.stop)) {
+    match slack_post_in(w,v,channel,existing,opening,stop=Some(job.stop),cancel=job.cancel) {
       Ok(ts) => (channel,existing,ts)
       Err(e) => {
         release_claim()
@@ -604,7 +608,7 @@ fn relay_post(w : World, job : MemberConnects, asker : Asker, id : String, input
       None => { release_claim(); return Err(fail("remote connect " + v.id + " is no longer available")) }
     }
   } else {
-    match relay_begin(w,job.data,job.groups,v,chat.ws,channel,kind_of,opening,title,stop=Some(job.stop)) {
+    match relay_begin(w,job.data,job.groups,v,chat.ws,channel,kind_of,opening,title,stop=Some(job.stop),cancel=job.cancel) {
       Ok(b) => b
       Err(e) => {
         release_claim()
@@ -752,6 +756,7 @@ fn handle_relay_commit_target_req(
   claims : Map[String,(String,String)],
   home : String,
   req : RelayCommitTargetReq,
+  on_enter~ : Option[() -> Unit] = None,
 ) -> Result[Int64,String] {
   let proceed = req.gate.with_lock(fn(st) {
     if st[0] == 1 { false } else { st[0] = 2; true }
@@ -762,6 +767,7 @@ fn handle_relay_commit_target_req(
     let _ = req.reply.send(res)
     return res
   }
+  match on_enter { Some(f) => f(); None => () }
   let res = keep_relay_target(w,db,owner,home,req.write)
   release_relay_slot(owner,claims,req.write.session,req.write.claim_key,req.write.claim_token)
   let _ = req.reply.send(res)

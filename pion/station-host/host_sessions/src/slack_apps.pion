@@ -160,7 +160,10 @@ fn slack_send(w : World, method : String, token : String, params : Array[(String
       30000
     }
     let (status,text,head) = match eff_cancel {
-      Some(tok) => host_connects::http_request_head_cancel(w,tok,"POST",url,headers,body,req_timeout)?
+      Some(tok) => match host_connects::http_request_head_cancel(w,tok,"POST",url,headers,body,req_timeout) {
+        Ok(r) => r
+        Err(e) => return Err(if host_runtime::cancelled(tok) { "HTTP request cancelled" } else { e })
+      }
       None => host_connects::http_request_head("POST",url,headers,body,req_timeout)?
     }
     slack_record_scopes(token,head)
@@ -195,7 +198,8 @@ fn slack_app(w : World, method : String, token : String, params : Array[(String,
 
 // A Web API call as a bot or app-level token (`api`): its answer, or `slack <method>: <code>`.
 fn slack_web(w : World, method : String, token : String, params : Array[(String,String)], stop : Option[host_runtime::CancelToken] = None, deadline_us~ : Int64 = 0L, cancel~ : Option[host_runtime::CancelToken] = None) -> Result[base_codec::Json,String] {
-  let (_,data) = slack_send(w,method,token,params,stop=stop,deadline_us~,cancel~)?
+  let (status,data) = slack_send(w,method,token,params,stop=stop,deadline_us~,cancel~)?
+  if status >= 500 { return Err("slack " + method + ": HTTP " + status.to_string()) }
   if prop(data,"ok") is Bool(true) { return Ok(data) }
   Err("slack " + method + ": " + match prop(data,"error") { Str(e) => e; Null => "undefined"; other => base_codec::json_stringify(other) })
 }
