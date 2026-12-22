@@ -126,7 +126,7 @@ test "parity(ops-health): peer probe filters formerly alias, times out on real d
   }
   let recv_elapsed_ms = (clock_monotonic_us() - t_recv0) / 1000L
   debug_assert(recv_elapsed_ms < 200L, "recv_next returned immediately without sleeping: " + recv_elapsed_ms.to_string())
-  idle_plane.stop(100L)
+  idle_plane.stop(0L)
 
   // 5b) Interleaving 2 (full 256-slot mesh inbox): `PlaneInbox::try_ask_to` + `probe_transport_of(plane)` NEVER block
   //     on a full `plane.input`, a 2nd concurrent probe gets immediate `busy` rejection, `plane.stop` cleans up
@@ -144,7 +144,7 @@ test "parity(ops-health): peer probe filters formerly alias, times out on real d
     Ok(Some(r)) => match r.result { Err(e) => debug_assert(e == "station mesh busy", "busy error: " + e); _ => panic("expected busy err") }
     _ => panic("expected immediate busy reply on q_full2")
   }
-  full_plane.stop(100L)
+  full_plane.stop(0L)
   match q_full1.try_recv() {
     Ok(Some(r)) => match r.result { Err(e) => debug_assert(e == "station mesh stopped", "stopped error: " + e); _ => panic("expected stopped err") }
     _ => panic("expected plane.stop to drain probe_ask and fail q_full1")

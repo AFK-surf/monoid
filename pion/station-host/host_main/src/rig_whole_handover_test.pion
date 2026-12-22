@@ -53,7 +53,7 @@ test "FB-230 run_rig_cloud_sync_watcher yields immediately on startup when yield
         let dev_watch = devices.clone()
         run_rig_cloud_sync_watcher(w, dir, move dev_watch, plane, stop, yield_on_became_whole=true)
         let yielded = host_runtime::cancelled(stop)
-        plane.stop(1000L)
+        plane.stop(0L)
         devices.stop()
         debug_assert(yielded, "serve_rig watcher must cancel stop (handover to whole) when cloud.json has a full workspace")
       }

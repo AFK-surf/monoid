@@ -137,18 +137,18 @@ test "run_runtime waits for a cancelled process tree to exit before spawning the
   let plan2 = How::{ program: "/bin/sh", args: ["-c", s2, "_", pids, out].to_imm(), node: None, no_update: None }
 
   scope(w, fn(s : Scope) -> Unit {
-    let (gen1, tok1, prev1, done1) = u.begin_runtime_task("codex")
-    u.set(w, "codex", fn(i : Item) -> Unit { i.updating = Some(1L) })
-    u.run_runtime(w, s, "codex", gen1, tok1, prev1, done1, plan1, true)
+    let (gen1, tok1, prev1, done1) = u.begin_runtime_task("hermes")
+    u.set(w, "hermes", fn(i : Item) -> Unit { i.updating = Some(1L) })
+    u.run_runtime(w, s, "hermes", gen1, tok1, prev1, done1, plan1, true)
     match host_upkeep::command(w, stop, ["/bin/sh", "-c", "cat \"$1\"", "_", ready_fifo], 5000) {
       Ok(got) => debug_assert(got.trim() == "ready", "run1 spawned parent and child, got: " + got.trim())
       Err(e) => panic("ready fifo read failed: " + e)
     }
 
-    debug_assert(u.cancel_runtime(w, "codex", words) is Ok(()), "cancel run1")
-    let (gen2, tok2, prev2, done2) = u.begin_runtime_task("codex")
-    u.set(w, "codex", fn(i : Item) -> Unit { i.updating = Some(2L) })
-    u.run_runtime(w, s, "codex", gen2, tok2, prev2, done2, plan2, true)
+    debug_assert(u.cancel_runtime(w, "hermes", words) is Ok(()), "cancel run1")
+    let (gen2, tok2, prev2, done2) = u.begin_runtime_task("hermes")
+    u.set(w, "hermes", fn(i : Item) -> Unit { i.updating = Some(2L) })
+    u.run_runtime(w, s, "hermes", gen2, tok2, prev2, done2, plan2, true)
     debug_assert(host_runtime::wait_for_done(w, done2, stop), "run2 completed")
   })
 
