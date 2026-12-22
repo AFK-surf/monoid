@@ -1957,8 +1957,12 @@ test("native.ts fetch-many validates the batch, lists once and finishes after a 
   assert.equal(hit.status, 0, hit.stderr);
   assert.deepEqual(hit.stdout.trim().split("\n"), paths);
   const listings = readFileSync(trace, "utf8").trim().split("\n").map(line => JSON.parse(line))
-    .filter(e => e.event === "start" && e.argv[1] === "ls-files").map(e => e.argv.slice(1));
-  assert.deepEqual(listings, [["ls-files", "-s", "-z"], ["ls-files", "-m", "-o", "--exclude-standard", "-z"]]);
+    .filter(e => e.event === "start" && (e.argv[1] === "ls-files" || e.argv[1] === "diff-files")).map(e => e.argv.slice(1));
+  assert.deepEqual(listings, [
+    ["ls-files", "-s", "-z"],
+    ["diff-files", "--name-only", "-z"],
+    ["ls-files", "-o", "--exclude-standard", "-z"],
+  ]);
   const miss = run("runner:linux-x64", ...specs, "runner:linux-x64");
   assert.equal(miss.status, 1);
   assert.match(miss.stderr, /runner:linux-x64: .*is not prebuilt/);
