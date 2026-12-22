@@ -552,7 +552,9 @@ fn SharedHubLink::complete_roster(self : SharedHubLink, ready : effect::Deferred
     let _ = self.ready.succeed(())
     (self.probe_ready)()
     (self.presence)()
-    for ws in self.workspaces { self.connector_changed(ws, self.connectors) }
+    if self.connectors {
+      for ws in self.workspaces { self.connector_changed(ws, true) }
+    }
   } else {
     (self.presence)()
   }
@@ -655,6 +657,9 @@ fn SharedHubLink::control_k(
       self.connectors = caps.contains("connectors")
       self.client_wake = caps.contains("client-wake")
       self.duplex = caps.contains("duplex-v1")
+      if !self.connectors && !self.superseded {
+        for ws in self.workspaces { self.connector_changed(ws, false) }
+      }
       let dt = self.sh.rt.now() - self.hello_sent_at
       let rtt = if dt < 1L { 1L } else { dt }
       self.rtt_ms = Some(rtt.to_double())
@@ -1139,6 +1144,24 @@ fn HubClientPool::active_link(self : HubClientPool, workspace : String) -> Optio
   }
 }
 
+pub fn HubClientPool::route_url(self : HubClientPool, workspace : String) -> Option[String] {
+  self.routes.get(workspace)
+}
+
+pub fn HubClientPool::connectors_refused(self : HubClientPool, workspace : String) -> Bool {
+  match self.routes.get(workspace) {
+    Some(url) => self.refused_urls.contains(url)
+    None => false
+  }
+}
+
+pub fn HubClientPool::connectors_unsupported(self : HubClientPool, workspace : String) -> Bool {
+  match self.active_link(workspace) {
+    Some(link) => link.welcomed && !link.connectors
+    None => false
+  }
+}
+
 pub fn HubClientPool::connectors_available(self : HubClientPool, workspace : String) -> Bool {
   match self.active_link(workspace) {
     Some(link) => link.connectors && link.pending_rosters == 0
@@ -1155,7 +1178,7 @@ pub fn HubClientPool::connectors_pending(self : HubClientPool, workspace : Strin
     return false
   }
   match self.links.get(url) {
-    Some(link) => if !link.closed { !link.welcomed || link.pending_rosters > 0 } else { self.probes.get(url).is_some() }
+    Some(link) => if !link.closed { !link.welcomed || (link.connectors && link.pending_rosters > 0) } else { self.probes.get(url).is_some() }
     None => self.probes.get(url).is_some()
   }
 }
