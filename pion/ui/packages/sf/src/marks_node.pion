@@ -63,19 +63,32 @@ let comma_busy_half_pie : comma_icons::Icon = comma_icons::Icon::{
 }
 
 ///|
+/// Static 8-dash symmetric ring icon for waiting chat marks in Comma look.
+/// Uses explicit equal-angle arcs (`r = 9`, `stroke-width = 2`, round caps) matching
+/// `comma_busy_half_pie` and `comma_icons::outlined_circle_check` without `stroke-dasharray` seams.
+let comma_waiting_dashed_ring : comma_icons::Icon = comma_icons::Icon::{
+  view: 24.0,
+  svg: "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\" fill=\"none\"><path d=\"M10.670 3.099A9 9 0 0 1 13.330 3.099M17.353 4.765A9 9 0 0 1 19.235 6.647M20.901 10.670A9 9 0 0 1 20.901 13.330M19.235 17.353A9 9 0 0 1 17.353 19.235M13.330 20.901A9 9 0 0 1 10.670 20.901M6.647 19.235A9 9 0 0 1 4.765 17.353M3.099 13.330A9 9 0 0 1 3.099 10.670M4.765 6.647A9 9 0 0 1 6.647 4.765\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/></svg>",
+}
+
+///|
 /// Render a Comma task status glyph (`comma_ui::TaskStatus`) for chat marks under `comma_look()`.
-/// `kind`: `"busy"` (static half-filled pie in `InProgress` ink), `"wait"` (`NeedsReview`),
-/// `"done"` (`Done`), `"alert"` (`Cancelled`), `"watch"` (`Loops`).
+/// `kind`: `"busy"` (static half-filled pie in `InProgress` ink), `"waiting"` (static 8-dash ring in `InProgress` ink),
+/// `"wait"` (`NeedsReview`), `"done"` (`Done`), `"alert"` (`Cancelled`), `"watch"` (`Loops`).
 pub fn comma_task_status_node(parent : view::View, kind : String, side : Double) -> Unit {
   let st = match kind {
-    "busy" => comma_ui::TaskStatus::InProgress
+    "busy" | "waiting" => comma_ui::TaskStatus::InProgress
     "wait" => comma_ui::TaskStatus::NeedsReview
     "done" => comma_ui::TaskStatus::Done
     "alert" => comma_ui::TaskStatus::Cancelled
     "watch" => comma_ui::TaskStatus::Loops
     _ => return
   }
-  let glyph = if kind == "busy" { comma_busy_half_pie } else { st.glyph() }
+  let glyph = match kind {
+    "busy" => comma_busy_half_pie
+    "waiting" => comma_waiting_dashed_ring
+    _ => st.glyph()
+  }
   comma_ui::icon_node(parent, glyph, side, fn() { st.look().1 }) |> ignore
 }
 

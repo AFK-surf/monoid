@@ -443,7 +443,7 @@ test "a waiting badge held by a picked state releases its clock with its subtree
 }
 
 ///|
-test "comma look: agent_badge_slot and agent_badge_node draw static icons on a cutout disc for run/block/failed and restore spokes when toggled back" {
+test "comma look: agent_badge_slot and agent_badge_node draw static icons on a cutout disc for run/block/failed/waiting and restore legacy animations when toggled back" {
   let badge = signals::signal("run")
   let t = ui::Tester::new(fn(c) { sf::begin(c) |> ignore }, w=120.0, h=60.0, time=0.0)
   t.check_looks(false)
@@ -476,20 +476,13 @@ test "comma look: agent_badge_slot and agent_badge_node draw static icons on a c
   else if discs(9.6, g_slot).length() != 1 || discs(12.0, g_node).length() != 1 { err = "comma run badge missing cutout ground disc" }
   else if t.wanted_after() != dmath::inf() { err = "comma run badge requested a frame: \{t.wanted_why()}" }
   if err == "" {
-    for st in ["block", "failed"] {
+    for st in ["block", "failed", "waiting"] {
       badge.set(st)
       t.draw()
       if !t.drawn_lines().is_empty() || icon_pics(9.6).length() != 1 || icon_pics(12.0).length() != 1 || t.wanted_after() != dmath::inf() {
         err = "comma \{st} badge did not render static icons"
         break
       }
-    }
-  }
-  if err == "" {
-    badge.set("waiting")
-    t.draw()
-    if !icon_pics(9.6).is_empty() || !icon_pics(12.0).is_empty() || t.wanted_after() == dmath::inf() {
-      err = "comma waiting badge should still breathe a yellow ring"
     }
   }
   if err == "" {
@@ -511,6 +504,13 @@ test "comma look: agent_badge_slot and agent_badge_node draw static icons on a c
     t.draw()
     if t.drawn_lines().length() != 16 || t.wanted_after() == dmath::inf() {
       err = "toggling off comma look did not restore 16 animated spokes lines (got \{t.drawn_lines().length()})"
+    }
+  }
+  if err == "" {
+    badge.set("waiting")
+    t.draw()
+    if !icon_pics(9.6).is_empty() || !icon_pics(12.0).is_empty() || t.wanted_after() == dmath::inf() {
+      err = "toggling off comma look did not restore breathing waiting ring"
     }
   }
   t.dispose()

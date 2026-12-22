@@ -473,7 +473,7 @@ test "opened_summary_tone and subchats_summary_mark_node match top-level chat ma
 }
 
 ///|
-test "subchats_summary_mark_node in comma look uses static 12pt task status icons for fail, need, and run" {
+test "subchats_summary_mark_node in comma look uses static 12pt task status icons for fail, need, run, and waiting" {
   let tone : signals::Signal[String] = signals::signal("run")
   let t = ui::Tester::new(fn(c) { sf::begin(c) |> ignore }, w=120.0, h=40.0, platform=0, time=0.0)
   t.check_looks(false)
@@ -485,19 +485,12 @@ test "subchats_summary_mark_node in comma look uses static 12pt task status icon
   t.frame_at(0.0)
   let icon_pics = fn() { collections::arr_filter(t.drawn_instances(), fn(a) { a[5] == 4.0 && (a[2] - 12.0).abs() < 0.05 && (a[3] - 12.0).abs() < 0.05 }) }
   let mut err = ""
-  for st in ["run", "need", "fail"] {
+  for st in ["run", "need", "fail", "waiting"] {
     tone.set(st)
     t.draw()
     if icon_pics().length() != 1 || !t.drawn_lines().is_empty() || t.wanted_after() != dmath::inf() {
       err = "comma subchat summary \{st} expected 1 static 12pt icon (pics=\{icon_pics().length()}, lines=\{t.drawn_lines().length()})"
       break
-    }
-  }
-  if err == "" {
-    tone.set("waiting")
-    t.draw()
-    if !icon_pics().is_empty() || t.wanted_after() == dmath::inf() {
-      err = "comma subchat summary waiting should keep breathing ring"
     }
   }
   if err == "" {

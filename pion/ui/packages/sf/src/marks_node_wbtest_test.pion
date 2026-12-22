@@ -1,4 +1,5 @@
 import "collections"
+import "comma_icons"
 import "comma_ui"
 import "dmath"
 import "pixels"
@@ -242,7 +243,7 @@ test "comma task status busy icon stays static at zero wakeups and follows light
   }
   set_dark(Option::None)
   t.dispose()
-  for kind in ["busy", "wait", "done", "alert", "watch"] {
+  for kind in ["busy", "waiting", "wait", "done", "alert", "watch"] {
     let tk = ui::Tester::new(fn(c) { begin(c) |> ignore }, w=80.0, h=80.0, platform=0)
     ui::set_view_app(fn(root) { comma_task_status_node(root, kind, 14.0) })
     tk.frame_at(0.0)
@@ -252,6 +253,56 @@ test "comma task status busy icon stays static at zero wakeups and follows light
     if tk.wanted_after() != dmath::inf() { panic("kind=\{kind} asked for a frame: \{tk.wanted_why()}") }
     tk.dispose()
   }
+  if comma_waiting_dashed_ring.svg == comma_icons::outlined_circle_dashed.svg {
+    panic("comma waiting icon still uses stroke-dasharray outlined_circle_dashed")
+  }
+  let arc_count = comma_waiting_dashed_ring.svg.split("A9 9 0 0 1 ").length() - 1
+  if arc_count != 8 {
+    panic("comma waiting icon expected 8 symmetric arcs, got \{arc_count}")
+  }
+  for reduced in [false, true] {
+    let env = if reduced { [("INVAR_REDUCE_MOTION", "1")] } else { [] }
+    let tw = ui::Tester::new(fn(c) { begin(c) |> ignore }, w=80.0, h=80.0, platform=0, env=env)
+    ui::set_view_app(fn(root) { comma_task_status_node(root, "waiting", 14.0) })
+    tw.frame_at(0.0)
+    tw.finish_all()
+    tw.frame_at(0.0)
+    if icon_pics(tw).length() != 1 { panic("expected 1 waiting icon picture (reduced=\{reduced})") }
+    if tw.wanted_after() != dmath::inf() { panic("waiting icon asked for a frame (reduced=\{reduced}): \{tw.wanted_why()}") }
+    let before = tw.drawn_instances()
+    for ts in [200.0, 1000.0] {
+      tw.frame_at(ts)
+      if tw.wanted_after() != dmath::inf() { panic("waiting icon asked for a frame at \{ts} (reduced=\{reduced}): \{tw.wanted_why()}") }
+      if tw.drawn_instances() != before { panic("waiting icon moved at \{ts} (reduced=\{reduced})") }
+    }
+    tw.dispose()
+  }
+  set_dark(Some(false))
+  let twl = ui::Tester::new(fn(c) { begin(c) |> ignore }, w=80.0, h=80.0, platform=0)
+  ui::set_view_app(fn(root) { comma_task_status_node(root, "waiting", 14.0) })
+  twl.draw()
+  twl.finish_all()
+  twl.draw()
+  let wl_want = comma_ui::colors().markdown_icon_primary
+  let wl_pics = icon_pics(twl)
+  if wl_pics.length() != 1 || pic_color(wl_pics[0]) != wl_want {
+    let got = if wl_pics.is_empty() { 0L } else { pic_color(wl_pics[0]) }
+    set_dark(Option::None)
+    twl.dispose()
+    panic("light waiting icon ink mismatch: got \{got}, want \{wl_want}")
+  }
+  set_dark(Some(true))
+  twl.draw()
+  let wd_want = comma_ui::colors().markdown_icon_primary
+  let wd_pics = icon_pics(twl)
+  if wd_want == wl_want || wd_pics.length() != 1 || pic_color(wd_pics[0]) != wd_want {
+    let got = if wd_pics.is_empty() { 0L } else { pic_color(wd_pics[0]) }
+    set_dark(Option::None)
+    twl.dispose()
+    panic("dark waiting icon ink mismatch: got \{got}, want \{wd_want}, light \{wl_want}")
+  }
+  set_dark(Option::None)
+  twl.dispose()
   let tu = ui::Tester::new(fn(c) { begin(c) |> ignore }, w=80.0, h=80.0, platform=0)
   ui::set_view_app(fn(root) { comma_task_status_node(root, "unknown", 14.0) })
   tu.frame_at(0.0)
