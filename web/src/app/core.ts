@@ -261,7 +261,7 @@ pageLife(globalThis, document, {
   resume: () => {
     try {
       // Let the app wait for auth before the new worker can answer join.
-      cores.resume(() => host()?.post("core", JSON.stringify({ rejoin: true })));
+      cores.resume((rejoinId) => host()?.post("core", JSON.stringify({ rejoin: true, rejoinId })));
       errors.flush(errorPost());
     } catch (error) {
       host()?.post("core", JSON.stringify({ fatal: error instanceof Error ? error.message : String(error) }));

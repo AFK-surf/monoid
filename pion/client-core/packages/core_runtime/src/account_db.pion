@@ -519,6 +519,7 @@ fn runtime_switch_to_unauth_memory_db(
       // Fail-closed even if `:memory:` open unexpectedly fails: keep session invalidated + unauthenticated!
       sess.core.clear_account_scoped_runtime_state()
       sess.core.db_account_sub = None
+      slot_dev(sess).core.auth.set_account_key(runtime_account_key(sess))
       sess.core.membership.set_unauthenticated(true)
       sess.core.membership.mark_session_invalidated()
       let _ = sess.core.auth.bump_all()
@@ -569,6 +570,7 @@ fn install_staged_account_db(sess : RuntimeSession, st : StagedAccountDb, sub : 
     Ok(_) => ()
   }
   sess.db = new_db
+  slot_dev(sess).core.auth.set_account_key(runtime_account_key(sess))
   let _ = sess.core.replay_pending_me(sub, session)
   if new_db.is_read_only() || !synced_mirror_ok {
     sess.core.set_prefs_override(synced_prefs)

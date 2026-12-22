@@ -71,6 +71,10 @@ struct BoundaryListener {
 pub struct AuthGenTracker {
   pub owner_id : Int64
   conn_seq : Int64
+  mut auth_epoch : Int64
+  mut account_key : String
+  mut epoch_advance_missed : Bool
+  mut auth_epoch_bumper : Option[() -> Int64]
   // (the connection's protected writes held to what they say they were asked under: `store.ts` `setAuthEnforced`,
   // one for the connection whichever account's core a call reaches)
   mut call_auth_enforced : Bool
@@ -96,6 +100,10 @@ pub fn AuthGenTracker::new(conn_seq : Int64 = 1L) -> AuthGenTracker {
   AuthGenTracker::{
     owner_id: alloc_tracker_owner_id(),
     conn_seq: eff_conn,
+    auth_epoch: 0L,
+    account_key: "",
+    epoch_advance_missed: false,
+    auth_epoch_bumper: None,
     call_auth_enforced: false,
     auth_handshake_sent: false,
     global_gen: 1,
@@ -346,6 +354,32 @@ pub fn AuthGenTracker::is_vault_locked(
   false
 }
 
+pub fn AuthGenTracker::set_auth_epoch(self : AuthGenTracker, epoch : Int64) -> Unit { self.auth_epoch = epoch }
+
+pub fn AuthGenTracker::auth_epoch(self : AuthGenTracker) -> Int64 { self.auth_epoch }
+
+pub fn AuthGenTracker::set_account_key(self : AuthGenTracker, key : String) -> Unit { self.account_key = key }
+
+pub fn AuthGenTracker::account_key(self : AuthGenTracker) -> String { self.account_key }
+
+pub fn AuthGenTracker::set_auth_epoch_bumper(self : AuthGenTracker, f : Option[() -> Int64]) -> Unit { self.auth_epoch_bumper = f }
+
+pub fn AuthGenTracker::advance_auth_epoch(self : AuthGenTracker) -> Unit {
+  match self.auth_epoch_bumper {
+    Some(f) => {
+      self.epoch_advance_missed = false
+      self.auth_epoch = f()
+    }
+    None => self.epoch_advance_missed = true
+  }
+}
+
+pub fn AuthGenTracker::take_epoch_advance_missed(self : AuthGenTracker) -> Bool {
+  let missed = self.epoch_advance_missed
+  self.epoch_advance_missed = false
+  missed
+}
+
 /// Subscribe to generation boundary notifications (`bump_*` / `lock_vault` / `unlock_vault`).
 pub fn AuthGenTracker::on_boundary(
   self : AuthGenTracker,
@@ -403,6 +437,7 @@ pub fn AuthGenTracker::bump_workspace(self : AuthGenTracker, ws : String, depend
   let next_agg = self.aggregate_auth_gen() + 1
   self.aggregate_auth_gen = if next > next_agg { next } else { next_agg }
   self.bump_dependent_vault_workspaces(ws, dependent_workspaces)
+  self.advance_auth_epoch()
   self.notify_with_vault_dependents(AuthBoundaryEvent::Workspace(ws, next), dependent_workspaces)
   next
 }
@@ -519,6 +554,7 @@ pub fn AuthGenTracker::bump_workspace_and_vault(
     }
   }
   self.bump_dependent_vault_workspaces(ws, dependent_workspaces)
+  self.advance_auth_epoch()
   if emit {
     self.notify_with_vault_dependents(AuthBoundaryEvent::WorkspaceAndVault(ws, next_ag, next_vg), dependent_workspaces)
   }
@@ -575,6 +611,7 @@ pub fn AuthGenTracker::bump_all(self : AuthGenTracker) -> (Int, Int) {
   for i in 0..<viks.length() {
     self.vault_item_gens.set(viks[i], next_vg)
   }
+  self.advance_auth_epoch()
   self.notify(AuthBoundaryEvent::Global(next_ag, next_vg))
   (next_ag, next_vg)
 }
@@ -842,7 +879,7 @@ pub fn AuthGenTracker::handshake_json(self : AuthGenTracker) -> base_codec::Json
     }
     vault_all_fields.push((ws, base_codec::json_int(ag)))
   }
-  let auth_obj = base_codec::json_obj([
+  let fields : Array[(String, base_codec::Json)] = [
     ("conn", base_codec::json_int64(self.conn_seq)),
     ("global", base_codec::json_int(self.global_gen)),
     ("aggregate", base_codec::json_int(self.aggregate_auth_gen())),
@@ -851,10 +888,14 @@ pub fn AuthGenTracker::handshake_json(self : AuthGenTracker) -> base_codec::Json
     ("workspaces", base_codec::json_obj(ws_fields)),
     ("vaults", base_codec::json_obj(vault_fields)),
     ("vaultsAll", base_codec::json_obj(vault_all_fields)),
-  ])
+  ]
+  if self.auth_epoch > 0L {
+    fields.push(("authEpoch", base_codec::json_int64(self.auth_epoch)))
+    fields.push(("accountKey", base_codec::json_str(self.account_key)))
+  }
   base_codec::json_obj([
     ("id", base_codec::json_int(0)),
-    ("auth", auth_obj),
+    ("auth", base_codec::json_obj(fields)),
   ])
 }
 

@@ -903,7 +903,13 @@ fn promote_slot(old : RuntimeSession, next : RuntimeSession) -> Unit {
     set.others.push(s)
   }
   set.others.push(old)
+  next.device_auth_epoch = old.device_auth_epoch
+  next.persisted_auth_epoch = old.persisted_auth_epoch
+  next.pending_auth_epoch_gen = old.pending_auth_epoch_gen
+  next.pending_auth_epoch_target = old.pending_auth_epoch_target
+  next.auth_epoch_persist_failed = old.auth_epoch_persist_failed
   set.primary = Some(next)
+  next.core.auth.set_account_key(runtime_account_key(next))
   set_current_session(Some(next))
   // (what the device reads once: what changed in still.fail, the approving face to face endpoint; every account's
   // workspaces said by it)

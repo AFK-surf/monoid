@@ -143,6 +143,11 @@ struct RuntimeSession {
   mut bearer_gen : Int64
   mut stopped : Bool
   mut device_conn_seq : Int64
+  mut device_auth_epoch : Int64
+  mut persisted_auth_epoch : Int64
+  mut pending_auth_epoch_gen : Int
+  mut pending_auth_epoch_target : Int64
+  mut auth_epoch_persist_failed : Bool
   mut live_sync_enabled : Bool
   mut desired_live_sync : Bool
   mut accounts_dir_sync_needed : Bool
@@ -275,6 +280,7 @@ fn clear_worker_root() -> Unit {
   pion_core_worker_root_clear()
 }
 
+let g_last_device_auth_epoch : Array[Int64] = [0L]
 let g_last_device_conn_seq : Array[Int64] = [0L]
 let g_last_conn_seq_persist_err : Array[Option[String]] = [None]
 
@@ -546,6 +552,8 @@ fn stop_runtime_session(sess : RuntimeSession) -> Unit {
   // (the other accounts' slots first: the device's own is let go of last, by the primary)
   stop_other_slots(sess)
   sess.stopped = true
+  sess.core.auth.set_auth_epoch_bumper(None)
+  sess.device_writes.on_conn_seq_floor_done = None
   sess.chat_emit_cache.clear()
   sess.router_typed.forget(None)
   wal_hidden_let_go(sess)
@@ -688,6 +696,11 @@ fn new_runtime_session(
     bearer_gen: 1L,
     stopped: false,
     device_conn_seq: device_conn_seq,
+    device_auth_epoch: 0L,
+    persisted_auth_epoch: 0L,
+    pending_auth_epoch_gen: 0,
+    pending_auth_epoch_target: 0L,
+    auth_epoch_persist_failed: false,
     live_sync_enabled: false,
     desired_live_sync: false,
     accounts_dir_sync_needed: false,

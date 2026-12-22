@@ -205,6 +205,10 @@ function unwrap(data: unknown, bornAt = 0): [unknown, Uint8Array | undefined, Re
   return [data, undefined, undefined, undefined];
 }
 
+function joinRejoinId(message: object): string | undefined {
+  return "rejoinId" in message && typeof message.rejoinId === "string" && message.rejoinId ? message.rejoinId : undefined;
+}
+
 /** A message of this page to the core running here. */
 function local(data: unknown): void {
   const running = core!;
@@ -215,7 +219,7 @@ function local(data: unknown): void {
   if (typeof data === "object" && data !== null && "join" in data) {
     guard(() => {
       if (mine !== null) gone(mine);
-      mine = running.connect();
+      mine = running.connect(joinRejoinId(data));
       clients.set(mine, toPage);
     });
     return;
@@ -293,7 +297,7 @@ function fromTab(id: string, message: unknown): void {
     if (typeof message === "object" && message !== null && "join" in message) {
       guard(() => {
         if (client !== undefined) gone(client);
-        client = running.connect();
+        client = running.connect(joinRejoinId(message));
         remotes.set(id, client);
         clients.set(client, (out) => relay.postMessage({ from: tab, to: id, down: out } satisfies Relayed));
         const c = client;

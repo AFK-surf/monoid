@@ -399,6 +399,7 @@ fn sign_out_found(
       // (one account among several each running in its own slot: its slot alone let go of, the others running on,
       // the primary handed on where it was the primary: `account_slots.pion`)
       if sign_out_slot(act, sub) {
+        bump_and_emit_account_identity(act)
         forget_db()
         for s in all_slots(act) {
           persist_accounts_doc(s.db, s.core)
@@ -419,6 +420,8 @@ fn sign_out_found(
         None => {
           // (another account signed out: the one mounted stays, what this phone's adb kept of it let go of)
           slot_dev(act).core.adb_account_left(sub)
+          // Queue the grant removal before the global boundary reloads the ADB cache.
+          invalidate_unmounted_account(act)
           forget_db()
           persist_accounts_doc(act.db, act.core)
           answered()
