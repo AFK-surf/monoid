@@ -772,6 +772,11 @@ jobs:
       - if: steps.node.outputs.kept != 'true'
         uses: actions/setup-node@v7
         with: { node-version-file: .node-version, package-manager-cache: false }
+      - name: Bundled station (win32-x64), fetch started
+        run: |
+          D="$(cygpath -u "$RUNNER_TEMP")/app-station"
+          rm -rf "$D" && mkdir -p "$D"
+          nohup bash -c 'd="$0"; dw="$(cygpath -w "$d")"; node scripts/app-station.ts "$dw" win32-x64 beta > "$d/log" 2>&1; rc=$?; if [ "$rc" -eq 0 ] && [ ! -f "$d/station.zip" ]; then touch "$d/.none"; fi; printf "%s\n" "$rc" > "$d/status.tmp"; mv "$d/status.tmp" "$d/status"' "$D" > /dev/null 2>&1 < /dev/null &
       - uses: actions/download-artifact@v8
         with:
           name: preview-updater-${{ github.sha }}
@@ -887,8 +892,12 @@ jobs:
           cat "$B/log"
           [ "$(cat "$B/status")" = 0 ] || exit 1
           bash pion/app/scripts/win.sh put
+          D="$(cygpath -u "$RUNNER_TEMP")/app-station"
+          node pion/app/scripts/waitfor.mjs --deadline 120 --what "app-station (win32-x64)" --exists "$(cygpath -w "$D/status")" > /dev/null || { cat "$D/log" 2>/dev/null || true; exit 1; }
+          cat "$D/log"
+          [ "$(cat "$D/status")" = 0 ] || exit 1
           # the installer (pion/app/windows/setup.c) made of the app as built (out/setup, made anew), its raw form beside it
-          STILLFAIL_SETUP_RAW="$PWD/pion/app/out/setup/stillfail-setup-0.1.${INVAR_BUILD}.exe.raw" bash pion/app/scripts/win.sh setup
+          STILLFAIL_STATION_DIR="$D" STILLFAIL_SETUP_RAW="$PWD/pion/app/out/setup/stillfail-setup-0.1.${INVAR_BUILD}.exe.raw" bash pion/app/scripts/win.sh setup
       # (main's push: the installer signed and its raw form made while the checks below run: beta.sh win reads out/setup's
       # installer, copies it and writes only its own folders (STILLFAIL_CACHE's); its put is started only once they passed)
       - name: The Windows app's installer signed, started
@@ -1079,6 +1088,11 @@ jobs:
         if: steps.checkout.outcome != 'success'
         timeout-minutes: 1
       - uses: ./.github/actions/node
+      - name: Bundled station (win32-arm64), fetch started
+        run: |
+          D="$(cygpath -u "$RUNNER_TEMP")/app-station"
+          rm -rf "$D" && mkdir -p "$D"
+          nohup bash -c 'd="$0"; dw="$(cygpath -w "$d")"; node scripts/app-station.ts "$dw" win32-arm64 beta > "$d/log" 2>&1; rc=$?; if [ "$rc" -eq 0 ] && [ ! -f "$d/station.zip" ]; then touch "$d/.none"; fi; printf "%s\n" "$rc" > "$d/status.tmp"; mv "$d/status.tmp" "$d/status"' "$D" > /dev/null 2>&1 < /dev/null &
       - uses: ./.github/actions/msvc
       # (ARM64's shell, which the app links and carries)
       - name: The Windows natives' keys
@@ -1225,12 +1239,17 @@ jobs:
           cat "$B/log"
           [ "$(cat "$B/status")" = 0 ] || exit 1
           bash pion/app/scripts/win.sh put
+          D="$(cygpath -u "$RUNNER_TEMP")/app-station"
+          node pion/app/scripts/waitfor.mjs --deadline 120 --what "app-station (win32-arm64)" --exists "$(cygpath -w "$D/status")" > /dev/null || { cat "$D/log" 2>/dev/null || true; exit 1; }
+          cat "$D/log"
+          [ "$(cat "$D/status")" = 0 ] || exit 1
           raw="$PWD/pion/app/out/setup-arm64/stillfail-setup-0.1.${INVAR_BUILD}.exe.raw"
-          STILLFAIL_SETUP_RAW="$raw" bash pion/app/scripts/win.sh setup
+          STILLFAIL_STATION_DIR="$D" STILLFAIL_SETUP_RAW="$raw" bash pion/app/scripts/win.sh setup
           # (its raw form's SHA-256 beside it, for windows-arm64-setup to hold the --raw the ARM64 installer makes there to it)
           sha256sum < "$raw" | awk '{ print $1 }' > "$raw.sha256"
           ls -la pion/app/out/setup-arm64
-      - name: The ARM64 installer signed, uploaded and checked (win-arm64/mbui)
+      # Sign and upload the ARM64 installer in the background while uploading test artifacts and saving the CAS cache.
+      - name: The ARM64 installer signed and uploaded, started (win-arm64/mbui)
         if: github.ref == 'refs/heads/main' && github.event_name == 'push'
         env:
           RELEASE_SIGNING_KEY: ${{ secrets.RELEASE_SIGNING_KEY }}
@@ -1246,16 +1265,9 @@ jobs:
           SH
           chmod +x "$RUNNER_TEMP/bin/shasum"
           export PATH="$RUNNER_TEMP/bin:$PATH" PYTHONUTF8=1
-          bash pion/app/scripts/beta.sh win
-          bash pion/app/scripts/beta.sh put-files win-arm64
-      - uses: actions/upload-artifact@v7
-        if: github.ref == 'refs/heads/main' && github.event_name == 'push'
-        with:
-          name: preview-win-arm64-${{ github.sha }}
-          path: ${{ runner.temp }}/app-release/hand
-          if-no-files-found: error
-          overwrite: true
-          retention-days: 7
+          Z=$RUNNER_TEMP/zip; rm -rf "$Z" && mkdir -p "$Z"
+          export GITHUB_STEP_SUMMARY="$Z/summary"
+          nohup bash -c 'bash pion/app/scripts/beta.sh win > "$0/log" 2>&1 && bash pion/app/scripts/beta.sh put-files win-arm64 >> "$0/log" 2>&1; rc=$?; printf "%s\n" "$rc" > "$0/status.tmp" && mv "$0/status.tmp" "$0/status"' "$Z" > /dev/null 2>&1 < /dev/null &
       # (windows-arm64-setup runs it on ARM64 Windows: its upload's failure is this job's)
       - if: steps.build.outcome == 'success'
         uses: actions/upload-artifact@v7
@@ -1283,6 +1295,22 @@ jobs:
         timeout-minutes: 1
         continue-on-error: true
         with: { mode: save, slot: preview-win-arm64, key: "${{ steps.pion-ui.outputs.cas-key }}", hit: "${{ steps.pion-ui.outputs.cas-hit }}", git-hit: "${{ steps.pion-ui.outputs.git-hit }}", max-mb: '352', partial: "${{ steps.build.outcome == 'failure' }}" }
+      - name: The ARM64 installer signed, uploaded and checked (win-arm64/mbui)
+        if: github.ref == 'refs/heads/main' && github.event_name == 'push'
+        run: |
+          Z=$RUNNER_TEMP/zip
+          node pion/app/scripts/waitfor.mjs --deadline 150 --what "the ARM64 installer's put" --exists "$(cygpath -w "$Z/status")" > /dev/null || { cat "$Z/log"; exit 1; }
+          cat "$Z/log"
+          cat "$Z/summary" >> "$GITHUB_STEP_SUMMARY" 2>/dev/null || true
+          [ "$(cat "$Z/status")" = 0 ]
+      - uses: actions/upload-artifact@v7
+        if: github.ref == 'refs/heads/main' && github.event_name == 'push'
+        with:
+          name: preview-win-arm64-${{ github.sha }}
+          path: ${{ runner.temp }}/app-release/hand
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 7
 
   # Each Windows job has checked its immutable objects. Restore them from R2
   # on Linux, where delta-fast can compress with libz. A failed download or

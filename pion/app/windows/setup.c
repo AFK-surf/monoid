@@ -202,7 +202,8 @@ static size_t payload_end_offset(const unsigned char *b, size_t n, size_t *sec_d
 }
 
 // The payload after this program: MAGIC, its count, then each: its name's length (u16) and name (UTF-16), its size and
-// its packed size (u64 each), its packed bytes; at the payload end the payload's offset (u64) and MAGIC. A raw
+// its packed size (u64 each), its packed bytes (or raw bytes when packed == size in MAGIC, e.g. already-compressed
+// archives or files LZMS does not shrink); at the payload end the payload's offset (u64) and MAGIC. A raw
 // installer's is the same with MAGIC_RAW at both ends, each file's packed size its size and its bytes as they are.
 // *stub: where the program itself ends (what an uninstaller copies). 1 when read.
 static int payload_read(size_t *stub) {
@@ -259,7 +260,7 @@ static int payload_read(size_t *stub) {
     }
     entries[i].data = (unsigned char *)malloc(size ? (size_t)size : 1);
     SIZE_T got = 0;
-    if (kind == 2) {
+    if (kind == 2 || packed == size) {
       if (entries[i].data && size) memcpy(entries[i].data, b + p, (size_t)size);
       ok = entries[i].data != NULL;
     } else {
@@ -328,20 +329,32 @@ typedef struct {
   LONG next;
   int count;
 } pack_work;
+static int is_compressed_ext(const wchar_t *name) {
+  const wchar_t *dot = wcsrchr(name, L'.');
+  if (!dot) return 0;
+  return !_wcsicmp(dot, L".zip") || !_wcsicmp(dot, L".gz") || !_wcsicmp(dot, L".xz");
+}
 static DWORD WINAPI pack_thread(void *arg) {
   pack_work *w = (pack_work *)arg;
   COMPRESSOR_HANDLE c = NULL;
-  DWORD no_c = CreateCompressor(COMPRESS_ALGORITHM_LZMS, NULL, &c) ? 0 : GetLastError();
-  if (no_c) c = NULL;
+  DWORD no_c = 0;
   for (;;) {
     LONG i = InterlockedIncrement(&w->next) - 1;
     if (i >= w->count) break;
     pack_item *it = &w->items[w->order[i]];
+    if (!it->n || is_compressed_ext(it->name)) {
+      it->packed = it->n;
+      continue;
+    }
+    if (!c && !no_c && !CreateCompressor(COMPRESS_ALGORITHM_LZMS, NULL, &c)) {
+      no_c = GetLastError() ? GetLastError() : ERROR_INVALID_HANDLE;
+      c = NULL;
+    }
     SIZE_T cap = it->n + it->n / 2 + 65536;
     it->z = (unsigned char *)malloc(cap);
     if (!c) it->err = no_c ? no_c : ERROR_INVALID_HANDLE;
     else if (!it->z) it->err = ERROR_NOT_ENOUGH_MEMORY;
-    else if (it->n && !Compress(c, it->b, it->n, it->z, cap, &it->packed)) it->err = GetLastError() ? GetLastError() : ERROR_GEN_FAILURE;
+    else if (!Compress(c, it->b, it->n, it->z, cap, &it->packed)) it->err = GetLastError() ? GetLastError() : ERROR_GEN_FAILURE;
   }
   if (c) CloseCompressor(c);
   return 0;
@@ -420,8 +433,14 @@ static int pack(int argc, wchar_t **argv) {
       goto done;
     }
   for (int i = 0; i < count; i++) {
-    names[i] = items[i].name, sizes[i] = items[i].n, stored[i] = items[i].packed, bytes[i] = items[i].z;
-    say(L"packed %ls: %zu bytes as %zu", items[i].name, items[i].n, (size_t)items[i].packed);
+    names[i] = items[i].name, sizes[i] = items[i].n;
+    if (items[i].z && items[i].packed < items[i].n) {
+      stored[i] = items[i].packed, bytes[i] = items[i].z;
+      say(L"packed %ls: %zu bytes as %zu", items[i].name, items[i].n, (size_t)items[i].packed);
+    } else {
+      stored[i] = items[i].n, bytes[i] = items[i].b;
+      say(L"stored %ls: %zu bytes (raw)", items[i].name, items[i].n);
+    }
   }
   if (!write_payload(argv[2], me, sn, MAGIC, (uint32_t)count, names, sizes, stored, bytes)) {
     say(L"%ls not written (%lu)", argv[2], GetLastError());
