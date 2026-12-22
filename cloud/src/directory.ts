@@ -848,6 +848,10 @@ export class CoreDirectory extends DurableObject<Env> {
     return this.#pages.adminWorkspace(id);
   }
 
+  adminDevices(id: string): { devices: DeviceView[]; members: { sub: string; email: string; role: Role }[] } {
+    return this.#locks.adminDevices(id);
+  }
+
   adminLoad(): DirectoryLoad {
     return this.#admin.adminLoad();
   }
