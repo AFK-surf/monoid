@@ -173,6 +173,9 @@ fn reconcile_station_autodial(sess : RuntimeSession, frame_alone : Bool = false)
       sess.autodial_waiting.remove(canon)
       waits_moved = true
     }
+    if sess.core.is_default_placeholder() && !is_loopback_http_url(sess.origin) && t.workspace == sess.core.workspace && canon != "st-local" {
+      sess.core.rebind_default_station(canon, t.workspace)
+    }
     runtime_attach_mesh_station(sess, t.workspace, canon, t.peer_id, t.relays)
     sess.autodialed.set(canon, sig)
     dialled += 1
@@ -329,6 +332,9 @@ fn autodial_waited(sess : RuntimeSession, canon : String, turn : Int, gen : Int6
     }
   }
   let (theirs, off) = workspace_ways(sess, t.workspace)
+  if sess.core.is_default_placeholder() && !is_loopback_http_url(sess.origin) && t.workspace == sess.core.workspace && canon != "st-local" {
+    sess.core.rebind_default_station(canon, t.workspace)
+  }
   runtime_attach_mesh_station(sess, t.workspace, canon, t.peer_id, t.relays)
   sess.autodialed.set(canon, autodial_sig(t.peer_id, t.relays, theirs, off))
   if !batched { let _ = sess.core.membership.persist_station_bindings(sess.db) }

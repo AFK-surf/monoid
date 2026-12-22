@@ -12,6 +12,14 @@ import "sql"
 import "store"
 import "views"
 
+pub fn ClientCore::set_default_placeholder(self : ClientCore, v : Bool) -> Unit {
+  self.default_is_placeholder = v
+}
+
+pub fn ClientCore::is_default_placeholder(self : ClientCore) -> Bool {
+  self.default_is_placeholder
+}
+
 /// A pause alone is still drained by run_ready_from for the current app message. The timer only
 /// enqueues work: tick_while can give way to the next message between the named tasks it runs.
 fn ClientCore::fork_after_message(self : ClientCore, name : String, task : ((effect::Exit[Unit]) -> Unit) -> Unit) -> Unit {
@@ -73,6 +81,7 @@ let PENDING_WIRE_MAX : Int = 256
 pub struct ClientCore {
   pub mut workspace : String
   pub mut station : String
+  mut default_is_placeholder : Bool
   pub rt : effect::Runtime
   pub mut db : sql::Sql
   pub md_store : store::MdStore
@@ -674,6 +683,7 @@ pub fn ClientCore::new(
   let core = ClientCore::{
     workspace: workspace,
     station: station,
+    default_is_placeholder: false,
     rt: rt,
     db: db,
     md_store: md_store,
