@@ -210,14 +210,14 @@ pub fn login_code_node(p : view::View, code : () -> String, copy : (String) -> U
 /// other ways in a ⋯ beside it.
 pub fn login_step_node(p : view::View, s : () -> LoginStep) -> Unit {
   let in_sheet = p.lent(lc_in_sheet_lent).unwrap_or(false)
+  let comma_made = sf::comma_look_now()
   let foot = fn(style : ui::Style) {
     if s().last {
-      style.then(if in_sheet { lc_foot_reach_sheet() } else { login_foot_reach })
+      style.then(if in_sheet { lc_foot_reach_sheet() } else if comma_made { ui::style(mb=sf::room_of(0.0)) } else { login_foot_reach })
     } else {
       style
     }
   }
-  let comma_made = sf::comma_look_now()
   let button = fn(at : view::View, in_row : Bool) {
     sf::action_box_node(at, fn() { s().label }, fn(_) { (s().press)() }, disabled=fn() { s().busy }, fn(b) {
       sf::style_node(b, fn() {
@@ -232,10 +232,10 @@ pub fn login_step_node(p : view::View, s : () -> LoginStep) -> Unit {
         let step = if in_row {
           look.then(login_in_row)
         } else {
-          foot(if in_sheet { look.then(lc_step_mx_sheet()) } else { look })
+          foot(if in_sheet { look.then(lc_step_mx_sheet()) } else if comma_made { look.then(ui::style(mx=sf::room_of(0.0))) } else { look })
         }
         if comma_made {
-          step.then(ui::style(radius=.Exact(if in_sheet { sf::comma_control_corner } else { sf::comma_icon_key_corner })))
+          step.then(ui::style(radius=.Exact(sf::comma_control_corner)))
         } else {
           step.then(login_inner_round)
         }
@@ -276,14 +276,14 @@ pub fn login_step_node(p : view::View, s : () -> LoginStep) -> Unit {
     // the other ways of doing the step, seldom used, in a ⋯ at the row's end (align.mbt: what is used least goes into
     // the row's ⋯)
     x.box(fn(r) {
-      sf::style_node(r, fn() { foot(if in_sheet { login_step_row.then(lc_step_mx_sheet()) } else { login_step_row }) }, loc="src/sfbase/login_step_card_node.pion@stillfail")
+      sf::style_node(r, fn() { foot(if in_sheet { login_step_row.then(lc_step_mx_sheet()) } else if comma_made { login_step_row.then(ui::style(mx=sf::room_of(0.0))) } else { login_step_row }) }, loc="src/sfbase/login_step_card_node.pion@stillfail")
       button(r, true)
       sf::action_box_node(r, fn() { sf::t("common.login.otherWays") }, fn(m) {
         sf::menu(collections::arr_map(s().more, fn(i) { Some(i) }), from=.Node(m), along=view::Along::End)
       }, fn(m) {
         sf::style_node(m, fn() {
           let base = if sf::lit_node(m) { lc_more_lit() } else { login_more }
-          if comma_made { base.then(ui::style(radius=.Exact(if in_sheet { sf::comma_control_corner } else { sf::comma_icon_key_corner }))) } else { base.then(login_inner_round) }
+          if comma_made { base.then(ui::style(radius=.Exact(sf::comma_control_corner))) } else { base.then(login_inner_round) }
         }, in_row=true, loc="src/sfbase/login_step_card_node.pion@stillfail")
         if comma_made {
           m
@@ -323,11 +323,11 @@ pub fn login_paste_node(x : view::View, lead : () -> LoginSaid, step : () -> Log
   x.box(made_for=loc, fn(b) {
     let in_sheet = b.lent(lc_in_sheet_lent).unwrap_or(false)
     sf::style_node(b, fn() {
-      if in_sheet { login_paste.then(lc_paste_sheet()) } else { login_paste }
+      if in_sheet { login_paste.then(lc_paste_sheet()) } else if comma_made { login_paste.then(ui::style(mx=sf::room_of(0.0), mb=sf::room_of(0.0))) } else { login_paste }
     }, loc="src/sfbase/login_step_card_node.pion@stillfail")
     let corner = fn() {
       if comma_made {
-        if in_sheet { sf::comma_control_corner } else { sf::comma_icon_key_corner }
+        sf::comma_control_corner
       } else {
         lc_inner_corner
       }

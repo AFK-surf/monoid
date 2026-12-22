@@ -161,12 +161,18 @@ test "login_paste_node: visible resting border, padding click focuses with IBeam
       if !(open_btn.length() == 1) {
         panic("expected solid step button ground \{want_primary} (comma=\{comma} dark=\{dark}), got \{open_btn.length()}")
       }
+      if comma && !(open_btn[0].radius == sf::comma_control_corner) {
+        panic("expected Comma step button corner \{dmath::format_double_shortest(sf::comma_control_corner)} (dark=\{dark}), got \{dmath::format_double_shortest(open_btn[0].radius)}")
+      }
       let (tx, ty, _, th) = collections::opt_unwrap(t.rect_of(sf::t("web-main.logins.pasteCode")))
       let box_opt = collections::arr_filter(drawn0, fn(d) {
         d.h >= 30.0 && d.h <= 34.0 && d.x <= tx && d.x + d.w >= tx && d.y <= ty && d.y + d.h >= ty + th && d.edge.0 > 0.0
       })
       if !(box_opt.length() == 1) { panic("expected 1 bordered paste field box (comma=\{comma} dark=\{dark}), got \{box_opt.length()}") }
       let frame = box_opt[0]
+      if comma && !(frame.radius == sf::comma_control_corner) {
+        panic("expected Comma paste box corner \{dmath::format_double_shortest(sf::comma_control_corner)} (dark=\{dark}), got \{dmath::format_double_shortest(frame.radius)}")
+      }
       let want_edge_w = if comma { 1.0 } else { 0.5 }
       if !(frame.edge.0 == want_edge_w && frame.edge.1 != frame.ground) {
         panic("expected resting border \{dmath::format_double_shortest(want_edge_w)} distinct from ground (comma=\{comma} dark=\{dark}), got (\{dmath::format_double_shortest(frame.edge.0)}, \{frame.edge.1})")
@@ -201,6 +207,9 @@ test "login_paste_node: visible resting border, padding click focuses with IBeam
       })
       if !(done_btn.length() == 1) {
         panic("expected 完成 button ground \{want_primary} (comma=\{comma} dark=\{dark}), got \{done_btn.length()}")
+      }
+      if comma && !(done_btn[0].radius == 4.0) {
+        panic("expected concentric Comma 完成 corner 4 (dark=\{dark}), got \{dmath::format_double_shortest(done_btn[0].radius)}")
       }
       t.move_to(fx + fw / 2.0, fy + fh / 2.0)
       t.run_for(ui::move_most_ms)
