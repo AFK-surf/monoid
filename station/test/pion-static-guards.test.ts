@@ -1,7 +1,8 @@
 // Static guards over `pion/station/packages` (the reader program's source), each with counter-examples proving it
 // catches what it forbids:
 // - raw transaction SQL (`BEGIN`/`COMMIT`/`ROLLBACK`/`SAVEPOINT`/`RELEASE`) anywhere in a SQLite-linked package but
-//   `sql_db.pion` (and the `sqlite_ffi` smoke helper);
+//   `sql_db.pion`, the `sqlite_ffi` smoke helper, and keyword comparisons inside `sqlite_ffi/src/meter.pion`'s
+//   `normalize_sql`;
 // - blocking shell operations and raw `host_shim` wait/call in `front`, `readops_*`, `reader_*` and `sessions_*`.
 // - SQL reading `sqlite_master` itself in any Pion station package but `sql_db` (`pion/station/packages`,
 //   `pion/station-main/packages`, `pion/station-host`): they ask `sql_db`'s `has_schema`/`sqlite_master_sql`, kept by
@@ -311,6 +312,61 @@ function stripRunSmokeSqlite(source: string): string {
   assert.fail("unterminated run_smoke_sqlite function");
 }
 
+/// Strip ONLY exact keyword comparison literals (`== "SAVEPOINT"`, `!= "SAVEPOINT"`, `== "RELEASE"`, `== "ROLLBACK"`)
+/// inside `pub fn normalize_sql(...)` of `sqlite_ffi/src/meter.pion`, leaving the rest of `normalize_sql` and every
+/// other function in the file under `findRawTxControlViolations`.
+function stripMeterNormalizeKeywordMatches(source: string): string {
+  const match = /^pub fn normalize_sql\(/m.exec(source);
+  assert.ok(match, "expected pub fn normalize_sql( in sqlite_ffi/src/meter.pion");
+  const openBrace = source.indexOf("{", match.index);
+  assert.ok(openBrace >= 0, "expected opening brace for pub fn normalize_sql");
+  let depth = 0;
+  let i = openBrace;
+  let inStr = false;
+  let closeBrace = -1;
+  while (i < source.length) {
+    const ch = source[i]!;
+    if (inStr) {
+      if (ch === "\\") { i += 2; continue; }
+      if (ch === '"') inStr = false;
+      i++;
+      continue;
+    }
+    if (ch === "/" && source[i + 1] === "/") {
+      i += 2;
+      while (i < source.length && source[i] !== "\n") i++;
+      continue;
+    }
+    if (ch === "/" && source[i + 1] === "*") {
+      i += 2;
+      while (i + 1 < source.length && !(source[i] === "*" && source[i + 1] === "/")) i++;
+      i += 2;
+      continue;
+    }
+    if (ch === '"') { inStr = true; i++; continue; }
+    if (ch === "{") depth++;
+    else if (ch === "}") {
+      depth--;
+      if (depth === 0) {
+        closeBrace = i;
+        break;
+      }
+    }
+    i++;
+  }
+  assert.ok(closeBrace >= 0, "unterminated pub fn normalize_sql function");
+  let replaced = 0;
+  const body = source.slice(openBrace, closeBrace + 1).replace(
+    /([=!]=[\t ]*)"(SAVEPOINT|RELEASE|ROLLBACK)"(?=[\t ]*(?:\{|&&|\|\||\)|\r?\n|$))/g,
+    (_m, op: string) => {
+      replaced++;
+      return `${op}""`;
+    },
+  );
+  assert.ok(replaced > 0, "expected at least one savepoint keyword comparison inside normalize_sql");
+  return source.slice(0, openBrace) + body + source.slice(closeBrace + 1);
+}
+
 /// Strip line comments (`// ...`) and string literals (`"..."`) so identifier scans
 /// neither false-positive on filenames like `"state.db"` nor match commented-out code.
 function stripPionStringsAndComments(source: string): string {
@@ -468,11 +524,50 @@ test("recursive zero-exception static SQLite transaction guard across ALL SQLite
   for (const rel of checkedFiles) {
     if (rel === "sql_db/src/sql_db.pion") continue;
     const raw = readFileSync(join(pkgsDir, rel), "utf8");
-    const content = rel === "reader_cli/src/reader_cli.pion" ? stripRunSmokeSqlite(raw) : raw;
+    const content =
+      rel === "reader_cli/src/reader_cli.pion"
+        ? stripRunSmokeSqlite(raw)
+        : rel === "sqlite_ffi/src/meter.pion"
+          ? stripMeterNormalizeKeywordMatches(raw)
+          : raw;
     assert.deepStrictEqual(
       findRawTxControlViolations(rel, content),
       [],
-      `${rel} must contain zero raw transaction SQL (only sql_db.pion and run_smoke_sqlite are exempted)`,
+      `${rel} must contain zero raw transaction SQL (only sql_db.pion, run_smoke_sqlite, and keyword comparisons inside sqlite_ffi/src/meter.pion::normalize_sql are exempted)`,
+    );
+  }
+
+  // Mutation guards ensuring meter.pion's scoped keyword-comparison exemption cannot hide SQL execution or outside matches.
+  const meterSrc = readFileSync(join(pkgsDir, "sqlite_ffi/src/meter.pion"), "utf8");
+  const normMatch = /^pub fn normalize_sql\(/m.exec(meterSrc);
+  assert.ok(normMatch, "expected pub fn normalize_sql( in sqlite_ffi/src/meter.pion");
+  const normOpen = meterSrc.indexOf("{", normMatch.index);
+  assert.ok(normOpen >= 0, "expected opening brace for pub fn normalize_sql");
+  for (const [label, mutated] of [
+    [
+      "Db::exec inside normalize_sql",
+      `${meterSrc.slice(0, normOpen + 1)}\n  let _ = Db::exec(db, "ROLLBACK")\n${meterSrc.slice(normOpen + 1)}`,
+    ],
+    [
+      "stq_exec inside normalize_sql",
+      `${meterSrc.slice(0, normOpen + 1)}\n  let _ = stq_exec(db.handle, "BEGIN")\n${meterSrc.slice(normOpen + 1)}`,
+    ],
+    [
+      "concatenated ROLLBACK inside normalize_sql",
+      `${meterSrc.slice(0, normOpen + 1)}\n  let _ = w0 == "ROLLBACK" + " TO sp1"\n${meterSrc.slice(normOpen + 1)}`,
+    ],
+    [
+      "db.exec outside normalize_sql",
+      `${meterSrc}\nfn bad_exec(db : Db) -> Unit { let _ = db.exec("SAVEPOINT sp1") }\n`,
+    ],
+    [
+      "keyword comparison outside normalize_sql",
+      `${meterSrc}\nfn bad_cmp(w0 : String) -> Unit { if w0 == "ROLLBACK" { () } }\n`,
+    ],
+  ] as const) {
+    assert.ok(
+      findRawTxControlViolations("sqlite_ffi/src/meter.pion", stripMeterNormalizeKeywordMatches(mutated)).length > 0,
+      `meter.pion scoped exemption must still catch: ${label}`,
     );
   }
 

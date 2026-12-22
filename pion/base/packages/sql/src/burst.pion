@@ -7,6 +7,7 @@ pub struct Burst {
   pub db : Sql
   mut open : Bool
   mut savepoint : Option[String]
+  mut savepoint_id : Int64
   mut begun_count : Int
   mut committed_count : Int
   mut soon_schedule : Option[(() -> Unit) -> (() -> Unit)]
@@ -14,12 +15,12 @@ pub struct Burst {
 }
 
 pub fn Burst::new(db : Sql) -> Burst {
-  Burst::{ db: db, open: false, savepoint: None, begun_count: 0, committed_count: 0, soon_schedule: None, soon_deadline_ms: None }
+  Burst::{ db: db, open: false, savepoint: None, savepoint_id: 0L, begun_count: 0, committed_count: 0, soon_schedule: None, soon_deadline_ms: None }
 }
 
 /// Borrow a transaction from a host step or in_soon_tx. Only the owner may end it.
 pub fn Burst::in_step(db : Sql) -> Burst {
-  Burst::{ db: db, open: true, savepoint: None, begun_count: 0, committed_count: 0, soon_schedule: None, soon_deadline_ms: None }
+  Burst::{ db: db, open: true, savepoint: None, savepoint_id: 0L, begun_count: 0, committed_count: 0, soon_schedule: None, soon_deadline_ms: None }
 }
 
 pub fn Burst::is_open(self : Burst) -> Bool {
@@ -37,6 +38,16 @@ pub fn Burst::committed(self : Burst) -> Int {
 /// Take the write lock before a read whose result determines a later write.
 pub fn Burst::begin(self : Burst) -> SqlResult[Unit] {
   if self.open {
+    match self.savepoint {
+      Some(sp) =>
+      if self.db.find_savepoint_owner(self.savepoint_id) < 0 {
+        self.savepoint = None
+        self.savepoint_id = 0L
+        self.open = false
+        return SqlResult::Err(shell::ShellError::{ message: "savepoint already closed: " + sp })
+      }
+      None => ()
+    }
     return SqlResult::Ok(())
   }
   match self.soon_schedule {
@@ -61,14 +72,18 @@ pub fn Burst::begin(self : Burst) -> SqlResult[Unit] {
     _ => ()
   }
   if self.db.soon_open {
-    if self.db.savepoint_depth == 0 { self.db.savepoint_undo.clear() }
-    self.db.savepoint_seq += 1L
-    let sp = "burst_" + self.db.savepoint_seq.to_string()
+    if self.db.savepoint_owners.length() == 0 { self.db.savepoint_undo.clear() }
+    let depth = self.db.savepoint_owners.length() + 1
+    let sp = "burst_" + depth.to_string()
     match self.db.exec_now("SAVEPOINT " + sp) {
       SqlResult::Err(e) => SqlResult::Err(e)
       SqlResult::Ok(_) => {
-        self.db.savepoint_depth += 1
+        self.db.savepoint_seq += 1L
+        let id = self.db.savepoint_seq
+        self.db.savepoint_owners.push(id)
+        self.db.savepoint_depth = self.db.savepoint_owners.length()
         self.savepoint = Some(sp)
+        self.savepoint_id = id
         self.open = true
         self.begun_count += 1
         SqlResult::Ok(())
@@ -111,29 +126,38 @@ pub fn Burst::commit(self : Burst) -> SqlResult[Unit] {
     return SqlResult::Ok(())
   }
   match self.savepoint {
-    Some(sp) =>
-    match self.db.exec_now("RELEASE SAVEPOINT " + sp) {
-      SqlResult::Err(e) => {
-        self.rollback()
-        SqlResult::Err(e)
-      }
-      SqlResult::Ok(_) => {
+    Some(sp) => {
+      let idx = self.db.find_savepoint_owner(self.savepoint_id)
+      if idx < 0 {
         self.savepoint = None
+        self.savepoint_id = 0L
         self.open = false
-        let released = self.db.savepoint_depth
-        self.db.savepoint_depth -= 1
-        self.db.promote_savepoint_undo(released)
-        if self.db.savepoint_depth == 0 && self.db.in_soon_depth == 0 {
-          match self.db.flush_soon() {
-            SqlResult::Ok(_) => {
-              self.committed_count += 1
-              SqlResult::Ok(())
+        return SqlResult::Err(shell::ShellError::{ message: "savepoint already closed: " + sp })
+      }
+      match self.db.exec_now("RELEASE SAVEPOINT " + sp) {
+        SqlResult::Err(e) => {
+          self.rollback()
+          SqlResult::Err(e)
+        }
+        SqlResult::Ok(_) => {
+          self.savepoint = None
+          self.savepoint_id = 0L
+          self.open = false
+          let released = idx + 1
+          self.db.truncate_savepoint_owners(idx)
+          self.db.promote_savepoint_undo(released)
+          if self.db.savepoint_depth == 0 && self.db.in_soon_depth == 0 {
+            match self.db.flush_soon() {
+              SqlResult::Ok(_) => {
+                self.committed_count += 1
+                SqlResult::Ok(())
+              }
+              SqlResult::Err(e) => SqlResult::Err(e)
             }
-            SqlResult::Err(e) => SqlResult::Err(e)
+          } else {
+            self.committed_count += 1
+            SqlResult::Ok(())
           }
-        } else {
-          self.committed_count += 1
-          SqlResult::Ok(())
         }
       }
     }
@@ -159,24 +183,34 @@ pub fn Burst::rollback(self : Burst) -> Unit {
   self.open = false
   match self.savepoint {
     Some(sp) => {
+      let id = self.savepoint_id
       self.savepoint = None
-      let rolled = self.db.savepoint_depth
-      self.db.savepoint_depth -= 1
+      self.savepoint_id = 0L
+      let idx = self.db.find_savepoint_owner(id)
+      if idx < 0 {
+        return
+      }
+      let rolled = idx + 1
       if self.db.soon_open {
         match self.db.exec_now("ROLLBACK TO SAVEPOINT " + sp) {
-          SqlResult::Ok(_) => {
-            let _ = self.db.exec_now("RELEASE SAVEPOINT " + sp)
-            self.db.run_savepoint_undo(rolled)
-          }
-          SqlResult::Err(_) =>
-          match self.db.in_transaction() {
-            SqlResult::Ok(true) => ()
-            _ => {
+          SqlResult::Ok(_) =>
+          match self.db.exec_now("RELEASE SAVEPOINT " + sp) {
+            SqlResult::Ok(_) => {
+              self.db.truncate_savepoint_owners(idx)
+              self.db.run_savepoint_undo(rolled)
+            }
+            SqlResult::Err(_) => {
+              self.db.run_savepoint_undo(1)
               self.db.rollback_soon()
-              self.db.savepoint_undo.clear()
             }
           }
+          SqlResult::Err(_) => {
+            self.db.run_savepoint_undo(1)
+            self.db.rollback_soon()
+          }
         }
+      } else {
+        self.db.truncate_savepoint_owners(idx)
       }
     }
     None => {
@@ -231,6 +265,9 @@ pub fn Burst::in_soon_tx[T](
           self.db.stop_soon_timer()
           self.db.soon_open = false
           self.db.soon_before_commit.clear()
+          self.db.savepoint_owners.clear()
+          self.db.savepoint_depth = 0
+          self.db.savepoint_undo.clear()
           let _ = self.db.exec_now("ROLLBACK")
         }
       }

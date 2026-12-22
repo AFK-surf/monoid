@@ -46,6 +46,7 @@ pub struct Sql {
   mut soon_commits : Int64
   mut soon_losses : Int64
   mut savepoint_seq : Int64
+  savepoint_owners : Array[Int64]
   savepoint_undo : Array[(Int, () -> Unit)]
   mut savepoint_depth : Int
   mut in_soon_depth : Int
@@ -89,7 +90,7 @@ pub let WAL_INHERITED_MIN_BYTES : Int64 = 8388608L
 pub let WAL_INHERITED_SEED_BYTES : Int64 = 4194304L
 
 fn Sql::made(sh : shell::Shell, id : Int, temporary : Bool, use_native : Bool) -> Sql {
-  Sql::{ shell: sh, id: id, verified_tables: Map::new(), indexes_later: Map::new(), tasks_later: Map::new(), temporary: temporary, on_failure: None, on_write: None, trace_reads: None, full_error: None, full_changed: false, bin_supported: true, closed: false, read_only: false, non_durable: false, page_bytes: 0L, occupied: None, generation: 0L, any_table_gen: 0L, table_gens: Map::new(), watches: Map::new(), next_scope: 0L, row_caches: Map::new(), list_caches: Map::new(), json_caches: Map::new(), soon_dirty_bytes: 0L, soon_dirty_writes: 0L, soon_open: false, soon_deadline_ms: None, soon_ready: None, soon_commits: 0L, soon_losses: 0L, savepoint_seq: 0L, savepoint_depth: 0, savepoint_undo: [], in_soon_depth: 0, cancel_soon: None, soon_before_commit: [], soon_batches: 0L, use_native: use_native, wal_dirty_writes: 0L, wal_dirty_bytes: 0L, pref_writes: Map::new() }
+  Sql::{ shell: sh, id: id, verified_tables: Map::new(), indexes_later: Map::new(), tasks_later: Map::new(), temporary: temporary, on_failure: None, on_write: None, trace_reads: None, full_error: None, full_changed: false, bin_supported: true, closed: false, read_only: false, non_durable: false, page_bytes: 0L, occupied: None, generation: 0L, any_table_gen: 0L, table_gens: Map::new(), watches: Map::new(), next_scope: 0L, row_caches: Map::new(), list_caches: Map::new(), json_caches: Map::new(), soon_dirty_bytes: 0L, soon_dirty_writes: 0L, soon_open: false, soon_deadline_ms: None, soon_ready: None, soon_commits: 0L, soon_losses: 0L, savepoint_seq: 0L, savepoint_owners: [], savepoint_depth: 0, savepoint_undo: [], in_soon_depth: 0, cancel_soon: None, soon_before_commit: [], soon_batches: 0L, use_native: use_native, wal_dirty_writes: 0L, wal_dirty_bytes: 0L, pref_writes: Map::new() }
 }
 
 /// A handle on the host's own SQLite, as the driver opened it.
@@ -756,6 +757,8 @@ pub fn Sql::close(self : Sql) -> Unit {
   }
   let _ = self.flush_soon()
   self.closed = true
+  self.savepoint_owners.clear()
+  self.savepoint_depth = 0
   self.savepoint_undo.clear()
   self.wal_dirty_writes = 0L
   self.wal_dirty_bytes = 0L
@@ -888,6 +891,26 @@ pub fn col_bool(row : Array[base_codec::Json], i : Int) -> Bool {
     base_codec::Json::Bool(true) => true
     _ => false
   }
+}
+
+fn Sql::find_savepoint_owner(self : Sql, id : Int64) -> Int {
+  if id <= 0L { return -1 }
+  let mut i = self.savepoint_owners.length()
+  while i > 0 {
+    i -= 1
+    if self.savepoint_owners[i] == id {
+      return i
+    }
+  }
+  -1
+}
+
+fn Sql::truncate_savepoint_owners(self : Sql, new_len : Int) -> Unit {
+  let target = if new_len < 0 { 0 } else { new_len }
+  while self.savepoint_owners.length() > target {
+    let _ = self.savepoint_owners.pop()
+  }
+  self.savepoint_depth = self.savepoint_owners.length()
 }
 
 /// Restore connection-local state if the currently open savepoint rolls back.
