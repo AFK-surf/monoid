@@ -836,7 +836,10 @@ export async function readMemory(dir: string): Promise<{ files: Map<string, { by
         else if (e.isFile()) {
           const full = join(dir, "skills", skill.name, sub);
           const st = await lstat(full);
-          if (own(st.mode)) continue;
+          if (own(st.mode)) {
+            held.add(prefix + sub);
+            continue;
+          }
           bytes += st.size;
           if (st.size > FILE_MOST || bytes > SKILL_MOST || found.size >= SKILL_FILES) over = true;
           else found.set(prefix + sub, { bytes: await readFile(full), mode: modeOf(st.mode), mtime: Math.round(st.mtimeMs) });
