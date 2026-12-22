@@ -68,7 +68,7 @@ fn w197_is_md_point(s : String) -> Bool {
 }
 
 fn w197_is_md_batch(s : String) -> Bool {
-  s.contains("FROM md_kept") && !w197_is_md_point(s)
+  (s.contains("FROM md_kept") || s.contains("JOIN md_kept")) && !w197_is_md_point(s)
 }
 
 fn w197_is_chat_named(s : String) -> Bool {

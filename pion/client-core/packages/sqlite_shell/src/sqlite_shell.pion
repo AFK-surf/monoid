@@ -100,6 +100,8 @@ pub struct SqliteShell {
   mut serial : Int
   /// Every statement asked, in order (`sql.exec`, `sql.run`, `sql.all`), for tests that count them.
   pub ran : Array[String]
+  /// Bound parameters for each statement in `ran`, in lockstep.
+  pub ran_params : Array[Array[base_codec::Json]]
   /// SQLite VM steps (`SQLITE_STMTSTATUS_VM_STEP`) for each statement in `ran`, in lockstep.
   pub ran_steps : Array[Int64]
   /// Asks to fail with `message` while `Some`, by op (`sql.run`): a disk that refuses writes, say.
@@ -197,7 +199,7 @@ pub fn SqliteShell::new(
   let waiting = sqlite_ffi::alloc_len_buf()
   // A temporary shell that builds a fixture must leave the active shell in charge of yielding.
   if install_waiting { sqlite_ffi::set_waiting(waiting) }
-  let s = SqliteShell::{ sh, conns: Map::new(), kept: Map::new(), next_id: 1, serial: SHELLS_MADE[0], ran: [], ran_steps: [], refuse: Map::new(), fail_commits: 0, last_err_code: 0, holder, waiting, col_len: sqlite_ffi::alloc_len_buf(), total_calls: 0L, total_us: 0L }
+  let s = SqliteShell::{ sh, conns: Map::new(), kept: Map::new(), next_id: 1, serial: SHELLS_MADE[0], ran: [], ran_params: [], ran_steps: [], refuse: Map::new(), fail_commits: 0, last_err_code: 0, holder, waiting, col_len: sqlite_ffi::alloc_len_buf(), total_calls: 0L, total_us: 0L }
   holder.push(s)
   s
 }
@@ -475,13 +477,20 @@ pub fn SqliteShell::answer(self : SqliteShell, op : String, args : base_codec::J
     Some(s) => s
     None => return shell_err("missing sql")
   }
-  let ran_idx = self.ran.length()
-  self.ran.push(sql)
-  self.ran_steps.push(0L)
   let params = match base_codec::json_get(args, "params") {
     Some(base_codec::Json::Arr(a)) => a
     _ => []
   }
+  while self.ran_params.length() > self.ran.length() {
+    let _ = self.ran_params.pop()
+  }
+  while self.ran_steps.length() > self.ran.length() {
+    let _ = self.ran_steps.pop()
+  }
+  let ran_idx = self.ran.length()
+  self.ran.push(sql)
+  self.ran_params.push(params)
+  self.ran_steps.push(0L)
   if conn.step == 2 {
     return shell_err(shell::ASK_PREEMPTED + base_codec::json_stringify(conn.out))
   }

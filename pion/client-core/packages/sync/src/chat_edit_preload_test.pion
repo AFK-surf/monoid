@@ -60,14 +60,17 @@ fn ep_core(rt : effect::Runtime, s : sqlite_shell::SqliteShell, probe : EpProbe)
         probe.scans.push(probe.phase)
       } else if op == "sql.all" && (stmt.contains("FROM md_kept") || stmt.contains("JOIN md_kept")) {
         let params = present::cj_arr(args, "params")
-        co_must(sql::col_text(params, 0) == CO_ST, "station")
+        co_must(params.length() == 2 && sql::col_text(params, 1) == CO_ST, "station")
+        co_must(stmt == store::sql_md_many(), "unexpected tree read " + stmt)
         let keys : Array[String] = []
-        let marks : Array[String] = []
-        for i in 1..<params.length() {
-          keys.push(sql::col_text(params, i))
-          marks.push("?")
+        match base_codec::json_parse(sql::col_text(params, 0)) {
+          base_codec::JsonParseResult::Ok(base_codec::Json::Arr(items)) => {
+            for item in items {
+              keys.push(match item { base_codec::Json::Str(s) => s; _ => panic("key") })
+            }
+          }
+          _ => panic("keys json")
         }
-        co_must(stmt == store::sql_md_many_head() + marks.join(", ") + ")", "unexpected tree read " + stmt)
         probe.batches.push(keys)
       }
       shell::AskResult::Ok(result)

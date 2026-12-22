@@ -57,13 +57,13 @@ fn mop_probes(s : SqliteShell) -> Int {
 /// The `md_kept` reads by key list, and the keys each asked (its `?` but the station's).
 fn mop_many(s : SqliteShell) -> Array[Int] {
   let out : Array[Int] = []
-  for st in s.ran {
-    if st.contains(store::sql_md_many_head()) {
-      let mut q = 0
-      for i in 0..<st.length() {
-        if st.code_unit_at(i) == 63 { q += 1 }
+  for i in 0..<s.ran.length() {
+    if s.ran[i] == store::sql_md_many() {
+      let n = match base_codec::json_parse(sql::col_text(s.ran_params[i], 0)) {
+        base_codec::JsonParseResult::Ok(base_codec::Json::Arr(keys)) => keys.length()
+        _ => 0
       }
-      out.push(q - 1)
+      out.push(n)
     }
   }
   out

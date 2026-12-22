@@ -81,6 +81,35 @@ pub fn Entry::shown(self : Entry) -> Bool {
   self.kind == "message" && !self.letter
 }
 
+/// Whether `json` represents a shown message (`Entry::of_json(0, json).shown()`), without allocating an `Entry`.
+pub fn entry_json_shown(json : base_codec::Json) -> Bool {
+  match json {
+    base_codec::Json::Obj(fields) => {
+      let mut seen_kind = false
+      let mut seen_letter = false
+      let mut is_msg = false
+      for f in fields {
+        match f.0 {
+          "kind" => if !seen_kind {
+            seen_kind = true
+            is_msg = f.1 is base_codec::Json::Str("message")
+            if !is_msg { return false }
+            if seen_letter { return true }
+          }
+          "letter" => if !seen_letter {
+            seen_letter = true
+            if f.1 is base_codec::Json::Obj(_) { return false }
+            if seen_kind { return true }
+          }
+          _ => ()
+        }
+      }
+      is_msg
+    }
+    _ => false
+  }
+}
+
 pub fn Entry::md_words(self : Entry) -> Option[String] {
   match self.notice {
     Some(w) => Some(w)
