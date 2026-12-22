@@ -719,7 +719,7 @@ fn slack_pressed(
   if answered.has(asked) || !slack_card_open(db, channel, thread, asked) { job(words.tr("station.feishu.answeredBefore", []), ""); return false }
   answered.add(asked)
   // (said whether or not a chat takes it, as surface.ts's handler: the card changed either way)
-  match handle_connect_inbound_in_db(db, data, home_workspace(w, data), host_shim::wall_ms(), message, on_rows=events_rows_sink(remoting.events)) {
+  match handle_connect_inbound_in_db(db, data, home_workspace(w, data), host_shim::wall_ms(), message, cfg_json=config_json_from_snapshot(data), on_rows=events_rows_sink(remoting.events)) {
     Ok(taken) => { job("", said); taken }
     Err(e) => {
       io_eprintln(w, "slack card answer not taken: " + e)

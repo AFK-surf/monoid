@@ -165,14 +165,23 @@ struct InboundRun {
 
 /// The account its connect keeps to, else one of its runtime; an automatic run's `medium` where it has one (`picked`:
 /// the actor's pick of it, `tier_pick`, made before the store's transaction).
-fn inbound_run(data : String, ev : host_connects::ConnectInboundEvent, hub_bind : base_codec::Json, auto : Option[AutoRun], picked : Option[InboundRun] = None) -> InboundRun {
+fn inbound_run(
+  data : String,
+  ev : host_connects::ConnectInboundEvent,
+  hub_bind : base_codec::Json,
+  auto : Option[AutoRun],
+  picked : Option[InboundRun] = None,
+  ws : Option[String] = None,
+  home : Option[String] = None,
+  console_only : Bool = false,
+) -> InboundRun {
   match picked {
     Some(r) => return r
     None => ()
   }
   if ev.explicit_runtime != "" || ev.explicit_model != "" {
     let rt = if ev.explicit_runtime != "" { ev.explicit_runtime } else { ev.bind_runtime }
-    let (resolved_rt, prof, model_opt) = resolve_connect_profile(data, rt, "")
+    let (resolved_rt, prof, model_opt) = resolve_connect_profile(data, rt, "", ws=ws, home=home, console_only=console_only)
     let model = if ev.explicit_model != "" { Some(ev.explicit_model) } else { model_opt }
     return InboundRun::{ runtime: resolved_rt, profile: prof, profiles: base_codec::json_null(), pinned: false, model, effort: base_codec::json_null() }
   }
@@ -181,7 +190,7 @@ fn inbound_run(data : String, ev : host_connects::ConnectInboundEvent, hub_bind 
     None => {
       let listed = bound_of(hub_bind)
       let want_prof = if ev.bind_profile != "" { ev.bind_profile } else if listed.length() > 0 { listed[0] } else { "" }
-      let (rt, prof, model_opt) = resolve_connect_profile(data, ev.bind_runtime, want_prof)
+      let (rt, prof, model_opt) = resolve_connect_profile(data, ev.bind_runtime, want_prof, ws=ws, home=home, console_only=console_only)
       let model = match optional(field(hub_bind, "model")) { Some(m) => Some(m); None => model_opt }
       InboundRun::{ runtime: rt, profile: prof, profiles: cmft_profiles_json(if listed.length() > 0 { Some(listed) } else { None }), pinned: listed.length() == 1, model, effort: prop(hub_bind, "effort") }
     }
