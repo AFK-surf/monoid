@@ -125,9 +125,10 @@ cat > "$work/cc.sh" <<EOF
 #!/bin/sh
 exec $(printf '%q ' "${cc[@]}" "${cc_extra[@]}") "\$@" "${LAUNCHER_OPT:--Os}"
 EOF
+# The CC wrapper hides Zig from pionc. Use its archiver to index ARM64 COFF before pionc checks the archive.
+if [ "$target" = win32-arm64 ]; then export AR="${cc[0]}"; fi
 sh "$ROOT/pion/station/scripts/ensure-pionc.sh" --with-cc "$work/cc.sh" \
   "$PIONC" build --release --target "$qbe_target" --emit-staticlib "$work/liblauncher.a" "$LAUNCHER_DIR/launcher"
-if [ "$target" = win32-arm64 ]; then "${cc[0]}" ranlib "$work/liblauncher.a"; fi
 rt_extra=()
 if [[ "$target" == linux-* ]]; then rt_extra+=(-Dmmap=sf_mmap); fi
 if [ "$target" = "linux-x64" ] || [ "$target" = win32-x64 ]; then rt_extra+=('-D__builtin_cpu_supports(x)=0'); fi
