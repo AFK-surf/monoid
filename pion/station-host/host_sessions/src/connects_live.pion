@@ -511,20 +511,45 @@ fn handle_connect_inbound_in_db(
               // substituting another account; otherwise try another non-expired enabled profile of the same
               // runtime that is authorized to serve the target workspace.
               if run.pinned { return Err(reject(CONNECT_REFUSED + "no profile to run on")) }
-              let mut replacement = ""
-              for p in values(prop(cfg_json, "profiles")) {
+              let listed = listed_of(run.profiles)
+              let fits_replacement = fn(p : base_codec::Json) -> Bool {
                 let pid = field(p, "id")
-                if pid == "" || pid == run.profile || prop(p, "enabled") is Bool(false) || is_login_expired(pid) { continue }
-                if !profile_serves_ws(p, target_ws_opt, home_ws_opt) || !copy_serves(p, target_ws_opt, home_ws_opt) { continue }
-                if console_only && !is_pool_borrowed_profile(p) { continue }
+                if pid == "" || pid == run.profile || prop(p, "enabled") is Bool(false) || is_login_expired(pid) { return false }
+                if !profile_serves_ws(p, target_ws_opt, home_ws_opt) || !copy_serves(p, target_ws_opt, home_ws_opt) { return false }
+                if console_only && !is_pool_borrowed_profile(p) { return false }
                 let prt = field(p, "runtime")
-                if prt == run.runtime || has_name(string_items(prop(p, "runtimes")), run.runtime) || resolved_profile_runtimes(p).contains(run.runtime) {
-                  replacement = pid
-                  break
+                prt == run.runtime || has_name(string_items(prop(p, "runtimes")), run.runtime) || resolved_profile_runtimes(p).contains(run.runtime)
+              }
+              let all_profs = values(prop(cfg_json, "profiles"))
+              let mut replacement = ""
+              let mut from_listed = false
+              if listed.length() > 0 {
+                for id in listed {
+                  if id == run.profile { continue }
+                  for p in all_profs {
+                    if field(p, "id") == id && fits_replacement(p) {
+                      replacement = id
+                      from_listed = true
+                      break
+                    }
+                  }
+                  if replacement != "" { break }
+                }
+              }
+              if replacement == "" {
+                for p in all_profs {
+                  if fits_replacement(p) {
+                    replacement = field(p, "id")
+                    break
+                  }
                 }
               }
               if replacement == "" { return Err(reject(CONNECT_REFUSED + "no profile to run on")) }
-              InboundRun::{ ..run, profile: replacement }
+              if from_listed {
+                InboundRun::{ ..run, profile: replacement }
+              } else {
+                InboundRun::{ ..run, profile: replacement, profiles: base_codec::json_null(), pinned: false }
+              }
             } else {
               run
             }
@@ -820,7 +845,13 @@ fn handle_connect_inbound(w : Option[World], db : sql_db::Db, owner : TurnOwner,
   // another station reads the bind its station sends)
   let console_only = effective_console_only(owner.borrow.share, data)
   let bind = if auto.is_some() { base_codec::json_null() } else { local_connect_bind(cfg, ev.connect_id).unwrap_or(base_codec::json_null()) }
-  let (picked, refused) = connect_run(w, db, owner, ws, picked, fn() -> InboundRun { inbound_run(data, ev, bind, auto, ws=ws, home=home, console_only=console_only) }, now, bound=connect_local_bound(cfg, ev, auto))
+  let raw_bound = connect_local_bound(cfg, ev, auto)
+  let eff_bound = if field(bind, "runtime") == "acp" || ev.bind_runtime == "acp" {
+    raw_bound
+  } else {
+    filter_connect_bound_profiles_in(cfg, raw_bound, ws=ws, home=home, console_only=console_only)
+  }
+  let (picked, refused) = connect_run(w, db, owner, ws, picked, fn() -> InboundRun { inbound_run(data, ev, bind, auto, ws=ws, home=home, console_only=console_only) }, now, bound=eff_bound)
   let made : Array[String] = []
   let begun : Array[Int64] = []
   let said : Array[(Int64, base_codec::Json)] = []

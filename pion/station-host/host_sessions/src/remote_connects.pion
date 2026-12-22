@@ -1477,7 +1477,13 @@ fn Remoting::connect_event(self : Remoting, w : World, s : Scope, engine : Sessi
         let medium_bind = a.tiers.get("medium").unwrap_or(base_codec::json_null())
         let picked = tier_pick(w, self.db, owner, cfg, ws, medium_bind, new_chat=true)
         let med_rt = field(medium_bind, "runtime")
-        return check_peer_runtime(med_rt, field(medium_bind, "model"), connect_run(Some(w), self.db, owner, ws, picked, fn() -> InboundRun { inbound_run(self.data, ev, bind, auto, ws=ws, home=home, console_only=console_only) }, owner.wall_ms(w), bound=connect_bound(ev, medium_bind)))
+        let raw_bound = connect_bound(ev, medium_bind)
+        let eff_bound = if med_rt == "acp" {
+          raw_bound
+        } else {
+          filter_connect_bound_profiles_in(cfg, raw_bound, ws=ws, home=home, console_only=console_only)
+        }
+        return check_peer_runtime(med_rt, field(medium_bind, "model"), connect_run(Some(w), self.db, owner, ws, picked, fn() -> InboundRun { inbound_run(self.data, ev, bind, auto, ws=ws, home=home, console_only=console_only) }, owner.wall_ms(w), bound=eff_bound))
       }
       None => ()
     }
@@ -1496,7 +1502,14 @@ fn Remoting::connect_event(self : Remoting, w : World, s : Scope, engine : Sessi
         Err(e) => (Some(run),e)
       }
     }
-    check_peer_runtime("", "", connect_run(Some(w), self.db, owner, ws, None, fn() -> InboundRun { inbound_run(self.data, ev, bind, None, ws=ws, home=home, console_only=console_only) }, owner.wall_ms(w), bound=connect_bound(ev, bind)))
+    let raw_bound = connect_bound(ev, bind)
+    let eff_cfg = if !(cfg is Null) { cfg } else { config_json_from_snapshot(self.data) }
+    let eff_bound = if field(bind, "runtime") == "acp" {
+      raw_bound
+    } else {
+      filter_connect_bound_profiles_in(eff_cfg, raw_bound, ws=ws, home=home, console_only=console_only)
+    }
+    check_peer_runtime("", "", connect_run(Some(w), self.db, owner, ws, None, fn() -> InboundRun { inbound_run(self.data, ev, bind, None, ws=ws, home=home, console_only=console_only) }, owner.wall_ms(w), bound=eff_bound))
   }
   let made : Array[String] = []
   let hub_dup : Array[Bool] = []
