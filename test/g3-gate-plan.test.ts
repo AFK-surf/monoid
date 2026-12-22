@@ -1660,8 +1660,11 @@ test("plan.sh tiers cold_start/bundle, skips noop check-base/check-linux with in
   assert.match(pipeline, /needs\.plan\.outputs\.bundle == 'true'/);
   assert.match(pipeline, /\(github\.ref != 'refs\/heads\/main' && needs\.plan\.outputs\.check_linux == 'true'\) \|\| github\.event_name == 'workflow_dispatch'/);
   assert.match(pipeline, /STILLFAIL_CHECK_PART: ts\n\s+STILLFAIL_NO_PREP: '1'/);
-  assert.match(pipeline, /sh scripts\/check\.sh full "\$\{\{ steps\.plan\.outputs\.range \}\}"/);
-  assert.match(pipeline, /sh scripts\/undone\.sh "\$base" HEAD/);
+  assert.match(pipeline, /source scripts\/plan-inline-guards\.sh/);
+  assert.match(pipeline, /plan_guards_finish "\$\{\{ steps\.plan\.outputs\.range \}\}"/);
+  const inlineGuards = readFileSync(join(root, "scripts/plan-inline-guards.sh"), "utf8");
+  assert.match(inlineGuards, /sh scripts\/check\.sh full "\$range"/);
+  assert.match(inlineGuards, /sh scripts\/undone\.sh "\$base" HEAD/);
   assert.match(check, /prep\(\) \{\n  \[ -z "\$\{STILLFAIL_NO_PREP:-\}" \] \|\| \{ echo "check\.sh: STILLFAIL_NO_PREP=1 forbids prep\/wasm_pkg \(\$\*\)" >&2; exit 1; \}/);
   assert.match(check, /wasm_pkg\(\) \{\n  \[ -z "\$\{STILLFAIL_NO_PREP:-\}" \] \|\| \{ echo "check\.sh: STILLFAIL_NO_PREP=1 forbids prep\/wasm_pkg \(\$\*\)" >&2; exit 1; \}/);
 
