@@ -11,7 +11,7 @@ import { dirname, join, resolve } from "node:path";
 import { test } from "node:test";
 
 // @ts-expect-error: the generator is plain JavaScript
-import { generateCarried } from "../pion/app/scripts/gen-carried.mjs";
+import { byBytes, generateCarried } from "../pion/app/scripts/gen-carried.mjs";
 
 const root = resolve(import.meta.dirname, "..");
 const script = join(root, "pion/app/scripts/gen-carried.mjs");
@@ -22,17 +22,24 @@ const UI_SOURCE = "pion/ui/packages/sf/src/button_node.pion";
 const READONLY = ["web/src/viz", "design/icons", "pion/app/assets/preview/page.js"];
 const MUTABLE_DIRS = ["pion/app/ios/share", "pion/app/ios/notify"];
 const MUTABLE_FILES = [SOURCE, SETTINGS_SOURCE, UI_SOURCE, ...TABLES];
+const LANGS = ["zh", "zh-TW", "en", "ja", "ko"] as const;
+type Lang = (typeof LANGS)[number];
 const KEY = "android-misc.invite.otherLink";
 
-function copy(opts: { catalog?: boolean } = {}): string {
+// (`catalog`: the languages whose words the copy may change, all of them with true; the others' folders are the checkout's)
+function copy(opts: { catalog?: boolean | readonly Lang[] } = {}): string {
   const dir = mkdtempSync(join(tmpdir(), "gen-carried-"));
   for (const rel of READONLY) {
     mkdirSync(dirname(join(dir, rel)), { recursive: true });
     symlinkSync(join(root, rel), join(dir, rel));
   }
-  mkdirSync(dirname(join(dir, "client/i18n/catalog")), { recursive: true });
-  if (opts.catalog) cpSync(join(root, "client/i18n/catalog"), join(dir, "client/i18n/catalog"), { recursive: true });
-  else symlinkSync(join(root, "client/i18n/catalog"), join(dir, "client/i18n/catalog"));
+  const own: readonly Lang[] = opts.catalog === true ? LANGS : opts.catalog || [];
+  mkdirSync(join(dir, "client/i18n/catalog"), { recursive: true });
+  for (const lang of LANGS) {
+    const rel = join("client/i18n/catalog", lang);
+    if (own.includes(lang)) cpSync(join(root, rel), join(dir, rel), { recursive: true });
+    else symlinkSync(join(root, rel), join(dir, rel));
+  }
   for (const rel of MUTABLE_DIRS) {
     mkdirSync(dirname(join(dir, rel)), { recursive: true });
     cpSync(join(root, rel), join(dir, rel), { recursive: true });
@@ -67,14 +74,31 @@ function putKeys(dir: string, keys: string[], table = TABLES[0]!): void {
   writeFileSync(f, lines.join("\n"));
 }
 const cli = (dir: string, ...args: string[]) => spawnSync(process.execPath, [script, "--root", dir, ...args], { encoding: "utf8", timeout: 30_000 });
-// Only the symlinks in copy() point to the same immutable catalog. A writable copy can change between calls.
-const sharedWords = {};
+// What the generator read of the checkout's own files, kept between its runs for what a copy only links to: what a copy
+// has of its own is read again at each run, since a test changes it between them.
+const kept = { catalogByLang: new Map<Lang, unknown>(), push: new Map<Lang, unknown>(), web: new Map<string, string>(), icons: undefined as string | undefined, derived: new WeakMap(), tables: new Map() };
 function run(dir: string, ...args: string[]) {
   let stdout = "", stderr = "";
+  const linked = (rel: string) => lstatSync(join(dir, rel)).isSymbolicLink();
+  const langs = LANGS.filter((lang) => linked(join("client/i18n/catalog", lang)));
+  // (a push's words a language lacks are en's or zh's)
+  const pushes = langs.includes("en") && langs.includes("zh") ? langs : [];
+  const readonly = READONLY.every(linked);
+  const only = (map: Map<Lang, unknown>, of: Lang[]) => new Map([...map].filter(([lang]) => of.includes(lang)));
+  const shared: Partial<typeof kept> = {
+    catalogByLang: only(kept.catalogByLang, langs),
+    push: only(kept.push, pushes),
+    derived: kept.derived,
+    tables: kept.tables,
+    ...(readonly ? { web: kept.web, icons: kept.icons } : {}),
+  };
   const status = generateCarried(dir, args.includes("--check"), {
     log: (line: string) => { stdout += line + "\n"; },
     error: (line: string) => { stderr += line + "\n"; },
-  }, lstatSync(join(dir, "client/i18n/catalog")).isSymbolicLink() ? sharedWords : undefined);
+  }, shared);
+  for (const lang of langs) kept.catalogByLang.set(lang, shared.catalogByLang!.get(lang));
+  for (const lang of pushes) kept.push.set(lang, shared.push!.get(lang));
+  if (readonly) kept.icons = shared.icons;
   return { status, stdout, stderr };
 }
 const tables = (dir: string) => TABLES.map((rel) => readFileSync(join(dir, rel)));
@@ -90,7 +114,7 @@ test("current as checked in", () => {
 });
 
 test("a word changed in the catalog: --check fails, writing puts it in", () => {
-  const dir = copy({ catalog: true });
+  const dir = copy({ catalog: ["ja"] });
   try {
     const f = join(dir, "client/i18n/catalog/ja/android-misc.json");
     const words = JSON.parse(readFileSync(f, "utf8"));
@@ -109,7 +133,7 @@ test("a word changed in the catalog: --check fails, writing puts it in", () => {
 });
 
 test("a key one language lacks: fails, nothing written", () => {
-  const dir = copy({ catalog: true });
+  const dir = copy({ catalog: ["ko"] });
   try {
     const before = tables(dir);
     assert.ok(keysOf(dir).includes(KEY), `sfbase's tables say ${KEY}`);
@@ -323,6 +347,14 @@ test("keys out of their bytes' order: --check fails, writing puts them and every
   }
 });
 
+test("the keys' order is their UTF-8 bytes', past the basic plane and at a lone surrogate too", () => {
+  const chars = ["a", "b", ".", "\u007f", "\u0080", "中", "\ud7ff", "\ud83d", "\ude00", "\ue000", "\ufffd", "\uffff", "\u{10000}", "\u{1f600}", "\u{10ffff}"];
+  const words = ["", ...chars, ...chars.flatMap((a) => chars.map((b) => a + b))];
+  for (const a of words) {
+    for (const b of words) assert.equal(byBytes(a, b), Buffer.compare(Buffer.from(a, "utf8"), Buffer.from(b, "utf8")), JSON.stringify([a, b]));
+  }
+});
+
 test("a key under a catalog's part that no catalog has fails (the app would show the key); a station call's name or a count's .one does not", () => {
   const dir = copy();
   try {
@@ -345,7 +377,7 @@ test("a key under a catalog's part that no catalog has fails (the app would show
 });
 
 test("the iOS share extension's words: the catalog's, --check fails where they differ or are gone, writing puts them back", () => {
-  const dir = copy({ catalog: true });
+  const dir = copy({ catalog: ["ja"] });
   try {
     const strings = join(dir, "pion/app/ios/share/ja.lproj/Share.strings");
     assert.match(readFileSync(strings, "utf8"), /^"extTaken" = ".+";$/m);
@@ -480,9 +512,9 @@ function merge3(ours: string, base: string, theirs: string): [string, boolean] {
 
 test("the notification service extension's words: web/push-words.ts's, --check fails where they differ or are gone, writing puts them back", async () => {
   const { pushWords } = await import("../web/push-words.ts");
-  const dir = copy({ catalog: true });
+  const dir = copy({ catalog: ["ja"] });
   try {
-    for (const lang of ["zh", "zh-TW", "en", "ja", "ko"] as const) {
+    for (const lang of LANGS) {
       const text = readFileSync(join(dir, `pion/app/ios/notify/words/${lang}.json`), "utf8");
       assert.deepEqual(JSON.parse(text), pushWords(lang), lang);
       assert.ok(text.startsWith("{\n\"") && text.endsWith("\n}\n"), `${lang}: braces on lines of their own`);
@@ -512,7 +544,7 @@ test("the notification service extension's words: web/push-words.ts's, --check f
 });
 
 test("a push wrapper the extension needs that a language lacks or leaves blank, or a station key whose placeholders a language changes: fails, nothing written", () => {
-  const cases: [string, string, string, (words: Record<string, unknown>) => void, RegExp][] = [
+  const cases: [Lang, string, string, (words: Record<string, unknown>) => void, RegExp][] = [
     ["ko", "cloud.json", "wrapper blank", (w) => { w["cloud.notice.failed"] = "   "; }, /catalog\/ko: cloud\.notice\.failed is not words/],
     ["zh", "cloud.json", "wrapper gone (zh-TW says it as zh does, and fails with it)", (w) => { delete w["cloud.notice.plain.image"]; }, /catalog\/zh: cloud\.notice\.plain\.image is not words/],
     ["en", "cloud.json", "a block's words without {text}", (w) => { w["cloud.notice.block"] = "Needs you"; }, /catalog\/en: cloud\.notice\.block lacks \{text\}/],
@@ -524,7 +556,7 @@ test("a push wrapper the extension needs that a language lacks or leaves blank, 
     ["ko", "station.json", "a placeholder dropped", (w) => { w["station.adb.grantFailed"] = "허용 실패"; }, /catalog\/ko: station\.adb\.grantFailed says \{\}, en says \{said\}/],
   ];
   for (const [lang, file, what, change, said] of cases) {
-    const dir = copy({ catalog: true });
+    const dir = copy({ catalog: [lang] });
     try {
       const f = join(dir, `client/i18n/catalog/${lang}/${file}`);
       const words = JSON.parse(readFileSync(f, "utf8"));
