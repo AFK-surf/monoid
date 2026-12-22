@@ -14,7 +14,7 @@ pub let stt_batch_manifest : String =
 #|  "summary": "Turns a recording into text through any OpenAI-compatible /v1/audio/transcriptions service, in the cloud or on this device.",
 #|  "abi": "monoid-plugin-v1",
 #|  "apiVersions": { "provider.stt": "v1alpha1" },
-#|  "wasm": { "file": "plugin.wasm", "sha256": "1df9e0464d9adabd0b5a061b974440b0910eade0dc99c81519ca7cde5c8a82e3", "profile": "core1+bulk+signext" },
+#|  "wasm": { "file": "plugin.wasm", "sha256": "2b1b3a6fb5b74bb7846a27421c8caf001fff5aca8314bc9fcdfe53299485ca23", "profile": "core1+bulk+signext" },
 #|  "contributes": {
 #|    "provider": { "kind": "stt", "mode": "batch", "formats": ["wav", "ogg/opus", "webm/opus", "mp4", "m4a", "mp3", "flac"], "maxDurationSec": 300 }
 #|  },
@@ -677,18 +677,4 @@ pub let stt_batch_wasm_b64 : String =
 #|CWxvY2FsaG9zdAoubG9jYWxob3N0B2FwaV9rZXkGY29tbWl0CWNhbmNlbGxlZA9lbXB0eV9yZWNvcmRpbmcUbm90aGluZyB3YXMgcmVjb3JkZWQIZW5k
 #|cG9pbnQebXVsdGlwYXJ0L2Zvcm0tZGF0YTsgYm91bmRhcnk9BHNlbnQEc2FpZAtzdHRfc2VydmljZTx0aGUgdHJhbnNjcmlwdGlvbiBzZXJ2aWNlIGFu
 #|c3dlcmVkIHNvbWV0aGluZyBvdGhlciB0aGFuIEpTT04odGhlIHRyYW5zY3JpcHRpb24gc2VydmljZSBhbnN3ZXJlZCBIVFRQIA9zdHRfdW5hdmFpbGFi
-#|bGUCOiAudGhlIHRyYW5zY3JpcHRpb24gc2VydmljZSBjb3VsZCBub3QgYmUgcmVhY2hlZADUCQ9waW9uLnByb3ZlbmFuY2V7InNjaGVtYSI6InBpb24t
-#|cHJvdi12MSIsInRhcmdldCI6Indhc20zMiIsImNvbXBpbGVyIjp7ImlkIjoidjE6ZTAwYjA1MmE0ODRmOTMwMDIzZTc0YmY3NjQ1MzU4ZWY2NTE2MjVh
-#|ZTIwNjRhYTM2Y2EwZGJhYWE3OGIwY2JiYTpiNjk5ZGMwMDQxNTUyOTI1MmI5ODI4OTU0ZTk0MzUyZjdhNTVjMjg3YWJmZjAxY2MxZGM0YzdkZWJjNjdi
-#|NDk2IiwicWJlX3NyY19pZCI6IjNjMGQ1ZjA5ZTI2YzQwYzg5NDg2YWJhYzRkMjg1MGU5ZTcxNzBkMzRlMzlhZTY2YzY5YzhlMzY1MmQ1MzQ2ZTciLCJn
-#|aXRfcmV2IjpudWxsfSwiYnVpbGQiOnsicHJvZmlsZSI6InJlbGVhc2UiLCJyZWxlYXNlIjp0cnVlLCJzdHJpcCI6ZmFsc2UsIndhc21fbmFtZXMiOmZh
-#|bHNlLCJub19kaXJlY3Rfb2JqIjpmYWxzZSwid2FzbV9vcHQiOiJhcHBsaWVkIiwiZGVmaW5lcyI6e30sIm12ZXIiOm51bGwsImlvc3ZlciI6bnVsbCwi
-#|c2lnbl9pZCI6bnVsbH0sImxpbmsiOnsibGlua2VyX2tpbmQiOm51bGwsInJ0X3NoYTI1NiI6bnVsbCwiZW52X2ltYWdlIjpudWxsfSwibGF5ZXIxX3No
-#|YTI1NiI6IjZhMzI3ZTk3MmJlZTc0N2I0Mjc2MTUzM2MyNWI0NTA4NDRkOGMwOGRkMGFiYjUxNGI0N2ZjMGNhM2E0YjViZDYiLCJwYWNrYWdlcyI6W3si
-#|bmFtZSI6InByb3ZpZGVyX3N0dF9iYXRjaF9kZW1vIiwicm9sZSI6InJvb3QiLCJzb3VyY2UiOnsia2luZCI6ImdpdCIsInVybCI6Imh0dHBzOi8vZ2l0
-#|aHViLmNvbS9BRkstc3VyZi9tb25vaWQuZ2l0IiwicmV2IjoiNjk3YWY1NWE1MzBlOTI5NmRmMTdmZDI0NDExMzc4YWMyNzgxZWE4OSIsInN1YmRpciI6
-#|InBpb24vcGx1Z2luX3Nkay9leGFtcGxlcy9wcm92aWRlcl9zdHRfYmF0Y2hfZGVtbyJ9LCJ0cmVlX3NoYTI1NiI6IjkxM2QxOWVjODY0ZDRhZGJmYWMw
-#|Zjc0NmQwZWU3YWFkY2E5NzBhMTc4OTlmOGU2M2E0MTM0MzU1ODlkNDhjZGYifSx7Im5hbWUiOiJwbHVnaW5fcHJvdG8iLCJyb2xlIjoiZGVwIiwic291
-#|cmNlIjp7ImtpbmQiOiJsb2NhbCJ9LCJ0cmVlX3NoYTI1NiI6IjcwZDc5NWViMTY0NWVmZTJhN2QxNDZmMWY4NWZmYzA3MzFhZDdjNzcwZWJiNThlZTY2
-#|NzE3NDQ3YzEzYTFiNWIifSx7Im5hbWUiOiJwbHVnaW5fc2RrIiwicm9sZSI6ImRlcCIsInNvdXJjZSI6eyJraW5kIjoibG9jYWwifSwidHJlZV9zaGEy
-#|NTYiOiJjM2UyNjc2MmIxZjRhZGU4Njc2N2JhMDhhNTVlODc4MzcwNmMyNDY5YzQ4YzljNWY3MDYyZmEzMjc3NmE1NmE0In1dfQ==
+#|bGUCOiAudGhlIHRyYW5zY3JpcHRpb24gc2VydmljZSBjb3VsZCBub3QgYmUgcmVhY2hlZA==

@@ -14,7 +14,7 @@ pub let stt_stream_manifest : String =
 #|  "summary": "Turns speech into text as it is spoken, over a streaming speech-to-text WebSocket.",
 #|  "abi": "monoid-plugin-v1",
 #|  "apiVersions": { "provider.stt": "v1alpha1" },
-#|  "wasm": { "file": "plugin.wasm", "sha256": "685471f1eedd31a0c292d2f283f961fc2368cce04cca28cee433c57afa89fb38", "profile": "core1+bulk+signext" },
+#|  "wasm": { "file": "plugin.wasm", "sha256": "00ee1325a343e69caa23304faa75141e0dea14d4800b0e74e7642957830b00d9", "profile": "core1+bulk+signext" },
 #|  "contributes": { "provider": { "kind": "stt", "mode": "stream", "formats": ["pcm_s16le"], "maxDurationSec": 300 } },
 #|  "capabilities": {
 #|    "ws": { "outbound": ["wss://stt.example.com/v1/listen"], "allowPrivateIp": false },
@@ -551,19 +551,4 @@ pub let stt_stream_wasm_b64 : String =
 #|b3ZpZGVyIHRha2VzIDE2LWJpdCBQQ00gKHBjbV9zMTZsZSkgYWxvbmUHYXBpX2tleQRvcGVuDW5vdF9jb25uZWN0ZWQrdGhlIHNwZWVjaC10by10ZXh0
 #|IHNlcnZpY2UgaXMgbm90IGNvbm5lY3RlZAR0eXBlB3BhcnRpYWwhdGhlIHNwZWVjaC10by10ZXh0IHNlcnZpY2UgZmFpbGVkC3N0dF9zZXJ2aWNlBmNv
 #|bW1pdBN7InR5cGUiOiJmaW5hbGl6ZSJ9B2Nsb3NpbmcGY2xvc2VkBGxpdmUPc3R0X3VuYXZhaWxhYmxlMXRoZSBzcGVlY2gtdG8tdGV4dCBzZXJ2aWNl
-#|IGNvdWxkIG5vdCBiZSByZWFjaGVkICgBKS90aGUgc3BlZWNoLXRvLXRleHQgc2VydmljZSBjb3VsZCBub3QgYmUgcmVhY2hlZADWCQ9waW9uLnByb3Zl
-#|bmFuY2V7InNjaGVtYSI6InBpb24tcHJvdi12MSIsInRhcmdldCI6Indhc20zMiIsImNvbXBpbGVyIjp7ImlkIjoidjE6ZTAwYjA1MmE0ODRmOTMwMDIz
-#|ZTc0YmY3NjQ1MzU4ZWY2NTE2MjVhZTIwNjRhYTM2Y2EwZGJhYWE3OGIwY2JiYTpiNjk5ZGMwMDQxNTUyOTI1MmI5ODI4OTU0ZTk0MzUyZjdhNTVjMjg3
-#|YWJmZjAxY2MxZGM0YzdkZWJjNjdiNDk2IiwicWJlX3NyY19pZCI6IjNjMGQ1ZjA5ZTI2YzQwYzg5NDg2YWJhYzRkMjg1MGU5ZTcxNzBkMzRlMzlhZTY2
-#|YzY5YzhlMzY1MmQ1MzQ2ZTciLCJnaXRfcmV2IjpudWxsfSwiYnVpbGQiOnsicHJvZmlsZSI6InJlbGVhc2UiLCJyZWxlYXNlIjp0cnVlLCJzdHJpcCI6
-#|ZmFsc2UsIndhc21fbmFtZXMiOmZhbHNlLCJub19kaXJlY3Rfb2JqIjpmYWxzZSwid2FzbV9vcHQiOiJhcHBsaWVkIiwiZGVmaW5lcyI6e30sIm12ZXIi
-#|Om51bGwsImlvc3ZlciI6bnVsbCwic2lnbl9pZCI6bnVsbH0sImxpbmsiOnsibGlua2VyX2tpbmQiOm51bGwsInJ0X3NoYTI1NiI6bnVsbCwiZW52X2lt
-#|YWdlIjpudWxsfSwibGF5ZXIxX3NoYTI1NiI6ImEzZDMzMWUzNWM0MGIwYjJlMDA0NGY5YTczMDc3MmUzOWVhZDY2Yjk5N2QzMTkxM2ZkMmY0YjJmOTRk
-#|ZjM4ZjYiLCJwYWNrYWdlcyI6W3sibmFtZSI6InByb3ZpZGVyX3N0dF9zdHJlYW1fZGVtbyIsInJvbGUiOiJyb290Iiwic291cmNlIjp7ImtpbmQiOiJn
-#|aXQiLCJ1cmwiOiJodHRwczovL2dpdGh1Yi5jb20vQUZLLXN1cmYvbW9ub2lkLmdpdCIsInJldiI6IjY5N2FmNTVhNTMwZTkyOTZkZjE3ZmQyNDQxMTM3
-#|OGFjMjc4MWVhODkiLCJzdWJkaXIiOiJwaW9uL3BsdWdpbl9zZGsvZXhhbXBsZXMvcHJvdmlkZXJfc3R0X3N0cmVhbV9kZW1vIn0sInRyZWVfc2hhMjU2
-#|IjoiMjczYmNlZWMzYWEyZjI4OTBjYzZiNGUwMzA2MWYwMGQ2Zjk2NTUwZDdlMThiNDE4ODM2OTI5NjI0YmM2MDc4NyJ9LHsibmFtZSI6InBsdWdpbl9w
-#|cm90byIsInJvbGUiOiJkZXAiLCJzb3VyY2UiOnsia2luZCI6ImxvY2FsIn0sInRyZWVfc2hhMjU2IjoiNzBkNzk1ZWIxNjQ1ZWZlMmE3ZDE0NmYxZjg1
-#|ZmZjMDczMWFkN2M3NzBlYmI1OGVlNjY3MTc0NDdjMTNhMWI1YiJ9LHsibmFtZSI6InBsdWdpbl9zZGsiLCJyb2xlIjoiZGVwIiwic291cmNlIjp7Imtp
-#|bmQiOiJsb2NhbCJ9LCJ0cmVlX3NoYTI1NiI6ImMzZTI2NzYyYjFmNGFkZTg2NzY3YmEwOGE1NWU4NzgzNzA2YzI0NjljNDhjOWM1ZjcwNjJmYTMyNzc2
-#|YTU2YTQifV19
+#|IGNvdWxkIG5vdCBiZSByZWFjaGVkICgBKS90aGUgc3BlZWNoLXRvLXRleHQgc2VydmljZSBjb3VsZCBub3QgYmUgcmVhY2hlZA==

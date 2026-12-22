@@ -6,7 +6,7 @@
   "summary": "Turns speech into text as it is spoken, over a streaming speech-to-text WebSocket.",
   "abi": "monoid-plugin-v1",
   "apiVersions": { "provider.stt": "v1alpha1" },
-  "wasm": { "file": "plugin.wasm", "sha256": "685471f1eedd31a0c292d2f283f961fc2368cce04cca28cee433c57afa89fb38", "profile": "core1+bulk+signext" },
+  "wasm": { "file": "plugin.wasm", "sha256": "00ee1325a343e69caa23304faa75141e0dea14d4800b0e74e7642957830b00d9", "profile": "core1+bulk+signext" },
   "contributes": { "provider": { "kind": "stt", "mode": "stream", "formats": ["pcm_s16le"], "maxDurationSec": 300 } },
   "capabilities": {
     "ws": { "outbound": ["wss://stt.example.com/v1/listen"], "allowPrivateIp": false },

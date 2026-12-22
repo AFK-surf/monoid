@@ -159,7 +159,7 @@ jobs:
           # Deterministic memory & IR gate: 20-inst incremental RSS (fail-closed on Linux) and post-lowering IR ratio.
           "$RUNNER_TEMP/vmbench" gate-mem pion/wasm_vm/bench/bench.wasm --require-rss
           # The committed plugin binary is what its source builds to.
-          "$PIONC" build --release --target wasm32 --wasm-plugin pion/wasm_vm/bench/plugin -o "$RUNNER_TEMP/bench.wasm"
+          "$PIONC" build --release --no-provenance --target wasm32 --wasm-plugin pion/wasm_vm/bench/plugin -o "$RUNNER_TEMP/bench.wasm"
           cmp "$RUNNER_TEMP/bench.wasm" pion/wasm_vm/bench/bench.wasm
 
       - name: Save Pion CAS
