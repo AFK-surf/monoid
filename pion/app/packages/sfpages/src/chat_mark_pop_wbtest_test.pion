@@ -78,7 +78,7 @@ test "chat_mark_node: comma look busy icon settles at rest with zero wakeups" {
     sf::set_comma_look(true)
     root.box(fn(h) {
       h.width(.Is(Some(100.0))).height(.Is(Some(40.0))) |> ignore
-      chat_mark_node(h, fn() { "busy" }, task_icon=true)
+      chat_mark_node(h, fn() { "busy" })
     }) |> ignore
   })
   t.frame_at(0.0)
@@ -105,7 +105,7 @@ test "chat_mark_node: comma look busy icon settles at rest with zero wakeups" {
     sf::set_comma_look(false)
     root.box(fn(h) {
       h.width(.Is(Some(100.0))).height(.Is(Some(40.0))) |> ignore
-      chat_mark_node(h, fn() { "busy" }, task_icon=true)
+      chat_mark_node(h, fn() { "busy" })
     }) |> ignore
   })
   tg.frame_at(0.0)

@@ -2448,6 +2448,7 @@ fn board_chat_card(row : view::View, src : sfbase::Source, tips : sf::TipLayer, 
         let unread = fn() { head.get().unread }
         h.show(unread, fn(m) {
           card_line_slot(m, card_title_look, chat_mark_slot_w)
+          m.width(.By(fn() { Some(if sf::comma_look() { state_icon } else { chat_mark_slot_w }) }), loc="src/sfpages/board_node.pion@stillfail") |> ignore
           chat_mark_node(m, fn() { "done" })
         }, along_row=true, loc="src/sfpages/board_node.pion@stillfail")
         // (ended: bolder while not read, quieter once read, whatever the board is grouped by; else bolder while something
