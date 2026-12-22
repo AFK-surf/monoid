@@ -138,6 +138,12 @@ test "adjacent events validate every letter and notice a revision of a new numbe
   let cut = core.events.revisions.cut
   let _ = burst_apply(core, [burst_event("{\"n\":11}", letters=true), burst_event("{\"n\":11,\"text\":\"later\"}", letters=true)])
   ch_must(core.events.revisions.since(7, cut), "revision of new number")
+  let ryw = match store::log_range(core.db, "letter", core.events.station, 7, 11, 11) {
+    sql::SqlResult::Ok(rs) => if rs.length() == 1 { rs[0].1 } else { "" }
+    sql::SqlResult::Err(e) => panic(e.message)
+  }
+  ch_must(ryw.contains("later"), "read-your-writes before flush")
+  ch_must(core.db.flush_soon() is sql::SqlResult::Ok(_), "flush letters")
   ch_must(revision_lookup(core, "SELECT json FROM letter WHERE n=11").contains("later"), "last value wins")
   sh.dispose()
 }
