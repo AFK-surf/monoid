@@ -1032,8 +1032,8 @@ let wide_cold_open_budgets : collections::OrderedMap[String, (Int, Int, Int, Int
   // bindings 1033 -> 1180; medium: made 765 -> 777, laid 658 -> 664, bindings 1034 -> 1165).
   "large/profiles(overview)", (812, 0, 668, 250, 1180)), ("large/profile_detail(p1)", (39, 0, 68, 7, 41)), ("large/connects", (744, 69, 783, 121, 770)), ("large/usage", (606, 69, 783, 221, 924)), ("large/vault", (378, 69, 783, 57, 508)), (// Budget-raise: the sidebar's edge says only that it resizes in the settings (pane_view.pion pane_edge's `stays`): its
   // words run once more as the settings come, never as their pages change (bindings measured 568 -> 569).
-  // Budget-raise: Settings sidebar now includes the 经典模式 and Skydive rows (settings_list.pion)
-  "large/settings(home/Me)", (489, 0, 408, 87, 583)), (// Budget-raise: 设置's list held past a watch of its own (settings_list.pion settings_parts_held): that watch runs as each of its topics answers on the way in (+3), so a station's change later tells it alone, not every row (305 readers a write at 20 stations before, 3 now: scroll_scale_test)
+  // Budget-raise: Settings sidebar now includes the 经典模式 and Skydive rows (settings_list.pion; made 478->489, bindings 583->598)
+  "large/settings(home/Me)", (489, 0, 408, 87, 598)), (// Budget-raise: 设置's list held past a watch of its own (settings_list.pion settings_parts_held): that watch runs as each of its topics answers on the way in (+3), so a station's change later tells it alone, not every row (305 readers a write at 20 stations before, 3 now: scroll_scale_test)
   // Budget-raise: Leaving Account releases its visible workspace switches, their heading and notification note.
   // Budget-raise: leaving Account lets go of its 删除账号 row's slot for the ring its delete turns while on its way (let_go
   // measured 203 -> 204).

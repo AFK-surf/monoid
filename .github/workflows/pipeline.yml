@@ -187,7 +187,7 @@ jobs:
               fi
               ps_plan=$(python3 "$ps" "${ps_args[@]}" < "$RUNNER_TEMP/changed.z") || ps_plan=""
             fi
-            ps_any() { [ -z "$ps_plan" ] || printf '%s\n' "$ps_plan" | grep -qE "^($1)=true$"; }
+            ps_any() { [ -z "$ps_plan" ] || printf '%s\n' "$ps_plan" | grep -E "^($1)=true$" >/dev/null; }
             ps_need() { if ps_any "$1"; then echo true; else echo false; fi; }
             {
               echo "pion_station_need_x64=$(ps_need 'test_harness|host_unit|host_upkeep|host_portable_x64|host_e2e|host_token|host_engines|host_rows_parity|host_linux_bin_cache')"
