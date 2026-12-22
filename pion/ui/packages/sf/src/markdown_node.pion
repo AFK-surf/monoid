@@ -2149,8 +2149,12 @@ pub fn command_tabs_node(
   tabs : () -> Array[(String, String, String, String, String)],
   chosen : () -> Int,
   pick : (String) -> Unit,
+  typed? : () -> Bool,
   loc~ : String = "",
 ) -> Unit {
+  // (one to be read off and typed on another machine: large)
+  let typed_card = typed is Some(_)
+  let typed = match typed { Some(f) => f, None => fn() { false } }
   let l = if loc != "" { loc } else { "src/controls/markdown_node.pion@ui" }
   let over = native_input() is .Mouse
   let key_h = if over { segmented_h } else { segmented_narrow_h }
@@ -2194,6 +2198,7 @@ pub fn command_tabs_node(
     // (a point; in Comma's look a surface's half point)
     .edge(.By(fn() { if comma_look() { comma_ui::surface_hairline(edge_w=comma_surface_edge_w, color=fn() { theme().p.line }) } else { (1.0, theme().p.line) } }), loc=l)
     |> ignore
+    let mark_alone = typed_card && look_node(parent) is .Narrow
     let copy_button = fn(v : view::View) {
       action_box_node(v, fn() { md_copy_words(copied.get()) }, fn(_) {
         // (said copied only where the system took it and the tab copied is shown still; refused, said so)
@@ -2219,7 +2224,9 @@ pub fn command_tabs_node(
         .ground(.By(fn() { if copied.get() { theme().p.green_bg } else { 0L } }), loc=l)
         |> ignore
         hover_ground_node(k, on=fn() { !copied.get() })
-        icon_node(k, "copy", 12.0, .By(fn() { if copied.get() { theme().p.green_ink } else { theme().p.muted } }), name_now=fn() { if copied.get() { "check" } else { "copy" } }, loc=l) |> ignore
+        icon_node(k, "copy", if mark_alone { 16.0 } else { 12.0 }, .By(fn() { if copied.get() { theme().p.green_ink } else { theme().p.muted } }), name_now=fn() { if copied.get() { "check" } else { "copy" } }, loc=l) |> ignore
+        // (on a phone's head line, beside the tabs, its mark alone)
+        if mark_alone { return }
         k.box(fn(cl) {
           cl
           .words(.By(fn() { md_copy_words(copied.get()) }), loc=l)
@@ -2242,6 +2249,7 @@ pub fn command_tabs_node(
         .lines_up(.Is(Some(.Middle)), loc=l)
         |> ignore
         hdr.show(fn() { tabs().length() > 1 }, fn(bar) {
+          bar.shrink(.Is(1.0), loc=l).min_width(.Is(Some(0.0)), loc=l) |> ignore
           bar.row(.Is(true), loc=l).wraps(.Is(Some(2.0)), loc=l).gap(.Is(2.0), loc=l).lines_up(.Is(Some(.Middle)), loc=l) |> ignore
           bar.each(fn() { collections::arr_mapi(tabs(), fn(i, item) { (i, item.0, item.1) }) }, fn(x) { x.1 }, fn(slot, x) {
             let idx = fn() { x.get().0 }
@@ -2266,7 +2274,7 @@ pub fn command_tabs_node(
             |> ignore
           }, loc=l)
         }, loc=l)
-        hdr.show(fn() { wide }, fn(rhs) {
+        hdr.show(fn() { wide || typed_card }, fn(rhs) {
           rhs.row(.Is(true), loc=l).grow(.Is(1.0), loc=l).lies_along(.Is(view::Lies::End), loc=l).lines_up(.Is(Some(.Middle)), loc=l) |> ignore
           copy_button(rhs)
         }, loc=l)
@@ -2278,7 +2286,7 @@ pub fn command_tabs_node(
     card.box(fn(body) {
       body
       .row(.Is(true), loc=l)
-      .padding(.Is(if wide { (14.0, 12.0, 14.0, 14.0) } else { (14.0, 12.0, 14.0, 6.0) }), loc=l)
+      .padding(.Is(if wide || typed_card { (14.0, 12.0, 14.0, 14.0) } else { (14.0, 12.0, 14.0, 6.0) }), loc=l)
       .gap(.Is(8.0), loc=l)
       .lines_up(.Is(Some(.Start)), loc=l)
       |> ignore
@@ -2309,9 +2317,9 @@ pub fn command_tabs_node(
         .words_runs(.By(fn() { [text::span(current_cmd(), mono=true)] }), loc=l)
         .words_look(.By(fn() {
           view::WordsLook::{
-            size: theme().t.caption,
+            size: if typed() { 16.0 } else { theme().t.caption },
             weight: 400,
-            line: cmd_line,
+            line: if typed() { 24.0 } else { cmd_line },
             wrap: true,
             tracking: view::letters_own,
             balance: false,
@@ -2326,7 +2334,7 @@ pub fn command_tabs_node(
     }, loc=l)
     |> ignore
     // On narrow screens, place the Copy action cleanly at the bottom-right of the body so the 4-tab header stays one row.
-    card.show(fn() { !wide }, fn(act) {
+    card.show(fn() { !wide && !typed_card }, fn(act) {
       act
       .row(.Is(true), loc=l)
       .padding(.Is((corner_inset, 0.0, corner_inset, corner_inset)), loc=l)

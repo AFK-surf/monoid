@@ -492,8 +492,10 @@ fn sl_station_row_node(b : view::View, core : settings::Core, s : () -> Option[c
       // Line 2 (constant height online & offline so online/offline flapping never shifts rows below):
       // offline shows its full summary; online shows incompatible warning, compact meters + network, or fallback summary.
       row.pick(fn() {
+        // (offline and connecting are one line whose words change, so a station just added, told offline and then connecting
+        // as its row comes in, never holds two)
         if !online() {
-          5
+          3
         } else if sample {
           0
         } else if unreadable() {
@@ -516,28 +518,25 @@ fn sl_station_row_node(b : view::View, core : settings::Core, s : () -> Option[c
           3 => {
             sub.alpha(.By(fn() { if reconnecting() { 0.45 } else { 1.0 } }), loc="src/sfpages/stations_list.pion@stillfail") |> ignore
             sf::style_node(sub, fn() { sl_sub_row() }, loc="src/sfpages/stations_list.pion@stillfail")
-            sf::words_node(sub, fn() { settings::text(s(), "summary") }, fn() { sl_meta_muted_cut }, loc="src/sfpages/stations_list.pion@stillfail")
+            sf::words_node(sub, fn() {
+              match settings::text(s(), "summary") {
+                "" if !online() => {
+                  let blk = settings::text(s(), "blocked")
+                  if blk != "" { blk } else { sf::t("web-pages.stations.offline") }
+                }
+                sum => sum
+              }
+            }, fn() { sl_meta_muted_cut }, loc="src/sfpages/stations_list.pion@stillfail")
             .grow(.Is(1.0), loc="src/sfpages/stations_list.pion@stillfail")
             .shrink(.Is(1.0), loc="src/sfpages/stations_list.pion@stillfail")
             .min_width(.Is(Some(0.0)), loc="src/sfpages/stations_list.pion@stillfail")
             |> ignore
             sl_net_tail_node(sub, net)
           }
-          4 =>
+          _ =>
           sf::waiting_node(sub, fn(w) {
             sf::styled_words(w, fn() { sf::sample_words(8) }, fn() { sl_meta_muted_cut }) |> ignore
           }, loc="src/sfpages/stations_list.pion@stillfail")
-          _ =>
-          sf::styled_words(sub, fn() {
-            let sum = settings::text(s(), "summary")
-            if sum != "" {
-              sum
-            } else {
-              let blk = settings::text(s(), "blocked")
-              if blk != "" { blk } else { sf::t("web-pages.stations.offline") }
-            }
-          }, fn() { sl_meta_muted_cut })
-          |> ignore
         }
       }, loc="src/sfpages/stations_list.pion@stillfail")
       // Cross-workspace origin (joined station)

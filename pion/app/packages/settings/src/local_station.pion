@@ -125,15 +125,6 @@ fn local_station_id() -> String {
 }
 
 ///|
-fn add_here_note(pc : Bool) -> String {
-  if text(local_station_json(), "data") != "" {
-    tr(if pc { "android-settings.station.addHereExistingPc" } else { "android-settings.station.addHereExisting" })
-  } else {
-    tr(if pc { "android-settings.station.addHerePc" } else { "android-settings.station.addHere" })
-  }
-}
-
-///|
 fn local_joinable_item(core : Core, here : Here, s : Option[codec::Json]) -> Option[codec::Json] {
   let ws = field(s, "workspace")
   guard ws is Some(codec::Json::Object(_)) && !flag(ws, "removed") else { return Option::None }
@@ -298,15 +289,6 @@ pub fn local_enroll_said(words : String) -> Unit {
 // kept across runs: a value (no field of it changes)
 /// 添加这台 Mac's words over its button.
 // moved to 00_init_order.pion: here_column
-
-///|
-// kept across runs: a value (no field of it changes)
-// moved to 00_init_order.pion: here_words
-
-///|
-// kept across runs: a value (no field of it changes)
-/// 添加这台 Mac in 添加 station's sheet: in from its sides as its words are, apart from the steps under it.
-// moved to 00_init_order.pion: here_room
 
 ///|
 /// This machine called as the person would call it: a Mac, else a computer (Windows', Linux's: 这台电脑).

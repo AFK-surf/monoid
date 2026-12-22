@@ -73,6 +73,16 @@ test("the installer a Windows release carries is the cloud's, its cloud the one 
   assert.match(script, /if \(\$signedNode -and \(Get-FileHash -Algorithm SHA256 \(Join-Path \$part 'node\.exe'\)\)\.Hash -ne \$signedNode\) \{ Fail/);
 });
 
+test("a running Windows station joins one more workspace before anything of it is stopped or replaced", () => {
+  const script = windowsInstallScript("https://ember.test");
+  const early = script.indexOf("$enrollCode = JoinStation $new");
+  assert.ok(early > 0);
+  assert.match(script, /if \(\$kept -and \$null -eq \$kept\.removed_at\) \{\n    \$enrollCode = JoinStation \$new\n    if \(\$enrollCode -ne 0\) \{ exit \$enrollCode \}\n    \$joining = \$false/);
+  for (const later of ["if (Ask 'handover')", "if (Ask 'drain')", "Stop-ScheduledTask -TaskName $task", "try { Swap }", "$enrollCode = JoinStation $app"]) assert.ok(script.indexOf(later) > early, later);
+  // What the station's command says is shown, never taken for the function's answer.
+  assert.match(script, /enroll \$origin \$asked --stay --data \$data @pin \| Out-Host\n    \$code = \$LASTEXITCODE/);
+});
+
 test("the station's logon task runs elevated only when -Admin is asked for, and keeps it over updates", () => {
   const script = windowsInstallScript("https://ember.test");
   // Opt-in: the -Admin switch, STILLFAIL_ADMIN, or a windows.json that kept admin.
@@ -950,7 +960,7 @@ test("Windows RollbackRestart, handoff, and upToDate gates reject self-heal star
   const handoff = "(StartedReady $now) -and $now.startedAt -ne $started -and $now.pid -and (Get-Process -Id $now.pid -ErrorAction SilentlyContinue)";
   for (const script of scripts) {
     assert.ok(script.includes("function StartedReady($s) { [bool]($s -and ($s.startedAt -as [int64]) -gt 0) }"));
-    assert.ok(script.includes("if (-not $Token -and $station -and (StartedReady $said) -and $haveTask"));
+    assert.ok(script.includes("if (-not $joining -and $station -and (StartedReady $said) -and $haveTask"));
     assert.ok(script.includes("$handoffWaitSec = if ($env:STILLFAIL_HANDOFF_WAIT_SEC) { [int]$env:STILLFAIL_HANDOFF_WAIT_SEC } else { 180 }"));
     assert.ok(script.includes("$deadline = (Get-Date).AddSeconds($handoffWaitSec)"));
     assert.ok(script.includes(`if (${handoff})`));

@@ -291,6 +291,8 @@ pub fn run_enroll_command(
   let origin = cli_strip_trailing_slashes(raw_origin)
   let version = station_ops::resolve_version(ports.fs, args, ports.default_app, sep=ports.sep)
   let has_join = station_ops::has_flag(args, "--join")
+  // (paired by a code: the app knows this station's key already and signs for it, nothing for a person to compare)
+  let paired = station_ops::has_flag(args, "--paired")
   let has_stay = station_ops::has_flag(args, "--stay")
   let stay = if !has_join && has_stay {
     match stays_in_checked(data, ports) {
@@ -358,8 +360,8 @@ pub fn run_enroll_command(
       Ok(joined) => {
         let short_id = if key.id.length() >= 12 { key.id.slice(0, 12) } else { key.id }
         let code_opt : Option[String] = match lock_opt {
-          Some(_) => Some(station_rules_bridge::short_code(key.id))
-          None => None
+          Some(_) if !paired => Some(station_rules_bridge::short_code(key.id))
+          _ => None
         }
         if as_json {
           let fields : Array[(String, base_codec::Json)] = [
@@ -432,7 +434,8 @@ pub fn run_enroll_command(
   } else {
     let provider = station_cloud::provider_of(provider_str)
     match enroll_station(data, origin, token, provider, lock_opt, rig_opt, version, i18n, ports) {
-      Ok(res) => {
+      Ok(enrolled) => {
+        let res = if paired { EnrollResult::{ ..enrolled, pending_code: None } } else { enrolled }
         if as_json {
           let fields : Array[(String, base_codec::Json)] = [
             ("workspace", base_codec::json_str(res.workspace)),

@@ -16,6 +16,7 @@ import { productOf } from "../../client/i18n/brand.ts";
 import type { Live } from "./account";
 import { DirectoryError, EVENTS_PROTOCOLS, ROLES, sockets, type AddedMail, type Directory, type Role } from "./directory";
 import { PROVISION_KEY_PREFIX } from "./directory/stations";
+import { openPairing, pairingMachine, validSlot } from "./pairing";
 import { cleanEmoji, cleanName, fail } from "./directory/types";
 import type { Env } from "./env";
 import { isLang, requestLang, tr, type Lang } from "./i18n.ts";
@@ -42,7 +43,7 @@ import { cloudEnterprise } from "./enterprise";
 
 /** Directory errors travel over RPC as their code; this gives each its status. */
 const STATUS: Record<string, number> = {
-  workspace_not_found: 404, member_not_found: 404, request_not_found: 404, user_not_found: 404, station_not_found: 404, invitation_not_found: 404, enrollment_not_found: 404,
+  workspace_not_found: 404, member_not_found: 404, request_not_found: 404, user_not_found: 404, station_not_found: 404, invitation_not_found: 404, enrollment_not_found: 404, pairing_not_found: 404, pairing_busy: 503,
   forbidden: 403, invitation_for_other_email: 403, handover_disabled: 403,
   already_member: 409, invalid_name: 400, invalid_emoji: 400, invalid_icon: 400, invalid_role: 400, invalid_email: 400, invalid_relay: 400, invalid_relays: 400, invalid_way: 400, last_relay: 409,
   last_owner: 409, sole_owner: 409, locked_workspace: 409, not_before_owner: 409, rig_enrollment: 409, station_enrollment: 409, station_in_others: 409, last_station: 409,
@@ -79,13 +80,39 @@ export function withCommands<T extends { token: string }>(env: Env, made: T, ofB
   // Quoted when it asks: zsh (macOS's shell) takes an unquoted ? for a file name to match, and stops; PowerShell takes
   // an unquoted & for its call operator.
   const quoted = (file: string) => (asked ? `'${installer(file)}'` : installer(file));
-  // still.fail's station container (station/docker): its entrypoint runs the installer of the cloud it is told, on the
-  // channel and in the language it is told, with the same arguments after the image.
-  const told = [`-e STILLFAIL_ORIGIN=${env.PUBLIC_ORIGIN}`, ...(ofBeta ? ["-e STILLFAIL_CHANNEL=beta"] : []), ...(lang !== "zh" ? [`-e STILLFAIL_LANG=${lang}`] : [])];
-  // The volume is named for the product (monoid's `monoid`), so both products' containers on one machine keep their
-  // own homes; inside, the image's home and its STILLFAIL_* stay as they are.
-  const installDocker = [`docker run -d --restart unless-stopped -v ${productOf(env.PUBLIC_ORIGIN).id}:/home/stillfail`, ...told, DOCKER_IMAGE, made.token].join(" ");
+  const installDocker = dockerCommand(env, ofBeta, lang, made.token);
   return { ...made, install: `curl -fsSL ${quoted("install.sh")} | sh -s -- ${made.token}`, installWindows: `& ([scriptblock]::Create((irm ${quoted("install.ps1")}))) ${made.token}`, installDocker, command: `${productOf(env.PUBLIC_ORIGIN).id} station enroll ${env.PUBLIC_ORIGIN} ${made.token}` };
+}
+
+/**
+ * still.fail's station container (station/docker): its entrypoint runs the installer of the cloud it is told, on the
+ * channel and in the language it is told, with the same arguments after the image. The volume is named for the product
+ * (monoid's `monoid`), so both products' containers on one machine keep their own homes; inside, the image's home and its
+ * STILLFAIL_* stay as they are.
+ */
+function dockerCommand(env: Env, ofBeta: boolean, lang: Lang, given: string, host?: string): string {
+  const told = [`-e STILLFAIL_ORIGIN=${env.PUBLIC_ORIGIN}`, ...(ofBeta ? ["-e STILLFAIL_CHANNEL=beta"] : []), ...(lang !== "zh" ? [`-e STILLFAIL_LANG=${lang}`] : [])];
+  return ["docker run -d --restart unless-stopped", ...(host ? [`-h ${host}`] : []), `-v ${productOf(env.PUBLIC_ORIGIN).id}:/home/stillfail`, ...told, DOCKER_IMAGE, given].join(" ");
+}
+
+/**
+ * What to run for a station added by a code (`{code}`, where the app puts it), nothing more asked for on the machine. As
+ * short as can be typed safely: the site's host where the cloud has one in front (SHORT_ORIGINS),
+ * https said (without it curl and PowerShell begin over http), the language in the path (a `?` would need quotes).
+ */
+export function pairCommands(env: Env, ofBeta: boolean, lang: Lang) {
+  const beta = betaOrigin(env);
+  const origin = ofBeta && beta ? beta : env.PUBLIC_ORIGIN;
+  const at = (file: string) => {
+    const url = `${env.SHORT_ORIGINS?.[origin] ?? origin}/${file}${lang === "zh" ? "" : `/${lang}`}`;
+    return ofBeta && !beta ? `'${url}?channel=beta'` : url;
+  };
+  return {
+    install: `curl ${at("i")} | sh -s {code}`,
+    installWindows: `$c='{code}'; irm ${at("ps")} | iex`,
+    // (a container's own name is a hash: the station would be called that)
+    installDocker: dockerCommand(env, ofBeta, lang, "{code}", "docker"),
+  };
 }
 
 /** The language an enrollment's commands are in: the body's `lang` (as an app says its own, mailAdded's), else the request's. */
@@ -301,6 +328,8 @@ export async function api(request: Request, env: Env, url: URL, ctx?: Pick<Execu
       grant_keys: grantKeys(env),
     }));
   }
+  // A machine being added by a code (pairing.ts): asked with no account, as it has none yet.
+  if (path.startsWith("/v1/pair/")) return (await pairingMachine(request, env, path)) ?? reply({ error: "not_found" }, 404);
   // The station's presence: a WebSocket it keeps open. Signed at connect in
   // headers: x-stillfail-station (its key), x-stillfail-ts (unix seconds,
   // within 5 minutes), x-stillfail-signature over
@@ -749,6 +778,25 @@ export async function api(request: Request, env: Env, url: URL, ctx?: Pick<Execu
       const beta = betaOrigin(env);
       return withCommands(env, made, (beta !== null && url.origin === beta) || header(request, "channel") === "beta", enrollLang(input, request));
     });
+  }
+  // A station (or a rig: `rig`) added by a code (pairing.ts): its slot opened for whoever may enroll one, with the
+  // commands that take the code, `{code}` where the app puts it (the cloud is told its first two characters alone); what
+  // was told of it, the app's word to the machine, and its end.
+  if (kind === "pairings" && !target && method === "POST") {
+    return directory(async () => {
+      const rig = input.rig === true;
+      await dir.mayEnroll(sub, ws, rig);
+      const { id, slot, expires_at } = await openPairing(env, sub, ws, rig);
+      const beta = betaOrigin(env);
+      return { id, slot, expires_at, ...pairCommands(env, (beta !== null && url.origin === beta) || header(request, "channel") === "beta", enrollLang(input, request)) };
+    });
+  }
+  if (kind === "pairings" && target && action && parts.length === 4) {
+    if (!validSlot(target)) return reply({ error: "not_found" }, 404);
+    const pairing = env.PAIRINGS.getByName(target);
+    if (method === "GET") return directory(() => pairing.read(sub, action));
+    if (method === "POST") return directory(() => pairing.say(sub, action, input.conn, input.data));
+    if (method === "DELETE") return directory(() => pairing.end(sub, action));
   }
   // The workspace's provisioning keys (directory/stations.ts), its owners' and admins': listed, one made ({ name,
   // days? }, the key in this answer alone), one revoked.

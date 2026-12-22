@@ -296,13 +296,16 @@ pub fn card_piece_node(parent : view::View, piece : () -> CardPiece, rows : (vie
 /// outline the card's height, `corner` round, each piece showing its own part of it (a top its top and sides, one
 /// between its sides, a foot its sides and foot), so where pieces meet there is none; a surface's half-point line.
 fn piece_rim_node(card : view::View, top : () -> Bool, foot : () -> Bool, corner : Double) -> Unit {
-  card.box(fn(rim) {
-    let past = corner + 1.0
+  // (one outline a place in the card, made anew as the piece's place changes: a row added under the foot leaves it an
+  // outline running past the piece, never the foot's own stretched there in one frame)
+  card.pick(fn() { (if top() { 1 } else { 0 }) + (if foot() { 2 } else { 0 }) }, at_once=true, fn(rim, place) {
+    let past = 0.0 - (corner + 1.0)
+    let over = if place % 2 == 1 { 0.0 } else { past }
+    let under = if place >= 2 { 0.0 } else { past }
     rim
-    .over_at(.By(fn() { (Some(0.0), Some(if top() { 0.0 } else { -past }), Some(0.0), Some(if foot() { 0.0 } else { -past })) }), loc="src/controls/card_piece_node.pion@ui")
+    .over_at(.Is((Some(0.0), Some(over), Some(0.0), Some(under))), loc="src/controls/card_piece_node.pion@ui")
     .corners(.Is(Some((corner, corner, corner, corner))), loc="src/controls/card_piece_node.pion@ui")
     .edge(.By(fn() { surface_outline() }), loc="src/controls/card_piece_node.pion@ui")
     |> ignore
   }, loc="src/controls/card_piece_node.pion@ui")
-  |> ignore
 }

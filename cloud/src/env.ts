@@ -2,6 +2,7 @@ import type { Account } from "./account";
 import type { Directory } from "./directory";
 import type { LoginAttempt, LoginLimiter } from "./login";
 import type { Mailer } from "./mail";
+import type { Pairing } from "./pairing";
 import type { RelayLoad } from "./relay-load";
 import type { ServiceStatus } from "./status";
 import type { Relay } from "./relay-worker";
@@ -81,6 +82,10 @@ export interface Env {
   L4ES_VOLUME_WAIT_MS?: string;
   /** "globalping": the relays are probed from China's networks every half hour (probes.ts). */
   RELAY_PROBES?: string;
+  /** Origins (PUBLIC_ORIGIN, BETA_ORIGIN, the guests') by the shorter one whose /i and /ps are theirs (api.ts pairCommands). Unset: none. */
+  SHORT_ORIGINS?: Record<string, string>;
+  /** The codes stations are being added by, one object a slot (pairing.ts). */
+  PAIRINGS: DurableObjectNamespace<Pairing>;
   /** How loaded the relays are, for the console (relay-load.ts). */
   RELAY_LOAD: DurableObjectNamespace<RelayLoad>;
   /** What was last found of each service, for still.fail/status (status.ts). */

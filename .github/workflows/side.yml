@@ -24,7 +24,7 @@ jobs:
       # One at a time: the mesh's tests compare real round trips, and locks/rigs start local clouds, relays and stations.
       max-parallel: 1
       matrix:
-        part: [core-abi, rust, station-pion, pion-scale, locks, locks-moved, locks-as-moved, rigs, rigs-as-moved, locks-pion, locks-moved-pion, locks-as-moved-pion, rigs-pion, rigs-as-moved-pion, cloud]
+        part: [core-abi, rust, station-pion, pion-scale, locks, locks-moved, locks-as-moved, rigs, rigs-as-moved, pair, locks-pion, locks-moved-pion, locks-as-moved-pion, rigs-pion, rigs-as-moved-pion, cloud]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -90,13 +90,13 @@ jobs:
           pnpm: ${{ matrix.part != 'core-abi' && matrix.part != 'rust' }}
           pnpm-cache-scope: ${{ (matrix.part == 'station-pion' || matrix.part == 'pion-scale') && 'station' || '' }}
       # (chk's logwait, which scripts/e2e-local.sh waits with: the locks', rigs' and move's parts)
-      - if: startsWith(matrix.part, 'locks') || startsWith(matrix.part, 'rigs') || matrix.part == 'move'
+      - if: startsWith(matrix.part, 'locks') || startsWith(matrix.part, 'rigs') || matrix.part == 'pair' || matrix.part == 'move'
         uses: ./.github/actions/apptools
         with: { token: "${{ secrets.PION_TOKEN }}" }
       - uses: ./.github/actions/natives
       # (the locks', rigs' and move's devices are still.fail's Pion core, e2e/pion-core-driver.ts: its stdio driver built
       # with pionc at pion/app/TOOLCHAIN by scripts/e2e-local.sh, once a part)
-      - if: startsWith(matrix.part, 'locks') || startsWith(matrix.part, 'rigs') || matrix.part == 'move'
+      - if: startsWith(matrix.part, 'locks') || startsWith(matrix.part, 'rigs') || matrix.part == 'pair' || matrix.part == 'move'
         uses: ./.github/actions/pion-ui
         with: { slot: side-pion-core, seed: pion-ui-cas-client-core-linux-x64-v2-, token: "${{ secrets.PION_TOKEN }}" }
       - if: matrix.part == 'station-pion' || matrix.part == 'pion-scale'
@@ -108,7 +108,7 @@ jobs:
       # (what a failed locks or rigs kept before its down, scripts/e2e-local.sh `kept`: the cloud's, the relay's and each
       # station's logs apart, each device's record of its links, the stations' locks; run 42815367472's device E was
       # refused a handshake five times, and its log could not say by which process or what E had dialled)
-      - if: failure() && (matrix.part == 'locks' || matrix.part == 'locks-moved' || matrix.part == 'locks-as-moved' || matrix.part == 'rigs' || matrix.part == 'rigs-as-moved' || endsWith(matrix.part, '-pion'))
+      - if: failure() && (matrix.part == 'locks' || matrix.part == 'locks-moved' || matrix.part == 'locks-as-moved' || matrix.part == 'rigs' || matrix.part == 'rigs-as-moved' || matrix.part == 'pair' || endsWith(matrix.part, '-pion'))
         continue-on-error: true
         uses: actions/upload-artifact@v7
         with: { name: "side-${{ matrix.part }}-${{ github.run_id }}-${{ github.run_attempt }}", path: "${{ runner.temp }}/side-${{ matrix.part }}/kept", retention-days: 3, if-no-files-found: ignore }
