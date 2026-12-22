@@ -2750,3 +2750,12 @@ test "numbered history snapshots have no local or shared column cache key" {
   }
   expect(column_cache_key("history_session_snapshot_1a", "x").is_some(), "not a snapshot")
 }
+
+test "opened_file_id, handle exposure, and iter_depth defaults on Db" {
+  let db = Db::mock_for_test(23L)
+  expect(db.opened_file_id().is_none(), "mock has no opened_file_id")
+  expect(!db.is_handle_exposed(), "fresh handle not exposed")
+  expect(db.iter_depth() == 0, "fresh iter_depth is 0")
+  let _ = db.handle_id()
+  expect(db.is_handle_exposed(), "handle_id marks exposed")
+}
