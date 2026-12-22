@@ -504,7 +504,7 @@ jobs:
             chmod +x "$exporter"
             MESH_NATIVE="$(node scripts/native.ts path mesh linux-x64)/mesh.node"
             # Cap host.tap at --test-concurrency=2, matching live-peers, to limit E2E workers on a 4-vCPU runner.
-            # peers.mjs, lifecycle.mjs, and the five smoke scripts start after Phase 1's unit tests.
+            # peers.mjs and the five smoke scripts start after Phase 1's unit tests, lifecycle.mjs after everything else.
             # Match production multi-call layout (`scripts/station-bundle.sh`: `stillfail-pion -> stillfail-station-pion`)
             # so `builders-carry-permit-parity.test.ts` reuses the host just built instead of cold-building standalone
             # `pion-reader:linux-x64` with Zig inside this 3-minute job whenever `client/shell` or reader sources change.
@@ -547,7 +547,6 @@ jobs:
             env -u GIT_CONFIG_COUNT -u GIT_CONFIG_KEY_0 -u GIT_CONFIG_VALUE_0 \
               ${unit_env[@]+"${unit_env[@]}"} STILLFAIL_MB_READER="$exporter" \
               node pion/station-host/tests/peers.mjs "$binary" > "$RUNNER_TEMP/peers.log" 2>&1 & p_peers=$!
-            env ${unit_env[@]+"${unit_env[@]}"} timeout 20 node pion/station-host/tests/lifecycle.mjs "$binary" & p_life=$!
             # Keep cards' 5s startup window clear of pionc test and the other smoke scripts.
             # Each script creates its own station directory and binds ephemeral ports.
             (
@@ -574,8 +573,6 @@ jobs:
           wait "$p_rss" || { echo "FAILED: station-slab-rss rc=$?"; rc=1; }
           p_rss=""
           if [ "$bin_ok" -eq 1 ]; then
-            wait "$p_life" || { echo "FAILED: lifecycle.mjs rc=$?"; rc=1; }
-            at "lifecycle ended"
             wait "$p_sm" || { echo "FAILED: smoke (events/cards/uploads/slack_cards/plugin_mcp) rc=$?"; rc=1; }
             at "smoke ended"
             wait "$p_cli" || { echo "FAILED: host.tap/admin-cli rc=$?"; rc=1; }
@@ -583,6 +580,13 @@ jobs:
             wait "$p_live" || { echo "FAILED: live-peers.tap rc=$?"; cat "$RUNNER_TEMP/live-peers.tap"; rc=1; }
             wait "$p_peers" || { echo "FAILED: peers.mjs rc=$?"; rc=1; }
             wait "$p_rig" || { echo "FAILED: rig_tunnel.mjs rc=$?"; rc=1; }
+            # lifecycle.mjs starts and stops stations in two lanes under a deadline of its own. Beside the suites above it
+            # took 6 to 20 s, by how much of them ran with it, so it starts once they have all ended.
+            at "other suites ended"
+            env ${unit_env[@]+"${unit_env[@]}"} timeout 20 node pion/station-host/tests/lifecycle.mjs "$binary" & p_life=$!
+            wait "$p_life" || { echo "FAILED: lifecycle.mjs rc=$?"; rc=1; }
+            p_life=""
+            at "lifecycle ended"
             cat "$RUNNER_TEMP/peers.log"
             cat "$RUNNER_TEMP/rig_tunnel.log"
           fi
