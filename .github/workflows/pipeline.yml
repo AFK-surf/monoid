@@ -206,83 +206,24 @@ jobs:
           echo "build_number=$build_number" >> "$GITHUB_OUTPUT"
           echo "range $range ($(printf '%s\n' "$changed" | grep -c .) files): $(grep -vE '^(range|pion_station_need_[a-z0-9]+)=' "$RUNNER_TEMP/plan" | tr '\n' ' ')"
           if grep -q '^pion_station_need_' "$RUNNER_TEMP/plan"; then echo "pion-station-main shells: $(grep '^pion_station_need_' "$RUNNER_TEMP/plan" | tr '\n' ' ')"; fi
-      - name: Inline lightweight guards (when check-base or check-linux skipped)
-        if: github.ref != 'refs/heads/main' && github.event_name != 'workflow_dispatch' && (steps.plan.outputs.check_base == 'false' || steps.plan.outputs.check_linux == 'false')
+      - id: natives
+        name: Inline lightweight guards and plan natives
         env:
+          GH_TOKEN: ${{ github.token }}
           STILLFAIL_CHECK_PART: ts
           STILLFAIL_NO_PREP: '1'
           STILLFAIL_CHECK_BASE_RUNS: ${{ steps.plan.outputs.check_base }}
         run: |
-          set -euo pipefail
-          p_tree="" p_stable="" p_changelog="" p_undone="" p_check=""
-          # The whole tree, which plan's sparse checkout left out, by its tree alone: one want the server packs as it
-          # does a checkout's, where 15,000 blob wants took half as long again (--refetch: the tree is here, its blobs
-          # not; no maintenance repacking it after; a fetch of HEAD again, --depth=1, would cut the history
-          # git-history.sh fetched). Retried as a promisor's lazy fetch is not, then checked out in parallel with
-          # nothing more to fetch. Only check.sh needs the whole tree; check-base's inline guards read only Git and .github/.
-          if [ "${{ steps.plan.outputs.check_linux }}" = "false" ]; then
-            (
-              for i in 1 2 3; do
-                if git -c http.lowSpeedLimit=1024 -c http.lowSpeedTime=20 fetch -q --refetch --no-filter --no-auto-maintenance --no-tags --no-write-fetch-head origin "$(git rev-parse 'HEAD^{tree}')"; then break; fi
-                [ "$i" -lt 3 ] || exit 1
-                sleep $((i * 2))
-              done
-              GIT_NO_LAZY_FETCH=1 git -c checkout.workers=0 sparse-checkout disable
-            ) > "$RUNNER_TEMP/plan-guard-tree.log" 2>&1 & p_tree=$!
+          # Overlap full-tree fetch and check-base inline guards with native planning.
+          _ig_on=0
+          if [ "$GITHUB_REF" != refs/heads/main ] && [ "$GITHUB_EVENT_NAME" != workflow_dispatch ] && { [ "${{ steps.plan.outputs.check_base }}" = false ] || [ "${{ steps.plan.outputs.check_linux }}" = false ]; }; then
+            source scripts/plan-inline-guards.sh
+            trap plan_guards_cleanup EXIT
+            _ig_on=1
+            plan_guards_start "${{ steps.plan.outputs.check_base }}" "${{ steps.plan.outputs.check_linux }}"
           fi
-          if [ "${{ steps.plan.outputs.check_base }}" = "false" ]; then
-            base=$(git merge-base HEAD origin/main)
-            python3 -m unittest discover -s .github -p 'test_stable_plan.py' > "$RUNNER_TEMP/plan-guard-stable.log" 2>&1 & p_stable=$!
-            sh scripts/undone.sh "$base" HEAD > "$RUNNER_TEMP/plan-guard-undone.log" 2>&1 & p_undone=$!
-            node scripts/changelog.ts --refuse "$base..HEAD" > "$RUNNER_TEMP/plan-guard-changelog.log" 2>&1 & p_changelog=$!
-          fi
-          failed=0
-          if [ -n "$p_tree" ]; then
-            if wait "$p_tree"; then
-              sh scripts/check.sh full "${{ steps.plan.outputs.range }}" > "$RUNNER_TEMP/plan-guard-check.log" 2>&1 & p_check=$!
-            else
-              echo "=== tree-fetch (exit $?) ==="
-              cat "$RUNNER_TEMP/plan-guard-tree.log"
-              failed=1
-            fi
-          fi
-          collect() {
-            local name="$1" pid="$2" log="$3" rc=0
-            [ -n "$pid" ] || return 0
-            wait "$pid" || rc=$?
-            if [ -s "$log" ]; then
-              echo "=== $name (exit $rc) ==="
-              cat "$log"
-            fi
-            [ "$rc" -eq 0 ] || failed=1
-          }
-          collect stable-plan "$p_stable" "$RUNNER_TEMP/plan-guard-stable.log"
-          collect changelog "$p_changelog" "$RUNNER_TEMP/plan-guard-changelog.log"
-          collect undone "$p_undone" "$RUNNER_TEMP/plan-guard-undone.log"
-          collect check-ts "$p_check" "$RUNNER_TEMP/plan-guard-check.log"
-          exit "$failed"
-      # Whether the natives jobs have anything to do: a part this run uses that the release native-artifacts lacks (the
-      # keys are the sources' hashes: scripts/native.ts). None, and they are skipped. A branch's Apple parts only where
-      # a job of its uses them (check-mac, mac-build: station, desktop-build: release_smoke): a part main had not yet
-      # published held every branch, a page's or the cloud's too, on natives-mac (2026-11-17).
-      # Keep lengthy notes here (not inside `run:`) because `vars.MINI1` makes GitHub Actions compile `run:` into a
-      # `format(...)` expression capped at 21,000 characters:
-      # - One `native.ts missing` for every list below, split here: each call started Node, listed the release and read
-      #   the checkout's keys again, three to eight calls 20-40 s of plan (main 44674271258, 2026-11-20). `pick` is what
-      #   of $all is in the lists named (each part:target, as the BRANCH_ lists say them), in $all's order.
-      # - Separate heavy independent Rust builds (shell-station and mesh) onto their own VMs so a Cargo.lock bump never
-      #   compiles two 200-crate iroh trees on one 4-core runner, and group the same entries by consumer so Android and
-      #   web releases can start as soon as their own native parts are ready.
-      # - On branches, route reader-only linux-x64 builds to natives-readers-linux so station-host-sessions skips
-      #   waiting for them.
-      # - Where natives-mac and natives-mac-reader build (their runs-on, as JSON): Mini1's quick runner for main, for a
-      #   branch's reader, and for a branch missing mesh or shell-apple (cold builds of the first two there took 228
-      #   and 323 s before packing; Mini1's pionc CAS stays on its disk). The lighter parts use macos-26, and every run
-      #   while vars.MINI1 is 'off'.
-      - id: natives
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
+          (
+          # >>> natives
           # Match desktop-build's condition on every event, including dispatch and branch smoke builds.
           if [ "${MAC_DESKTOP_BUILD:-false}" = true ]; then
             mac_shell_key=$(node scripts/native.ts key shell-apple darwin-arm64)
@@ -696,6 +637,11 @@ jobs:
             echo 'natives_mac_reader_runner=["self-hosted","quick"]' >> "$GITHUB_OUTPUT"
           else
             echo 'natives_mac_reader_runner="macos-26"' >> "$GITHUB_OUTPUT"
+          fi
+          # <<< natives
+          )
+          if [ "$_ig_on" -eq 1 ]; then
+            plan_guards_finish "${{ steps.plan.outputs.range }}" || exit 1
           fi
       # On main, restore cached Windows Pion updaters directly in plan and upload the artifact so
       # desktop-win and desktop-win-arm64 start immediately without waiting for desktop-updater-win's Ubuntu VM queue.

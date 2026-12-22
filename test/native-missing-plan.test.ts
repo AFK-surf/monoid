@@ -2223,7 +2223,7 @@ test("pipeline.yml plan separates Linux x64, Wasm, Android and cross targets and
   for (const m of yml.matchAll(/^ {2}(BRANCH_[A-Z0-9_]+): (.+)$/gm)) {
     envVars[m[1]!] = m[2]!.trim();
   }
-  const scriptMatch = /      - id: natives\n        env:\n          GH_TOKEN: \$\{\{ github\.token \}\}\n        run: \|\n((?:          .*\n|\n)+?)      # On main, restore cached Windows Pion updaters/.exec(yml);
+  const scriptMatch = /          # >>> natives\n((?:          .*\n|\n)+?)          # <<< natives\n/.exec(yml);
   assert.ok(scriptMatch, "extracts plan natives script from pipeline.yml");
   const script = scriptMatch[1]!
     .replace(/^          /gm, "")
@@ -2840,7 +2840,7 @@ test("rustEnv: Cargo and its build.rs never get PION_TOKEN, whatever else the pr
 /// what it asked `native.ts missing` and what it put in GITHUB_OUTPUT.
 function nativesStep(t: TestContext) {
   const pipeline = readFileSync(join(root, ".github/workflows/pipeline.yml"), "utf8");
-  const m = /- id: natives\n[\s\S]*?run: \|\n([\s\S]*?)\n {6}- /.exec(pipeline);
+  const m = /          # >>> natives\n((?:          .*\n|\n)+?)          # <<< natives\n/.exec(pipeline);
   assert.ok(m, "pipeline.yml has plan's natives step");
   const script = m[1]!
     .split("\n")
@@ -3518,7 +3518,7 @@ test("pipeline.yml and main-natives-linux.yml plan natives-mac's matrix: split o
   const yml = readFileSync(join(root, ".github/workflows/pipeline.yml"), "utf8");
   const envVars: Record<string, string> = {};
   for (const m of yml.matchAll(/^ {2}(BRANCH_[A-Z0-9_]+): (.+)$/gm)) envVars[m[1]!] = m[2]!.trim();
-  const body = /      - id: natives\n        env:\n          GH_TOKEN: \$\{\{ github\.token \}\}\n        run: \|\n((?:          .*\n|\n)+?)      # On main, restore cached Windows Pion updaters/.exec(yml)![1]!.replace(/^          /gm, "");
+  const body = /          # >>> natives\n((?:          .*\n|\n)+?)          # <<< natives\n/.exec(yml)![1]!.replace(/^          /gm, "");
   const run = (mini1: string, ref: string, flags: Record<string, string>, event = "push", only?: string[]) => {
     const tmp = mkdtempSync(join(tmpdir(), "mac-matrix-plan-"));
     try {

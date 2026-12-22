@@ -15,10 +15,12 @@ import { fileURLToPath } from "node:url";
 for (const k of Object.keys(process.env)) if (k.startsWith("GIT_")) delete process.env[k];
 
 const pipeline = readFileSync(new URL("../.github/workflows/pipeline.yml", import.meta.url), "utf8");
+const inlineGuards = readFileSync(new URL("../scripts/plan-inline-guards.sh", import.meta.url), "utf8");
 const check = readFileSync(new URL("../scripts/check.sh", import.meta.url), "utf8");
 
 const jobs = [...pipeline.matchAll(/^  ([\w-]+):\n([\s\S]*?)(?=^  [\w-]+:\n|(?![\s\S]))/gm)].map((m) => ({ name: m[1]!, body: m[2]! }));
-const checking = jobs.filter((j) => /scripts\/check\.sh (all|full)/.test(j.body));
+const jobScript = (j: { body: string }) => (j.body.includes("scripts/plan-inline-guards.sh") ? `${j.body}\n${inlineGuards}` : j.body);
+const checking = jobs.filter((j) => /scripts\/check\.sh (all|full)/.test(jobScript(j)));
 const partRe = /^(?:      |          )STILLFAIL_CHECK_PART: (.+)$/m;
 
 // part() as check.sh has it: any part when none is named.

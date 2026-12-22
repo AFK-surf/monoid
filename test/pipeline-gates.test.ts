@@ -3254,19 +3254,50 @@ test("preview publishes each successful Windows build only on main pushes", () =
   }
 });
 
-test("plan collects all three base guards with or without a Linux job, and propagates each failure", () => {
-  const block = jobBlock(pipeline, "plan").split("      - name: Inline lightweight guards")[1]!;
-  assert.match(block, /steps\.plan\.outputs\.check_base == 'false' \|\| steps\.plan\.outputs\.check_linux == 'false'/);
-  const script = block.match(/^        run: \|\n((?: {10}.*\n?)+)/m)![1]!;
+test("plan overlaps full-tree fetch and base guards with natives, preserves set -e, cleans up on early exit, and propagates each failure", () => {
+  const planJob = jobBlock(pipeline, "plan");
+  assert.ok(!planJob.includes("      - name: Inline lightweight guards"));
+  const block = planJob.split("      - id: natives\n")[1]!.split("      # On main, restore cached Windows Pion updaters")[0]!;
+  assert.match(block, /STILLFAIL_CHECK_PART: ts/);
+  assert.match(block, /STILLFAIL_NO_PREP: '1'/);
+  assert.match(block, /STILLFAIL_CHECK_BASE_RUNS: \$\{\{ steps\.plan\.outputs\.check_base \}\}/);
+  assert.match(block, /\[ "\$GITHUB_REF" != refs\/heads\/main \] && \[ "\$GITHUB_EVENT_NAME" != workflow_dispatch \] && \{ \[ "\$\{\{ steps\.plan\.outputs\.check_base \}\}" = false \] \|\| \[ "\$\{\{ steps\.plan\.outputs\.check_linux \}\}" = false \]; \}/);
+  const rawScript = block.match(/^        run: \|\n((?: {10}.*\n|\n)+)$/m)![1]!.replace(/^          /gm, "");
+  assert.match(rawScript, /^# >>> natives\n[\s\S]*\n# <<< natives$/m);
+  const scriptWithStub = (nativesBody: string) =>
+    rawScript
+      .replace(/# >>> natives\n[\s\S]*?\n# <<< natives/, `# >>> natives\n${nativesBody}\n# <<< natives`)
+      .replaceAll("${{ steps.plan.outputs.check_base }}", "false")
+      .replaceAll("${{ steps.plan.outputs.range }}", "parent..head");
+  const repoRoot = join(import.meta.dirname, "..");
   const dir = mkdtempSync(join(tmpdir(), "inline-guards-"));
   try {
-    for (const linux of ["true", "false"]) for (const fail of ["", "stable", "changelog", "undone"]) {
-      const body = script.replaceAll("${{ steps.plan.outputs.check_base }}", "false")
-        .replaceAll("${{ steps.plan.outputs.check_linux }}", linux)
-        .replaceAll("${{ steps.plan.outputs.range }}", "parent..head");
-      const r = spawnSync("bash", ["-c", `
-        git() { case "$1" in merge-base) echo parent ;; rev-parse) echo tree ;; *) return 0 ;; esac; }
-        guard() { echo "$1"; [ "$1" != "$FAIL" ]; }
+    for (const linux of ["true", "false"]) for (const fail of ["", "stable", "changelog", "undone", "fetch", "sparse", "ts"]) {
+      if (linux === "true" && (fail === "fetch" || fail === "sparse" || fail === "ts")) continue;
+      const body = scriptWithStub("echo natives-ran >> \"$RUNNER_TEMP/trace\"\necho natives-ran\ntouch \"$RUNNER_TEMP/natives-ran\"")
+        .replaceAll("${{ steps.plan.outputs.check_linux }}", linux);
+      const r = spawnSync("bash", ["-euo", "pipefail", "-c", `
+        sleep() { :; }
+        git() {
+          case "$1" in
+            merge-base) echo parent ;;
+            rev-parse) echo tree ;;
+            -c)
+              while [ "\${1:-}" = -c ]; do shift 2; done
+              if [ "$1" = fetch ]; then
+                echo fetch >> "$RUNNER_TEMP/trace"
+                echo fetch
+                [ "$FAIL" != fetch ]
+              elif [ "$1" = sparse-checkout ] && [ "$2" = disable ]; then
+                [ -f "$RUNNER_TEMP/natives-ran" ] || { echo sparse-before-natives >> "$RUNNER_TEMP/trace"; exit 9; }
+                echo sparse >> "$RUNNER_TEMP/trace"
+                echo sparse
+                [ "$FAIL" != sparse ]
+              else return 2; fi ;;
+            *) return 0 ;;
+          esac
+        }
+        guard() { echo "$1" >> "$RUNNER_TEMP/trace"; echo "$1"; [ "$1" != "$FAIL" ]; }
         python3() { [ "$*" = "-m unittest discover -s .github -p test_stable_plan.py" ] && guard stable; }
         node() { [ "$*" = "scripts/changelog.ts --refuse parent..HEAD" ] && guard changelog; }
         sh() {
@@ -3277,11 +3308,57 @@ test("plan collects all three base guards with or without a Linux job, and propa
           esac
         }
         ${body}
-      `], { encoding: "utf8", env: { ...process.env, RUNNER_TEMP: dir, FAIL: fail } });
+      `], { cwd: repoRoot, encoding: "utf8", env: { ...process.env, RUNNER_TEMP: dir, GITHUB_REF: "refs/pull/1/merge", GITHUB_EVENT_NAME: "pull_request", FAIL: fail } });
+      const trace = existsSync(join(dir, "trace")) ? readFileSync(join(dir, "trace"), "utf8").trim().split("\n").filter(Boolean) : [];
+      rmSync(join(dir, "trace"), { force: true });
+      rmSync(join(dir, "natives-ran"), { force: true });
       assert.equal(r.status, fail ? 1 : 0, r.stderr + r.stdout);
-      assert.deepEqual(r.stdout.split("\n").filter((s) => s && !s.startsWith("===")).sort(),
-        linux === "true" ? ["changelog", "stable", "undone"] : ["changelog", "stable", "ts", "undone"]);
+      const want = linux === "true"
+        ? ["changelog", "natives-ran", "stable", "undone"]
+        : fail === "fetch"
+          ? ["changelog", "fetch", "fetch", "fetch", "natives-ran", "stable", "undone"]
+          : fail === "sparse"
+            ? ["changelog", "fetch", "natives-ran", "sparse", "stable", "undone"]
+            : ["changelog", "fetch", "natives-ran", "sparse", "stable", "ts", "undone"];
+      assert.deepEqual([...trace].sort(), want, `linux=${linux} fail=${fail}`);
+      if (linux === "false" && fail === "") {
+        assert.ok(trace.indexOf("fetch") < trace.indexOf("sparse"), "fetch before sparse");
+        assert.ok(trace.indexOf("natives-ran") < trace.indexOf("sparse"), "natives before sparse");
+        assert.ok(trace.indexOf("sparse") < trace.indexOf("ts"), "sparse before ts");
+      }
+      if (fail === "fetch") assert.ok(!trace.includes("sparse") && !trace.includes("ts"), "fetch failure skips sparse and ts");
+      if (fail === "sparse") assert.ok(!trace.includes("ts"), "sparse failure skips ts");
     }
+
+    // Verify early failure inside the natives subshell keeps set -e active and kills the in-flight fetch child.
+    const pidFile = join(dir, "fetch.pid");
+    const body = scriptWithStub('for _ in $(seq 1 50); do [ -s "$PID_FILE" ] && break; sleep 0.02; done\nfalse\necho SHOULD_NOT_RUN')
+      .replaceAll("${{ steps.plan.outputs.check_linux }}", "false");
+    const r = spawnSync("bash", ["-euo", "pipefail", "-c", `
+      git() {
+        case "$1" in
+          merge-base) echo parent ;;
+          rev-parse) echo tree ;;
+          -c)
+            while [ "\${1:-}" = -c ]; do shift 2; done
+            if [ "$1" = fetch ]; then
+              echo "$BASHPID" > "$PID_FILE"
+              exec sleep 30
+            fi ;;
+          *) return 0 ;;
+        esac
+      }
+      python3() { return 0; }
+      node() { return 0; }
+      sh() { return 0; }
+      ${body}
+    `], { cwd: repoRoot, encoding: "utf8", env: { ...process.env, RUNNER_TEMP: dir, GITHUB_REF: "refs/pull/1/merge", GITHUB_EVENT_NAME: "pull_request", PID_FILE: pidFile } });
+    assert.notEqual(r.status, 0, "expected early natives failure to exit non-zero");
+    assert.ok(!r.stdout.includes("SHOULD_NOT_RUN"), "set -e must stay active inside the natives subshell");
+    assert.ok(existsSync(pidFile), "expected background fetch stub to record its PID");
+    const pid = Number(readFileSync(pidFile, "utf8").trim());
+    assert.ok(pid > 0, "expected positive fetch PID");
+    assert.throws(() => process.kill(pid, 0), "expected background fetch child to be terminated on cleanup");
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
