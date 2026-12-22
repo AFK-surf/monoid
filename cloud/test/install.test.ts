@@ -37,8 +37,60 @@ test("joining from a shell whose PATH lacks ~/.local/bin says how to run the com
 
 test("without a token the installer only updates a station already in a workspace", () => {
   const script = installScript("https://ember.test");
-  assert.match(script, /if \[ -z "\$token" \] && \[ -z "\$token_file" \] && \[ ! -f "\$cur\/mesh\/cloud.json" \]; then/);
+  assert.match(script, /if \[ -z "\$token" \] && \[ -z "\$token_file" \] && \{ \[ -n "\$pairing" \] \|\| \[ ! -f "\$cur\/mesh\/cloud.json" \]; \} && ! ask_code; then/);
   assert.match(script, /if \[ -n "\$token" \] \|\| \[ -n "\$token_file" \]; then\n  echo "加入 workspace…"/);
+});
+
+test("given a pairing code the installer tells the app the machine is here, then enrolls with the code as it was given", () => {
+  const m = machine("linux");
+  try {
+    const done = m.run(["k7m-4x2"], {}, installScript("https://ember.test"));
+    assert.equal(done.status, 0, done.out);
+    const lines = done.said.split("\n");
+    const told = lines.findIndex((l) => l.includes("https://ember.test/v1/pair/arrived"));
+    assert.ok(told >= 0 && lines[told]!.includes('"slot":"K7"') && lines[told]!.includes('"os":"Linux"'), done.said);
+    assert.ok(told < lines.findIndex((l) => l.includes("/releases/")), "told before the download");
+    // (the cloud hears the slot alone)
+    assert.ok(!/M4X2|m-4x2/i.test(lines[told]!), lines[told]);
+    assert.ok(lines.some((l) => l.endsWith("station enroll https://ember.test k7m-4x2 --stay")), done.said);
+  } finally {
+    m.done();
+  }
+});
+
+test("a pairing code nobody waits with stops the install before the download, and a token is told to no app", { skip: process.platform !== "linux" && "no setsid" }, () => {
+  const m = machine("linux");
+  try {
+    const curl = join(m.root, "stub", "curl");
+    writeFileSync(curl, readFileSync(curl, "utf8").replace("#!/bin/sh\n", '#!/bin/sh\ncase "$*" in */v1/pair/arrived*) echo "curl $*" >> "$HOME/said"; printf 404; exit 0 ;; esac\n'), { mode: 0o755 });
+    // (setsid: no terminal to ask another code at, whatever runs the test)
+    const wrong = spawnSync("setsid", ["-w", "sh", "-c", installScript("https://ember.test"), "sh", "K7M4X2"], { env: { HOME: m.home, PATH: `${join(m.root, "stub")}:/usr/bin:/bin:/usr/sbin:/sbin` } as unknown as NodeJS.ProcessEnv, encoding: "utf8" });
+    assert.equal(wrong.status, 3, wrong.stdout + wrong.stderr);
+    assert.match(wrong.stderr, /配对码不对，或已经失效/);
+    assert.ok(!readFileSync(join(m.home, "said"), "utf8").includes("/releases/"));
+    const token = "A".repeat(43);
+    const joined = m.run([token], {}, installScript("https://ember.test"));
+    assert.equal(joined.status, 0, joined.out);
+    assert.equal(joined.said.split("/v1/pair/arrived").length, 2, "only the code's own");
+  } finally {
+    m.done();
+  }
+});
+
+test("the address a person types asks for the code even where a station is in another workspace, and again for one mistyped", { skip: process.platform !== "linux" && "util-linux's script" }, () => {
+  const m = machine("linux");
+  try {
+    mkdirSync(join(m.home, ".stillfail", "mesh"), { recursive: true });
+    writeFileSync(join(m.home, ".stillfail", "mesh", "cloud.json"), '{"origin": "https://app.still.fail"}');
+    const done = m.typed("k7m4x\nk7m-4x2\n", installScript("https://ember.test", "stable", "en", true));
+    assert.equal(done.out.split("Enter the 6-character code").length, 3, done.out);
+    assert.match(done.said, /station enroll https:\/\/ember\.test k7m-4x2 --stay/);
+    assert.ok(existsSync(join(m.home, ".stillfail", "app", "VERSION")), "installed in the made-up home, nowhere else");
+    assert.ok(!done.said.includes(process.env.STILLFAIL_DATA ?? "/data/station"), done.said);
+    assert.match(installScript("https://ember.test"), /^pairing=""$/m);
+  } finally {
+    m.done();
+  }
 });
 
 test("the installer passes only the enrollment file path to the station CLI", () => {

@@ -108,6 +108,9 @@ struct SettingsFixture {
   mut lock_doing_ws : String
   mut pair_ended : String
   mut pair_flow : String
+  mut station_pair : String
+  mut station_pair_case : String
+  mut station_pair_first : String
   mut pair_typed : Int
   mut key_ask : Bool
   mut key_ask_ended : String
@@ -572,6 +575,9 @@ fn fixture_reset() -> Unit {
   fx.lock_doing_ws = ""
   fx.pair_ended = ""
   fx.pair_flow = ""
+  fx.station_pair = ""
+  fx.station_pair_case = ""
+  fx.station_pair_first = ""
   fx.pair_typed = 0
   fx.key_ask = false
   fx.key_ask_ended = ""
@@ -809,6 +815,47 @@ fn fx_with_telegram_pairing(v : codec::Json) -> codec::Json {
     _ => ()
   }
   v
+}
+
+///|
+/// `joinable`'s fields with the code a station is being added by (`station.pair`), as fixture_station_pair has it.
+fn fx_with_pairing(fields : Array[(String, codec::Json)]) -> codec::Json {
+  if fx.station_pair != "" {
+    let stage = fx.station_pair
+    let out = [("stage", str(stage)), ("tasks", codec::Json::False)]
+    if stage == "waiting" || stage == "arrived" {
+      out.push(("code", str("K7M-4X2")))
+      out.push(("install", str("curl https://still.fail/i | sh -s K7M-4X2")))
+      out.push(("installWindows", str("$c='K7M-4X2'; irm https://still.fail/ps | iex")))
+      out.push(("installDocker", str("docker run -d --restart unless-stopped -h docker -v stillfail:/home/stillfail -e STILLFAIL_ORIGIN=https://app.still.fail ghcr.io/afk-surf/stillfail-station K7M-4X2")))
+    }
+    if stage != "waiting" && stage != "over" && stage != "making" {
+      out.push(("host", str("studio")))
+      out.push(("os", str(if fx.station_pair_case == "windows" { "Windows 11 Pro" } else if fx.station_pair_case == "linux" { "Debian GNU/Linux 13 (trixie)" } else if stage == "arrived" { "macOS" } else { "macOS 26.1" })))
+      if stage != "arrived" {
+        out.push(("about", str(if fx.station_pair_case == "linux" { "Intel(R) Xeon(R) Platinum 8581C CPU @ 2.30GHz, 256 GB" } else { "Apple M4 Pro, 48 GB" })))
+        out.push(("user", str("lin")))
+      }
+      out.push(("name", str("studio")))
+    }
+    if stage == "joined" { out.push(("station", str("st3"))) }
+    if stage == "failed" { out.push(("error", str("「studio」没能加入。原因显示在那台机器的终端里；处理后换一个新的配对码再试"))) }
+    if fx.station_pair_case == "wrong" { out.push(("wrong", codec::Json::True)) }
+    if fx.station_pair_case == "unsigned" { out.push(("unsigned", codec::Json::True)) }
+    fields.push(("pairing", obj(out)))
+  }
+  obj(fields)
+}
+
+///|
+/// The code a station is being added by gone on to `stage` (waiting, arrived, asking, joining, joined, over, failed; ""
+/// none), as `case` has it (wrong: the last machine had another; unsigned: this device signs for none; windows). Joined,
+/// the machine is the workspace's third station.
+pub fn fixture_station_pair(stage : String, case? : String) -> Unit {
+  fx.station_pair = stage
+  fx.station_pair_case = case.unwrap_or("")
+  if stage == "joined" { fx.motion = 1 }
+  fx_changed()
 }
 
 ///|
@@ -1377,6 +1424,12 @@ pub fn fixture_page(mode : String) -> String {
       up("", "settings/station/ws1/st1", 0)
     }
     "settings-stations-add" => up("add", "", 0)
+    "settings-stations-add-ways" => up("add-ways", "", 0)
+    // (添加 station as the code goes on: a machine installing, asking, joined; the code over, or another typed)
+    "settings-stations-add-arrived" | "settings-stations-add-asking" | "settings-stations-add-joined" | "settings-stations-add-linux" | "settings-stations-add-over" | "settings-stations-add-wrong" => {
+      fx.station_pair_first = m.slice(22, m.length())
+      up("add", "", 0)
+    }
     // a station its workspace's safe mode does not name, which the viewer could protect: 保护 on its page and its card
     // a station its workspace's safe mode does not name, which the viewer could protect: 保护 on its page and its card
     "settings-station-unprotected" | "settings-stations-unprotected" => fx_unprotected.v = true
@@ -1927,7 +1980,7 @@ pub fn fixture_page(mode : String) -> String {
     "settings-backup-station" | "settings-backup-station-light" | "settings-backup-compact" | "settings-backup-s3-form" | "settings-backup-s3-form-partial" | "settings-backup-restore-s3" => "backup:ws1/st1"
     "settings-station-mark" | "settings-station-gpu" | "settings-station-gpu-many" | "settings-station-env" | "settings-station-processes" | "settings-station-lower" | "settings-station-versions" | "settings-station-update-failed" | "settings-station-updated" | "settings-station-back" | "settings-station-back-held" | "settings-station-override" | "settings-station-network" | "settings-station-away" | "settings-station-away-overview" | "settings-station-away-relays" | "settings-station-away-network" | "settings-station-legacy" | "settings-station-copies" | "settings-station-copies-alone" | "settings-station-copies-config" | "settings-station-copies-s3-form" | "settings-station-restore" | "settings-station-restore-offer" | "settings-station-restore-confirm" | "settings-station-restore-confirm-long" | "settings-station-restore-s3" | "settings-station-restored" | "settings-station-retire" | "settings-station-retire-panel" | "settings-station-retire-panel-pick" | "settings-station-retire-panel-none" | "settings-station-retire-panel-joined" | "settings-station-retire-panel-long" | "settings-station-retire-sending" | "settings-station-retire-sent" | "settings-station-retire-sent-failed" | "settings-station-retire-quiet" | "settings-station-retire-failed" | "settings-station-retire-accounts" | "settings-station-retire-done" | "settings-station-retire-done-left" | "settings-station-taking" | "settings-station-terminals" =>
     "station:ws1/st1"
-    "settings-stations-add" | "settings-stations-existing" | "settings-stations-command" | "settings-first-station" | "settings-first-station-hub" =>
+    "settings-stations-add" | "settings-stations-add-ways" | "settings-stations-add-arrived" | "settings-stations-add-asking" | "settings-stations-add-joined" | "settings-stations-add-linux" | "settings-stations-add-over" | "settings-stations-add-wrong" | "settings-stations-existing" | "settings-stations-command" | "settings-first-station" | "settings-first-station-hub" =>
     "stations"
     "settings-adb" | "settings-adb-off" | "settings-adb-unpaired" | "settings-adb-pairing" | "settings-adb-connected" | "settings-adb-failed" =>
     "adb:ws1/st1"
@@ -4230,7 +4283,7 @@ pub fn fixture_topic(mode : String, name : String, params : collections::Ordered
     "resources" => Some(fx_resources())
     "adbShare" => Some(fx_adb_share())
     "joinable" =>
-    Some(obj([("offered", codec::Json::True), ("loading", codec::Json::False), ("items", codec::Json::Array([obj([("station", str("ws2/st9")), ("id", str("st9")), ("name", str("家里的 mini")), ("icon", str("glyph:mini:green")), ("workspace", str("ws2")), ("workspaceName", str("个人")), ("online", codec::Json::True), ("rig", codec::Json::False), ("canFull", codec::Json::True), ("line", str("个人 · 在线"))]), obj([("station", str("ws2/r1")), ("id", str("r1")), ("name", str("build-box")), ("workspace", str("ws2")), ("workspaceName", str("个人")), ("online", codec::Json::True), ("rig", codec::Json::True), ("canFull", codec::Json::False), ("line", str("个人 · 只执行任务 · 在线"))]), obj([("station", str("ws3/st7")), ("id", str("st7")), ("name", str("实验机")), ("workspace", str("ws3")), ("workspaceName", str("实验室")), ("online", codec::Json::False), ("rig", codec::Json::False), ("canFull", codec::Json::True), ("line", str("所属 workspace「实验室」已开启安全模式，请先在当前 workspace 开启安全模式后再添加")), ("needsLock", codec::Json::True)])]))]),)
+    Some(fx_with_pairing([("offered", codec::Json::True), ("loading", codec::Json::False), ("items", codec::Json::Array([obj([("station", str("ws2/st9")), ("id", str("st9")), ("name", str("家里的 mini")), ("icon", str("glyph:mini:green")), ("workspace", str("ws2")), ("workspaceName", str("个人")), ("online", codec::Json::True), ("rig", codec::Json::False), ("canFull", codec::Json::True), ("line", str("个人 · 在线"))]), obj([("station", str("ws2/r1")), ("id", str("r1")), ("name", str("build-box")), ("workspace", str("ws2")), ("workspaceName", str("个人")), ("online", codec::Json::True), ("rig", codec::Json::True), ("canFull", codec::Json::False), ("line", str("个人 · 只执行任务 · 在线"))]), obj([("station", str("ws3/st7")), ("id", str("st7")), ("name", str("实验机")), ("workspace", str("ws3")), ("workspaceName", str("实验室")), ("online", codec::Json::False), ("rig", codec::Json::False), ("canFull", codec::Json::True), ("line", str("所属 workspace「实验室」已开启安全模式，请先在当前 workspace 开启安全模式后再添加")), ("needsLock", codec::Json::True)])]))]),)
     "memberships" if fleet_mode(mode) => Some(fleet_memberships(text(Some(codec::Json::Object(params)), "station")))
     "memberships" => {
       let st_addr = match params.get("station") {
@@ -5041,6 +5094,26 @@ pub fn fixture_call(name : String, params : codec::Json) -> Option[Result[codec:
       Some(Ok(codec::Json::Null))
     }
     "machineSessions.list" => Some(Ok(obj([("sessions", codec::Json::Array([]))])))
+    "station.pair" => {
+      match fx.station_pair_first {
+        "wrong" => fixture_station_pair("waiting", case="wrong")
+        "linux" => {
+          fixture_station_pair("asking", case="linux")
+          adding.tasks.set(true)
+        }
+        "" => fixture_station_pair("waiting")
+        stage => fixture_station_pair(stage)
+      }
+      Some(Ok(obj([("code", str("K7M-4X2"))])))
+    }
+    "station.pairConfirm" => {
+      fixture_station_pair("joining")
+      Some(Ok(obj([])))
+    }
+    "station.pairEnd" => {
+      fixture_station_pair("")
+      Some(Ok(obj([])))
+    }
     "workspace.enroll" =>
     Some(Ok(obj([("token", str("made-up")), ("install", str("curl -fsSL https://still.fail/install.sh | sh -s -- 4f7c2a9e1b")), ("installWindows", str("& ([scriptblock]::Create((irm https://still.fail/install.ps1))) 4f7c2a9e1b")), ("installDocker", str("docker run -d --restart unless-stopped -v stillfail:/home/stillfail -e STILLFAIL_ORIGIN=https://still.fail ghcr.io/afk-surf/stillfail-station 4f7c2a9e1b")), ("command", str("stillfail station enroll https://still.fail 4f7c2a9e1b"))]),),)
     "software.auto" => {
@@ -5735,9 +5808,11 @@ fn fixture_sheet(core : Core, here : Here) -> Unit {
     }
     "add-people" => open_add_people(core, here, workspace_view(core, here).value)
     "workspace-mark" => open_mark_pick(core, "星火工作室", "", "glyph:rocket:orange", "", fn(_, _, _) { })
-    "add" | "add-existing" | "add-command" => {
+    "add" | "add-ways" | "add-existing" | "add-command" => {
       open_add_station(core, here, ["st1", "st2"], existing=what == "add-existing")
+      if what == "add-ways" { adding.ways.set(true) }
       if what == "add-command" {
+        adding.manual.set(true)
         adding.made.set(Some(("curl -fsSL https://still.fail/install.sh | sh -s -- 4f7c2a9e1b", "& ([scriptblock]::Create((irm https://still.fail/install.ps1))) 4f7c2a9e1b", "docker run -d --restart unless-stopped -v stillfail:/home/stillfail -e STILLFAIL_ORIGIN=https://still.fail ghcr.io/afk-surf/stillfail-station 4f7c2a9e1b", "4f7c2a9e1b"),))
       }
     }

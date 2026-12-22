@@ -144,6 +144,11 @@ pub fn ClientCore::touched_refresh(self : ClientCore) -> Array[(String, (protoco
   if self.take_feedback_touched() {
     out.push(("chatFeedback", fn(_topic : protocol::Topic) -> Bool { true }))
   }
+  // a station being added by a code moved on (`cc_station_pair.pion`): that workspace's page that adds one
+  let pairings = self.take_station_pair_touched()
+  if pairings.length() > 0 {
+    out.push(("joinable", fn(topic : protocol::Topic) -> Bool { pairings.contains(topic_text(topic, "workspace")) }))
+  }
   // a job's log, a connection's figures, a preview's progress (`cc_station_cards.pion`)
   for name in self.take_station_cards_touched() {
     out.push((name, fn(_topic : protocol::Topic) -> Bool { true }))

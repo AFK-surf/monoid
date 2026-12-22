@@ -105,7 +105,7 @@ fn call_doing_written(name : String) -> Option[CallDoingPolicy] {
     "session.retry" | "session.settings" | "session.stop" | "session.unlockAuto" | "signin.deny" | "signin.self" |
     "slack.addConfigToken" | "slack.installed" | "slack.makeApp" | "slack.removeConfigToken" |
     "slack.tokens.verify" | "slack.verify" | "software.cancel" | "software.check" | "software.uninstall" | "software.update" |
-    "software.updateAll" | "software.wait" | "station.decideEnroll" | "station.dismissInterrupted" | "station.join" | "station.restart" |
+    "software.updateAll" | "software.wait" | "station.decideEnroll" | "station.dismissInterrupted" | "station.join" | "station.pair" | "station.pairConfirm" | "station.restart" |
     "station.resumeInterrupted" | "station.switchToMonoid" | "telegram.cancelPairing" |
     "telegram.createConnect" | "telegram.pair" | "telegram.setToken" | "telegram.verify" | "terminal.end" |
     "tools.setAccess" | "vault.acceptTofu" | "vault.addDevice" | "vault.addMember" | "vault.approve" |
@@ -127,7 +127,7 @@ fn call_doing_written(name : String) -> Option[CallDoingPolicy] {
     "adb.personalRestart" | "adb.revoke" | "chat.send" | "connect.flow.go" | "connect.hubAdmin" |
     "lock.pair" | "lock.toggle" | "lockPrompt.deny" | "login.drop" | "newChat.create" |
     "newChat.place" | "password.lock" | "password.signinFill" | "proposal.resolve" | "session.warm" |
-    "signin.fill" | "station.upload" | "vault.open" | "widget.setState" => Some(CallDoingPolicy::Silent)
+    "signin.fill" | "station.pairEnd" | "station.upload" | "vault.open" | "widget.setState" => Some(CallDoingPolicy::Silent)
     _ => None
   }
 }

@@ -82,13 +82,13 @@ test "first station on a machine the app adds: 添加这台 Mac alone first, ano
   t.frame()
   let add_here = tr("web-pages.settings.thisMac.add")
   let other = tr("android-settings.station.addOther")
-  let name_label = tr("android-settings.station.firstName")
+  let name_label = tr("android-settings.station.otherWays")
   if !(t.find(add_here) is Some(_)) { panic("添加这台 Mac is offered first") }
   if !(t.find(other) is Some(_)) { panic("another machine's steps are offered folded") }
-  if t.find(name_label) is Some(_) { panic("another machine's name field stays folded until opened") }
+  if t.find(name_label) is Some(_) { panic("another machine's steps stays folded until opened") }
   t.tap_text(other)
   t.frame()
-  if !(t.find(name_label) is Some(_)) { panic("opened, another machine's name field shows") }
+  if !(t.find(name_label) is Some(_)) { panic("opened, another machine's steps shows") }
 }
 
 ///|
@@ -193,11 +193,11 @@ test "first station on a phone offers reuse first when available and keeps the d
     t.tap(cx, cy)
     t.frame()
     if t.clipboard() != app_download_url() { panic("copy the full download address") }
-    let name = tr("android-settings.station.firstName")
+    let name = tr("android-settings.station.otherWays")
     if t.find(name) is Some(_) { panic("command starts folded") }
     t.tap_text(command)
     t.frame()
-    if t.find(name) is None || t.find(tr("android-settings.station.make")) is None { panic("show the name and command action") }
+    if t.find(name) is None { panic("show the steps") }
     t.tap_text(command)
     t.frame()
     t.run_for(ui::move_most_ms)
@@ -210,6 +210,8 @@ test "first station in a browser on a Mac (station_relay 2): the desktop app's c
   let t = first_page(first_core([], "owner"), 4, keys=0)
   let (_, ty) = first_at(t, tr("android-settings.station.webAppTitle"))
   let (_, dy) = first_at(t, fill("android-settings.station.download", [("app", sf::product())]))
+  t.click(.Button, label=tr("android-settings.station.otherWays"))
+  t.run_for(ui::move_most_ms)
   let (_, ny) = first_at(t, tr("android-settings.station.firstName"))
   let (_, my) = first_at(t, tr("android-settings.station.make"))
   if !(ty < dy && dy < ny && ny < my) { panic("the card (its title, 下载), then the name's field, then 生成命令") }
@@ -220,6 +222,8 @@ test "first station in a browser on a Mac (station_relay 2): the desktop app's c
 ///|
 test "first station where there is nothing to relay to (station_relay 0, no station of its own): the name's field and 生成命令 alone" {
   let t = first_page(first_core([], "owner"), 4, keys=6)
+  t.click(.Button, label=tr("android-settings.station.otherWays"))
+  t.run_for(ui::move_most_ms)
   let (_, ny) = first_at(t, tr("android-settings.station.firstName"))
   let (_, my) = first_at(t, tr("android-settings.station.make"))
   if !(ny < my) { panic("the name's field, then 生成命令") }
@@ -238,7 +242,6 @@ test "first station on the desktop pairs the other machine and reuse buttons und
   let (ex, ey) = first_at(t, reuse)
   if !(ay < oy && ox < ex && (oy - ey).abs() <= 1.0) { panic("two secondary buttons below the installer") }
   if t.query(.Button, label=other) is None || t.query(.Button, label=reuse) is None { panic("both alternatives are buttons") }
-  if t.find(add_here_note(false)) is Some(_) { panic("installer explanation belongs in the panel") }
 }
 
 ///|
@@ -260,6 +263,7 @@ test "Station's add: what the viewer may do whatever the stations (place_action)
 ///|
 test "a phone shows only the command and its next steps once generated" {
   let t = first_page(first_core([], "owner", offered=true), 2)
+  adding.manual.set(true)
   adding.made.set(Some(("curl x", "", "", "tok")))
   t.frame()
   t.run_for(ui::move_most_ms)
@@ -284,7 +288,7 @@ test "trusted devices: when creating a rig, close the panel before opening Secur
     if name == "rigs" { rigs } else { (base.topic)(name, params) }
   }, push: fn(route) { if route is Route::Security { steps.push("security") } } }
   let t = ui::Tester::new(fn(_) { () }, tree=fn(root) {
-    add_station_body(root, core, here, true, false, fn() { steps.push("close") })
+    add_station_body(root, core, here, true, fn() { steps.push("close") })
   }, w=390.0, h=844.0, platform=2, loc="src/sfapp/settings/station_add_wbtest_test.pion@stillfail")
   let label = tr("web-pages.security.trustSecond")
   t.run_for(ui::move_most_ms)

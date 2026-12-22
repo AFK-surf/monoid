@@ -219,6 +219,9 @@ let fx : SettingsFixture = SettingsFixture::{
   lock_doing_ws: "",
   pair_ended: "",
   pair_flow: "",
+  station_pair: "",
+  station_pair_case: "",
+  station_pair_first: "",
   pair_typed: 0,
   key_ask: false,
   key_ask_ended: "",
@@ -636,15 +639,7 @@ fn here_column() -> ui::Style {
   css_kept("w=Full gap=S2_5")
 }
 
-// origin: local_station.mbt:161:1:34:34
-let here_words : ui::TextStyle = ui::text_style(size=.Meta, color=.Muted, w=.Full)
-
 let download_site_words : ui::TextStyle = ui::text_style(size=.Meta, color=.Muted)
-
-// origin: local_station.mbt:166:1:29:29
-fn here_room() -> ui::Style {
-  css_kept("w=Full pb=S4")
-}
 
 // origin: local_station.mbt:188:5:34:34
 pub let local_read_ms : Double = 3000.0
@@ -1011,6 +1006,9 @@ let keyed_fields : collections::OrderedMap[String, ui::Field] = collections::ord
 
 // origin: station_add.mbt:38:1:23:23
 let adding : Adding = Adding::{
+  manual: signals::signal(false, same=fn(a, b) { a == b }),
+  ways: signals::signal(false, same=fn(a, b) { a == b }),
+  pair_name: signals::signal("", same=fn(a, b) { a == b }),
   workspace: signals::signal("", same=fn(a, b) { a == b }),
   existing: signals::signal(false, same=fn(a, b) { a == b }),
   tasks: signals::signal(false, same=fn(a, b) { a == b }),
@@ -1029,11 +1027,6 @@ let adding : Adding = Adding::{
 
 // origin: station_add.mbt:258:1:33:33
 fn add_kind_room() -> ui::Style {
-  css_kept("w=Full pb=S2_5")
-}
-
-// origin: station_add.mbt:263:1:33:33
-fn add_mode_room() -> ui::Style {
   css_kept("w=Full pb=S2_5")
 }
 
@@ -1112,6 +1105,26 @@ let add_error_words : ui::TextStyle = ui::text_style(size=.Meta, color=.Danger, 
 // origin: station_add.mbt:732:1:33:33
 fn own_step_line() -> ui::Style {
   css_kept("row w=Full")
+}
+
+// station_add.pion: the other ways to add one, under what most come for
+fn other_ways_column() -> ui::Style {
+  css_kept("w=Full pt=S3")
+}
+
+// station_pair.pion: the machine's name, and what stands as strong as it
+let pair_name_look : ui::TextStyle = ui::text_style(size=.Body, color=.Fg)
+
+// station_pair.pion: what a machine says of itself
+let pair_fact_words : ui::TextStyle = ui::text_style(size=.Meta, color=.Fg)
+
+let pair_fact_name : ui::TextStyle = ui::text_style(size=.Meta, color=.Muted, wrap=false)
+
+let other_way_words : ui::TextStyle = ui::text_style(size=.Meta, weight=.Medium, color=.Muted, wrap=false)
+
+// station_add.pion: the way back from one of them, over it
+fn ways_back_line() -> ui::Style {
+  css_kept("row w=Full pb=S2_5")
 }
 
 // origin: station_add.mbt:744:1:32:32
@@ -1940,10 +1953,6 @@ let words_keys : String =
 "android-settings.slack.sub\u{1e}" +
 "android-settings.slack.zhipu\u{1e}" +
 "android-settings.station.add\u{1e}" +
-"android-settings.station.addHere\u{1e}" +
-"android-settings.station.addHereExisting\u{1e}" +
-"android-settings.station.addHereExistingPc\u{1e}" +
-"android-settings.station.addHerePc\u{1e}" +
 "android-settings.station.addNote\u{1e}" +
 "android-settings.station.addOther\u{1e}" +
 "android-settings.station.byCommand\u{1e}" +
@@ -1970,10 +1979,31 @@ let words_keys : String =
 "android-settings.station.joinedWindowsGitNote\u{1e}" +
 "android-settings.station.make\u{1e}" +
 "android-settings.station.markOffline\u{1e}" +
+"android-settings.station.modeFull\u{1e}" +
+"android-settings.station.modeTasks\u{1e}" +
 "android-settings.station.name\u{1e}" +
 "android-settings.station.nameDefault\u{1e}" +
 "android-settings.station.namePlaceholder\u{1e}" +
 "android-settings.station.orgBound\u{1e}" +
+"android-settings.station.otherWays\u{1e}" +
+"android-settings.station.otherWaysNote\u{1e}" +
+"android-settings.station.pairAbout\u{1e}" +
+"android-settings.station.pairAgain\u{1e}" +
+"android-settings.station.pairArrived\u{1e}" +
+"android-settings.station.pairAsk\u{1e}" +
+"android-settings.station.pairConfirm\u{1e}" +
+"android-settings.station.pairDone\u{1e}" +
+"android-settings.station.pairJoining\u{1e}" +
+"android-settings.station.pairMaking\u{1e}" +
+"android-settings.station.pairMet\u{1e}" +
+"android-settings.station.pairOs\u{1e}" +
+"android-settings.station.pairOver\u{1e}" +
+"android-settings.station.pairRun\u{1e}" +
+"android-settings.station.pairUnsigned\u{1e}" +
+"android-settings.station.pairUse\u{1e}" +
+"android-settings.station.pairUser\u{1e}" +
+"android-settings.station.pairWaiting\u{1e}" +
+"android-settings.station.pairWrong\u{1e}" +
 "android-settings.station.phoneDesktopTip\u{1e}" +
 "android-settings.station.pictures\u{1e}" +
 "android-settings.station.protectSkip\u{1e}" +
@@ -1987,6 +2017,10 @@ let words_keys : String =
 "android-settings.station.runWindowsNote\u{1e}" +
 "android-settings.station.wait\u{1e}" +
 "android-settings.station.waiting\u{1e}" +
+"android-settings.station.wayExisting\u{1e}" +
+"android-settings.station.wayTasksNote\u{1e}" +
+"android-settings.station.ways\u{1e}" +
+"android-settings.station.waysBack\u{1e}" +
 "android-settings.station.webAppNote\u{1e}" +
 "android-settings.station.webAppNoteSame\u{1e}" +
 "android-settings.station.webAppTitle\u{1e}" +
@@ -3324,8 +3358,6 @@ let words_keys : String =
 "web-pages.settings.stations.joinMode\u{1e}" +
 "web-pages.settings.stations.joinTasksOnlyNote\u{1e}" +
 "web-pages.settings.stations.joinedRow\u{1e}" +
-"web-pages.settings.stations.kindExisting\u{1e}" +
-"web-pages.settings.stations.kindNew\u{1e}" +
 "web-pages.settings.stations.removeConfirm\u{1e}" +
 "web-pages.settings.stations.restart\u{1e}" +
 "web-pages.settings.stations.restartWhat\u{1e}" +
@@ -4045,10 +4077,6 @@ let en_packed : String =
 "Name, icon, permissions\u{1e}" +
 "Zhipu\u{1e}" +
 "Add station\u{1e}" +
-"Add this Mac itself: the station is downloaded here and joins this workspace, with no command to run.\u{1e}" +
-"Add this Mac itself: its existing station joins this workspace, with no command to run.\u{1e}" +
-"Add this PC itself: its existing station joins this workspace, with no command to run.\u{1e}" +
-"Add this PC itself: the station is downloaded here and joins this workspace, with no command to run. Running jobs and commands requires Git for Windows (git-scm.com).\u{1e}" +
 "A station is a machine running {app}. Name it, then run the generated command in its terminal.\u{1e}" +
 "Add another computer or server\u{1e}" +
 "Add with a command\u{1e}" +
@@ -4075,10 +4103,31 @@ let en_packed : String =
 "If Git for Windows (git-scm.com) isn't installed on this Windows PC yet, install it now — jobs and commands require it.\u{1e}" +
 "Get command\u{1e}" +
 "{name} is offline: its name and icon can be changed once it is back online\u{1e}" +
+"Agents\u{1e}" +
+"Tasks only\u{1e}" +
 "Name\u{1e}" +
 "Leave empty to call it {name}\u{1e}" +
 "e.g. willow, cedar\u{1e}" +
 "Your organization binds this workspace's stations: ask its admins to add one in the organization's console\u{1e}" +
+"Unattended install\u{1e}" +
+"A command that lasts 1 hour, for scripts\u{1e}" +
+"Hardware\u{1e}" +
+"Get a new code\u{1e}" +
+"Installing the station\u{1e}" +
+"This machine asks to join:\u{1e}" +
+"Add station\u{1e}" +
+"Joined:\u{1e}" +
+"Joining\u{1e}" +
+"Getting a code\u{1e}" +
+"Connected:\u{1e}" +
+"System\u{1e}" +
+"This code is no longer valid\u{1e}" +
+"Type this in that machine’s terminal:\u{1e}" +
+"This device can’t approve stations. After the machine joins, an owner still has to protect it from a trusted device\u{1e}" +
+"Use for\u{1e}" +
+"User\u{1e}" +
+"Waiting for the machine\u{1e}" +
+"The code entered on that machine is wrong. Check it here and enter it again\u{1e}" +
 "Or sign in on the Mac or Windows desktop app to add that computer in one click.\u{1e}" +
 "Picture\u{1e}" +
 "Skip\u{1e}" +
@@ -4092,6 +4141,10 @@ let en_packed : String =
 "Windows requires Git for Windows (git-scm.com) to run jobs and commands.\u{1e}" +
 "No stations yet. An admin needs to add one.\u{1e}" +
 "Waiting for the machine to join… Command valid for 1 hour\u{1e}" +
+"A station from another workspace\u{1e}" +
+"Agents run builds and tests on it; it runs no agents\u{1e}" +
+"Other ways\u{1e}" +
+"Back\u{1e}" +
 "Once it is installed, sign in as {email} and click Add this Mac or Add this PC, with no command to run. The command below is for Linux and servers.\u{1e}" +
 "Once it is installed, sign in with this same account and click Add this Mac or Add this PC, with no command to run. The command below is for Linux and servers.\u{1e}" +
 "Get the desktop app and add this Mac in one click\u{1e}" +
@@ -5429,8 +5482,6 @@ let en_packed : String =
 "Join mode\u{1e}" +
 "Runs tasks only — no agents or chats for this workspace. You approve which chats can use it.\u{1e}" +
 "Joined this workspace\u{1e}" +
-"Existing station\u{1e}" +
-"New machine\u{1e}" +
 "Remove station\u{1e}" +
 "Restart station\u{1e}" +
 "restart the station\u{1e}" +
@@ -6138,10 +6189,6 @@ let ja_packed : String =
 "名前・アイコン・権限\u{1e}" +
 "Zhipu\u{1e}" +
 "station を追加\u{1e}" +
-"この Mac を直接追加します。ここで station をダウンロードしてこのワークスペースに参加するため、ターミナルでのコマンド実行は不要です。\u{1e}" +
-"この Mac を直接追加します。このマシンにある station をこのワークスペースに参加させるため、ターミナルでのコマンド実行は不要です。\u{1e}" +
-"この PC を直接追加します。このマシンにある station をこのワークスペースに参加させるため、ターミナルでのコマンド実行は不要です。\u{1e}" +
-"この PC を直接追加します。ここで station をダウンロードしてこのワークスペースに参加するため、ターミナルでのコマンド実行は不要です。リモートタスクやコマンドの実行には Git for Windows（git-scm.com）が必要です。\u{1e}" +
 "station は {app} を実行するマシンです。名前を付けて、生成されたコマンドをそのターミナルで実行してください。\u{1e}" +
 "別のコンピューターやサーバーを追加\u{1e}" +
 "コマンドで追加\u{1e}" +
@@ -6168,10 +6215,31 @@ let ja_packed : String =
 "この Windows PC に Git for Windows（git-scm.com）がまだインストールされていない場合は、先にインストールしてください。リモートタスクやコマンドの実行に必要です。\u{1e}" +
 "コマンドを生成\u{1e}" +
 "「{name}」はオフラインです。オンラインに戻ると名前とアイコンを変更できます\u{1e}" +
+"agent を実行\u{1e}" +
+"タスクのみ\u{1e}" +
 "名前\u{1e}" +
 "空欄なら {name} という名前になります\u{1e}" +
 "例：willow、cedar\u{1e}" +
 "このワークスペースの station は組織が管理しています。組織の管理者に管理コンソールでの追加を依頼してください\u{1e}" +
+"無人インストール\u{1e}" +
+"1 時間有効なコマンドを作成し、スクリプトで使えます\u{1e}" +
+"構成\u{1e}" +
+"新しいコードを取得\u{1e}" +
+"station をインストール中\u{1e}" +
+"このマシンが参加を求めています:\u{1e}" +
+"追加する\u{1e}" +
+"参加しました:\u{1e}" +
+"参加しています\u{1e}" +
+"コードを取得しています\u{1e}" +
+"接続しました:\u{1e}" +
+"システム\u{1e}" +
+"このコードは無効になりました\u{1e}" +
+"そのマシンのターミナルに入力:\u{1e}" +
+"このデバイスでは station を承認できません。参加後、owner が信頼済みデバイスで保護する必要があります\u{1e}" +
+"用途\u{1e}" +
+"ユーザー\u{1e}" +
+"接続を待っています\u{1e}" +
+"そのマシンで入力されたコードが正しくありません。ここで確認して入力し直してください\u{1e}" +
 "Mac または Windows のデスクトップアプリにサインインして、ワンクリックで追加することもできます。\u{1e}" +
 "画像\u{1e}" +
 "スキップ\u{1e}" +
@@ -6185,6 +6253,10 @@ let ja_packed : String =
 "Windows でジョブやコマンドを実行するには Git for Windows（git-scm.com）が必要です。\u{1e}" +
 "このワークスペースにはまだ station がありません。管理者が追加する必要があります\u{1e}" +
 "マシンの参加を待機中… コマンドは 1 時間有効です\u{1e}" +
+"別の workspace の station\u{1e}" +
+"agent がビルドやテストに使います。agent 自体は動かしません\u{1e}" +
+"その他の方法\u{1e}" +
+"戻る\u{1e}" +
 "インストール後、{email} でサインインして「この Mac を追加」または「この PC を追加」をクリックするだけで、コマンドの実行は不要です。下のコマンドは Linux とサーバー向けです。\u{1e}" +
 "インストール後、同じアカウントでサインインして「この Mac を追加」または「この PC を追加」をクリックするだけで、コマンドの実行は不要です。下のコマンドは Linux とサーバー向けです。\u{1e}" +
 "デスクトップアプリでこの Mac をワンクリック追加\u{1e}" +
@@ -7522,8 +7594,6 @@ let ja_packed : String =
 "参加モード\u{1e}" +
 "タスクの実行のみに使用し、このワークスペースの agent の起動やチャットの保存は行いません。どのチャットから利用できるかは個別に承認します。\u{1e}" +
 "このワークスペースに参加済み\u{1e}" +
-"既存の station\u{1e}" +
-"新しいマシン\u{1e}" +
 "Station を削除\u{1e}" +
 "station を再起動\u{1e}" +
 "station の再起動\u{1e}" +
@@ -8231,10 +8301,6 @@ let ko_packed : String =
 "이름, 아이콘 및 권한\u{1e}" +
 "Zhipu\u{1e}" +
 "station 추가\u{1e}" +
-"이 Mac을 바로 추가합니다. 터미널에서 명령어를 실행하지 않아도 여기서 station을 다운로드해 이 워크스페이스에 참여합니다.\u{1e}" +
-"이 Mac을 바로 추가합니다. 터미널에서 명령어를 실행하지 않아도 이 기기에 이미 있는 station이 이 워크스페이스에 참여합니다.\u{1e}" +
-"이 PC를 바로 추가합니다. 터미널에서 명령어를 실행하지 않아도 이 기기에 이미 있는 station이 이 워크스페이스에 참여합니다.\u{1e}" +
-"이 PC를 바로 추가합니다. 터미널에서 명령어를 실행하지 않아도 여기서 station을 다운로드해 이 워크스페이스에 참여합니다. 작업 및 명령어를 실행하려면 Git for Windows(git-scm.com)가 필요합니다.\u{1e}" +
 "station은 {app}을 실행하는 기기입니다. 이름을 정한 뒤 해당 기기의 터미널에서 생성된 명령어를 실행하세요.\u{1e}" +
 "다른 컴퓨터나 서버 추가\u{1e}" +
 "명령어로 추가\u{1e}" +
@@ -8261,10 +8327,31 @@ let ko_packed : String =
 "이 Windows PC에 Git for Windows(git-scm.com)가 아직 설치되어 있지 않다면 먼저 설치하세요. 원격 작업과 명령어 실행에 필요합니다.\u{1e}" +
 "명령어 생성\u{1e}" +
 "‘{name}’ 오프라인 상태입니다. 다시 온라인이 되면 이름과 아이콘을 변경할 수 있습니다\u{1e}" +
+"agent 실행\u{1e}" +
+"작업만\u{1e}" +
 "이름\u{1e}" +
 "비워 두면 {name}(으)로 이름이 지정됩니다\u{1e}" +
 "예: willow, cedar\u{1e}" +
 "이 워크스페이스의 station은 조직이 관리합니다. 조직 관리자에게 관리 콘솔에서 추가해 달라고 요청하세요\u{1e}" +
+"무인 설치\u{1e}" +
+"1시간 동안 유효한 명령을 만들어 스크립트에 쓸 수 있습니다\u{1e}" +
+"사양\u{1e}" +
+"새 코드 받기\u{1e}" +
+"station 설치 중\u{1e}" +
+"이 기기가 참여를 요청합니다:\u{1e}" +
+"추가\u{1e}" +
+"참여 완료:\u{1e}" +
+"참여하는 중\u{1e}" +
+"코드를 받는 중\u{1e}" +
+"연결됨:\u{1e}" +
+"시스템\u{1e}" +
+"이 코드는 더 이상 유효하지 않습니다\u{1e}" +
+"그 기기의 터미널에 입력하세요:\u{1e}" +
+"이 기기에서는 station을 승인할 수 없습니다. 참여한 뒤 owner가 신뢰할 수 있는 기기에서 보호해야 합니다\u{1e}" +
+"용도\u{1e}" +
+"사용자\u{1e}" +
+"연결을 기다리는 중\u{1e}" +
+"해당 기기에 입력한 코드가 올바르지 않습니다. 여기서 확인하고 다시 입력하세요\u{1e}" +
 "Mac 또는 Windows 데스크톱 앱에 로그인해 원클릭으로 추가할 수도 있습니다.\u{1e}" +
 "이미지\u{1e}" +
 "건너뛰기\u{1e}" +
@@ -8278,6 +8365,10 @@ let ko_packed : String =
 "Windows에서 작업과 명령어를 실행하려면 Git for Windows(git-scm.com)를 설치해야 합니다.\u{1e}" +
 "이 워크스페이스에 아직 station이 없습니다. 관리자가 추가해야 합니다.\u{1e}" +
 "기기 참여 대기 중… 명령어는 1시간 동안 유효합니다\u{1e}" +
+"다른 workspace의 station\u{1e}" +
+"agent가 빌드와 테스트에 사용하며 agent는 실행하지 않습니다\u{1e}" +
+"다른 방법\u{1e}" +
+"뒤로\u{1e}" +
 "설치 후 {email}(으)로 로그인하고 '이 Mac 추가' 또는 '이 PC 추가'를 클릭하면 되며 명령어를 실행할 필요가 없습니다. 아래 명령어는 Linux와 서버용입니다.\u{1e}" +
 "설치 후 같은 계정으로 로그인하고 '이 Mac 추가' 또는 '이 PC 추가'를 클릭하면 되며 명령어를 실행할 필요가 없습니다. 아래 명령어는 Linux와 서버용입니다.\u{1e}" +
 "데스크톱 앱으로 이 Mac을 클릭 한 번에 추가\u{1e}" +
@@ -9615,8 +9706,6 @@ let ko_packed : String =
 "참여 모드\u{1e}" +
 "작업 실행 전용이며 이 워크스페이스의 agent를 시작하거나 대화를 저장하지 않습니다. 어떤 대화에서 사용할 수 있는지 개별 승인합니다.\u{1e}" +
 "이 워크스페이스에 참여함\u{1e}" +
-"기존 station\u{1e}" +
-"새 기기\u{1e}" +
 "Station 제거\u{1e}" +
 "station 재시작\u{1e}" +
 "station 재시작\u{1e}" +
@@ -10324,10 +10413,6 @@ let zh_packed : String =
 "名字、头像和权限\u{1e}" +
 "智谱\u{1e}" +
 "添加 station\u{1e}" +
-"直接添加这台 Mac：在这里下载 station 并加入这个 workspace，不用到终端里执行命令。\u{1e}" +
-"直接添加这台 Mac：把本机已有的 station 加入这个 workspace，不用到终端里执行命令。\u{1e}" +
-"直接添加这台电脑：把本机已有的 station 加入这个 workspace，不用到终端里执行命令。\u{1e}" +
-"直接添加这台电脑：在这里下载 station 并加入这个 workspace，不用到终端里执行命令。运行远程任务需安装 Git for Windows（git-scm.com）。\u{1e}" +
 "station 是一台运行 {app} 的机器。为它命名，再到它的终端里执行生成的命令。\u{1e}" +
 "添加其他电脑或服务器\u{1e}" +
 "用终端命令添加\u{1e}" +
@@ -10354,10 +10439,31 @@ let zh_packed : String =
 "如果这台 Windows 电脑尚未安装 Git for Windows（git-scm.com），请先安装，否则远程任务和命令无法运行。\u{1e}" +
 "生成命令\u{1e}" +
 "「{name}」离线，等它上线后才能修改名字和图标\u{1e}" +
+"运行 agent\u{1e}" +
+"只跑任务\u{1e}" +
 "名称\u{1e}" +
 "不填则命名为 {name}\u{1e}" +
 "例如机器名：willow、cedar\u{1e}" +
 "这个工作区的 station 由企业统一绑定，请联系企业管理员在企业后台添加\u{1e}" +
+"无人值守安装\u{1e}" +
+"生成 1 小时有效的命令，可以写进脚本\u{1e}" +
+"配置\u{1e}" +
+"获取新的配对码\u{1e}" +
+"正在安装 station\u{1e}" +
+"这台机器请求加入：\u{1e}" +
+"确认添加\u{1e}" +
+"已加入：\u{1e}" +
+"正在加入\u{1e}" +
+"正在获取配对码\u{1e}" +
+"已连上：\u{1e}" +
+"系统\u{1e}" +
+"配对码已失效\u{1e}" +
+"在那台机器的终端里输入：\u{1e}" +
+"当前设备不能批准 station：机器加入后，还需要 owner 在受信任设备上保护它\u{1e}" +
+"用途\u{1e}" +
+"用户\u{1e}" +
+"等待连接\u{1e}" +
+"那台机器上输入的配对码不对，请对照这里重新输入\u{1e}" +
 "也可以在 Mac 或 Windows 桌面端登录当前账号，一键添加那台电脑\u{1e}" +
 "图片\u{1e}" +
 "跳过\u{1e}" +
@@ -10371,6 +10477,10 @@ let zh_packed : String =
 "Windows 需安装 Git for Windows（git-scm.com），否则远程任务和命令无法运行。\u{1e}" +
 "此 workspace 暂无 station，需由管理员添加\u{1e}" +
 "等待机器加入… 命令 1 小时内有效\u{1e}" +
+"其他 workspace 的 station\u{1e}" +
+"给 agent 跑构建和测试，自己不运行 agent\u{1e}" +
+"其他方式\u{1e}" +
+"返回\u{1e}" +
 "装好后用 {email} 登录，点「添加这台 Mac」或「添加这台电脑」，不用执行命令。下面的命令适合 Linux 和服务器。\u{1e}" +
 "装好后用同一个账号登录，点「添加这台 Mac」或「添加这台电脑」，不用执行命令。下面的命令适合 Linux 和服务器。\u{1e}" +
 "下载桌面 App，一键添加这台 Mac\u{1e}" +
@@ -11708,8 +11818,6 @@ let zh_packed : String =
 "加入方式\u{1e}" +
 "仅用来运行任务，不在此 workspace 启动 agent 或保存对话；哪些对话可使用由你逐个批准。\u{1e}" +
 "已加入此 workspace\u{1e}" +
-"已有的 station\u{1e}" +
-"新机器\u{1e}" +
 "移除 Station\u{1e}" +
 "重启 station\u{1e}" +
 "重启 station\u{1e}" +
@@ -12417,10 +12525,6 @@ let zh_tw_packed : String =
 "名稱、頭像和權限\u{1e}" +
 "智譜\u{1e}" +
 "新增 station\u{1e}" +
-"直接新增這台 Mac：在這裡下載 station 並加入這個 workspace，不用到終端機裡執行命令。\u{1e}" +
-"直接新增這台 Mac：把本機已有的 station 加入這個 workspace，不用到終端機裡執行命令。\u{1e}" +
-"直接新增這台電腦：把本機已有的 station 加入這個 workspace，不用到終端機裡執行命令。\u{1e}" +
-"直接新增這台電腦：在這裡下載 station 並加入這個 workspace，不用到終端機裡執行命令。執行遠端任務需安裝 Git for Windows（git-scm.com）。\u{1e}" +
 "station 是一台執行 {app} 的機器。為它命名，再到它的終端機裡執行產生的命令。\u{1e}" +
 "新增其他電腦或伺服器\u{1e}" +
 "用終端機命令新增\u{1e}" +
@@ -12447,10 +12551,31 @@ let zh_tw_packed : String =
 "如果這台 Windows 電腦尚未安裝 Git for Windows（git-scm.com），請先安裝，否則遠端任務和命令無法執行。\u{1e}" +
 "產生命令\u{1e}" +
 "「{name}」離線，等它上線後才能修改名稱和圖示\u{1e}" +
+"執行 agent\u{1e}" +
+"只跑任務\u{1e}" +
 "名稱\u{1e}" +
 "不填則命名為 {name}\u{1e}" +
 "例如機器名：willow、cedar\u{1e}" +
 "這個工作區的 station 由企業統一綁定，請聯絡企業管理員在企業後台新增\u{1e}" +
+"無人值守安裝\u{1e}" +
+"產生 1 小時有效的命令，可以寫進腳本\u{1e}" +
+"配置\u{1e}" +
+"取得新的配對碼\u{1e}" +
+"正在安裝 station\u{1e}" +
+"這台機器請求加入：\u{1e}" +
+"確認新增\u{1e}" +
+"已加入：\u{1e}" +
+"正在加入\u{1e}" +
+"正在取得配對碼\u{1e}" +
+"已連上：\u{1e}" +
+"系統\u{1e}" +
+"配對碼已失效\u{1e}" +
+"在那台機器的終端機裡輸入：\u{1e}" +
+"目前裝置不能核准 station：機器加入後，還需要 owner 在受信任裝置上保護它\u{1e}" +
+"用途\u{1e}" +
+"使用者\u{1e}" +
+"等待連線\u{1e}" +
+"那台機器上輸入的配對碼不對，請對照這裡重新輸入\u{1e}" +
 "也可以在 Mac 或 Windows 桌面端登入目前帳號，一鍵加入那台電腦\u{1e}" +
 "圖片\u{1e}" +
 "跳過\u{1e}" +
@@ -12464,6 +12589,10 @@ let zh_tw_packed : String =
 "Windows 需安裝 Git for Windows（git-scm.com），否則遠端任務和命令無法執行。\u{1e}" +
 "此 workspace 暫無 station，需由管理員新增\u{1e}" +
 "等待機器加入… 命令 1 小時內有效\u{1e}" +
+"其他 workspace 的 station\u{1e}" +
+"給 agent 跑建置和測試，自己不執行 agent\u{1e}" +
+"其他方式\u{1e}" +
+"返回\u{1e}" +
 "安裝後用 {email} 登入，點「新增這台 Mac」或「新增這台電腦」，不用執行命令。下面的命令適合 Linux 和伺服器。\u{1e}" +
 "安裝後用同一個帳號登入，點「新增這台 Mac」或「新增這台電腦」，不用執行命令。下面的命令適合 Linux 和伺服器。\u{1e}" +
 "下載桌面 App，一鍵新增這台 Mac\u{1e}" +
@@ -13801,8 +13930,6 @@ let zh_tw_packed : String =
 "加入方式\u{1e}" +
 "僅用來執行任務，不在此 workspace 啟動 agent 或儲存對話；哪些對話可使用由你逐個核准。\u{1e}" +
 "已加入此 workspace\u{1e}" +
-"已有的 station\u{1e}" +
-"新機器\u{1e}" +
 "移除 Station\u{1e}" +
 "重新啟動 station\u{1e}" +
 "重新啟動 station\u{1e}" +

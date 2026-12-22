@@ -96,18 +96,26 @@ esac
 `);
     tool("pgrep", "exit 1\n");
   }
+  const own = { HOME: home, PATH: `${stub}:/usr/bin:/bin:/usr/sbin:/sbin`, STILLFAIL_START_WAIT: "0" };
+  /** The installer run at a terminal (util-linux's script), `input` typed at it, with the same environment as `run`. */
+  const typed = (input: string, installer: string) => {
+    const file = join(root, "typed.sh");
+    writeFileSync(file, installer);
+    const done = spawnSync("/usr/bin/script", ["-qec", `sh ${file} < /dev/null`, "/dev/null"], { input, env: { ...own } as unknown as NodeJS.ProcessEnv, encoding: "utf8" });
+    return { status: done.status, out: done.stdout + done.stderr, said: existsSync(join(home, "said")) ? readFileSync(join(home, "said"), "utf8") : "" };
+  };
   const run = (args: string[] = [], env: Record<string, string> = {}, installer = installScript("https://app.still.fail")) => {
     const script = installer.replaceAll("/proc/sys/kernel/osrelease", osrelease);
     const done = spawnSync("sh", ["-c", script, "sh", ...args], {
       // Only these: not the caller's (an agent's STILLFAIL_DATA would aim it at the real station).
       // Pure mock-stub tests disable the post-start `startedAt` wait (`STILLFAIL_START_WAIT=0`);
       // health-gate tests override `STILLFAIL_START_WAIT` to a positive value to exercise the production gate.
-      env: { HOME: home, PATH: `${stub}:/usr/bin:/bin:/usr/sbin:/sbin`, STILLFAIL_START_WAIT: "0", ...env } as unknown as NodeJS.ProcessEnv,
+      env: { ...own, ...env } as unknown as NodeJS.ProcessEnv,
       encoding: "utf8",
     });
     return { status: done.status, out: done.stdout + done.stderr, said: existsSync(join(home, "said")) ? readFileSync(join(home, "said"), "utf8") : "" };
   };
-  return { root, home, run, done: () => rmSync(root, { recursive: true, force: true }) };
+  return { root, home, run, typed, done: () => rmSync(root, { recursive: true, force: true }) };
 }
 
 /**

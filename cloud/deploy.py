@@ -185,6 +185,13 @@ CLOUDS = {
             "ACCESS_AUD": "53ffdc9eaf8c6827ad4081e898f4019d440e0de828643b995759a222c35f86e5",
             "OAUTH_EXTRA_ORIGINS": "https://pool.monoid.build",
             "RELEASES_UPSTREAM": "https://app.still.fail/releases",
+            # (its guests' too: still.fail's commands are made here)
+            "SHORT_ORIGINS": {
+                "https://app.monoid.build": "https://monoid.build",
+                "https://app.monoid.zone": "https://monoid.zone",
+                "https://app.still.fail": "https://still.fail",
+                "https://app.youdid.wtf": "https://youdid.wtf",
+            },
         },
         # Answered as still.fail too once still.fail's accounts moved in (src/guests.ts, src/move.ts; the user,
         # 2026-11-12): still.fail's hosts stay in its account, its API Worker forwarding here.

@@ -195,7 +195,10 @@ pub fn wait_line_node(parent : view::View, words : () -> String, loc~ : String =
     l.box(fn(g) {
       g
       .width(.Is(Some(12.0)), loc="src/controls/waiting.pion@ui")
-      .height(.By(fn() { Some(wait_words_line()) }), loc="src/controls/waiting.pion@ui")
+      // (as high as that line is drawn, at the tree's own scale of words)
+      .height(.By(fn() { Some(node_sp(g, wait_words_line())) }), loc="src/controls/waiting.pion@ui")
+      // (letters stand a little under the middle of their line, a tenth of their size here: the spinner in theirs)
+      .padding(.By(fn() { (0.0, node_sp(g, ui::tree_theme().text_size(.Ui).0 * 0.1), 0.0, 0.0) }), loc="src/controls/waiting.pion@ui")
       .lines_up(.Is(Some(.Middle)), loc="src/controls/waiting.pion@ui")
       .lies_along(.Is(.Middle), loc="src/controls/waiting.pion@ui")
       |> ignore
@@ -226,11 +229,12 @@ pub fn wait_line_node(parent : view::View, words : () -> String, loc~ : String =
 
 ///|
 /// How high a line of a wait's words is (wait_line_node's): L5's line at the Ui size, as the system's size of words makes
-/// it.
+/// it, never under that size's own (a phone's words are larger than L5 holds: drawn on a higher line than was said, the
+/// spinner stood over their middle).
 fn wait_words_line() -> Double {
   let th = ui::tree_theme()
   let (_, own) = th.text_size(.Ui)
-  th.leading(.L5).unwrap_or(own)
+  dmax(own, th.leading(.L5).unwrap_or(own))
 }
 
 ///|

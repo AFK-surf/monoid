@@ -5,7 +5,7 @@ import { membershipFrame } from "../src/grants";
 import { NO_CLOUD_ENTERPRISE } from "../src/enterprise";
 import { DurableObject } from "cloudflare:workers";
 import * as productionEntry from "../src/index";
-import productionWorker, { CoreDirectory, createCloudWorker, Account as ProductionAccount, Directory as ProductionDirectory, LoginAttempt as ProductionLoginAttempt, LoginLimiter as ProductionLoginLimiter, RelayLoad as ProductionRelayLoad, ServiceStatus as ProductionServiceStatus, Station as ProductionStation, TelemetryLimiter as ProductionTelemetryLimiter } from "../src/index";
+import productionWorker, { CoreDirectory, createCloudWorker, Account as ProductionAccount, Directory as ProductionDirectory, LoginAttempt as ProductionLoginAttempt, LoginLimiter as ProductionLoginLimiter, Pairing as ProductionPairing, RelayLoad as ProductionRelayLoad, ServiceStatus as ProductionServiceStatus, Station as ProductionStation, TelemetryLimiter as ProductionTelemetryLimiter } from "../src/index";
 import { forgetChangelogFixes } from "../src/admin-isolate";
 import { resetNotedForTests } from "../src/admin-noted";
 import { probeLines, relaySamples, seedConsole, SEED_RELAYS } from "./console-seed.ts";
@@ -27,7 +27,7 @@ import type { MailMessage } from "../src/mail";
 // within a single test file process (test/harness.ts). Empty `testGen` leaves standalone harnesses untouched.
 const DO_BINDINGS = [
   "ACCOUNTS", "LOGINS", "LOGIN_LIMITS", "DIRECTORY", "TELEMETRY_LIMITS",
-  "RELAY_LOAD", "SERVICE_STATUS", "STATIONS", "ORG_AUDIT", "RELAY", "RELAY_BUDGET",
+  "RELAY_LOAD", "SERVICE_STATUS", "STATIONS", "PAIRINGS", "ORG_AUDIT", "RELAY", "RELAY_BUDGET",
 ] as const;
 let testGen = "";
 let envOverrides: Record<string, unknown> | null = null;
@@ -189,6 +189,12 @@ export class TelemetryLimiter extends ProductionTelemetryLimiter {
   override consume(): boolean {
     this.#losing.call();
     return super.consume();
+  }
+}
+
+export class Pairing extends ProductionPairing {
+  constructor(ctx: DurableObjectState, env: Env) {
+    super(ctx, isolatedEnv(env));
   }
 }
 
