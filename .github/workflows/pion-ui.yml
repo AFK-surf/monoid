@@ -391,9 +391,6 @@ jobs:
         if: steps.checkout.outcome != 'success'
         timeout-minutes: 1
 
-      - name: Test the Windows jobs' read-ahead (.github/win-warm.py)
-        run: python3 -m unittest discover -s .github -p 'test_win_warm.py'
-
       - name: Read the pinned Pion toolchain from pion/app/TOOLCHAIN
         id: pin
         run: |
@@ -422,188 +419,6 @@ jobs:
           path: ~/.cache/pion-ui-toolchain/${{ steps.pin.outputs.pion_sha }}
           key: pion-ui-toolchain-linux-x64-v8-${{ steps.pin.outputs.pion_sha }}
 
-      - name: Detect fast linker (lld/gold)
-        run: |
-          for ld_name in lld gold; do
-            if printf 'int main(void){return 0;}\n' | cc -x c - -fuse-ld="$ld_name" -o "$RUNNER_TEMP/ld_probe" 2>/dev/null; then
-              rm -f "$RUNNER_TEMP/ld_probe"
-              printf '#!/bin/sh\nexec cc -fuse-ld=%s "$@"\n' "$ld_name" > "$RUNNER_TEMP/cc-fast"
-              chmod +x "$RUNNER_TEMP/cc-fast"
-              echo "CC=$RUNNER_TEMP/cc-fast" >> "$GITHUB_ENV"
-              echo "Using fast linker: $ld_name"
-              break
-            fi
-          done
-
-      - name: Static gates, repo access & build pinned pionc (--release, cache miss only)
-        env:
-          PION_TOKEN: ${{ secrets.PION_TOKEN }}
-        run: |
-          set -euo pipefail
-          if [ -n "${PION_TOKEN:-}" ]; then
-            auth_b64="$(printf 'x-access-token:%s' "$PION_TOKEN" | base64 | tr -d '\n\r')"
-            git config --global http.https://github.com/.extraheader "AUTHORIZATION: basic $auth_b64"
-          fi
-          # (the static gates in parallel, each failing on its own: the runner's cores are otherwise idle here)
-          (
-            set -euo pipefail
-            node -v
-            sh pion/app/scripts/check-hygiene.sh
-            sh pion/app/scripts/check-invar-pin.sh
-            sh pion/app/scripts/check-toolchain.sh
-            sh pion/app/scripts/check-toolchain.sh --self-test
-            # (what macOS's bash 3.2, its /bin/bash and /bin/sh, cannot parse in pion/app/scripts' shell scripts)
-            python3 pion/app/scripts/check-shell-syntax.py
-            # (every network op's arguments as the Pion side and bridge.ts send them, against what client/shell reads)
-            node --test pion/client-core/test/shell-contract-parity.test.mjs
-          ) &
-          PID_STATIC_A=$!
-          (
-            set -euo pipefail
-            node pion/client-core/scripts/check-structure.mjs --self-test
-          ) &
-          PID_STATIC_STRUCT_SELF=$!
-          (
-            set -euo pipefail
-            node pion/client-core/scripts/check-structure.mjs
-          ) &
-          PID_STATIC_STRUCT=$!
-          (
-            set -euo pipefail
-            # the STILLFAIL_CORE=pion apps' zero-Hermes gate, fail-closed, on this runner's own ELF programs
-            sh pion/app/scripts/check-zero-hermes-test.sh
-          ) &
-          PID_STATIC_HERMES=$!
-          (
-            set -euo pipefail
-            printf '#include "pion_core_engine.h"\n' | cc -std=c11 -Wall -Wextra -Werror -fsyntax-only -Ipion/client-core/packages/core_abi/native -Ipion/app/native -Ipion/app/packages/core/native -x c -
-            printf '#include "pion_core_engine.h"\n' | c++ -std=c++17 -Wall -Wextra -Werror -fsyntax-only -Ipion/client-core/packages/core_abi/native -Ipion/app/native -Ipion/app/packages/core/native -x c++ -
-            cc -std=c11 -Wall -Wextra -Werror -fsyntax-only pion/app/packages/core/native/pion_core_bridge.c
-            cc -std=c11 -Wall -Wextra -Werror -fsyntax-only pion/app/packages/sfreplay/native/pion_sfreplay_trace.c
-            cc -std=c11 -Wall -Wextra -Werror -fsyntax-only pion/app/packages/sfscreens/native/pion_sfscreens_text.c
-            cc -std=c11 -Wall -Wextra -Werror -fsyntax-only pion/app/packages/stillfail/native/pion_stillfail_stub.c
-            cc -std=c11 -Wall -Wextra -Werror -fsyntax-only -Ipion/client-core/packages/core_abi/native -Ipion/app/native -Ipion/app/packages/core/native pion/app/packages/stillfail_host/native/stillfail_host_glue.c
-            # host_tell reports' borrowed UTF-8 slices: Windows' pure logic, and Android's JNI over a made-up JavaVM (the image's JDK jni.h)
-            cc -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined pion/app/packages/stillfail_host/native/stillfail_reports_win_test.c -o "$RUNNER_TEMP/stillfail_reports_win_test"
-            "$RUNNER_TEMP/stillfail_reports_win_test"
-            cc -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined -I"$JAVA_HOME/include" -I"$JAVA_HOME/include/linux" \
-              pion/app/packages/stillfail_host/native/stillfail_reports_android_test.c -lpthread -o "$RUNNER_TEMP/stillfail_reports_android_test"
-            "$RUNNER_TEMP/stillfail_reports_android_test"
-            cc -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined -I"$JAVA_HOME/include" -I"$JAVA_HOME/include/linux" \
-              pion/app/packages/stillfail_host/native/stillfail_host_android_test.c -lpthread -o "$RUNNER_TEMP/stillfail_host_android_test"
-            "$RUNNER_TEMP/stillfail_host_android_test"
-            cc -std=c11 -Wall -Wextra -Werror -fsyntax-only pion/app/packages/sf_smoke/native/pion_core_bridge_loopback.c
-          ) &
-          PID_STATIC_B=$!
-          (
-            set -euo pipefail
-            # the glue as the app compiles it (PION_CORE_IN_PION_APP)
-            cc -std=c11 -Wall -Wextra -Werror -fsyntax-only -DPION_CORE_IN_PION_APP -Ipion/client-core/packages/core_abi/native \
-              -Ipion/app/native -Ipion/app/packages/core/native pion/app/packages/stillfail_host/native/stillfail_host_glue.c
-            # the Pion core's place on Windows, where the Hermes core's win_core.c kept its, for every variant (pure logic)
-            cc -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined pion/app/packages/stillfail_host/native/stillfail_host_win_dir_test.c -o "$RUNNER_TEMP/stillfail_host_win_dir_test"
-            "$RUNNER_TEMP/stillfail_host_win_dir_test"
-            # the voice input's microphone pieces and messages, every platform's (speech_pcm.h, pure C)
-            cc -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined pion/app/packages/stillfail_host/native/speech_pcm_test.c -lm -o "$RUNNER_TEMP/speech_pcm_test"
-            "$RUNNER_TEMP/speech_pcm_test"
-            # what the hosts hand the station's installer, Windows' uninstall command (bin/stillfail.ps1's, word for word),
-            # monoid->stillfail station home resolution, and Windows setup.c's station_with_app decision
-            cc -Wall -Werror -Ipion/app/native pion/app/native/station_install_test.c -o "$RUNNER_TEMP/station_install_test"
-            "$RUNNER_TEMP/station_install_test"
-            cc -Wall -Werror -Ipion/app/native pion/app/native/station_uninstall_test.c -o "$RUNNER_TEMP/station_uninstall_test"
-            (cd pion/app && "$RUNNER_TEMP/station_uninstall_test")
-            cc -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined -Ipion/app/native pion/app/native/station_home_test.c -o "$RUNNER_TEMP/station_home_test"
-            "$RUNNER_TEMP/station_home_test"
-            # what the desktop hosts' local_station says, kept and looked at on a thread of its own (POSIX threads)
-            cc -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined -Ipion/app/native pion/app/native/station_snap_test.c -lpthread -o "$RUNNER_TEMP/station_snap_test"
-            "$RUNNER_TEMP/station_snap_test"
-            # the station the app runs itself: its release unpacked, its door, its end, the login shell's PATH
-            cc -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined -pthread -Ipion/app/native pion/app/native/station_own_test.c -o "$RUNNER_TEMP/station_own_test"
-            "$RUNNER_TEMP/station_own_test"
-            cc -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined -Ipion/app/native pion/app/native/station_with_app_test.c -o "$RUNNER_TEMP/station_with_app_test"
-            "$RUNNER_TEMP/station_with_app_test"
-            # the Windows installer's dialog words: LANGID mapping and format safety (setup_lang.h, pure C)
-            cc -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined -Ipion/app/native pion/app/native/setup_lang_test.c -o "$RUNNER_TEMP/setup_lang_test"
-            "$RUNNER_TEMP/setup_lang_test"
-          ) &
-          PID_STATIC_C=$!
-          (
-            set -euo pipefail
-            access_pids=""
-            for repo in pion pion-packages invar; do
-              (
-                if ! GIT_TERMINAL_PROMPT=0 git ls-remote --exit-code "https://github.com/AFK-surf/${repo}.git" HEAD >/dev/null 2>&1; then
-                  echo "::error::Cannot reach https://github.com/AFK-surf/${repo}.git (check PION_TOKEN secret scope)."
-                  exit 1
-                fi
-              ) &
-              access_pids="$access_pids $!"
-            done
-            rc_acc=0
-            for pid in $access_pids; do
-              wait "$pid" || rc_acc=1
-            done
-            exit "$rc_acc"
-          ) &
-          PID_ACCESS=$!
-          PID_BUILD=""
-          if [ "${{ steps.toolchain-cache.outputs.cache-hit }}" != "true" ]; then
-            (
-              set -eu
-              PREFIX="$HOME/.cache/pion-ui-toolchain/${{ steps.pin.outputs.pion_sha }}"
-              if [ ! -x "$PREFIX/bin/pionc" ]; then
-                PION_SRC="$RUNNER_TEMP/pion-src"
-                mkdir -p "$PION_SRC"
-                git -C "$PION_SRC" init -q
-                git -C "$PION_SRC" remote add origin https://github.com/AFK-surf/pion.git
-                git -C "$PION_SRC" fetch --depth 1 origin "${{ steps.pin.outputs.pion_sha }}"
-                git -C "$PION_SRC" checkout -q FETCH_HEAD
-                SEED_FLAG=""
-                if [ "${{ steps.pin.outputs.use_seed }}" = "true" ]; then
-                  SEED_FLAG="--use-seed"
-                fi
-                sh pion/app/scripts/ci_build_pion_toolchain.sh "$PION_SRC" "$PREFIX" $SEED_FLAG
-                rm -rf "$PION_SRC"
-              fi
-            ) &
-            PID_BUILD=$!
-          fi
-          RC_STATIC_A=0; RC_STATIC_STRUCT_SELF=0; RC_STATIC_STRUCT=0; RC_STATIC_HERMES=0; RC_STATIC_B=0; RC_STATIC_C=0; RC_ACCESS=0; RC_BUILD=0
-          wait "$PID_STATIC_A" || RC_STATIC_A=$?
-          wait "$PID_STATIC_STRUCT_SELF" || RC_STATIC_STRUCT_SELF=$?
-          wait "$PID_STATIC_STRUCT" || RC_STATIC_STRUCT=$?
-          wait "$PID_STATIC_HERMES" || RC_STATIC_HERMES=$?
-          wait "$PID_STATIC_B" || RC_STATIC_B=$?
-          wait "$PID_STATIC_C" || RC_STATIC_C=$?
-          wait "$PID_ACCESS" || RC_ACCESS=$?
-          if [ -n "$PID_BUILD" ]; then
-            wait "$PID_BUILD" || RC_BUILD=$?
-          fi
-          test "$RC_STATIC_A" -eq 0
-          test "$RC_STATIC_STRUCT_SELF" -eq 0
-          test "$RC_STATIC_STRUCT" -eq 0
-          test "$RC_STATIC_HERMES" -eq 0
-          test "$RC_STATIC_B" -eq 0
-          test "$RC_STATIC_C" -eq 0
-          test "$RC_ACCESS" -eq 0
-          test "$RC_BUILD" -eq 0
-
-      - name: Save pinned Pion toolchain (main / workflow_dispatch)
-        if: (github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch') && steps.toolchain-cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v6
-        timeout-minutes: 1
-        continue-on-error: true
-        with:
-          path: ~/.cache/pion-ui-toolchain/${{ steps.pin.outputs.pion_sha }}
-          key: pion-ui-toolchain-linux-x64-v8-${{ steps.pin.outputs.pion_sha }}
-
-      - name: Configure Pion toolchain PATH
-        run: |
-          PREFIX="$HOME/.cache/pion-ui-toolchain/${{ steps.pin.outputs.pion_sha }}"
-          echo "$PREFIX/bin" >> "$GITHUB_PATH"
-          echo "PIONC=$PREFIX/bin/pionc" >> "$GITHUB_ENV"
-          "$PREFIX/bin/pionc" --version
-
       - name: Restore Pion git checkouts
         id: git-cache
         uses: actions/cache/restore@v6
@@ -612,81 +427,6 @@ jobs:
           key: pion-ui-git-v8-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}
           restore-keys: |
             pion-ui-git-v8-
-
-      - name: Fetch Pion git dependencies, check formatting & core app calls
-        id: git-prune
-        run: |
-          set -euo pipefail
-          "$PIONC" fmt --check pion/ui pion/app &
-          PID_FMT=$!
-          (
-            set -euo pipefail
-            bash scripts/pion-fetch-retry.sh "$PIONC" pion/app >/dev/null
-            bash scripts/pion-fetch-retry.sh "$PIONC" pion/ui >/dev/null
-            # (invar's linux_listen.c at the pin pionc fetched, as the app links it: core_app_calls.h under
-            # PION_CORE_IN_PION_APP, plain, ASan + UBSan, and TSan; overlapped with pionc fmt --check, read-only on
-            # ~/.cache/pion/git so it does not pollute the git cache; what is invar's own told apart: its listener left
-            # allocated once closed, and `accept_main`'s plain read of the `closed` flag its queue sets atomically)
-            printf 'leak:mb_listen_open\n' > "$RUNNER_TEMP/lsan.supp"
-            printf 'race:accept_main\n' > "$RUNNER_TEMP/tsan.supp"
-            export LSAN_OPTIONS="suppressions=$RUNNER_TEMP/lsan.supp" TSAN_OPTIONS="suppressions=$RUNNER_TEMP/tsan.supp"
-            REV="$(awk '/AFK-surf\/invar.git/ { f = 1 } f && /^rev = / { gsub(/"/, "", $3); print $3; exit }' pion/app/pion.lock)"
-            LISTEN="$HOME/.cache/pion/git/checkouts/$REV/packages/host/native/linux_listen.c"
-            test -f "$LISTEN"
-            # (the three builds at once, each its own programs: plain, ASan + UBSan, TSan)
-            sans() {
-              T="$1"; SAN="$2"
-              cc -std=gnu11 -Wall -Wextra -Werror $SAN -Ipion/client-core/packages/core_abi/native pion/client-core/packages/core_runtime/native/core_app_calls_test.c \
-                "$LISTEN" -lpthread -o "$RUNNER_TEMP/core_app_calls_test_$T"
-              "$RUNNER_TEMP/core_app_calls_test_$T"
-              cc -std=gnu11 -Wall -Wextra -Werror $SAN -Ipion/client-core/packages/core_abi/native pion/client-core/packages/core_runtime/native/core_app_calls_open_test.c \
-                -lpthread -o "$RUNNER_TEMP/core_app_calls_open_test_$T"
-              "$RUNNER_TEMP/core_app_calls_open_test_$T"
-              cc -std=c11 -Wall -Wextra -Werror $SAN pion/client-core/packages/core_runtime/native/core_worker_slot_test.c \
-                -lpthread -o "$RUNNER_TEMP/core_worker_slot_test_$T"
-              "$RUNNER_TEMP/core_worker_slot_test_$T"
-            }
-            ( set -euo pipefail; sans plain "" ) &
-            PID_PLAIN=$!
-            ( set -euo pipefail; sans asan "-fsanitize=address,undefined" ) &
-            PID_ASAN=$!
-            ( set -euo pipefail; sans tsan "-fsanitize=thread" ) &
-            PID_TSAN=$!
-            RC_PLAIN=0; RC_ASAN=0; RC_TSAN=0
-            wait "$PID_PLAIN" || RC_PLAIN=$?
-            wait "$PID_ASAN" || RC_ASAN=$?
-            wait "$PID_TSAN" || RC_TSAN=$?
-            test "$RC_PLAIN" -eq 0
-            test "$RC_ASAN" -eq 0
-            test "$RC_TSAN" -eq 0
-          ) &
-          PID_FETCH=$!
-          RC_FMT=0; RC_FETCH=0
-          wait "$PID_FMT" || RC_FMT=$?
-          wait "$PID_FETCH" || RC_FETCH=$?
-          test "$RC_FMT" -eq 0
-          test "$RC_FETCH" -eq 0
-          # (the checkouts pruned to the pinned lockfiles before a save, on main and dispatch where the cache missed:
-          # here, in a step every ui_check run runs, not a step of its own a cache hit would skip)
-          if [ "$GITHUB_REF" = refs/heads/main ] || [ "$GITHUB_EVENT_NAME" = workflow_dispatch ]; then
-            if [ "${{ steps.git-cache.outputs.cache-hit }}" != "true" ]; then
-              if python3 pion/app/scripts/prune_pion_git_cache.py --cache-dir ~/.cache/pion/git pion/ui/pion.lock pion/app/pion.lock; then
-                echo "ok=true" >> "$GITHUB_OUTPUT"
-              else
-                echo "::warning title=pion-ui-git cache prune failed::skipping pion-ui-git-v8 cache save (see prune_pion_git_cache.py output)"
-                echo "ok=false" >> "$GITHUB_OUTPUT"
-              fi
-            fi
-          fi
-
-      - name: Save Pion git checkouts (main / workflow_dispatch)
-        if: (github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch') && steps.git-cache.outputs.cache-hit != 'true' && steps.git-prune.outputs.ok == 'true'
-        uses: actions/cache/save@v6
-        timeout-minutes: 1
-        continue-on-error: true
-        with:
-          path: ~/.cache/pion/git
-          key: pion-ui-git-v8-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}
 
       - name: Restore Pion CAS
         id: cas-cache
@@ -698,66 +438,107 @@ jobs:
             pion-ui-cas-linux-x64-v10-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}-
             pion-ui-cas-linux-x64-v10-${{ steps.pin.outputs.pion_sha }}-
 
-      # (saves only when obj/, sig/ or ccver/ got a row after this: a warm run rewrites index.tsv, pins and *.osha alone)
-      - name: Mark the restored Pion CAS
-        run: ': > "$RUNNER_TEMP/pion-ui-cas-start"'
-
-      - name: Pion workspace check (all 30 pkgs), pion/ui + core app tests & wasm32 builds
+      # Single dependency-driven DAG step (after all three restores so background workers share one step lifetime):
+      # - marks pion-ui-cas-start synchronously before any pionc build/test runs (preserves pack-ci --used-since & find -newer)
+      # - runs win_warm, static gates, repo access, py_plan, py_android_java, and py_git (split 3 ways) immediately at T=0
+      # - on warm toolchain hit, launches py_sharded, fmt, and fetch_deps immediately; on cold miss, gates all $PIONC work on build
+      # - after fetch_deps (and synchronous prune on main/dispatch cache miss), launches core_app_calls + check_ui/check_app -> Phase 2
+      - name: Static gates, fetch deps, pion workspace check (all 30 pkgs), tests & wasm32 builds
+        id: git-prune
+        env:
+          PION_TOKEN: ${{ secrets.PION_TOKEN }}
+          PION_SHA: ${{ steps.pin.outputs.pion_sha }}
+          USE_SEED: ${{ steps.pin.outputs.use_seed }}
+          TC_CACHE_HIT: ${{ steps.toolchain-cache.outputs.cache-hit }}
+          GIT_CACHE_HIT: ${{ steps.git-cache.outputs.cache-hit }}
         run: |
           set -euo pipefail
+          # Mark the restored Pion CAS before any pionc build/test starts (save-budget checks files newer than this).
+          : > "$RUNNER_TEMP/pion-ui-cas-start"
           export STILLFAIL_APP_MOD="$PWD/pion/app"
           T0="$(date +%s)"
-          # (start the four script tests at nice -n 10 so they yield peak CPUs to pionc and overlap with Phase 2 instead of
-          # blocking Phase 2 behind a wait barrier; each writes its own log and all exit codes are asserted below)
-          nice -n 10 python3 pion/app/scripts/test_ci_run_sharded_tests.py > "$RUNNER_TEMP/py_sharded.log" 2>&1 &
-          PID_PY_SHARDED=$!
-          nice -n 10 python3 pion/app/scripts/test_ci_plan_pion_ui.py > "$RUNNER_TEMP/py_plan.log" 2>&1 &
-          PID_PY_PLAN=$!
-          nice -n 10 python3 pion/app/scripts/test_check_android_java.py > "$RUNNER_TEMP/py_android_java.log" 2>&1 &
-          PID_PY_JAVA=$!
-          nice -n 10 sh -ec 'python3 pion/app/scripts/test_prune_pion_git_cache.py; python3 pion/app/scripts/test_pion_git_checkouts.py; python3 pion/app/scripts/test_check_shell_syntax.py; python3 -B -m unittest -v pion/app/scripts/test_ci_mq_artifact.py pion/app/scripts/test_ci_mac_reuse.py' > "$RUNNER_TEMP/py_git.log" 2>&1 &
-          PID_PY_GIT=$!
+          if [ -n "${PION_TOKEN:-}" ]; then
+            auth_b64="$(printf 'x-access-token:%s' "$PION_TOKEN" | base64 | tr -d '\n\r')"
+            git config --global http.https://github.com/.extraheader "AUTHORIZATION: basic $auth_b64"
+          fi
+          unset PION_TOKEN
+          for ld_name in lld gold; do
+            if printf 'int main(void){return 0;}\n' | cc -x c - -fuse-ld="$ld_name" -o "$RUNNER_TEMP/ld_probe" 2>/dev/null; then
+              rm -f "$RUNNER_TEMP/ld_probe"
+              printf '#!/bin/sh\nexec cc -fuse-ld=%s "$@"\n' "$ld_name" > "$RUNNER_TEMP/cc-fast"
+              chmod +x "$RUNNER_TEMP/cc-fast"
+              export CC="$RUNNER_TEMP/cc-fast"
+              echo "CC=$RUNNER_TEMP/cc-fast" >> "$GITHUB_ENV"
+              echo "Using fast linker: $ld_name"
+              break
+            fi
+          done
 
-          # Dependency-driven 3-lane pipeline (max 3 concurrent pionc processes, zero polling):
-          #   check_ui  -> sf+motion (Lane 1) + ui_other4 & wasm_ui (queued on Lane 3)
-          #   check_app -> 13_core_app (Lane 2) + wasm_core (queued on Lane 3)
-          # Any check_* failure kills all active children immediately (fail-fast).
-          (
-            t="$(date +%s)"
-            "$PIONC" check --json pion/ui > "$RUNNER_TEMP/check_ui.json"
-            echo "$(( $(date +%s) - t ))" > "$RUNNER_TEMP/t_chk_ui.txt"
-          ) &
-          PID_CHK_UI=$!
-          (
-            t="$(date +%s)"
-            "$PIONC" check --json pion/app > "$RUNNER_TEMP/check_app.json"
-            echo "$(( $(date +%s) - t ))" > "$RUNNER_TEMP/t_chk_app.txt"
-          ) &
-          PID_CHK_APP=$!
-
+          PREFIX="$HOME/.cache/pion-ui-toolchain/$PION_SHA"
+          PID_WIN_WARM=""
+          PID_STATIC_A=""; PID_STATIC_STRUCT_SELF=""; PID_STATIC_STRUCT=""; PID_STATIC_HERMES=""
+          PID_STATIC_B=""; PID_STATIC_C=""; PID_ACCESS=""
+          PID_BUILD=""; PID_FMT=""; PID_FETCH_DEPS=""; PID_CORE_CALLS=""
+          PID_CHK_UI=""; PID_CHK_APP=""
           PID_SF=""; PID_APP=""; PID_AUX=""
+          PID_PY_SHARDED=""; PID_PY_PLAN=""; PID_PY_JAVA=""
+          PID_PY_GIT_CO=""; PID_PY_GIT_SH=""; PID_PY_GIT_MQ=""
           AUX_CUR=""
-          UI_OK=0; APP_OK=0; APP_DONE=0
+          UI_OK=0; APP_OK=0
           UI_OTHER_DONE=0; WASM_UI_DONE=0; WASM_CORE_DONE=0
           CHK_LEFT=2
-          T1=0
+          T_CHK0=0; T1=0
+          RC_WIN_WARM=0
+          RC_STATIC_A=0; RC_STATIC_STRUCT_SELF=0; RC_STATIC_STRUCT=0; RC_STATIC_HERMES=0
+          RC_STATIC_B=0; RC_STATIC_C=0; RC_ACCESS=0
+          RC_BUILD=0; RC_FMT=0; RC_FETCH_DEPS=0; RC_CORE_CALLS=0
           RC_CHK_UI=0; RC_CHK_APP=0
           RC_SF=0; RC_APP=0; RC_UI_OTHER=0; RC_WASM_UI=0; RC_WASM_CORE=0
-          RC_PY_SHARDED=0; RC_PY_PLAN=0; RC_PY_JAVA=0; RC_PY_GIT=0
-          PENDING=6
+          RC_PY_SHARDED=0; RC_PY_PLAN=0; RC_PY_JAVA=0
+          RC_PY_GIT_CO=0; RC_PY_GIT_SH=0; RC_PY_GIT_MQ=0
+          PENDING=0
 
           kill_active() {
             local p
-            for p in "$PID_CHK_UI" "$PID_CHK_APP" "$PID_SF" "$PID_APP" "$PID_AUX" \
-                     "$PID_PY_SHARDED" "$PID_PY_PLAN" "$PID_PY_JAVA" "$PID_PY_GIT"; do
+            for p in "$PID_WIN_WARM" \
+                     "$PID_STATIC_A" "$PID_STATIC_STRUCT_SELF" "$PID_STATIC_STRUCT" "$PID_STATIC_HERMES" \
+                     "$PID_STATIC_B" "$PID_STATIC_C" "$PID_ACCESS" \
+                     "$PID_BUILD" "$PID_FMT" "$PID_FETCH_DEPS" "$PID_CORE_CALLS" \
+                     "$PID_CHK_UI" "$PID_CHK_APP" "$PID_SF" "$PID_APP" "$PID_AUX" \
+                     "$PID_PY_SHARDED" "$PID_PY_PLAN" "$PID_PY_JAVA" \
+                     "$PID_PY_GIT_CO" "$PID_PY_GIT_SH" "$PID_PY_GIT_MQ"; do
               if [ -n "$p" ] && [ "$p" -gt 0 ]; then
                 kill "$p" 2>/dev/null || true
               fi
             done
-            for p in "$PID_CHK_UI" "$PID_CHK_APP" "$PID_SF" "$PID_APP" "$PID_AUX" \
-                     "$PID_PY_SHARDED" "$PID_PY_PLAN" "$PID_PY_JAVA" "$PID_PY_GIT"; do
+            for p in "$PID_WIN_WARM" \
+                     "$PID_STATIC_A" "$PID_STATIC_STRUCT_SELF" "$PID_STATIC_STRUCT" "$PID_STATIC_HERMES" \
+                     "$PID_STATIC_B" "$PID_STATIC_C" "$PID_ACCESS" \
+                     "$PID_BUILD" "$PID_FMT" "$PID_FETCH_DEPS" "$PID_CORE_CALLS" \
+                     "$PID_CHK_UI" "$PID_CHK_APP" "$PID_SF" "$PID_APP" "$PID_AUX" \
+                     "$PID_PY_SHARDED" "$PID_PY_PLAN" "$PID_PY_JAVA" \
+                     "$PID_PY_GIT_CO" "$PID_PY_GIT_SH" "$PID_PY_GIT_MQ"; do
               if [ -n "$p" ] && [ "$p" -gt 0 ]; then
                 wait "$p" 2>/dev/null || true
+              fi
+            done
+          }
+
+          dump_logs() {
+            local f
+            for f in win_warm static_a static_struct_self static_struct static_hermes static_b static_c access \
+                     build pionc_version fmt fetch_deps git_prune core_calls \
+                     py_sharded py_plan py_java py_git_co py_git_sh py_git_mq; do
+              if [ -f "$RUNNER_TEMP/$f.log" ]; then
+                echo "== $f"
+                cat "$RUNNER_TEMP/$f.log" 2>/dev/null || true
+              fi
+            done
+            cat "$RUNNER_TEMP/check_ui.json" "$RUNNER_TEMP/check_app.json" 2>/dev/null || true
+            for f in sf_and_motion.log test_ui_other.json test_app.json wasm_ui.log wasm_core.log; do
+              if [ -f "$RUNNER_TEMP/$f" ]; then
+                echo "== $f"
+                cat "$RUNNER_TEMP/$f" 2>/dev/null || true
               fi
             done
           }
@@ -805,6 +586,249 @@ jobs:
             fi
           }
 
+          on_pionc_ready() {
+            if [ ! -x "$PREFIX/bin/pionc" ]; then
+              echo "::error::Pinned pionc missing at $PREFIX/bin/pionc"
+              kill_active
+              dump_logs
+              exit 1
+            fi
+            export PIONC="$PREFIX/bin/pionc"
+            export PATH="$PREFIX/bin:$PATH"
+            echo "$PREFIX/bin" >> "$GITHUB_PATH"
+            echo "PIONC=$PREFIX/bin/pionc" >> "$GITHUB_ENV"
+            if ! "$PIONC" --version > "$RUNNER_TEMP/pionc_version.log" 2>&1; then
+              kill_active
+              dump_logs
+              exit 1
+            fi
+            echo "toolchain_ready=true" >> "$GITHUB_OUTPUT"
+            (
+              t="$(date +%s)"
+              nice -n 10 python3 pion/app/scripts/test_ci_run_sharded_tests.py > "$RUNNER_TEMP/py_sharded.log" 2>&1
+              echo "py_sharded: $(( $(date +%s) - t ))s" > "$RUNNER_TEMP/t_py_sharded.txt"
+            ) &
+            PID_PY_SHARDED=$!
+            PENDING=$((PENDING + 1))
+            "$PIONC" fmt --check pion/ui pion/app > "$RUNNER_TEMP/fmt.log" 2>&1 &
+            PID_FMT=$!
+            PENDING=$((PENDING + 1))
+            (
+              set -euo pipefail
+              t="$(date +%s)"
+              bash scripts/pion-fetch-retry.sh "$PIONC" pion/app >/dev/null
+              bash scripts/pion-fetch-retry.sh "$PIONC" pion/ui >/dev/null
+              echo "fetch_deps: $(( $(date +%s) - t ))s" > "$RUNNER_TEMP/t_fetch_deps.txt"
+            ) > "$RUNNER_TEMP/fetch_deps.log" 2>&1 &
+            PID_FETCH_DEPS=$!
+            PENDING=$((PENDING + 1))
+          }
+
+          # Independent T=0 jobs (no pionc or git-cache dependency).
+          (
+            t="$(date +%s)"
+            python3 -m unittest discover -s .github -p 'test_win_warm.py' > "$RUNNER_TEMP/win_warm.log" 2>&1
+            echo "win_warm: $(( $(date +%s) - t ))s" > "$RUNNER_TEMP/t_win_warm.txt"
+          ) &
+          PID_WIN_WARM=$!
+          PENDING=$((PENDING + 1))
+
+          (
+            set -euo pipefail
+            t="$(date +%s)"
+            node -v
+            sh pion/app/scripts/check-hygiene.sh
+            sh pion/app/scripts/check-invar-pin.sh
+            sh pion/app/scripts/check-toolchain.sh
+            sh pion/app/scripts/check-toolchain.sh --self-test
+            # (what macOS's bash 3.2, its /bin/bash and /bin/sh, cannot parse in pion/app/scripts' shell scripts)
+            python3 pion/app/scripts/check-shell-syntax.py
+            # (every network op's arguments as the Pion side and bridge.ts send them, against what client/shell reads)
+            node --test pion/client-core/test/shell-contract-parity.test.mjs
+            echo "static_a: $(( $(date +%s) - t ))s" > "$RUNNER_TEMP/t_static_a.txt"
+          ) > "$RUNNER_TEMP/static_a.log" 2>&1 &
+          PID_STATIC_A=$!
+          PENDING=$((PENDING + 1))
+
+          (
+            set -euo pipefail
+            node pion/client-core/scripts/check-structure.mjs --self-test
+          ) > "$RUNNER_TEMP/static_struct_self.log" 2>&1 &
+          PID_STATIC_STRUCT_SELF=$!
+          PENDING=$((PENDING + 1))
+
+          (
+            set -euo pipefail
+            node pion/client-core/scripts/check-structure.mjs
+          ) > "$RUNNER_TEMP/static_struct.log" 2>&1 &
+          PID_STATIC_STRUCT=$!
+          PENDING=$((PENDING + 1))
+
+          (
+            set -euo pipefail
+            # the STILLFAIL_CORE=pion apps' zero-Hermes gate, fail-closed, on this runner's own ELF programs
+            sh pion/app/scripts/check-zero-hermes-test.sh
+          ) > "$RUNNER_TEMP/static_hermes.log" 2>&1 &
+          PID_STATIC_HERMES=$!
+          PENDING=$((PENDING + 1))
+
+          (
+            set -euo pipefail
+            t="$(date +%s)"
+            printf '#include "pion_core_engine.h"\n' | cc -std=c11 -Wall -Wextra -Werror -fsyntax-only -Ipion/client-core/packages/core_abi/native -Ipion/app/native -Ipion/app/packages/core/native -x c -
+            printf '#include "pion_core_engine.h"\n' | c++ -std=c++17 -Wall -Wextra -Werror -fsyntax-only -Ipion/client-core/packages/core_abi/native -Ipion/app/native -Ipion/app/packages/core/native -x c++ -
+            cc -std=c11 -Wall -Wextra -Werror -fsyntax-only pion/app/packages/core/native/pion_core_bridge.c
+            cc -std=c11 -Wall -Wextra -Werror -fsyntax-only pion/app/packages/sfreplay/native/pion_sfreplay_trace.c
+            cc -std=c11 -Wall -Wextra -Werror -fsyntax-only pion/app/packages/sfscreens/native/pion_sfscreens_text.c
+            cc -std=c11 -Wall -Wextra -Werror -fsyntax-only pion/app/packages/stillfail/native/pion_stillfail_stub.c
+            cc -std=c11 -Wall -Wextra -Werror -fsyntax-only -Ipion/client-core/packages/core_abi/native -Ipion/app/native -Ipion/app/packages/core/native pion/app/packages/stillfail_host/native/stillfail_host_glue.c
+            # host_tell reports' borrowed UTF-8 slices: Windows' pure logic, and Android's JNI over a made-up JavaVM (the image's JDK jni.h)
+            cc -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined pion/app/packages/stillfail_host/native/stillfail_reports_win_test.c -o "$RUNNER_TEMP/stillfail_reports_win_test"
+            "$RUNNER_TEMP/stillfail_reports_win_test"
+            cc -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined -I"$JAVA_HOME/include" -I"$JAVA_HOME/include/linux" \
+              pion/app/packages/stillfail_host/native/stillfail_reports_android_test.c -lpthread -o "$RUNNER_TEMP/stillfail_reports_android_test"
+            "$RUNNER_TEMP/stillfail_reports_android_test"
+            cc -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined -I"$JAVA_HOME/include" -I"$JAVA_HOME/include/linux" \
+              pion/app/packages/stillfail_host/native/stillfail_host_android_test.c -lpthread -o "$RUNNER_TEMP/stillfail_host_android_test"
+            "$RUNNER_TEMP/stillfail_host_android_test"
+            cc -std=c11 -Wall -Wextra -Werror -fsyntax-only pion/app/packages/sf_smoke/native/pion_core_bridge_loopback.c
+            echo "static_b: $(( $(date +%s) - t ))s" > "$RUNNER_TEMP/t_static_b.txt"
+          ) > "$RUNNER_TEMP/static_b.log" 2>&1 &
+          PID_STATIC_B=$!
+          PENDING=$((PENDING + 1))
+
+          (
+            set -euo pipefail
+            t="$(date +%s)"
+            # the glue as the app compiles it (PION_CORE_IN_PION_APP)
+            cc -std=c11 -Wall -Wextra -Werror -fsyntax-only -DPION_CORE_IN_PION_APP -Ipion/client-core/packages/core_abi/native \
+              -Ipion/app/native -Ipion/app/packages/core/native pion/app/packages/stillfail_host/native/stillfail_host_glue.c
+            # the Pion core's place on Windows, where the Hermes core's win_core.c kept its, for every variant (pure logic)
+            cc -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined pion/app/packages/stillfail_host/native/stillfail_host_win_dir_test.c -o "$RUNNER_TEMP/stillfail_host_win_dir_test"
+            "$RUNNER_TEMP/stillfail_host_win_dir_test"
+            # the voice input's microphone pieces and messages, every platform's (speech_pcm.h, pure C)
+            cc -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined pion/app/packages/stillfail_host/native/speech_pcm_test.c -lm -o "$RUNNER_TEMP/speech_pcm_test"
+            "$RUNNER_TEMP/speech_pcm_test"
+            # what the hosts hand the station's installer, Windows' uninstall command (bin/stillfail.ps1's, word for word),
+            # monoid->stillfail station home resolution, and Windows setup.c's station_with_app decision
+            cc -Wall -Werror -Ipion/app/native pion/app/native/station_install_test.c -o "$RUNNER_TEMP/station_install_test"
+            "$RUNNER_TEMP/station_install_test"
+            cc -Wall -Werror -Ipion/app/native pion/app/native/station_uninstall_test.c -o "$RUNNER_TEMP/station_uninstall_test"
+            (cd pion/app && "$RUNNER_TEMP/station_uninstall_test")
+            cc -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined -Ipion/app/native pion/app/native/station_home_test.c -o "$RUNNER_TEMP/station_home_test"
+            "$RUNNER_TEMP/station_home_test"
+            # what the desktop hosts' local_station says, kept and looked at on a thread of its own (POSIX threads)
+            cc -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined -Ipion/app/native pion/app/native/station_snap_test.c -lpthread -o "$RUNNER_TEMP/station_snap_test"
+            "$RUNNER_TEMP/station_snap_test"
+            # the station the app runs itself: its release unpacked, its door, its end, the login shell's PATH
+            cc -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined -pthread -Ipion/app/native pion/app/native/station_own_test.c -o "$RUNNER_TEMP/station_own_test"
+            "$RUNNER_TEMP/station_own_test"
+            cc -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined -Ipion/app/native pion/app/native/station_with_app_test.c -o "$RUNNER_TEMP/station_with_app_test"
+            "$RUNNER_TEMP/station_with_app_test"
+            # the Windows installer's dialog words: LANGID mapping and format safety (setup_lang.h, pure C)
+            cc -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined -Ipion/app/native pion/app/native/setup_lang_test.c -o "$RUNNER_TEMP/setup_lang_test"
+            "$RUNNER_TEMP/setup_lang_test"
+            echo "static_c: $(( $(date +%s) - t ))s" > "$RUNNER_TEMP/t_static_c.txt"
+          ) > "$RUNNER_TEMP/static_c.log" 2>&1 &
+          PID_STATIC_C=$!
+          PENDING=$((PENDING + 1))
+
+          (
+            set -euo pipefail
+            access_pids=""
+            for repo in pion pion-packages invar; do
+              (
+                if ! GIT_TERMINAL_PROMPT=0 git ls-remote --exit-code "https://github.com/AFK-surf/${repo}.git" HEAD >/dev/null 2>&1; then
+                  echo "::error::Cannot reach https://github.com/AFK-surf/${repo}.git (check PION_TOKEN secret scope)."
+                  exit 1
+                fi
+              ) &
+              access_pids="$access_pids $!"
+            done
+            rc_acc=0
+            for pid in $access_pids; do
+              wait "$pid" || rc_acc=1
+            done
+            exit "$rc_acc"
+          ) > "$RUNNER_TEMP/access.log" 2>&1 &
+          PID_ACCESS=$!
+          PENDING=$((PENDING + 1))
+
+          # Start script tests at nice -n 10 at T=0 so they overlap static/fetch/checks/Phase 2 instead of forming a late tail;
+          # split the old serial py_git chain into 3 parallel workers. Each writes its own log and all exit codes are asserted below.
+          (
+            t="$(date +%s)"
+            nice -n 10 python3 pion/app/scripts/test_ci_plan_pion_ui.py > "$RUNNER_TEMP/py_plan.log" 2>&1
+            echo "py_plan: $(( $(date +%s) - t ))s" > "$RUNNER_TEMP/t_py_plan.txt"
+          ) &
+          PID_PY_PLAN=$!
+          PENDING=$((PENDING + 1))
+
+          (
+            t="$(date +%s)"
+            nice -n 10 python3 pion/app/scripts/test_check_android_java.py > "$RUNNER_TEMP/py_java.log" 2>&1
+            echo "py_java: $(( $(date +%s) - t ))s" > "$RUNNER_TEMP/t_py_java.txt"
+          ) &
+          PID_PY_JAVA=$!
+          PENDING=$((PENDING + 1))
+
+          (
+            t="$(date +%s)"
+            nice -n 10 sh -ec 'python3 pion/app/scripts/test_prune_pion_git_cache.py; python3 pion/app/scripts/test_pion_git_checkouts.py' > "$RUNNER_TEMP/py_git_co.log" 2>&1
+            echo "py_git_co: $(( $(date +%s) - t ))s" > "$RUNNER_TEMP/t_py_git_co.txt"
+          ) &
+          PID_PY_GIT_CO=$!
+          PENDING=$((PENDING + 1))
+
+          (
+            t="$(date +%s)"
+            nice -n 10 python3 pion/app/scripts/test_check_shell_syntax.py > "$RUNNER_TEMP/py_git_sh.log" 2>&1
+            echo "py_git_sh: $(( $(date +%s) - t ))s" > "$RUNNER_TEMP/t_py_git_sh.txt"
+          ) &
+          PID_PY_GIT_SH=$!
+          PENDING=$((PENDING + 1))
+
+          (
+            t="$(date +%s)"
+            nice -n 10 python3 -B -m unittest -v pion/app/scripts/test_ci_mq_artifact.py pion/app/scripts/test_ci_mac_reuse.py > "$RUNNER_TEMP/py_git_mq.log" 2>&1
+            echo "py_git_mq: $(( $(date +%s) - t ))s" > "$RUNNER_TEMP/t_py_git_mq.txt"
+          ) &
+          PID_PY_GIT_MQ=$!
+          PENDING=$((PENDING + 1))
+
+          # On warm hit, start all $PIONC-dependent work immediately; on cold miss, wait for PID_BUILD first.
+          if [ -x "$PREFIX/bin/pionc" ]; then
+            on_pionc_ready
+          else
+            if [ "${TC_CACHE_HIT:-}" = "true" ]; then
+              echo "::warning::toolchain cache reported hit but $PREFIX/bin/pionc is missing; rebuilding"
+            fi
+            (
+              set -eu
+              t="$(date +%s)"
+              PION_SRC="$RUNNER_TEMP/pion-src"
+              mkdir -p "$PION_SRC"
+              git -C "$PION_SRC" init -q
+              git -C "$PION_SRC" remote add origin https://github.com/AFK-surf/pion.git
+              git -C "$PION_SRC" fetch --depth 1 origin "$PION_SHA"
+              git -C "$PION_SRC" checkout -q FETCH_HEAD
+              SEED_FLAG=""
+              if [ "${USE_SEED:-}" = "true" ]; then
+                SEED_FLAG="--use-seed"
+              fi
+              sh pion/app/scripts/ci_build_pion_toolchain.sh "$PION_SRC" "$PREFIX" $SEED_FLAG
+              rm -rf "$PION_SRC"
+              echo "build: $(( $(date +%s) - t ))s" > "$RUNNER_TEMP/t_build.txt"
+            ) > "$RUNNER_TEMP/build.log" 2>&1 &
+            PID_BUILD=$!
+            PENDING=$((PENDING + 1))
+          fi
+
+          # Dependency-driven 3-lane Pion pipeline (max 3 concurrent pionc processes, zero polling):
+          #   fetch_deps (+ synchronous prune on main/dispatch cache miss) -> core_app_calls + check_ui + check_app
+          #   check_ui  -> sf+motion (Lane 1) + ui_other4 & wasm_ui (queued on Lane 3)
+          #   check_app -> 13_core_app (Lane 2) + wasm_core (queued on Lane 3)
+          # Any prerequisite/check failure kills all active children immediately (fail-fast).
           while [ "$PENDING" -gt 0 ]; do
             done_pid=""
             rc=0
@@ -812,10 +836,179 @@ jobs:
             if [ -z "$done_pid" ]; then
               echo "::error::wait -n returned empty pid (rc=$rc, pending=$PENDING)"
               kill_active
+              dump_logs
               exit 1
             fi
             PENDING=$((PENDING - 1))
             case "$done_pid" in
+              "$PID_WIN_WARM")
+                PID_WIN_WARM=""
+                RC_WIN_WARM=$rc
+                if [ "$rc" -ne 0 ]; then
+                  kill_active
+                  dump_logs
+                  exit 1
+                fi
+                ;;
+              "$PID_STATIC_A")
+                PID_STATIC_A=""
+                RC_STATIC_A=$rc
+                if [ "$rc" -ne 0 ]; then
+                  kill_active
+                  dump_logs
+                  exit 1
+                fi
+                ;;
+              "$PID_STATIC_STRUCT_SELF")
+                PID_STATIC_STRUCT_SELF=""
+                RC_STATIC_STRUCT_SELF=$rc
+                if [ "$rc" -ne 0 ]; then
+                  kill_active
+                  dump_logs
+                  exit 1
+                fi
+                ;;
+              "$PID_STATIC_STRUCT")
+                PID_STATIC_STRUCT=""
+                RC_STATIC_STRUCT=$rc
+                if [ "$rc" -ne 0 ]; then
+                  kill_active
+                  dump_logs
+                  exit 1
+                fi
+                ;;
+              "$PID_STATIC_HERMES")
+                PID_STATIC_HERMES=""
+                RC_STATIC_HERMES=$rc
+                if [ "$rc" -ne 0 ]; then
+                  kill_active
+                  dump_logs
+                  exit 1
+                fi
+                ;;
+              "$PID_STATIC_B")
+                PID_STATIC_B=""
+                RC_STATIC_B=$rc
+                if [ "$rc" -ne 0 ]; then
+                  kill_active
+                  dump_logs
+                  exit 1
+                fi
+                ;;
+              "$PID_STATIC_C")
+                PID_STATIC_C=""
+                RC_STATIC_C=$rc
+                if [ "$rc" -ne 0 ]; then
+                  kill_active
+                  dump_logs
+                  exit 1
+                fi
+                ;;
+              "$PID_ACCESS")
+                PID_ACCESS=""
+                RC_ACCESS=$rc
+                if [ "$rc" -ne 0 ]; then
+                  kill_active
+                  dump_logs
+                  exit 1
+                fi
+                ;;
+              "$PID_BUILD")
+                PID_BUILD=""
+                RC_BUILD=$rc
+                if [ "$rc" -ne 0 ]; then
+                  kill_active
+                  dump_logs
+                  exit 1
+                fi
+                on_pionc_ready
+                ;;
+              "$PID_FMT")
+                PID_FMT=""
+                RC_FMT=$rc
+                ;;
+              "$PID_FETCH_DEPS")
+                PID_FETCH_DEPS=""
+                RC_FETCH_DEPS=$rc
+                if [ "$rc" -ne 0 ]; then
+                  kill_active
+                  dump_logs
+                  exit 1
+                fi
+                # Prune checkouts to the pinned lockfiles before a save (and before anything reads ~/.cache/pion/git).
+                if [ "${GITHUB_REF:-}" = refs/heads/main ] && { [ "${GITHUB_EVENT_NAME:-}" = push ] || [ "${GITHUB_EVENT_NAME:-}" = workflow_dispatch ] || [ "${GITHUB_EVENT_NAME:-}" = schedule ]; }; then
+                  if [ "${GIT_CACHE_HIT:-}" != "true" ]; then
+                    if python3 pion/app/scripts/prune_pion_git_cache.py --cache-dir ~/.cache/pion/git pion/ui/pion.lock pion/app/pion.lock > "$RUNNER_TEMP/git_prune.log" 2>&1; then
+                      echo "ok=true" >> "$GITHUB_OUTPUT"
+                    else
+                      cat "$RUNNER_TEMP/git_prune.log" 2>/dev/null || true
+                      echo "::warning title=pion-ui-git cache prune failed::skipping pion-ui-git-v8 cache save (see prune_pion_git_cache.py output)"
+                      echo "ok=false" >> "$GITHUB_OUTPUT"
+                    fi
+                  fi
+                fi
+                # (invar's linux_listen.c at the pin pionc fetched, as the app links it: core_app_calls.h under
+                # PION_CORE_IN_PION_APP, plain, ASan + UBSan, and TSan; read-only on ~/.cache/pion/git so it does not
+                # pollute the git cache; what is invar's own told apart: its listener left allocated once closed, and
+                # `accept_main`'s plain read of the `closed` flag its queue sets atomically)
+                (
+                  set -euo pipefail
+                  t="$(date +%s)"
+                  printf 'leak:mb_listen_open\n' > "$RUNNER_TEMP/lsan.supp"
+                  printf 'race:accept_main\n' > "$RUNNER_TEMP/tsan.supp"
+                  export LSAN_OPTIONS="suppressions=$RUNNER_TEMP/lsan.supp" TSAN_OPTIONS="suppressions=$RUNNER_TEMP/tsan.supp"
+                  REV="$(awk '/AFK-surf\/invar.git/ { f = 1 } f && /^rev = / { gsub(/"/, "", $3); print $3; exit }' pion/app/pion.lock)"
+                  LISTEN="$HOME/.cache/pion/git/checkouts/$REV/packages/host/native/linux_listen.c"
+                  test -f "$LISTEN"
+                  sans() {
+                    T="$1"; SAN="$2"
+                    cc -std=gnu11 -Wall -Wextra -Werror $SAN -Ipion/client-core/packages/core_abi/native pion/client-core/packages/core_runtime/native/core_app_calls_test.c \
+                      "$LISTEN" -lpthread -o "$RUNNER_TEMP/core_app_calls_test_$T"
+                    "$RUNNER_TEMP/core_app_calls_test_$T"
+                    cc -std=gnu11 -Wall -Wextra -Werror $SAN -Ipion/client-core/packages/core_abi/native pion/client-core/packages/core_runtime/native/core_app_calls_open_test.c \
+                      -lpthread -o "$RUNNER_TEMP/core_app_calls_open_test_$T"
+                    "$RUNNER_TEMP/core_app_calls_open_test_$T"
+                    cc -std=c11 -Wall -Wextra -Werror $SAN pion/client-core/packages/core_runtime/native/core_worker_slot_test.c \
+                      -lpthread -o "$RUNNER_TEMP/core_worker_slot_test_$T"
+                    "$RUNNER_TEMP/core_worker_slot_test_$T"
+                  }
+                  ( set -euo pipefail; sans plain "" ) &
+                  PID_PLAIN=$!
+                  ( set -euo pipefail; sans asan "-fsanitize=address,undefined" ) &
+                  PID_ASAN=$!
+                  ( set -euo pipefail; sans tsan "-fsanitize=thread" ) &
+                  PID_TSAN=$!
+                  RC_PLAIN=0; RC_ASAN=0; RC_TSAN=0
+                  wait "$PID_PLAIN" || RC_PLAIN=$?
+                  wait "$PID_ASAN" || RC_ASAN=$?
+                  wait "$PID_TSAN" || RC_TSAN=$?
+                  test "$RC_PLAIN" -eq 0
+                  test "$RC_ASAN" -eq 0
+                  test "$RC_TSAN" -eq 0
+                  echo "core_calls: $(( $(date +%s) - t ))s" > "$RUNNER_TEMP/t_core_calls.txt"
+                ) > "$RUNNER_TEMP/core_calls.log" 2>&1 &
+                PID_CORE_CALLS=$!
+                PENDING=$((PENDING + 1))
+                T_CHK0="$(date +%s)"
+                (
+                  t="$(date +%s)"
+                  "$PIONC" check --json pion/ui > "$RUNNER_TEMP/check_ui.json"
+                  echo "$(( $(date +%s) - t ))" > "$RUNNER_TEMP/t_chk_ui.txt"
+                ) &
+                PID_CHK_UI=$!
+                PENDING=$((PENDING + 1))
+                (
+                  t="$(date +%s)"
+                  "$PIONC" check --json pion/app > "$RUNNER_TEMP/check_app.json"
+                  echo "$(( $(date +%s) - t ))" > "$RUNNER_TEMP/t_chk_app.txt"
+                ) &
+                PID_CHK_APP=$!
+                PENDING=$((PENDING + 1))
+                ;;
+              "$PID_CORE_CALLS")
+                PID_CORE_CALLS=""
+                RC_CORE_CALLS=$rc
+                ;;
               "$PID_CHK_UI")
                 PID_CHK_UI=""
                 RC_CHK_UI=$rc
@@ -823,7 +1016,7 @@ jobs:
                 [ "$CHK_LEFT" -ne 0 ] || T1="$(date +%s)"
                 if [ "$rc" -ne 0 ]; then
                   kill_active
-                  cat "$RUNNER_TEMP/check_ui.json" "$RUNNER_TEMP/check_app.json" 2>/dev/null || true
+                  dump_logs
                   exit 1
                 fi
                 UI_OK=1
@@ -855,7 +1048,7 @@ jobs:
                 [ "$CHK_LEFT" -ne 0 ] || T1="$(date +%s)"
                 if [ "$rc" -ne 0 ]; then
                   kill_active
-                  cat "$RUNNER_TEMP/check_ui.json" "$RUNNER_TEMP/check_app.json" 2>/dev/null || true
+                  dump_logs
                   exit 1
                 fi
                 APP_OK=1
@@ -878,7 +1071,6 @@ jobs:
                 ;;
               "$PID_APP")
                 PID_APP=""
-                APP_DONE=1
                 RC_APP=$rc
                 maybe_start_aux
                 ;;
@@ -904,9 +1096,17 @@ jobs:
                 PID_PY_JAVA=""
                 RC_PY_JAVA=$rc
                 ;;
-              "$PID_PY_GIT")
-                PID_PY_GIT=""
-                RC_PY_GIT=$rc
+              "$PID_PY_GIT_CO")
+                PID_PY_GIT_CO=""
+                RC_PY_GIT_CO=$rc
+                ;;
+              "$PID_PY_GIT_SH")
+                PID_PY_GIT_SH=""
+                RC_PY_GIT_SH=$rc
+                ;;
+              "$PID_PY_GIT_MQ")
+                PID_PY_GIT_MQ=""
+                RC_PY_GIT_MQ=$rc
                 ;;
             esac
           done
@@ -914,19 +1114,30 @@ jobs:
           T_CHK_UI="$(cat "$RUNNER_TEMP/t_chk_ui.txt" 2>/dev/null || echo 0)"
           T_CHK_APP="$(cat "$RUNNER_TEMP/t_chk_app.txt" 2>/dev/null || echo 0)"
           T2="$(date +%s)"
-          echo "Phase pionc check (30 pkgs): $((T1 - T0))s (ui: ${T_CHK_UI}s, app: ${T_CHK_APP}s)"
+          echo "Phase pionc check (30 pkgs): $((T1 - T_CHK0))s (ui: ${T_CHK_UI}s, app: ${T_CHK_APP}s)"
           echo "Phase sf+motion | 13_core_app | ui_other4+wasm32 + scripts' tests (overlapped): $((T2 - T1))s after checks (step total: $((T2 - T0))s)"
-          echo "Phase 2 lanes: $(cat "$RUNNER_TEMP/time_sf.txt" "$RUNNER_TEMP/time_app.txt" "$RUNNER_TEMP/time_ui_other.txt" "$RUNNER_TEMP/time_wasm_ui.txt" "$RUNNER_TEMP/time_wasm_core.txt" 2>/dev/null | paste -sd ', ' -)"
-          cat "$RUNNER_TEMP/check_ui.json" "$RUNNER_TEMP/check_app.json" 2>/dev/null || true
-          for f in sharded plan android_java git; do echo "== py_$f"; cat "$RUNNER_TEMP/py_$f.log" 2>/dev/null || echo "(none)"; done
-          for f in sf_and_motion.log test_ui_other.json test_app.json wasm_ui.log wasm_core.log; do
-            echo "== $f"
-            cat "$RUNNER_TEMP/$f" 2>/dev/null || echo "(none)"
-          done
+          echo "Parallel lanes: $(cat "$RUNNER_TEMP/t_win_warm.txt" "$RUNNER_TEMP/t_static_a.txt" "$RUNNER_TEMP/t_static_b.txt" "$RUNNER_TEMP/t_static_c.txt" "$RUNNER_TEMP/t_build.txt" "$RUNNER_TEMP/t_fetch_deps.txt" "$RUNNER_TEMP/t_core_calls.txt" "$RUNNER_TEMP/t_py_sharded.txt" "$RUNNER_TEMP/t_py_plan.txt" "$RUNNER_TEMP/t_py_java.txt" "$RUNNER_TEMP/t_py_git_co.txt" "$RUNNER_TEMP/t_py_git_sh.txt" "$RUNNER_TEMP/t_py_git_mq.txt" "$RUNNER_TEMP/time_sf.txt" "$RUNNER_TEMP/time_app.txt" "$RUNNER_TEMP/time_ui_other.txt" "$RUNNER_TEMP/time_wasm_ui.txt" "$RUNNER_TEMP/time_wasm_core.txt" 2>/dev/null | paste -sd ', ' -)"
+          dump_logs
+          test "$RC_WIN_WARM" -eq 0
+          test "$RC_STATIC_A" -eq 0
+          test "$RC_STATIC_STRUCT_SELF" -eq 0
+          test "$RC_STATIC_STRUCT" -eq 0
+          test "$RC_STATIC_HERMES" -eq 0
+          test "$RC_STATIC_B" -eq 0
+          test "$RC_STATIC_C" -eq 0
+          test "$RC_ACCESS" -eq 0
+          test "$RC_BUILD" -eq 0
+          test "$RC_FETCH_DEPS" -eq 0
+          test "$RC_FMT" -eq 0
+          test "$RC_CORE_CALLS" -eq 0
           test "$RC_PY_SHARDED" -eq 0
           test "$RC_PY_PLAN" -eq 0
           test "$RC_PY_JAVA" -eq 0
-          test "$RC_PY_GIT" -eq 0
+          test "$RC_PY_GIT_CO" -eq 0
+          test "$RC_PY_GIT_SH" -eq 0
+          test "$RC_PY_GIT_MQ" -eq 0
+          test "$RC_CHK_UI" -eq 0
+          test "$RC_CHK_APP" -eq 0
           test "$RC_APP" -eq 0
           test "$RC_SF" -eq 0
           test "$RC_UI_OTHER" -eq 0
@@ -934,6 +1145,24 @@ jobs:
           test "$RC_WASM_CORE" -eq 0
           node -e 'const fs=require("fs");const m=new WebAssembly.Module(fs.readFileSync(process.argv[1]));const bad=WebAssembly.Module.imports(m).filter(i=>i.name.startsWith("pion_mbc_"));if(bad.length){console.error("Unexpected native core imports in wasm32:",bad);process.exit(1);}console.log("OK: pion_core.wasm has 0 native pion_mbc_* imports");' "$RUNNER_TEMP/pion_core.wasm"
           ls -lh "$RUNNER_TEMP/pion_ui.wasm" "$RUNNER_TEMP/pion_core.wasm"
+
+      - name: Save pinned Pion toolchain (main / workflow_dispatch)
+        if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || github.event_name == 'schedule') && steps.toolchain-cache.outputs.cache-hit != 'true' && steps.git-prune.outputs.toolchain_ready == 'true'
+        uses: actions/cache/save@v6
+        timeout-minutes: 1
+        continue-on-error: true
+        with:
+          path: ~/.cache/pion-ui-toolchain/${{ steps.pin.outputs.pion_sha }}
+          key: pion-ui-toolchain-linux-x64-v8-${{ steps.pin.outputs.pion_sha }}
+
+      - name: Save Pion git checkouts (main / workflow_dispatch)
+        if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || github.event_name == 'schedule') && steps.git-cache.outputs.cache-hit != 'true' && steps.git-prune.outputs.ok == 'true'
+        uses: actions/cache/save@v6
+        timeout-minutes: 1
+        continue-on-error: true
+        with:
+          path: ~/.cache/pion/git
+          key: pion-ui-git-v8-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}
 
       - name: Check cache save budget (main / workflow_dispatch)
         id: save-budget
