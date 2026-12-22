@@ -704,7 +704,14 @@ fn DsHarness::drain(self : DsHarness) -> Unit {
     self.b.remoting.fire(self.clock[0])
     self.a.engine.tr.drain()
     self.b.engine.tr.drain()
+    if self.pump_plane(self.a) { progress = true }
+    if self.pump_plane(self.b) { progress = true }
+    if DsHarness::pump_waits(self.a) { progress = true }
+    if DsHarness::pump_waits(self.b) { progress = true }
+    if DsHarness::pump_replies(self.a) { progress = true }
+    if DsHarness::pump_replies(self.b) { progress = true }
     let has_shell = self.a.pending_shell.length() > 0 || self.b.pending_shell.length() > 0
+    let has_procs = self.a.remoting.procs.length() > 0 || self.b.remoting.procs.length() > 0
     if progress {
       if self.pump_shell_events(0L) { progress = true }
     } else if has_shell {
@@ -723,7 +730,9 @@ fn DsHarness::drain(self : DsHarness) -> Unit {
           ")",
         )
       }
-    } else if self.pump_shell_events(2L) {
+    } else if has_procs {
+      if self.pump_shell_events(2L) { progress = true }
+    } else if self.pump_shell_events(0L) {
       progress = true
     }
     if !progress { break }
@@ -735,7 +744,7 @@ fn DsHarness::advance(self : DsHarness, delta_ms : Int64) -> Unit {
   self.drain()
 }
 
-fn DsHarness::release_held(self : DsHarness) -> Int {
+fn DsHarness::release_held(self : DsHarness, drain~ : Bool = true) -> Int {
   let snapshot : Array[DsHeldReq] = []
   for item in self.faults.held { snapshot.push(item) }
   self.faults.held.clear()
@@ -744,7 +753,7 @@ fn DsHarness::release_held(self : DsHarness) -> Int {
     let target = if item.to_station == "station-B" { self.b } else { self.a }
     self.dispatch_to_target(item.from_peer, target, item.ws, item.req, item.raw_bytes, item.reply)
   }
-  self.drain()
+  if drain { self.drain() }
   n
 }
 
