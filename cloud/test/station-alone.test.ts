@@ -88,6 +88,17 @@ test("a computer added by itself: refused once anyone was let in, or a station i
     assert.deepEqual(await (await station()).enroll(await tokenOf({ alone: true })), [200, true], "another computer still comes");
     assert.deepEqual(await pc.enroll(await tokenOf({})), [200, false]);
 
+    // One added by hand first stays so: its own late asking makes no token, and a token from before changes nothing.
+    const { code: fourth } = (await (await admin("POST", "/v1/admin/invite-codes", {})).json()) as any;
+    const hand = ((await (await bob("POST", "/v1/workspaces", { name: "Hand", invite_code: fourth })).json()) as any).id as string;
+    const at = async (body: Record<string, unknown>) => bob("POST", `/v1/workspaces/${hand}/enrollments`, { name: "Mac", ...body });
+    const early = ((await (await at({ alone: true })).json()) as any).token as string;
+    const box = await station();
+    assert.deepEqual(await box.enroll(((await (await at({})).json()) as any).token), [200, false]);
+    assert.deepEqual(await said(await at({ alone: true, computer: box.id })), [409, "not_alone"]);
+    assert.deepEqual(await box.enroll(early), [409, "not_alone"]);
+    assert.equal(await said(await bob("POST", `/v1/workspaces/${hand}/invitations`, { role: "member", stations: [] })), 200, "still by hand: not asked about");
+
     // One a person adds by hand is held to neither: nobody else need be out, nor its adding said.
     assert.deepEqual(await (await station()).enroll(await token({})), [200, false]);
     assert.equal(await invite({ stations: [mac.id] }), 200);
