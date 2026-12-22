@@ -1048,7 +1048,6 @@ jobs:
           key: pion-pdf-worker-linux-x64-v1-${{ steps.pdf-key.outputs.hash }}
       # (pdf-worker.wasm the pipeline's app-web saved under the same key, read alone here; a miss builds it)
       - env:
-          SKYDIVE_RELEASE_TOKEN: ${{ secrets.SKYDIVE_RELEASE_TOKEN }}
         run: |
           git cat-file -e "$GITHUB_SHA:scripts/pion-fetch-retry.sh" 2>/dev/null || git fetch --depth=1 --filter=blob:none origin "$GITHUB_SHA"
           git show "$GITHUB_SHA:scripts/pion-fetch-retry.sh" > "$RUNNER_TEMP/pion-fetch-retry.sh"

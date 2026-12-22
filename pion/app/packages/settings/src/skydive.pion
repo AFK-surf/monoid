@@ -4,9 +4,44 @@ import "signals"
 import "ui"
 import "utf16"
 
-// Wasm-safe UI state, action callback port, and pure capsule state helpers for Skydive desktop companion.
+// Wasm-safe UI state, action callback port, and pure capsule state/layout helpers for Skydive desktop companion.
 // Native process management (`skydive_client`, `proc`), Keychain/DPAPI storage, global hotkeys, and the
 // non-activating overlay window live strictly in `sfskydive_native` and inject callbacks via `skydive_set_actions`.
+
+// Exact Quick Control Computer overlay geometry matching Comma's `quick_cua.pion` 1:1.
+pub let skydive_pill_h : Double = 42.0
+
+pub let skydive_pill_min_w : Double = 120.0
+
+pub let skydive_title_w : Double = 184.0
+
+pub let skydive_lead : Double = 16.0
+
+pub let skydive_trail : Double = 10.0
+
+pub let skydive_button : Double = 28.0
+
+pub let skydive_button_in : Double = 7.0
+
+pub let skydive_bubble_h : Double = 32.0
+
+pub let skydive_bubble_w : Double = 440.0
+
+pub let skydive_margin : Double = 20.0
+
+///|
+/// The overlay window's fixed max size: widest bubble (440) + 20 margin each side, 440 tall.
+pub fn skydive_quick_cua_size() -> (Double, Double) {
+  (skydive_bubble_w + 2.0 * skydive_margin, 440.0)
+}
+
+///|
+/// Height fitted to the measured scroll stack and confirm/composer height (capped at 440 pt).
+pub fn skydive_quick_cua_height(stack : Double, confirm : Double) -> Double {
+  let extra = stack - skydive_margin - 32.0
+  let h = skydive_pill_h + 2.0 * skydive_margin + confirm + (if extra > 0.0 { extra + 10.0 } else { 0.0 })
+  if h > skydive_quick_cua_size().1 { skydive_quick_cua_size().1 } else { h.ceil() }
+}
 
 ///|
 /// Snapshot of Skydive settings & floating QCC capsule state shared across UI packages (zero native deps).
@@ -20,18 +55,25 @@ pub struct SkydiveUiState {
   pub auth_error : String
   pub hotkey_enabled : Bool
   pub hotkey_registered : Bool
+  pub hotkey_accel : String
+  pub hotkey_recording : Bool
+  pub hotkey_error : String
   pub emergency_stop_registered : Bool
   pub dry_run : Bool
   pub reasoning : String
   pub unrestricted_control : Bool
+  pub unrestricted_dialog_open : Bool
   pub capsule_open : Bool
   pub session_gen : Int
   pub phase : String
+  pub title : String
   pub activity : String
   pub agent_message : String
+  pub speech : String
   pub paused : Bool
   pub online : Bool
   pub mic_on : Bool
+  pub level : Double
   pub annotations_count : Int
   pub confirm_id : String
   pub confirm_action : String
@@ -39,6 +81,9 @@ pub struct SkydiveUiState {
   pub confirm_total_ms : Int
   pub last_error : String
   pub draft : String
+  pub drafts : Array[String]
+  pub draft_nonce : Int
+  pub step_copies : Array[String]
   pub steps : Array[(String, String)]
 }
 
@@ -55,18 +100,25 @@ pub fn skydive_default_state() -> SkydiveUiState {
     auth_error: "",
     hotkey_enabled: true,
     hotkey_registered: false,
+    hotkey_accel: "",
+    hotkey_recording: false,
+    hotkey_error: "",
     emergency_stop_registered: false,
     dry_run: false,
     reasoning: "medium",
     unrestricted_control: false,
+    unrestricted_dialog_open: false,
     capsule_open: false,
     session_gen: -1,
     phase: "idle",
+    title: "",
     activity: "",
     agent_message: "",
+    speech: "",
     paused: false,
     online: false,
     mic_on: false,
+    level: 0.0,
     annotations_count: 0,
     confirm_id: "",
     confirm_action: "",
@@ -74,6 +126,9 @@ pub fn skydive_default_state() -> SkydiveUiState {
     confirm_total_ms: 0,
     last_error: "",
     draft: "",
+    drafts: [],
+    draft_nonce: 0,
+    step_copies: [],
     steps: [],
   }
 }
@@ -95,6 +150,8 @@ pub struct SkydiveUiActions {
   pub toggle_capsule : () -> Unit
   pub start_prompt : (String) -> Unit
   pub send_text : (String) -> Unit
+  pub set_mic : (Bool) -> Unit
+  pub copy_text : (String) -> Unit
   pub pause : () -> Unit
   pub resume : () -> Unit
   pub stop : () -> Unit
@@ -117,6 +174,8 @@ pub fn skydive_noop_actions() -> SkydiveUiActions {
     toggle_capsule: fn() { },
     start_prompt: fn(_) { },
     send_text: fn(_) { },
+    set_mic: fn(_) { },
+    copy_text: fn(_) { },
     pause: fn() { },
     resume: fn() { },
     stop: fn() { },
@@ -222,6 +281,31 @@ pub fn skydive_default_hotkey_label() -> String {
 }
 
 ///|
+/// Keycap symbols for the shortcut recorder, matching Comma's `keycap_symbol` (`Space` -> `␣`).
+pub fn skydive_accel_caps(accel : String, platform : Int) -> Array[String] {
+  let raw = if accel != "" { accel } else { "Alt+Space" }
+  let out : Array[String] = []
+  for part in raw.split("+") {
+    let p = utf16::trim(part.to_string(), chars=" \t")
+    if p == "" { continue }
+    let cap = match p {
+      "Space" => "\u{2423}"
+      "Alt" | "Option" => if platform == 0 { "\u{2325}" } else { "Alt" }
+      "Meta" | "Command" | "Cmd" | "Super" => if platform == 0 { "\u{2318}" } else { "Win" }
+      "Ctrl" | "Control" => if platform == 0 { "\u{2303}" } else { "Ctrl" }
+      "Shift" => if platform == 0 { "\u{21E7}" } else { "Shift" }
+      _ => p
+    }
+    out.push(cap)
+  }
+  if out.is_empty() {
+    if platform == 0 { ["\u{2325}", "\u{2423}"] } else { ["Alt", "\u{2423}"] }
+  } else {
+    out
+  }
+}
+
+///|
 /// Display label for the emergency stop shortcut.
 pub fn skydive_emergency_hotkey_label() -> String {
   "Ctrl+Alt+End"
@@ -265,8 +349,9 @@ pub fn skydive_is_capsule_window(what : String) -> Bool {
 
 ///|
 /// Build the `invar` window spec JSON for the non-activating floating Skydive QCC capsule.
-/// Uses `excludeFromOwnCapture` on macOS (0) and `excludeFromCapture` on Windows (3), matching `invar` c33a02a0.
+/// Uses `quick_cua_size()` (480×440), `excludeFromOwnCapture` on macOS (0), and `excludeFromCapture` on Windows (3).
 pub fn skydive_capsule_window_spec(platform : Int) -> String {
+  let (w, h) = skydive_quick_cua_size()
   let pairs : Array[(String, codec::Json)] = [
     ("role", codec::Json::String("skydive-capsule")),
     ("skydiveCapsule", codec::Json::True),
@@ -279,8 +364,8 @@ pub fn skydive_capsule_window_spec(platform : Int) -> String {
     ("dismissOnOutsideClick", codec::Json::False),
     ("cornerRadius", codec::Json::Number(20.0, Option::None)),
     ("keepWarm", codec::Json::True),
-    ("w", codec::Json::Number(460.0, Option::None)),
-    ("h", codec::Json::Number(128.0, Option::None)),
+    ("w", codec::Json::Number(w, Option::None)),
+    ("h", codec::Json::Number(h, Option::None)),
     ("atCursor", codec::Json::True),
   ]
   if platform == 0 {
@@ -297,13 +382,23 @@ pub fn skydive_capsule_window_spec(platform : Int) -> String {
 pub fn skydive_request_unrestricted(next : Bool, confirm_open : (() -> Unit) -> Unit) -> Unit {
   if !next {
     (skydive_actions().set_unrestricted)(false)
-    skydive_update_state(fn(s) { SkydiveUiState::{ ..s, unrestricted_control: false } })
+    skydive_update_state(fn(s) {
+      SkydiveUiState::{ ..s, unrestricted_control: false, unrestricted_dialog_open: false }
+    })
     return
   }
   confirm_open(fn() {
     (skydive_actions().set_unrestricted)(true)
-    skydive_update_state(fn(s) { SkydiveUiState::{ ..s, unrestricted_control: true } })
+    skydive_update_state(fn(s) {
+      SkydiveUiState::{ ..s, unrestricted_control: true, unrestricted_dialog_open: false }
+    })
   })
+}
+
+///|
+/// Open or close the Unrestricted Control confirmation dialog without changing `unrestricted_control`.
+pub fn skydive_set_unrestricted_dialog_open(open : Bool) -> Unit {
+  skydive_update_state(fn(s) { SkydiveUiState::{ ..s, unrestricted_dialog_open: open } })
 }
 
 ///|
@@ -376,8 +471,23 @@ pub fn skydive_capsule_reduce(s : SkydiveUiState, action : String, arg : String)
     if skydive_capsule_can_pause(s) { SkydiveUiState::{ ..s, paused: true } } else { s }
     "resume" =>
     if skydive_capsule_can_resume(s) { SkydiveUiState::{ ..s, paused: false } } else { s }
+    "set_mic" =>
+    SkydiveUiState::{ ..s, mic_on: arg == "1" }
     "stop" =>
-    SkydiveUiState::{ ..s, phase: "idle", paused: false, activity: "", confirm_id: "", confirm_action: "", confirm_remaining_ms: 0, confirm_total_ms: 0 }
+    SkydiveUiState::{
+      ..s,
+      phase: "idle",
+      paused: false,
+      activity: "",
+      title: "",
+      speech: "",
+      agent_message: "",
+      level: 0.0,
+      confirm_id: "",
+      confirm_action: "",
+      confirm_remaining_ms: 0,
+      confirm_total_ms: 0,
+    }
     "submit" => {
       let trimmed = utf16::trim(arg, chars=" \t\r\n")
       if trimmed == "" {
@@ -415,18 +525,19 @@ pub fn skydive_capsule_submit(raw : String) -> Bool {
 }
 
 ///|
-/// Dispatch a capsule button action (`pause`, `resume`, `stop`, `confirm_allow`, `confirm_deny`, `close`).
-pub fn skydive_capsule_dispatch(action : String) -> Unit {
+/// Dispatch a capsule button action (`pause`, `resume`, `stop`, `set_mic`, `confirm_allow`, `confirm_deny`, `close`).
+pub fn skydive_capsule_dispatch(action : String, arg~ : String = "") -> Unit {
   let cur = skydive_state_untracked()
   let acts = skydive_actions()
   match action {
     "pause" => if skydive_capsule_can_pause(cur) { (acts.pause)() }
     "resume" => if skydive_capsule_can_resume(cur) { (acts.resume)() }
     "stop" => if skydive_capsule_can_stop(cur) { (acts.stop)() }
+    "set_mic" => (acts.set_mic)(arg == "1")
     "confirm_allow" => if cur.confirm_id != "" { (acts.confirm_reply)(cur.confirm_id, "allow") }
     "confirm_deny" => if cur.confirm_id != "" { (acts.confirm_reply)(cur.confirm_id, "deny") }
     "close" => (acts.close_capsule)()
     _ => ()
   }
-  skydive_update_state(fn(s) { skydive_capsule_reduce(s, action, "") })
+  skydive_update_state(fn(s) { skydive_capsule_reduce(s, action, arg) })
 }

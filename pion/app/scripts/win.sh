@@ -74,16 +74,12 @@ app_dlls() {
   echo stillfail_shell.dll
   echo ghostty-vt.dll
 }
-# optional pinned Skydive helper (v0.1.0, win32-x64 only) placed beside the app exe
+# bundled pinned Skydive helper (v0.1.0, win32-x64 only) placed anonymously beside the app exe
 skydive_fetch_into() {
   local dest=$1
   [ "${STILLFAIL_NO_SKYDIVE:-}" != 1 ] || return 0
   [ "$ARCH" = x64 ] || return 0
-  if [ -n "${MONOID_SKYDIVE_DIR:-}" ] || [ -n "${SKYDIVE_RELEASE_TOKEN:-}" ] || [ -n "${SKYDIVE_TOKEN:-}" ] || [ -n "${PION_TOKEN:-}" ] || [ -n "${GH_TOKEN:-}" ] || [ "${SKYDIVE_REQUIRED:-}" = 1 ]; then
-    bash "$AD/fetch-skydive.sh" windows-x64 "$dest" || return 1
-  else
-    echo "win.sh: skipping Skydive helper (set MONOID_SKYDIVE_DIR or SKYDIVE_RELEASE_TOKEN/SKYDIVE_TOKEN/PION_TOKEN/GH_TOKEN to bundle)"
-  fi
+  bash "$AD/fetch-skydive.sh" windows-x64 "$dest" || return 1
 }
 # variant: what STILLFAIL_VARIANT builds the app as (from pion/app/variants.json): its id, its name, its program's name where
 # it is put (the desktop app's own program's in its place; preview uses stillfail.exe on Windows), the folder it is put

@@ -39,8 +39,6 @@ jobs:
         uses: ./.github/actions/pion-ui
         with: { slot: monoid-web, token: "${{ secrets.PION_TOKEN }}" }
       - if: contains(inputs.parts, 'web')
-        env:
-          SKYDIVE_RELEASE_TOKEN: ${{ secrets.SKYDIVE_RELEASE_TOKEN }}
         run: |
           set -eu
           T="$RUNNER_TEMP/web-tools"

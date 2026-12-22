@@ -21,7 +21,7 @@ test "sfskydive_native excludes all Monoid variant bundle IDs and titles" {
   }
 }
 
-test "sfskydive_native maps UI confirm decisions to skydive_proto wire values" {
+test "sfskydive_native maps UI confirm decisions to SkydiveHost wire values" {
   if confirm_review_wire("allow") != "continued" {
     panic("allow must map to continued")
   }
@@ -31,7 +31,7 @@ test "sfskydive_native maps UI confirm decisions to skydive_proto wire values" {
   if confirm_review_wire("elapsed") != "elapsed" {
     panic("elapsed must remain elapsed")
   }
-  if skydive_client::SKYDIVE_SECRET_KEY != "skydive_chatgpt_oauth" {
+  if skydive_client::SKYDIVE_SECRET_KEY != "skydive_oauth" {
     panic("secret key mismatch")
   }
 }

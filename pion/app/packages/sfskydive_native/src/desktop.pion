@@ -6,7 +6,6 @@ import "collections"
 import "hostapi"
 import "settings"
 import "skydive_client"
-import "skydive_proto"
 import "ui"
 
 extern "C" fn pion_skydive_secret_get(key : Ptr, key_len : Int64, out_len : Ptr, out_status : Ptr) -> Ptr
@@ -69,6 +68,16 @@ pub fn confirm_review_wire(review : String) -> String {
     "allow" | "continued" => "continued"
     "elapsed" => "elapsed"
     _ => "cancelled"
+  }
+}
+
+fn step_state_wire(st : skydive_client::SkydiveStepState) -> String {
+  match st {
+    skydive_client::SkydiveStepState::Working => "working"
+    skydive_client::SkydiveStepState::Past => "past"
+    skydive_client::SkydiveStepState::Done => "done"
+    skydive_client::SkydiveStepState::Stopped => "stopped"
+    skydive_client::SkydiveStepState::Failed => "failed"
   }
 }
 
@@ -181,6 +190,38 @@ fn with_tracker(f : (skydive_client::SkydiveOverlayTracker) -> Unit) -> Unit {
   })
 }
 
+fn apply_tracker_state(ov : skydive_client::SkydiveOverlayState) -> Unit {
+  let steps : Array[(String, String)] = []
+  for st in ov.steps {
+    steps.push((if st.text != "" { st.text } else { st.said }, step_state_wire(st.state)))
+  }
+  let (cid, cact, crem, ctot) = match ov.confirm {
+    Some(c) => (c.id, c.action, c.remaining_ms, c.total_ms)
+    None => ("", "", 0, 0)
+  }
+  settings::skydive_update_state(fn(s) {
+    settings::SkydiveUiState::{
+      ..s,
+      session_gen: ov.session_gen,
+      paused: ov.paused,
+      mic_on: ov.mic_on,
+      level: ov.level,
+      annotations_count: ov.annotations_count,
+      speech: ov.speech,
+      agent_message: ov.speech,
+      steps: steps,
+      step_copies: ov.step_copies.copy(),
+      draft: ov.draft,
+      drafts: ov.drafts.copy(),
+      draft_nonce: ov.draft_nonce,
+      confirm_id: cid,
+      confirm_action: cact,
+      confirm_remaining_ms: crem,
+      confirm_total_ms: ctot,
+    }
+  })
+}
+
 pub extern "C" fn pion_skydive_worker_entry() -> Unit {
   let w_opt = sd_slots.with_lock(fn(st : SkydiveSlots) -> Option[World] { st.world })
   let w = match w_opt {
@@ -207,12 +248,14 @@ pub extern "C" fn pion_skydive_worker_entry() -> Unit {
   }
   let cur = settings::skydive_state_untracked()
   let cfg = skydive_client::SkydiveLaunchConfig::{
+    ..skydive_client::SkydiveLaunchConfig::default(),
     mock_mode: false,
-    signaling_url: skydive_client::SKYDIVE_DEFAULT_SIGNALING,
+    signaling_url: "",
     dry_run: cur.dry_run,
     exclude_windows: skydive_exclude_windows(),
     exclude_bundles: skydive_exclude_bundles(),
     log_dir: log_dir_now(),
+    secret_key: skydive_client::SKYDIVE_SECRET_KEY,
   }
   let secrets = native_secret_port()
   skydive_client::skydive_run_child(
@@ -332,6 +375,7 @@ fn sync_hotkeys(enabled : Bool) -> Unit {
       ..s,
       hotkey_enabled: enabled,
       hotkey_registered: toggle_ok,
+      hotkey_error: if enabled && !toggle_ok { "failed" } else { "" },
       emergency_stop_registered: stop_ok,
     }
   })
@@ -363,12 +407,15 @@ fn handle_helper_line(line : String) -> Unit {
     }
     "snapshot" => {
       let s_gen = settings::number(Some(v), "session_gen").to_int()
+      let rev = settings::number(Some(v), "rev").to_int()
       let phase = settings::text(Some(v), "phase")
       let activity = settings::text(Some(v), "activity")
       let agent_message = settings::text(Some(v), "agent_message")
       let paused = settings::flag(Some(v), "paused_by_user")
       let online = settings::flag(Some(v), "online")
       let mic_on = settings::flag(Some(v), "mic_on")
+      let rms_raw = settings::number(Some(v), "mic_rms")
+      let rms = if rms_raw < 0.0 { 0.0 } else if rms_raw > 1.0 { 1.0 } else { rms_raw }
       let anns = settings::number(Some(v), "annotations_count").to_int()
       let dry_run = settings::flag(Some(v), "dry_run")
       let confirm_id = settings::text(Some(v), "confirm_id")
@@ -376,35 +423,73 @@ fn handle_helper_line(line : String) -> Unit {
       let rem_ms = settings::number(Some(v), "confirm_remaining_ms").to_int()
       let tot_ms = settings::number(Some(v), "confirm_total_ms").to_int()
       let last_err = settings::text(Some(v), "last_error")
+      let snap = skydive_client::SkydiveSnapshot::{
+        session_gen: s_gen,
+        rev: rev,
+        phase: phase,
+        activity: activity,
+        agent_message: agent_message,
+        dry_run: dry_run,
+        paused: paused,
+        annotations_count: anns,
+        online: online,
+        mic_on: mic_on,
+        mic_rms: rms,
+        confirm_id: confirm_id,
+        confirm_action: confirm_action,
+        confirm_remaining_ms: rem_ms,
+        confirm_total_ms: tot_ms,
+        last_error: last_err,
+      }
+      let mut applied : Option[skydive_client::SkydiveOverlayState] = None
+      with_tracker(fn(tr) { applied = tr.apply(snap) })
       settings::skydive_update_state(fn(s) {
         settings::SkydiveUiState::{
           ..s,
-          session_gen: s_gen,
           phase: phase,
           activity: activity,
-          agent_message: agent_message,
-          paused: paused,
-          online: online,
-          mic_on: mic_on,
-          annotations_count: anns,
           dry_run: dry_run,
-          confirm_id: confirm_id,
-          confirm_action: confirm_action,
-          confirm_remaining_ms: rem_ms,
-          confirm_total_ms: tot_ms,
+          online: online,
           last_error: last_err,
         }
       })
+      match applied {
+        Some(ov) => apply_tracker_state(ov)
+        None => ()
+      }
     }
     "text_status" => {
+      let s_gen = settings::number(Some(v), "session_gen").to_int()
+      let id = settings::text(Some(v), "submission_id")
       let status = settings::text(Some(v), "status")
-      if status == "failed" || status == "unconfirmed" {
-        let txt = settings::text(Some(v), "text")
-        let err = settings::text(Some(v), "error")
+      let err = settings::text(Some(v), "error")
+      let mut changed = false
+      let mut drafts : Array[String] = []
+      let mut draft = ""
+      let mut draft_nonce = 0
+      let mut step_copies : Array[String] = []
+      let mut steps : Array[(String, String)] = []
+      with_tracker(fn(tr) {
+        if tr.delivery(s_gen, id, status, err) {
+          changed = true
+          drafts = tr.drafts.copy()
+          draft = tr.draft
+          draft_nonce = tr.draft_nonce
+          step_copies = tr.step_copies.copy()
+          for st in tr.steps {
+            steps.push((if st.text != "" { st.text } else { st.said }, step_state_wire(st.state)))
+          }
+        }
+      })
+      if changed {
         settings::skydive_update_state(fn(s) {
           settings::SkydiveUiState::{
             ..s,
-            draft: if txt != "" { txt } else { s.draft },
+            draft: draft,
+            drafts: drafts,
+            draft_nonce: draft_nonce,
+            step_copies: step_copies,
+            steps: steps,
             last_error: err,
           }
         })
@@ -422,6 +507,8 @@ fn handle_ev_post(raw : String, _bytes : Option[Bytes]) -> Unit {
   match settings::text(Some(v), "ev") {
     "line" => handle_helper_line(settings::text(Some(v), "line"))
     "write_failed" => {
+      let id = settings::text(Some(v), "id")
+      with_tracker(fn(tr) { let _ = tr.delivery(tr.gen, id, "failed", "", local=true) })
       settings::skydive_update_state(fn(s) {
         settings::SkydiveUiState::{ ..s, last_error: "Failed to send command to SkydiveHost" }
       })
@@ -477,7 +564,6 @@ fn handle_hotkey_post(raw : String, _bytes : Option[Bytes]) -> Unit {
 /// Must be called before `stillfail::run_app()`.
 pub fn install(w : World) -> Unit {
   let _ = pion_skydive_worker_entry
-  let _ = skydive_proto::DEFAULT_SIGNALING_URL
   sd_slots.with_lock(fn(st : SkydiveSlots) -> Unit { st.world = Some(w) })
   let avail = helper_path_now() != ""
   settings::skydive_update_state(fn(s) {
@@ -556,6 +642,18 @@ pub fn install(w : World) -> Unit {
       match skydive_client::skydive_control_line("send_text", text, id=id) {
         Some(line) => { let _ = send_cmd(line) }
         None => ()
+      }
+    },
+    set_mic: fn(on : Bool) {
+      match skydive_client::skydive_control_line("set_mic", if on { "1" } else { "0" }) {
+        Some(line) => send_if_running(line)
+        None => ()
+      }
+    },
+    copy_text: fn(text : String) {
+      if text != "" {
+        let h = hostapi::host()
+        (h.clipboard_set)(text)
       }
     },
     pause: fn() {

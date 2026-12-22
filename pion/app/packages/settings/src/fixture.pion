@@ -2035,6 +2035,7 @@ pub fn fixture_page(mode : String) -> String {
     "settings-jobs-unified" | "settings-jobs-queued" | "settings-jobs-dense" => "jobs"
     // (MCP 服务 of a workspace of many stations, each of its cases: fx_mcp_stations)
     _ if m.starts_with("settings-mcp") => "mcp"
+    "settings-skydive-dialog" => "skydive"
     _ =>
     if m.starts_with("settings-") {
       utf16::substr(m, start=9, end=utf16::len(m))

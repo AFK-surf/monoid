@@ -156,4 +156,42 @@ assert res.returncode == 0, f"good zip failed: {res.stderr}"
 assert sorted(os.listdir(good_zip_dst)) == ["SkydiveHost.exe", "skydive_rtc.dll"]
 PY
 
+# 6. Anonymous download from SKYDIVE_RELEASE_BASE_URL: rejects plain HTTP by default,
+# fetches anonymously when SKYDIVE_ALLOW_HTTP_LOCAL=1, still enforces SHA-256, and fails on 404.
+if SKYDIVE_RELEASE_BASE_URL="http://127.0.0.1:9/skydive" bash "$FETCH" darwin-arm64 "$TMP/bad-dest" >"$TMP/err4" 2>&1; then
+  echo "FAIL: expected non-HTTPS SKYDIVE_RELEASE_BASE_URL to be refused" >&2
+  exit 1
+fi
+grep -q "refusing non-HTTPS" "$TMP/err4"
+
+python3 - "$FETCH" "$TMP" <<'PY'
+import functools, http.server, os, subprocess, sys, threading
+
+fetch_sh, tmp = sys.argv[1], sys.argv[2]
+serve_dir = os.path.join(tmp, "bad-src")
+handler = functools.partial(http.server.SimpleHTTPRequestHandler, directory=serve_dir)
+class Quiet(http.server.SimpleHTTPRequestHandler):
+    def log_message(self, format, *args):
+        pass
+srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), functools.partial(Quiet, directory=serve_dir))
+port = srv.server_address[1]
+th = threading.Thread(target=srv.serve_forever, daemon=True)
+th.start()
+try:
+    env = dict(os.environ)
+    env["SKYDIVE_RELEASE_BASE_URL"] = f"http://127.0.0.1:{port}"
+    env["SKYDIVE_ALLOW_HTTP_LOCAL"] = "1"
+    for k in ("SKYDIVE_RELEASE_TOKEN", "SKYDIVE_TOKEN", "PION_TOKEN", "GH_TOKEN"):
+        env.pop(k, None)
+    dst = os.path.join(tmp, "http-dest")
+    r1 = subprocess.run(["bash", fetch_sh, "darwin-arm64", dst], env=env, capture_output=True, text=True)
+    assert r1.returncode != 0, "tampered HTTP download must fail closed"
+    assert "SHA-256 mismatch" in r1.stderr, f"unexpected stderr: {r1.stderr}"
+    r2 = subprocess.run(["bash", fetch_sh, "linux-x64", dst], env=env, capture_output=True, text=True)
+    assert r2.returncode != 0, "missing 404 asset must fail closed"
+finally:
+    srv.shutdown()
+    srv.server_close()
+PY
+
 echo "PASS: fetch-skydive-test.sh"

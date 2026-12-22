@@ -220,15 +220,21 @@ fn main() -> Unit {
         hotkey_enabled: true,
         hotkey_registered: true,
         emergency_stop_registered: false,
-        dry_run: true,
+        dry_run: false,
         reasoning: "medium",
         unrestricted_control: false,
         capsule_open: true,
         session_gen: 1,
-        phase: "working",
-        activity: "Previewing click on Export PDF",
-        agent_message: "Checking the document margins before saving.",
+        phase: "confirming",
+        mic_on: true,
+        level: 0.35,
+        annotations_count: 2,
         online: true,
+        steps: [("Preparing action", "working")],
+        confirm_id: "cmd_1",
+        confirm_action: "Move the selected drafts from Inbox to Archive, including drafts with attachments and scheduled replies. This will change where they appear on your other devices. You can move individual messages back from Archive later.",
+        confirm_remaining_ms: 4200,
+        confirm_total_ms: 8000,
       })
       root.grow(.Is(1.0), loc="src/sffilm/main.pion@stillfail") |> ignore
       sfpages::skydive_capsule_node(root)
@@ -240,7 +246,8 @@ fn main() -> Unit {
       ui::set_tree_theme(sf::ui_theme_now)
       sfdesk::chat_window_node(root, src, r, 1)
     } else {
-      if native_env("STILLFAIL_FIXTURE") == "settings-skydive" {
+      let fix = native_env("STILLFAIL_FIXTURE")
+      if fix == "settings-skydive" || fix == "settings-skydive-dialog" {
         settings::skydive_set_state(settings::SkydiveUiState::{
           ..settings::skydive_default_state(),
           supported: true,
@@ -254,6 +261,7 @@ fn main() -> Unit {
           dry_run: false,
           reasoning: "medium",
           unrestricted_control: false,
+          unrestricted_dialog_open: fix == "settings-skydive-dialog",
         })
       }
       (sfapp::app_tree(src))(root)

@@ -1,21 +1,21 @@
 #!/bin/bash
-# Fetch and verify the pinned AFK-surf/skydive v0.1.0 native helper archive (fail-closed).
+# Fetch and verify the pinned Skydive v0.1.0 native helper archive anonymously (fail-closed).
 #
 # Usage:
 #   bash pion/app/scripts/fetch-skydive.sh <darwin-arm64|windows-x64|linux-x64> <dest-dir>
 #
 # Environment overrides:
-#   MONOID_SKYDIVE_DIR   Use a local directory containing the archive (or unpacked helper files).
-#   SKYDIVE_RELEASE_TOKEN  Preferred read-only token for private AFK-surf/skydive.
-#   SKYDIVE_TOKEN          Fallback token.
-#   PION_TOKEN             Fallback token.
-#   GH_TOKEN               Fallback token.
-#   SKYDIVE_SKIP_DOWNLOAD=1  Fail if local archive is missing (used by tests).
+#   MONOID_SKYDIVE_DIR        Use a local directory containing the archive (or unpacked helper files).
+#   SKYDIVE_RELEASE_BASE_URL  Override base URL (default: https://monoid.garden/s3/afk-ai/skydive-releases/v0.1.0).
+#   SKYDIVE_ALLOW_HTTP_LOCAL  Set to 1 to allow http://127.0.0.1 or http://localhost in tests.
+#   SKYDIVE_SKIP_DOWNLOAD=1   Fail if local archive is missing (used by tests).
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 TAG="v0.1.0"
-REPO="AFK-surf/skydive"
+DEFAULT_BASE_URL="https://monoid.garden/s3/afk-ai/skydive-releases/v0.1.0"
+BASE_URL="${SKYDIVE_RELEASE_BASE_URL:-$DEFAULT_BASE_URL}"
+BASE_URL="${BASE_URL%/}"
 TARGET="${1:-}"
 DEST="${2:-}"
 
@@ -70,18 +70,17 @@ verify_sha256() {
   fi
 }
 
-resolve_token() {
-  if [ -n "${SKYDIVE_RELEASE_TOKEN:-}" ]; then
-    printf '%s' "$SKYDIVE_RELEASE_TOKEN"
-  elif [ -n "${SKYDIVE_TOKEN:-}" ]; then
-    printf '%s' "$SKYDIVE_TOKEN"
-  elif [ -n "${PION_TOKEN:-}" ]; then
-    printf '%s' "$PION_TOKEN"
-  elif [ -n "${GH_TOKEN:-}" ]; then
-    printf '%s' "$GH_TOKEN"
-  elif command -v gh >/dev/null 2>&1; then
-    gh auth token 2>/dev/null || true
-  fi
+validate_base_url() {
+  case "$BASE_URL" in
+    https://*) return 0 ;;
+    http://127.0.0.1:*|http://127.0.0.1/*|http://localhost:*|http://localhost/*)
+      if [ "${SKYDIVE_ALLOW_HTTP_LOCAL:-}" = "1" ]; then
+        return 0
+      fi
+      ;;
+  esac
+  echo "fetch-skydive.sh: refusing non-HTTPS SKYDIVE_RELEASE_BASE_URL ($BASE_URL)" >&2
+  return 1
 }
 
 mkdir -p "$DEST"
@@ -109,70 +108,9 @@ if [ -z "$ARCHIVE" ]; then
     echo "fetch-skydive.sh: download disabled and no MONOID_SKYDIVE_DIR archive found for $TARGET" >&2
     exit 1
   fi
+  validate_base_url || exit 1
   ARCHIVE="$TMP/$ASSET"
-  TOKEN="$(resolve_token || true)"
-  if [ -n "$TOKEN" ]; then
-    # Look up the release asset API URL so private repo release downloads succeed with bearer auth.
-    META="$TMP/release.json"
-    curl -fsSL \
-      -H "Accept: application/vnd.github+json" \
-      -H "Authorization: Bearer $TOKEN" \
-      "https://api.github.com/repos/$REPO/releases/tags/$TAG" > "$META"
-    ASSET_URL="$(python3 -c '
-import json, sys
-data = json.load(open(sys.argv[1]))
-name = sys.argv[2]
-for a in data.get("assets", []):
-    if a.get("name") == name:
-        print(a.get("url", ""))
-        break
-' "$META" "$ASSET")"
-    if [ -z "$ASSET_URL" ]; then
-      echo "fetch-skydive.sh: release asset $ASSET not found in $REPO@$TAG" >&2
-      exit 1
-    fi
-    # Two-step download: never follow redirects with Authorization attached (prevents leaking token to CDN/S3).
-    HEADERS="$TMP/asset-headers"
-    HTTP_STATUS="$(curl -fsS -D "$HEADERS" -w '%{http_code}' -o "$ARCHIVE" \
-      -H "Accept: application/octet-stream" \
-      -H "Authorization: Bearer $TOKEN" \
-      "$ASSET_URL")"
-    case "$HTTP_STATUS" in
-      301|302|303|307|308)
-        SIGNED_URL="$(python3 -c '
-import sys
-loc = ""
-for raw in open(sys.argv[1], "r", encoding="latin-1"):
-    if raw.lower().startswith("location:"):
-        loc = raw.split(":", 1)[1].strip()
-print(loc)
-' "$HEADERS")"
-        if [ -z "$SIGNED_URL" ]; then
-          echo "fetch-skydive.sh: HTTP $HTTP_STATUS missing Location header for $ASSET" >&2
-          exit 1
-        fi
-        case "$SIGNED_URL" in
-          https://*) ;;
-          *)
-            echo "fetch-skydive.sh: refusing non-HTTPS redirect URL for $ASSET" >&2
-            exit 1
-            ;;
-        esac
-        rm -f "$ARCHIVE"
-        curl -fsSL "$SIGNED_URL" -o "$ARCHIVE"
-        ;;
-      200) ;;
-      *)
-        echo "fetch-skydive.sh: unexpected HTTP status $HTTP_STATUS downloading $ASSET" >&2
-        exit 1
-        ;;
-    esac
-  elif command -v gh >/dev/null 2>&1; then
-    gh release download "$TAG" --repo "$REPO" --pattern "$ASSET" --dir "$TMP"
-  else
-    echo "fetch-skydive.sh: no GitHub token found (set SKYDIVE_RELEASE_TOKEN, SKYDIVE_TOKEN, PION_TOKEN, GH_TOKEN, or install gh)" >&2
-    exit 1
-  fi
+  curl -fsSL "$BASE_URL/$ASSET" -o "$ARCHIVE"
 fi
 
 verify_sha256 "$ARCHIVE" || exit 1

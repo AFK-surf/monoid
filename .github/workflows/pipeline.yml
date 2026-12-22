@@ -3371,8 +3371,6 @@ jobs:
           restore-keys: |
             pion-ui-cas-web-linux-x64-v2-${{ steps.pin.outputs.pion_sha }}-
       - name: The web app built (its core.wasm), the web's packages beside it
-        env:
-          SKYDIVE_RELEASE_TOKEN: ${{ secrets.SKYDIVE_RELEASE_TOKEN }}
         run: |
           set -eu
           (pnpm install --frozen-lockfile --prefer-offline > /dev/null) & deps=$!
@@ -4459,8 +4457,6 @@ jobs:
       # pdf-worker.wasm the one its key names when restored, else built and kept there for main to save)
       - name: Build web bundle locally (fallback)
         if: steps.mq-web.outputs.hit != 'true' || steps.pdf-worker.outputs.cache-hit != 'true'
-        env:
-          SKYDIVE_RELEASE_TOKEN: ${{ secrets.SKYDIVE_RELEASE_TOKEN }}
         run: |
           bash scripts/pion-fetch-retry.sh "$PIONC" pion/app > /dev/null
           bash scripts/pion-fetch-retry.sh "$PIONC" pion/client-core > /dev/null
@@ -5597,7 +5593,6 @@ jobs:
       - name: Bundle the beta Mac app for signing
         id: bundle
         env:
-          SKYDIVE_RELEASE_TOKEN: ${{ secrets.SKYDIVE_RELEASE_TOKEN }}
           INVAR_BUILD: ${{ needs.plan.outputs.build_number }}
           STILLFAIL_BUILT: ${{ steps.mac-reuse.outputs.hit == 'true' && '1' || '' }}
           SHELL_KEY: ${{ needs.plan.outputs.mac_shell_key }}
@@ -6155,7 +6150,6 @@ jobs:
       - name: Build (the beta Windows app), started
         id: started
         env:
-          SKYDIVE_RELEASE_TOKEN: ${{ secrets.SKYDIVE_RELEASE_TOKEN }}
           MONOID_CI: ${{ vars.MONOID_CI }}
           MQ_PREBUILT_HIT: ${{ steps.mq-prebuilt.outputs.hit }}
         run: |
@@ -6443,7 +6437,6 @@ jobs:
       - name: Build (the beta Windows app for ARM64), started
         id: started
         env:
-          SKYDIVE_RELEASE_TOKEN: ${{ secrets.SKYDIVE_RELEASE_TOKEN }}
           MONOID_CI: ${{ vars.MONOID_CI }}
           MQ_PREBUILT_HIT: ${{ steps.mq-prebuilt.outputs.hit }}
         run: |

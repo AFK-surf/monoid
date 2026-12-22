@@ -74,6 +74,9 @@ test "skydive_capsule_window_spec sets non-activating panel and platform capture
       if text(Some(v), "level") != "status" {
         panic("macOS capsule spec must use status window level")
       }
+      if number(Some(v), "w") != 480.0 || number(Some(v), "h") != 440.0 {
+        panic("macOS capsule spec must match Comma quick_cua_size (480x440)")
+      }
     }
     Err(_) => panic("macOS capsule spec must be valid JSON")
   }
@@ -167,6 +170,25 @@ test "skydive capsule state reducer and command dispatch" {
     panic("unexpected capsule dispatch sequence")
   }
   reset()
+}
+
+test "skydive quick_cua height and accel keycaps match Comma formulas" {
+  let (w, h) = skydive_quick_cua_size()
+  if w != 480.0 || h != 440.0 {
+    panic("quick_cua_size must be 480x440")
+  }
+  if skydive_quick_cua_height(52.0, 0.0) != 82.0 {
+    panic("base quick_cua_height mismatch")
+  }
+  if skydive_quick_cua_height(999.0, 999.0) != 440.0 {
+    panic("quick_cua_height must cap at 440")
+  }
+  if skydive_accel_caps("Alt+Space", 0) != ["\u{2325}", "\u{2423}"] {
+    panic("macOS accel caps mismatch")
+  }
+  if skydive_accel_caps("Alt+Space", 3) != ["Alt", "\u{2423}"] {
+    panic("Windows accel caps mismatch")
+  }
 }
 
 test "skydive capsule window id tracks arbitrary window ids" {
