@@ -459,7 +459,7 @@ fn ClientCore::things_drawn(self : ClientCore, c : ThingsKept, st : String, th :
     if old { drawn.provisional = true }
     views::md_for_origin(tree, self.cloud_origin)
   }
-  let shown = present::things_shown(more, agents, people, md, self.lang, self.cloud_origin)
+  let shown = present::things_shown(more, agents, people, md, self.lang, self.cloud_origin, preload_md=Some(fn(texts : Array[String]) -> Unit { views::md_preload_texts(store, texts) }))
   let things = match drawn.things { Some(t) => t; None => present::Things::new() }
   things.append(shown)
   self.chat_page_reads.count_work("thingsVisited", shown.length())

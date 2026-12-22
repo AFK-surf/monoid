@@ -152,6 +152,10 @@ fn ChatPagesState::mark_things_card(
   }
 }
 
+fn ChatPagesState::update_things_card(self : ChatPagesState, lp_tkey : String, gen : Int, card : base_codec::Json) -> Unit {
+  for id in self.things_cards.keys() { match self.things_cards.get(id) { Some(m) if m.contains(lp_tkey) => m.set(lp_tkey, (gen, Some(card))); _ => () } }
+}
+
 fn ChatPagesState::forget_card_key(self : ChatPagesState, lp_tkey : String) -> Unit {
   for id in self.things_cards.keys() {
     match self.things_cards.get(id) {
@@ -767,6 +771,7 @@ fn ClientCore::evaluate_chat_letters_topic(self : ClientCore, id : Int64, topic 
     self.page_md(st, th),
     self.lang,
     self.cloud_origin,
+    preload_md=Some(fn(texts : Array[String]) -> Unit { views::md_preload_texts(self.md_store_for(st), texts, older=false) }),
   )
   Some(protocol::CoreEvent::Value(id, self.page_shaped(topic, "ChatLettersView", v), None))
 }
@@ -812,6 +817,16 @@ fn ClientCore::evaluate_chat_things_topic(self : ClientCore, id : Int64, topic :
     Some(t) => t
     None => return Some(protocol::CoreEvent::Waiting(id))
   }
+  let things = match drawn.things { Some(t) => t; None => return Some(protocol::CoreEvent::Waiting(id)) }
+  let gen = self.station_gen(st)
+  let need_cards : Array[String] = []
+  for pr in things.values().3 {
+    if base_codec::json_get(pr, "url") is Some(base_codec::Json::Str(u)) && u.length() > 0 {
+      let kept_key = link_preview_key(u)
+      if self.card_held_in_mem(st, kept_key).is_none() && link_preview_tkey(st, kept_key) is Some(tkey) && !self.chat_page_reads.saw_things_card(id, tkey, gen) { need_cards.push(kept_key) }
+    }
+  }
+  let batch_disk = if need_cards.length() > 0 { self.read_kept_station_memories(st, need_cards) } else { Some(Map::new()) }
   let q = topic_text(topic, "q")
   let pull_fn = fn(p : base_codec::Json) -> base_codec::Json {
     let url = match base_codec::json_get(p, "url") {
@@ -826,8 +841,10 @@ fn ClientCore::evaluate_chat_things_topic(self : ClientCore, id : Int64, topic :
     let lp_tkey = protocol::topic_key(lp_topic)
     self.chat_page_reads.deps.read(self.page_card_source(st, url))
     self.chat_page_reads.deps.read("cards:" + self.page_station(st))
-    let gen = self.station_gen(st)
-    let live_opt = self.card_now(st, kept_key)
+    let live_opt = match self.card_held_in_mem(st, kept_key) {
+      Some(c) => Some(c)
+      None => if self.chat_page_reads.saw_things_card(id, lp_tkey, gen) { None } else { match batch_disk { Some(m) => m.get(kept_key); None => self.card_now(st, kept_key) } }
+    }
     let card_opt = match live_opt {
       Some(c) => {
         self.chat_page_reads.mark_things_card(id, lp_tkey, gen, Some(c))
@@ -872,10 +889,6 @@ fn ClientCore::evaluate_chat_things_topic(self : ClientCore, id : Int64, topic :
       _ => ()
     }
     out
-  }
-  let things = match drawn.things {
-    Some(t) => t
-    None => return Some(protocol::CoreEvent::Waiting(id))
   }
   let v = present::chat_things_value(title, whole, things, q, pull_fn, self.choose_now(), self.utc_offset_min, self.lang)
   Some(protocol::CoreEvent::Value(id, self.page_shaped(topic, "ChatThingsView", v), None))
