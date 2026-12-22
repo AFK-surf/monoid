@@ -401,8 +401,10 @@ fn ClientCore::choose_save(self : ClientCore, station : String, of_name : String
       ChooseSaved::Done(base_codec::json_obj([("saved", base_codec::json_bool(true))]))
     }
     present::ChooseOf::ConnectNew(form) => {
-      self.choose.adding.set(choose_adding_key(station, form), if form == "preset-auto" { auto_clean_choice(next) } else { next })
-      ChooseSaved::Done(base_codec::json_obj([("saved", base_codec::json_bool(true))]))
+      let kept = if form == "preset-auto" { auto_clean_choice(next) } else { next }
+      self.choose.adding.set(choose_adding_key(station, form), kept)
+      // (said here: a dialog holds what was saved by this answer, the topic comes after it)
+      ChooseSaved::Done(base_codec::json_obj([("saved", base_codec::json_bool(true)), ("value", kept)]))
     }
     present::ChooseOf::Board(id) => {
       self.choose_keep_choice(scope_ws, present::choose_station_id(station), next, key=Some(choose_board_key(station, id)))

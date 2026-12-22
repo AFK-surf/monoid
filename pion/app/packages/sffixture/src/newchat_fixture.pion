@@ -1405,7 +1405,17 @@ pub fn fixture_new_call(f : Fixture, name : String, params : codec::Json) -> Opt
           n.profiles = n.d_profiles.copy()
         }
         f.changed()
-        return Some(Ok(codec::Json::Object(collections::ordered_map_from_array([("saved", if changed { codec::Json::True } else { codec::Json::False })]))))
+        let said : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("saved", if changed { codec::Json::True } else { codec::Json::False })])
+        // (a control of something being made says what it keeps, as the core: the pool's without an account)
+        if changed && settings::text(p, "of").starts_with("connect-new:") && settings::field(Some(fix_pick()), "value") is Some(codec::Json::Object(kept)) {
+          let kept = kept.copy()
+          if settings::text(p, "of") == "connect-new:preset-auto" {
+            kept.remove("profile")
+            kept.remove("profiles")
+          }
+          said.set("value", codec::Json::Object(kept))
+        }
+        return Some(Ok(codec::Json::Object(said)))
       }
       f.changed()
       Some(Ok(codec::Json::Object(collections::ordered_map_new())))

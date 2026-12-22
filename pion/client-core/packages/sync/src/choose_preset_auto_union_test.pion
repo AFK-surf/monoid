@@ -64,6 +64,7 @@ test "choose preset auto: a model saved is kept for both controls, without an ac
   let done = ch_ok(core, 2, "pick.save", cpa_params(CPA_AUTO, ""))
   ch_must(present::cj_true(done, "saved"), "saved")
   let slot = cpa_slot(core)
+  ch_must(present::cj_eq(present::cj_at(done, "value"), slot), "answered with what is kept: " + base_codec::json_stringify(done))
   ch_must(ch_s(slot, "model") == "claude-opus-5-6" && ch_s(slot, "runtime") == "claude", "slot: " + base_codec::json_stringify(slot))
   ch_must(!present::cj_in(slot, "profile") && !present::cj_in(slot, "profiles"), "no account of one station")
   ch_must(core.choose_record(choose_auto_choice_key(CH_WS)).is_none(), "the new chat page's choice untouched")
@@ -100,6 +101,14 @@ test "choose preset auto: a runtime alone, and an effort alone, resolve in the p
   ch_overview(core, "st3", union_overview("claude-opus-5-6", "claude", 0))
   let _ = ch_ok(core, 5, "pick.save", cpa_params(CPA_AUTO, ",\"effort\":\"high\""))
   ch_must(ch_s(cpa_slot(core), "model") == "claude-opus-5-6" && ch_s(cpa_slot(core), "effort") == "high", base_codec::json_stringify(cpa_slot(core)))
+}
+
+test "choose preset auto: one station's control answers a save with its account" {
+  let core = cpa_core()
+  let done = ch_ok(core, 1, "pick.save", cpa_params(CPA_ONE, ",\"model\":\"gpt-6-astra\",\"runtime\":\"codex\",\"profile\":\"c1\""))
+  ch_must(ch_text(done, ["value", "model"]) == "gpt-6-astra" && ch_text(done, ["value", "profile"]) == "c1", "said: " + base_codec::json_stringify(done))
+  let again = ch_ok(core, 2, "pick.save", cpa_params(CPA_ONE, ""))
+  ch_must(!present::cj_true(again, "saved") && !present::cj_in(again, "value"), "nothing new saved, none said")
 }
 
 test "choose preset auto: a pool of one other station, and none" {
