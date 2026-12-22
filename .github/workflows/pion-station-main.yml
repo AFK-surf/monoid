@@ -1273,8 +1273,9 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          p_shell="" p_pnpm="" p_e2e_nat=""
-          trap 'bash pion/client-core/test/ci-node-tmp.sh --leave "" ${p_shell:-} ${p_pnpm:-} ${p_e2e_nat:-}' EXIT
+          p_shell="" p_pnpm="" p_e2e_nat="" p_core=""
+          core_objs="$RUNNER_TEMP/core-e2e-objs"
+          trap 'bash pion/client-core/test/ci-node-tmp.sh --leave "" ${p_shell:-} ${p_pnpm:-} ${p_e2e_nat:-} ${p_core:-}; rm -rf "$core_objs"' EXIT
           bash scripts/acquire-shell-station.sh ${{ matrix.target }} 80 > "$RUNNER_TEMP/acq-shell.log" 2>&1 & p_shell=$!
           if [ "${{ matrix.target }}" = "linux-x64" ]; then
             env -u PION_TOKEN -u GH_TOKEN -u GIT_CONFIG_COUNT -u GIT_CONFIG_KEY_0 -u GIT_CONFIG_VALUE_0 bash -euo pipefail -c '
@@ -1292,6 +1293,20 @@ jobs:
                 STILLFAIL_NATIVE_INBOX="$RUNNER_TEMP/natives-e2e" \
                 node scripts/native.ts ensure shell:linux-x64 mesh:linux-x64 runner:linux-x64 launcher:linux-x64 iroh-relay:linux-x64 > "$RUNNER_TEMP/natives-e2e.log" 2>&1
             ) & p_e2e_nat=$!
+            # Compile the Pion core E2E stdio driver objects in parallel with shell fetch, host build, and E2E natives;
+            # --compile-only does not read shell:linux-x64, and --link-from runs once p_e2e_nat finishes.
+            (
+              set -euo pipefail
+              rm -rf "$core_objs"
+              compiler=$(PION_TOOLCHAIN_FILE="pion/app/TOOLCHAIN" sh pion/station/scripts/ensure-pionc.sh --print-path)
+              if [ -n "${PION_TOKEN:-}" ]; then
+                export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.https://github.com/.extraheader
+                GIT_CONFIG_VALUE_0="Authorization: Basic $(printf 'x-access-token:%s' "$PION_TOKEN" | base64 -w0)"
+                export GIT_CONFIG_VALUE_0
+              fi
+              PIONC="$compiler" PION_RT_DIR="$(dirname "$compiler")/../share/pion/runtime" \
+                bash scripts/with-timeout.sh @$((JOB_END - 40)) sh pion/client-core/scripts/build-e2e-stdio.sh --compile-only "$core_objs"
+            ) > "$RUNNER_TEMP/core-e2e-build.log" 2>&1 & p_core=$!
           fi
           wait "$p_shell" || { p_shell=""; cat "$RUNNER_TEMP/acq-shell.log"; exit 1; }
           p_shell=""
@@ -1314,19 +1329,15 @@ jobs:
             p_pnpm=""
             wait "$p_e2e_nat" || { p_e2e_nat=""; cat "$RUNNER_TEMP/acq-e2e.log" "$RUNNER_TEMP/natives-e2e.log" 2>/dev/null; exit 1; }
             p_e2e_nat=""
-            # (the gate's side scripts drive still.fail's Pion core (e2e/pion-core-driver.ts): its stdio driver built once
-            # here with the core's compiler, pion/app/TOOLCHAIN's, as the apps build pion/client-core, on the shell)
-            compiler=$(PION_TOOLCHAIN_FILE="pion/app/TOOLCHAIN" sh pion/station/scripts/ensure-pionc.sh --print-path)
+            wait "$p_core" || { p_core=""; cat "$RUNNER_TEMP/core-e2e-build.log"; exit 1; }
+            p_core=""
+            # (the gate's side scripts drive still.fail's Pion core (e2e/pion-core-driver.ts): link its stdio driver
+            # objects compiled above against the shell library ensured by p_e2e_nat)
             core_bin="$RUNNER_TEMP/core_runtime_e2e_stdio"
             core_out=$(
-              if [ -n "${PION_TOKEN:-}" ]; then
-                export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.https://github.com/.extraheader
-                GIT_CONFIG_VALUE_0="Authorization: Basic $(printf 'x-access-token:%s' "$PION_TOKEN" | base64 -w0)"
-                export GIT_CONFIG_VALUE_0
-              fi
-              PIONC="$compiler" PION_RT_DIR="$(dirname "$compiler")/../share/pion/runtime" \
-                bash scripts/with-timeout.sh @$((JOB_END - 40)) sh pion/client-core/scripts/build-e2e-stdio.sh "$core_bin" 2>"$RUNNER_TEMP/core-e2e-build.log"
+              bash scripts/with-timeout.sh @$((JOB_END - 40)) sh pion/client-core/scripts/build-e2e-stdio.sh --link-from "$core_objs" "$core_bin" 2>>"$RUNNER_TEMP/core-e2e-build.log"
             ) || { cat "$RUNNER_TEMP/core-e2e-build.log"; exit 1; }
+            rm -rf "$core_objs"
             echo "E2E_PION_CORE_BIN=$core_bin" >> "$GITHUB_ENV"
             echo "E2E_PION_SHELL_LIB_DIR=$(printf '%s\n' "$core_out" | sed -n 's/^SHELL_LIB_DIR=//p' | tail -1)" >> "$GITHUB_ENV"
           fi
