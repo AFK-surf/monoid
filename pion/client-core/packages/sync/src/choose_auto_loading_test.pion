@@ -111,3 +111,45 @@ test "auto pool loading: a preset restricted to named stations does not count an
   ch_must(!present::cj_in(loading_panel(core, topic), "pendingStations"), "the binding rules out the third station")
   dbs.dispose()
 }
+
+test "auto pool loading: an error or disconnect stops the notice until the station recovers" {
+  let (core, dbs) = pool_open(3)
+  for st in [DL_ST, pcs_address(2)] { ce_send(core, st, "overview", loading_snapshot(true)) }
+  core.choose_keep_station(OPS_WS, present::AUTO_STATION)
+  let other = pcs_address(3)
+  let mut up = true
+  core.set_choose_host(fn(st : String) -> Bool { st != other || up }, fn() -> Int64 { 1000000L })
+  let check = fn(expected : String) {
+    for of_name in ["new", CPA_AUTO] {
+      let count = ch_s(loading_panel(core, loading_topic(of_name)), "pendingStations")
+      ch_must(count == expected, of_name + " expected " + expected + " got " + count)
+    }
+  }
+  core.station_links.set(other, StationLinkSeen::{ ..link_seen("error", None, None, 1, None, None), told: true })
+  check("0")
+  core.note_station_link(other, ConnectionState::Connecting)
+  check("1")
+  up = false
+  core.note_station_link(other, ConnectionState::Disconnected("offline"))
+  check("0")
+  up = true
+  core.note_station_link(other, ConnectionState::Connected)
+  check("1")
+  ce_send(core, other, "overview", loading_snapshot(true))
+  check("0")
+  dbs.dispose()
+}
+
+test "auto pool loading: unreadable overviews do not count even with an opt-in row" {
+  let (core, dbs) = pool_open(4)
+  core.choose_keep_station(OPS_WS, present::AUTO_STATION)
+  for i in 1..<5 { ce_send(core, pcs_address(i), "overview", loading_snapshot(i != 4)) }
+  for i in [3, 4] {
+    mt_run(core.db, "UPDATE station_fit SET readable = 0 WHERE address = ?", params=[base_codec::json_str(pcs_address(i))])
+    ch_must(core.overview_readable_cached(pcs_address(i)) == Some(false), "unreadable")
+  }
+  for of_name in ["new", CPA_AUTO] {
+    ch_must(ch_s(loading_panel(core, loading_topic(of_name)), "pendingStations") == "0", of_name + " unreadable")
+  }
+  dbs.dispose()
+}

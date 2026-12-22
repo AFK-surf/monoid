@@ -601,5 +601,10 @@ fn ClientCore::choose_pending_stations(self : ClientCore, ws : String, a : AutoO
   for s in self.choose_ws_stations(ws) {
     if cj_string(s, "mode") == Some("tasks") { pending.remove(choose_address(ws, row_text(s, "id"))) }
   }
-  pending.length()
+  // A station that answered with an error or an unreadable overview is not still loading.
+  let mut count = 0
+  for st in pending.keys() {
+    if self.station_link_of(st).0 != "error" && self.overview_readable_cached(st) != Some(false) { count += 1 }
+  }
+  count
 }
