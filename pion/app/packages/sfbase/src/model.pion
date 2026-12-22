@@ -254,10 +254,6 @@ fn subchats_all_read_work(v : codec::Json, was : Option[SubchatsAllRead]) -> Sub
   match v {
     codec::Json::Object(_) => ()
     _ => {
-      match was {
-        Some(prev) if prev.opened.is_empty() && physical_equal(prev.raw, v) => return prev
-        _ => ()
-      }
       return SubchatsAllRead::{ raw: v, read: [], opened: [] }
     }
   }
