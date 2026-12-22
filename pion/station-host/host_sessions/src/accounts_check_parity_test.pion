@@ -308,3 +308,20 @@ test "parity(accounts-config): profile_view strips legacy machine tags via strip
   let v3 = view_of("{\"id\":\"m3\",\"name\":\"a@x.com（本机）\",\"runtime\":\"claude\",\"home\":\"homes/m3\",\"machine\":false,\"access\":{\"kind\":\"subscription\"}}")
   debug_assert(field(v3, "name") == "a@x.com（本机）", "machine=false preserves （本机） in profile_view")
 }
+
+test "parity(accounts-check): Kimi OAuth needs login only for rejected credentials" {
+  for status in [401, 403, 408, 429, 503] {
+    let check = check_api_provider_core(1000L, ac_source("kimi-code"), None, None, "k", true, ac_zh(), None, None, fn(_, _, _, _, _) { Ok((status, "")) })
+    let want = if status == 401 || status == 403 { "login" } else { "unknown" }
+    debug_assert(field(check, "state") == want && prop(check, "reason") is Null, status.to_string())
+  }
+}
+
+test "parity(accounts-cursor): the model list cannot invalidate a verified login" {
+  for status in [401, 403, 429, 503, 0, 200] {
+    let check = check_cursor_subscription_core(1000L, "http://mock", Some(("key", "lin@example.com")), ac_zh(), fn(_, u, _, _, _) {
+      if u == "http://mock/v1/me" { Ok((200, "{}")) } else if status == 0 { Err("timeout") } else { Ok((status, "invalid JSON")) }
+    })
+    debug_assert(field(check, "state") == "ok" && prop(check, "models") is Null, status.to_string())
+  }
+}

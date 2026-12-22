@@ -12,7 +12,7 @@ test "choice health refreshes kept models and loans in the same minute" {
   let (core, db) = pfd_open()
   let st = pcs_address(1)
   let original = present::cj_arr(store::station_part_parsed(mm_overview("")), "profiles")[0]
-  for state in ["ok", "auth", "transient", "ok", "login", "ok"] {
+  for state in ["ok", "auth", "transient", "ok", "login", "ok", "needs_login", "ok"] {
     let check = if state == "auth" || state == "transient" {
       present::cj_with(present::cj_with(present::cj_at(original, "check"), "state", base_codec::json_str("failed")), "reason", base_codec::json_str(state))
     } else {
@@ -30,14 +30,14 @@ test "choice health refreshes kept models and loans in the same minute" {
     let lent = core.choose_lent_models(st, remote, profile, ["claude-opus-5-5"])
     let own = core.choose_models_of(st, ov, OPS_WS, None)
     ch_must(core.overview_cache.model_overviews.contains(st) && core.overview_cache.borrow_overviews.contains(st), "both projections kept")
-    ch_must(own.is_empty() == (state == "auth" || state == "login") && lent.is_empty() == own.is_empty(), "choices for " + state)
+    ch_must(own.is_empty() == (state == "auth" || state == "login" || state == "needs_login") && lent.is_empty() == own.is_empty(), "choices for " + state)
   }
   db.dispose()
 }
 
 test "choice health shows a problem when no account passes and recovers" {
   let core = ch_core(effect::Runtime::new(), ChStation::new())
-  for state in ["failed", "login"] {
+  for state in ["failed", "login", "needs_login"] {
     ch_overview(core, "st1", choice_health_patch(state))
     let page = ch_new_chat(core, 1)
     ch_must(ch_s(page, "blocked") == "models" && present::cj_text(page, "problem").is_some(), "no models for " + state)
@@ -65,7 +65,7 @@ fn choice_health_bound(state : String) -> ClientCore {
 }
 
 test "choice health explains a preset model lost after selection" {
-  for state in ["failed", "login"] {
+  for state in ["failed", "login", "needs_login"] {
     let core = choice_health_bound(state)
     let page = ch_new_chat(core, 3)
     let model = present::model_name("gpt-6-astra", core.lang)
@@ -75,7 +75,7 @@ test "choice health explains a preset model lost after selection" {
 }
 
 test "choice health refuses to start a preset on a different model" {
-  for state in ["failed", "login"] {
+  for state in ["failed", "login", "needs_login"] {
     let core = choice_health_bound(state)
     let model = present::model_name("gpt-6-astra", core.lang)
     match core.choose_ask_on(ch_st("st1"), "new", None) {
@@ -91,7 +91,7 @@ test "choice health skips an unavailable station for a bound model" {
   for id in ["st1", "st2"] {
     pool.push(base_codec::json_obj([("id", base_codec::json_str(id)), ("station", base_codec::json_str(ch_st(id)))]))
   }
-  for state in ["failed", "login"] {
+  for state in ["failed", "login", "needs_login"] {
     let core = ch_core(effect::Runtime::new(), ChStation::new())
     ch_overview(core, "st1", choice_health_patch(state))
     ch_overview(core, "st2", choice_health_patch("ok"))
@@ -138,7 +138,9 @@ test "choice health skips failed checks even when transient for a switch" {
 
 test "choice health explains borrowing and keeps Auto choices from another station" {
   let core = ch_core(effect::Runtime::new(), ChStation::new())
-  ch_overview(core, "st1", choice_health_patch("failed"))
+  let colab = #|{"id":"colab","runtimes":[],"check":{"state":"ok"}}
+  ch_must(!all_profiles_unavailable([store::station_part_parsed(colab)]), "Colab alone has no unavailable runtime")
+  ch_overview(core, "st1", "{\"profiles\":[{\"id\":\"a\",\"runtimes\":[\"claude\"],\"check\":{\"state\":\"failed\",\"reason\":\"auth\"}}," + colab + "]}")
   let page = ch_new_chat(core, 1)
   ch_must(ch_s(page, "problem") == i18n::tr(core.lang, "core-logic.choose.problem.unavailable_profiles", args=[("name", "Maple")]), "unavailable profiles")
   ch_overview(core, "st2", "{\"sharing\":true,\"profiles\":[{\"id\":\"g1\",\"runtimes\":[\"agy\"],\"models\":[\"gemini-4-neon\"],\"access\":{\"kind\":\"subscription\"}}]}")

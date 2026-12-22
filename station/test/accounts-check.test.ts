@@ -512,9 +512,8 @@ test("profile failures distinguish configuration, rejected credentials and trans
       assert.equal(result.state, "failed");
       assert.equal(result.reason, rejected ? "auth" : "transient");
       const oauth = await checkProfile({ ...base, kind: "api-provider", via, login: true, urls: { ...URLS, kimiApi: p.base } });
-      assert.equal(oauth.state, rejected ? "login" : "failed");
-      if (rejected) assert.ok(!("reason" in oauth));
-      else assert.equal(oauth.reason, "transient");
+      assert.equal(oauth.state, rejected ? "login" : "unknown");
+      assert.ok(!("reason" in oauth));
     }
   } finally {
     await p.close();

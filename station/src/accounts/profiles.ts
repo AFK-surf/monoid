@@ -532,8 +532,7 @@ async function checkInner(o: CheckOptions, lang: Lang): Promise<ProfileCheck> {
     const cursor = urls.cursor ?? CURSOR;
     const me = await cursorMe(cursor, login.apiKey);
     if (me === null) return check("login", t("station.profile.cursorKeyRevoked"), null);
-    const models = await cursorModels(cursor, login.apiKey);
-    if (models === undefined) return check("login", t("station.profile.cursorKeyRevoked"), null);
+    const models = await cursorModels(cursor, login.apiKey).catch(() => null);
     return check("ok", [t("station.profile.signedIn"), me.email ?? login.email ?? ""].filter((s) => s !== "").join(t("station.list.comma")), models);
   }
   if (o.kind === "subscription" && o.runtime === "devin") {
@@ -951,7 +950,6 @@ async function checkApi(source: Source, at: Endpoints, key: string, lang: Lang, 
   }
   const response = await get(`${listAt}/models`, headers);
   if (response.status === 401 || response.status === 403) return check("failed", t("station.profile.keyRefused", { provider: source.name, status: response.status }), null, "auth");
-  if (isKimiCode(source.id) && !response.ok) return check("failed", t("station.profile.modelsUnreadable", { provider: source.name, status: response.status }), null);
   if (!response.ok) return check("unknown", t("station.profile.noModelList", { provider: source.name }), null);
   // A `:batch` entry (OpenRouter's) is served by the provider's Batch API alone, results within a day: refused on the
   // endpoints a runtime speaks ("cannot be used with the chat/completions endpoint", checked 2026-11-11).

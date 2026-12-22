@@ -25,7 +25,7 @@ test "choice health keeps unchecked and quota-blocked profiles" {
 test "choice health agrees across lending and both borrow lists" {
   let here = b6e3_cp_parse("{}")
   let rows = [b6e3_cp_parse("{\"station\":\"w/a\",\"id\":\"a\"}"), b6e3_cp_parse("{\"station\":\"w/b\",\"id\":\"b\",\"online\":true,\"overview\":{}}")]
-  for state in ["ok", "failed", "login", "unknown"] {
+  for state in ["ok", "failed", "login", "needs_login", "unknown"] {
     let ov = b6e3_cp_parse("{\"sharing\":true,\"profiles\":[{\"id\":\"b\",\"access\":{\"kind\":\"subscription\"},\"runtimes\":[\"claude\"],\"models\":[\"claude-opus-5-5\"],\"check\":{\"state\":\"" + state + "\"}}]}")
     let stations = [
       ChooseStation::{ station: "w/a", id: "a", name: "A", online: true, joined: false, unprotected: false, overview: here, emoji: None, icon: None },

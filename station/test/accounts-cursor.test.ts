@@ -93,9 +93,10 @@ test("a Cursor profile is checked by its key: signed in with its models, asked t
     await upon((wake) => logins.changes(wake), () => (logins.get("cu")?.state === "done" ? true : undefined), "done");
     const ok = await check();
     assert.deepEqual([ok.state, ok.detail, ok.models], ["ok", "Signed in, cu@example.com", ["default", "composer-2.5"]]);
-    c.s.modelsStatus = 503;
-    const down = await check();
-    assert.deepEqual([down.state, down.reason], ["failed", "transient"]);
+    for (c.s.modelsStatus of [401, 403, 429, 503]) {
+      const down = await check();
+      assert.deepEqual([down.state, down.models], ["ok", null]);
+    }
     c.s.revoked.add("crsr_1");
     const again = await check();
     assert.equal(again.state, "login");

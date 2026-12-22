@@ -345,10 +345,13 @@ fn ClientCore::choose_choice_of(self : ClientCore, addr : String, of_name : Stri
 }
 
 fn all_profiles_unavailable(profiles : Array[base_codec::Json]) -> Bool {
+  let mut seen = false
   for p in profiles {
+    if present::cj_arr(p, "runtimes").length() == 0 { continue }
+    seen = true
     if present::unavailable_check_state(present::cj_at(p, "check")).is_none() { return false }
   }
-  profiles.length() > 0
+  seen
 }
 
 /// `#onStationFor`: `#onStation` of control `of_name` (a board draft's of its station's models whole).

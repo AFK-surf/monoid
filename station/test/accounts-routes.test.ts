@@ -3449,3 +3449,51 @@ test("transient checks retry unchanged failures with backoff and tell copies onl
     await t.close();
   }
 });
+
+for (const cap of [false, true]) test(cap ? "transient checks retry the oldest four first" : "transient checks retry five minutes after dispatch even for a slow probe", async () => {
+  const time = testClock();
+  const data = temp("retry-round");
+  const ids = cap ? ["f", "e", "d", "c", "b", "a"] : ["f"];
+  const profiles = ids.map(id => ({ id, runtime: "claude", home: "homes/" + id, access: { kind: "anthropic-api", key: id } }));
+  writeFileSync(join(data, "config.json"), JSON.stringify({ profiles, connects: [] }));
+  const asked: string[] = [];
+  let failing = false;
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  const t = await rig({
+    data, clock: time.clock, checkOnStart: true,
+    check: async ({ key }) => {
+      asked.push(key);
+      if (!failing) return { state: "ok", detail: "ok", models: null, checkedAt: 0 };
+      await gate;
+      return { state: "failed", reason: "transient", detail: "down", models: null, checkedAt: 0 };
+    },
+  });
+  try {
+    await time.adjust(300_000);
+    await settle();
+    if (cap) await time.adjust(2_000);
+    failing = true;
+    const first = t.accounts.check("f");
+    await time.adjust(2_000);
+    release();
+    await first;
+    for (const id of ids.slice(1)) await t.accounts.check(id);
+    failing = false;
+    asked.length = 0;
+    await time.adjust(cap ? 296_000 : 298_000);
+    await settle();
+    if (!cap) assert.deepEqual(asked, ["f"]);
+    else {
+      await time.adjust(300_000);
+      await settle();
+      assert.deepEqual(asked, ["f", "a", "b", "c"]);
+      await time.adjust(300_000);
+      await settle();
+      assert.deepEqual(asked, ["f", "a", "b", "c", "d", "e"]);
+    }
+  } finally {
+    release();
+    await t.close();
+  }
+});

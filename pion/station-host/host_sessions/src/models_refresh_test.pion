@@ -222,7 +222,7 @@ test "models_refresh: startup round at t=0 arms without checking incomplete agy 
   rl_rm_tree(dir)
 }
 
-test "models_refresh: retry only transient failures on an unfollowed station after restart" (w : World) {
+test "models_refresh: retry transient and legacy failures on an unfollowed station after restart" (w : World) {
   station_sys::set_world(w)
   let dir = rl_temp_dir("models-retry")
   let (door, pool) = br_make_door(dir)
@@ -244,9 +244,15 @@ test "models_refresh: retry only transient failures on an unfollowed station aft
   let _ = door.round(w, db, owner, start, false)
   debug_assert(mr_checks_asked(pool).is_empty(), "too early")
   let _ = door.round(w, db, owner, start + QUOTA_EVERY_MS, false)
-  debug_assert(mr_checks_asked(pool) == ["transient"], "one eligible retry")
+  debug_assert(mr_checks_asked(pool) == ["legacy", "transient"], "retry unclassified checks after upgrade")
   let overview = fn(_v : Option[host_mesh::Viewer]) -> OverviewBuild { OverviewBuild::Ready(base_codec::json_obj([])) }
   let failed = check_result_at(start, "failed", "same", None, None)
+  let old = base_codec::json_obj([("state", base_codec::json_str("failed"))])
+  door.tokens.note_check_result("legacy", old, start)
+  debug_assert(door.tokens.check_retry_backoff["legacy"].1 == start + QUOTA_EVERY_MS, "unclassified failures back off")
+  let auth = check_result_at(start, "failed", "401", None, None, "auth")
+  let _ = door.done(w, db, owner, Checked(0L, "legacy", base_codec::json_stringify(auth), false, door.tokens.checks["legacy"], "", ""), overview)
+  debug_assert(!door.tokens.check_retry_backoff.contains("legacy") && !door.retry_due_transient_checks(db, profiles, start + QUOTA_EVERY_MS * 2L, Map::new()), "stop retrying rejected credentials")
   let ticket = door.tokens.checks["transient"]
   let _ = door.done(w, db, owner, Checked(1L, "transient", base_codec::json_stringify(failed), false, ticket, "", ""), overview)
   debug_assert(!door.tokens.checks.contains("transient") && door.tokens.check_retry_backoff["transient"].0 == 1, "completion schedules the next retry")
@@ -286,4 +292,39 @@ test "models_refresh: check reasons survive model retention, changes notify and 
   tokens.note_check_result("p", failed, start)
   let _ = tokens.bump_login_generation("p")
   debug_assert(!tokens.check_retry_backoff.contains("p"), "new login")
+}
+
+test "models_refresh: retry delay starts at dispatch" (w : World) {
+  station_sys::set_world(w)
+  let dir = rl_temp_dir("models-delay")
+  let (door, _) = br_make_door(dir)
+  let db = sched_db()
+  let p = mr_profile("p", false)
+  let cfg = base_codec::json_obj([("profiles", base_codec::json_arr([p]))])
+  debug_assert(station_sys::write_file_atomic(dir + "/config.json", base_codec::json_stringify(cfg).to_bytes(), mode=384), "config")
+  let start = clock_now_ms(w) - 2000L
+  debug_assert(door.refresh_models_of(db, p, start), "dispatch")
+  let overview = fn(_v : Option[host_mesh::Viewer]) -> OverviewBuild { OverviewBuild::Ready(base_codec::json_obj([])) }
+  let failed = check_result_at(start + 2000L, "failed", "outage", None, None)
+  let _ = door.done(w, db, wt_test_owner(dir), Checked(0L, "p", base_codec::json_stringify(failed), false, door.tokens.checks["p"], "", ""), overview)
+  debug_assert(door.tokens.check_retry_backoff["p"].1 == start + QUOTA_EVERY_MS, "probe duration does not postpone retry")
+  rl_rm_tree(dir)
+}
+
+test "models_refresh: retry the oldest four due checks first" (w : World) {
+  station_sys::set_world(w)
+  let dir = rl_temp_dir("models-cap")
+  let (door, pool) = br_make_door(dir)
+  let db = sched_db()
+  let ps : Array[base_codec::Json] = []
+  for id in ["f", "e", "d", "c", "b", "a"] {
+    ps.push(mr_profile(id, false))
+    let at = if id == "f" { 1L } else { 2L }
+    keep_checked_at(db, id, check_result_at(at, "failed", "outage", None, None), "", false, at)
+  }
+  let _ = door.retry_due_transient_checks(db, ps, QUOTA_EVERY_MS + 2L, Map::new())
+  debug_assert(mr_checks_asked(pool) == ["f", "a", "b", "c"], "oldest then id")
+  let _ = door.retry_due_transient_checks(db, ps, QUOTA_EVERY_MS * 2L + 2L, Map::new())
+  debug_assert(mr_checks_asked(pool) == ["d", "e"], "remaining checks")
+  rl_rm_tree(dir)
 }

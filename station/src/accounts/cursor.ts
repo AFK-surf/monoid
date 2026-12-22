@@ -105,11 +105,10 @@ export async function cursorMe(urls: CursorUrls, apiKey: string): Promise<{ emai
   return { email: typeof body?.userEmail === "string" && body.userEmail !== "" ? body.userEmail : null, keyName: typeof body?.apiKeyName === "string" ? body.apiKeyName : "" };
 }
 
-/// The models a key may run, as Cursor's API lists them (null where it does not say, undefined for a revoked key).
-export async function cursorModels(urls: CursorUrls, apiKey: string): Promise<string[] | null | undefined> {
+/// The models a key may run, as Cursor's API lists them (null when the catalog is unavailable).
+export async function cursorModels(urls: CursorUrls, apiKey: string): Promise<string[] | null> {
   const response = await profileFetch(`${urls.api}/v1/models`, { headers: { authorization: `Basic ${Buffer.from(`${apiKey}:`).toString("base64")}`, accept: "application/json" }, signal: AbortSignal.timeout(20_000) });
-  if (response.status === 401 || response.status === 403) return undefined;
-  if (!response.ok) throw new Error(`HTTP ${response.status}`);
+  if (!response.ok) return null;
   const body: Json = await response.json();
   const list: Json[] = Array.isArray(body) ? body : Array.isArray(body?.models) ? body.models : Array.isArray(body?.items) ? body.items : [];
   const ids = list.map((m) => (typeof m === "string" ? m : m?.id)).filter((id): id is string => typeof id === "string" && id !== "");

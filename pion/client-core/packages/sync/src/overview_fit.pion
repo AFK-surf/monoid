@@ -221,7 +221,8 @@ fn project_borrow_profile(p : base_codec::Json) -> base_codec::Json {
   let check = present::cj_at(p, "check")
   let efforts = present::cj_at(check, "modelEfforts")
   // Keep transient failures distinct from recovery even though both allow borrowing.
-  let unavailable = present::cj_string(check, "state") == Some("failed") || present::cj_string(check, "state") == Some("login")
+  let state = present::cj_string(check, "state")
+  let unavailable = state == Some("failed") || state == Some("login") || state == Some("needs_login")
   if present::cj_is_obj(efforts) || unavailable {
     let fields : Array[(String, base_codec::Json)] = []
     if present::cj_is_obj(efforts) { fields.push(("modelEfforts", efforts)) }

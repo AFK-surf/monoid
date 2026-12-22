@@ -43,7 +43,7 @@ fn enabled_profiles_of(overview : base_codec::Json) -> Array[base_codec::Json] {
 pub fn unavailable_check_state(check : base_codec::Json) -> Option[String] {
   match cj_string(check, "state") {
     Some("failed") if cj_string(check, "reason") == Some("transient") => None
-    Some(state) if state == "failed" || state == "login" => Some(state)
+    Some(state) if state == "failed" || state == "login" || state == "needs_login" => Some(state)
     _ => None
   }
 }

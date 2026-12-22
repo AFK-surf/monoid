@@ -145,6 +145,7 @@ function localAgy(p: Profile): boolean {
 
 /// How often allowances are asked again while someone follows.
 const QUOTA_EVERY_MS = 5 * 60_000;
+const TRANSIENT_RETRY_PER_ROUND = 4;
 /// Backoff ladder for consecutive unanswered quota reads (5m -> 15m -> 30m -> 60m cap), evaluated on the existing
 /// `QUOTA_EVERY_MS` polling tick without adding timers.
 const QUOTA_BACKOFF_STEPS_MS = [QUOTA_EVERY_MS, 3 * QUOTA_EVERY_MS, 6 * QUOTA_EVERY_MS, 12 * QUOTA_EVERY_MS] as const;
@@ -2963,7 +2964,8 @@ export class Accounts {
     if (profile.enabled === false && !allowDisabled) throw new Refusal(409, tr(lang, "station.profile.disabled", { profile: profile.name }));
     const kind = accessKind(profile);
     if (borrowed(profile) && kind === "subscription" && this.deps.shared) return this.checkBorrowed(profile, lang, stands, anew);
-    this.modelsAskedAt.set(id, this.background.now());
+    const startedAt = this.background.now();
+    this.modelsAskedAt.set(id, startedAt);
     // Signed in to Kimi: asked with its current token (renewed first where due), none once signed out.
     // The plan its models are read under: its allowance's as the check starts (an allowance read meanwhile says
     // nothing of a list asked before it), else the one the check itself says.
@@ -3222,7 +3224,7 @@ export class Accounts {
     if (!borrowed(profile) && check.state === "failed" && check.reason === "transient") {
       const streak = (this.#checkRetryBackoff.get(id)?.streak ?? 0) + 1;
       const delay = QUOTA_BACKOFF_STEPS_MS[Math.min(streak - 1, QUOTA_BACKOFF_STEPS_MS.length - 1)]!;
-      this.#checkRetryBackoff.set(id, { streak, retryAt: this.background.now() + delay });
+      this.#checkRetryBackoff.set(id, { streak, retryAt: startedAt + delay });
     } else this.#checkRetryBackoff.delete(id);
     this.keepCheck(id, check, false, !stands, anew);
     if (profileRestricted !== null && check.state === "ok" && !borrowed(profile)) {
@@ -3783,14 +3785,17 @@ export class Accounts {
   private retryDueTransientChecks(asked: ReadonlySet<string>) {
     if (this.closed || this.deps.checkOnStart === false || this.isConsoleOnly()) return;
     const now = this.background.now();
+    const ready: { id: string; due: number }[] = [];
     for (const p of this.profiles()) {
       const { id } = p;
       const check = this.checks.get(id);
       if (p.enabled === false || borrowed(p) || check?.state !== "failed" || check.reason !== "transient") continue;
       if (this.#checksRunning.has(id) || asked.has(id) || this.quotaPollingPaused(id)) continue;
       const due = this.#checkRetryBackoff.get(id)?.retryAt ?? (check.checkedAt > 0 ? check.checkedAt + QUOTA_EVERY_MS : 0);
-      if (now >= due) this.dispatchModelCheck(id, now);
+      if (now >= due) ready.push({ id, due });
     }
+    ready.sort((a, b) => a.due - b.due || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+    for (const { id } of ready.slice(0, TRANSIENT_RETRY_PER_ROUND)) this.dispatchModelCheck(id, now);
   }
 
   /// The allowance round's share of the hour's model reads: the oldest due first, at most what spreads every own
