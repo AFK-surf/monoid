@@ -38,6 +38,10 @@ struct ChooseState {
   show_unrunnable : Map[String, Bool]
   lent : Map[String, ChooseLent]
   lent_keys : Array[String]
+  /// The borrowing on its way for each control (`choose_borrow_slot`), by its number: none once it is answered, or let
+  /// go of before (`choose_borrow_void`).
+  borrowing : Map[String, Int]
+  mut borrow_seq : Int
   adding : Map[String, base_codec::Json]
   saving : Map[String, Int]
   saved_next : Map[String, base_codec::Json]
@@ -154,6 +158,8 @@ fn ChooseState::new() -> ChooseState {
     show_unrunnable: Map::new(),
     lent: Map::new(),
     lent_keys: [],
+    borrowing: Map::new(),
+    borrow_seq: 0,
     adding: Map::new(),
     saving: Map::new(),
     saved_next: Map::new(),
@@ -211,6 +217,7 @@ fn ChooseState::clear(self : ChooseState) -> Unit {
   self.hub_saved.clear()
   self.lent.clear()
   self.lent_keys.clear()
+  self.borrowing.clear()
   self.adding.clear()
   self.saving.clear()
   self.saved_next.clear()
@@ -273,6 +280,7 @@ fn ChooseState::drop_workspace(self : ChooseState, ws : String, stations : Array
   maps_drop(choose_keys_where(self.hub_rev, pick_of), fn(k : String) -> Unit { self.hub_rev.remove(k) })
   maps_drop(choose_keys_where(self.hub_sent, pick_of), fn(k : String) -> Unit { self.hub_sent.remove(k) })
   maps_drop(choose_keys_where(self.hub_saved, pick_of), fn(k : String) -> Unit { self.hub_saved.remove(k) })
+  maps_drop(choose_keys_where(self.borrowing, pick_of), fn(k : String) -> Unit { self.borrowing.remove(k) })
   maps_drop(choose_keys_where(self.lent, pick_of), fn(k : String) -> Unit { self.lent.remove(k) })
   let left : Array[String] = []
   for i in 0..<self.lent_keys.length() {

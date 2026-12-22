@@ -42,17 +42,18 @@ fn ClientCore::choose_set(self : ClientCore, station : String, of_name : String,
   let runtime_only = cj_string(params, "runtime").is_some() && !ch_given(params, "model")
   let clear = present::cj_true(params, "clear")
   if ch_given(params, "model") || clear {
-    self.choose_lent_drop(key)
+    self.choose_borrow_let_go(station, of_name)
+  } else if present::cj_false(params, "open") {
+    // (a borrowing cancelled before it was answered; one answered is on its way and stays)
+    self.choose_borrow_void(station, of_name)
   }
   if clear {
     match o {
       present::ChooseOf::ConnectNew(form) => {
         self.choose.adding.remove(choose_adding_key(station, form))
-        // (nothing drafted or borrowed under the preset's other control puts a model back)
+        // (nothing drafted under the preset's other control puts a model back)
         if choose_is_preset(o) {
-          let other = choose_pick_key(station, if form == "preset" { "connect-new:preset-auto" } else { "connect-new:preset" })
-          self.choose_lent_drop(other)
-          self.choose.drafts.remove(other)
+          self.choose.drafts.remove(choose_pick_key(station, if form == "preset" { "connect-new:preset-auto" } else { "connect-new:preset" }))
         }
       }
       present::ChooseOf::Board(id) => self.choose_put(choose_board_key(station, id), None)
@@ -177,6 +178,26 @@ fn ClientCore::choose_lent_drop(self : ClientCore, key : String) -> Unit {
   for i in 0..<left.length() {
     self.choose.lent_keys.push(left[i])
   }
+}
+
+/// What a borrowing asked from control `of_name` writes in the end: a preset's two controls keep one model.
+fn choose_borrow_slot(station : String, of_name : String) -> String {
+  choose_pick_key(station, if of_name == "connect-new:preset-auto" { "connect-new:preset" } else { of_name })
+}
+
+/// The control's borrowing still to be answered let go of: its answer puts nothing in the control.
+fn ClientCore::choose_borrow_void(self : ClientCore, station : String, of_name : String) -> Unit {
+  self.choose.borrowing.remove(choose_borrow_slot(station, of_name))
+}
+
+/// Every borrowing for the control let go of, answered or not: what is picked, saved or cleared there after it stands.
+fn ClientCore::choose_borrow_let_go(self : ClientCore, station : String, of_name : String) -> Unit {
+  self.choose_borrow_void(station, of_name)
+  let slot = choose_borrow_slot(station, of_name)
+  self.choose_lent_drop(slot)
+  // (the preset's other control's too)
+  let auto = choose_pick_key(station, "connect-new:preset-auto")
+  if slot == choose_borrow_slot(station, "connect-new:preset-auto") { self.choose_lent_drop(auto) }
 }
 
 /// `#pick` as `save`, `repick` and `borrow` read it: its value, refused where not known yet.
@@ -326,6 +347,7 @@ fn ClientCore::choose_save(self : ClientCore, station : String, of_name : String
     }
     return Ok(ChooseSaved::Done(base_codec::json_obj(done)))
   }
+  self.choose_borrow_let_go(station, of_name)
   let previous = self.choose.saved_next.get(key).unwrap_or(value)
   let text_of = fn(field : String) -> base_codec::Json {
     match cj_string(next, field) {
@@ -1121,14 +1143,22 @@ fn ClientCore::call_choose(self : ClientCore, id : Int64, call_name : String, ra
         Err(e) => return err(e)
       }
       let epoch = self.account_epoch
+      let slot = choose_borrow_slot(station, of_name)
+      self.choose_borrow_let_go(station, of_name)
+      self.choose.borrow_seq += 1
+      let seq = self.choose.borrow_seq
+      self.choose.borrowing.set(slot, seq)
       self.choose_perform_k("profile.share", op_params, fn(res : Result[base_codec::Json, protocol::CoreError]) -> Unit {
+        let wanted = self.account_epoch == epoch && self.choose.borrowing.get(slot) == Some(seq)
+        if wanted { self.choose.borrowing.remove(slot) }
         match res {
           Ok(_) => {
-            if self.account_epoch == epoch && self.write_refused(station).is_none() {
+            let borrowed = wanted && self.write_refused(station).is_none()
+            if borrowed {
               self.choose_lent(station, of_name, picks)
               self.choose_lent_now_run(station)
             }
-            self.reply_later(protocol::CoreEvent::Ok(id, base_codec::json_obj([("borrowed", base_codec::json_bool(true))]), None))
+            self.reply_later(protocol::CoreEvent::Ok(id, base_codec::json_obj([("borrowed", base_codec::json_bool(borrowed))]), None))
           }
           Err(e) => self.reply_later(protocol::CoreEvent::Err(id, e))
         }

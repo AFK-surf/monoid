@@ -1191,6 +1191,11 @@ struct PresetEditing {
   stations : signals::Signal[Array[String]]
   initial_model : signals::Signal[Option[codec::Json]]
   model_state : signals::Signal[Int]
+  // the picks saved in the model's panel not answered yet, those before `pick_gen` moved let go of; the control the last
+  // one answered was saved in, and what it held then (preset_pick_lags)
+  pick_pending : signals::Signal[Int]
+  pick_gen : signals::Ref[Int]
+  pick_over : signals::Signal[(String, Option[codec::Json])]
   name : ui::Field
   instructions : ui::Field
   mut auto : String
@@ -1233,6 +1238,9 @@ fn preset_dialog(src : sfbase::Source, w : sfbase::Workspace, address : String, 
     stations: signals::signal([]),
     initial_model: signals::signal(Option::None),
     model_state: signals::signal(0, same=fn(a, b) { a == b }),
+    pick_pending: signals::signal(0, same=fn(a, b) { a == b }),
+    pick_gen: signals::ref_new(0),
+    pick_over: signals::signal(("", Option::None)),
     name: ui::Field::new(),
     instructions: ui::Field::new(),
     auto: "",
@@ -1790,7 +1798,7 @@ fn preset_delete_ask(src : sfbase::Source, address : String, id : String, name :
 
 ///|
 /// The dialog's foot in node `v`: 删除 for one there (asked first), 取消, 创建 or 保存 (busy as it is saved; not while it
-/// has no folder or no name, or a clone of it is under way).
+/// has no folder or no name, a clone of it is under way, or the model just picked is not known yet).
 fn preset_foot(v : view::View, src : sfbase::Source, w : sfbase::Workspace, address : String, id : String, e : PresetEditing, close : () -> Unit) -> Unit {
   if id != "" {
     sf::button_node(v, fn() { sf::t("common.delete") }, fn() {
@@ -1808,7 +1816,7 @@ fn preset_foot(v : view::View, src : sfbase::Source, w : sfbase::Workspace, addr
         return false
       }
     }
-    true
+    e.pick_pending.get() == 0 && !preset_pick_lags(src, address, e)
   }
   sf::button_node(v, fn() { if id == "" { sf::t("web-main.preset.create") } else { sf::t("common.save") } }, fn() {
     e.saving.set(true)
@@ -1834,7 +1842,7 @@ fn preset_foot(v : view::View, src : sfbase::Source, w : sfbase::Workspace, addr
         let pick_v = signals::untracked(fn() {
           preset_pick_view(src, address, e, true)
         })
-        preset_picked(e, pick_v)
+        settings::field(pick_v, "value")
       }
       0 => e.initial_model.untracked()
       _ => Option::None
@@ -2468,26 +2476,51 @@ fn preset_pick_view(src : sfbase::Source, address : String, e : PresetEditing, p
 }
 
 ///|
-/// The model picked in the panel (`model_state` 2). One whose account is still on its way from another station is not
-/// there yet: the preset's own stands until it is.
-fn preset_picked(e : PresetEditing, view : Option[codec::Json]) -> Option[codec::Json] {
-  let value = settings::field(view, "value")
-  if settings::text(value, "model") == "" { e.initial_model.get() } else { value }
+/// Whether a pick the core has saved (`model_state` 2) is not in what its control says yet: the answer comes before the
+/// topic, which still says what the pick took the place of. A pick saved always changes that in its own control; the
+/// other one can hold the same before and after (it leaves the account out), so it is not compared.
+fn preset_pick_lags(src : sfbase::Source, address : String, e : PresetEditing) -> Bool {
+  if e.model_state.get() != 2 { return false }
+  let value = settings::field(preset_pick_view(src, address, e, true), "value")
+  let (of, over) = e.pick_over.get()
+  value is Option::None || (of == preset_pick_of(e) && value == over)
 }
 
 ///|
-/// `src` as the model's panel calls it: the preset takes what is picked there once the core has saved it (or has asked
-/// for the account it runs on), so a panel opened and left changes nothing. Told by the answers, not by the panel's
-/// `on_commit`: a choice saved as it is made (`modelInstant`) can be answered after the panel has closed.
-fn preset_pick_source(src : sfbase::Source, e : PresetEditing) -> sfbase::Source {
+/// `src` as the model's panel calls it: the preset takes what is picked there once the core has saved it, so a panel
+/// opened and left changes nothing. Told by the answers, not by the panel's `on_commit`: a choice saved as it is made
+/// (`modelInstant`) can be answered after the panel has closed.
+/// A model borrowed is the preset's as it was drafted once the station that has it agrees: the control holds it only
+/// as its account comes, which can take long, and a preset names a model, not where it runs.
+fn preset_pick_source(src : sfbase::Source, address : String, e : PresetEditing) -> sfbase::Source {
   sfbase::Source::{ ..src, call: fn(name, params, done) {
+    let saves = name == "pick.save"
+    if !saves && name != "pick.borrow" {
+      (src.call)(name, params, done)
+      return
+    }
+    let gen = e.pick_gen.v
+    let of = signals::untracked(fn() { preset_pick_of(e) })
+    let was = signals::untracked(fn() { preset_pick_view(src, address, e, true) })
+    if saves { e.pick_pending.set(e.pick_pending.untracked() + 1) }
     (src.call)(name, params, fn(res) {
-      match res {
-        Ok(said) => {
-          let took = (name == "pick.save" && settings::field(Some(said), "saved") != Some(codec::Json::False)) || name == "pick.borrow"
-          if took { e.model_state.set(2) }
+      if e.pick_gen.v == gen {
+        if saves { e.pick_pending.set(e.pick_pending.untracked() - 1) }
+        match (res, settings::field(was, "draft")) {
+          (Ok(said), _) if saves => if settings::field(Some(said), "saved") != Some(codec::Json::False) {
+            e.pick_over.set((of, settings::field(was, "value")))
+            e.model_state.set(2)
+          }
+          (Ok(said), Some(codec::Json::Object(drafted))) if settings::flag(Some(said), "borrowed") => {
+            // (its account is the copy's, not here yet)
+            let model = drafted.copy()
+            model.remove("profile")
+            model.remove("profiles")
+            e.initial_model.set(Some(codec::Json::Object(model)))
+            e.model_state.set(0)
+          }
+          _ => ()
         }
-        Err(_) => ()
       }
       done(res)
     })
@@ -2534,7 +2567,11 @@ fn preset_capsules_node(col : view::View, src : sfbase::Source, address : String
   }
   let pick_val = fn() {
     match e.model_state.get() {
-      2 => preset_picked(e, pick_v())
+      2 => {
+        // (the preset's own, where the control held none, till it says the one picked)
+        let value = settings::field(pick_v(), "value")
+        if settings::text(value, "model") == "" && preset_pick_lags(src, address, e) { e.initial_model.get() } else { value }
+      }
       0 => e.initial_model.get()
       _ => Option::None
     }
@@ -2658,7 +2695,8 @@ fn preset_capsules_node(col : view::View, src : sfbase::Source, address : String
       }, model_words, has_model, fn(btn) {
         let of = signals::untracked(fn() { preset_pick_of(e) })
         let state_was = e.model_state.untracked()
-        if state_was != 2 {
+        // (one picked and not answered yet stays: starting again would take its place)
+        if state_was != 2 && e.pick_pending.untracked() == 0 {
           // The panel starts from the preset's own model, or from none: never from what the last dialog left picked,
           // which would stay where the core cannot take this one's model (no station up lists it now).
           (src.call)(
@@ -2682,9 +2720,11 @@ fn preset_capsules_node(col : view::View, src : sfbase::Source, address : String
           }
         }
         let (x, y, w, h) = btn.placed_window_now()
-        let src = preset_pick_source(src, e)
+        let src = preset_pick_source(src, address, e)
         open_triple_panel(src, address, of, .At(x, y, w, h), asks=fn(borrow) { borrow_ask(src, address, of, borrow) })
       }, fn() { sf::t("web-main.preset.clearModel") }, fn() {
+        e.pick_gen.v += 1
+        e.pick_pending.set(0)
         e.model_state.set(1)
         e.initial_model.set(Option::None)
         (src.call)(

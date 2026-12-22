@@ -216,3 +216,65 @@ test "choose preset auto: the runtime picked stays where the stations left run t
   let _ = ch_ok(core, 4, "pick.save", cpa_params(CPA_AUTO, ",\"runtime\":\"agy\""))
   ch_must(ch_s(cpa_slot(core), "runtime") == "agy", "another runtime picked: " + base_codec::json_stringify(cpa_slot(core)))
 }
+
+/// Maple's preset control borrows Opus from Elm: the runtime, the core and Elm, whose answer (`cpa_lend`) is awaited.
+fn cpa_borrow(of_name : String) -> (effect::Runtime, ClientCore, ChStation) {
+  let rt = effect::Runtime::new()
+  let (core, elm, _) = cp_core(rt, ChStation::new())
+  ch_overview(core, "st1", cpa_maple("", true))
+  // (Elm is outside the pool: what a station in it runs needs no borrowing)
+  ch_overview(core, "st2", union_overview("claude-opus-5-6", "claude", 4).replace("\"autoChats\":{\"enabled\":true},", ""))
+  ch_overview(core, "st3", union_overview("gemini-4-neon", "agy", 0))
+  let _ = ch_ok(core, 1, "pick.save", cpa_params(of_name, ",\"model\":\"gpt-6-astra\",\"runtime\":\"codex\""))
+  let _ = ch_ok(core, 2, "pick.set", cpa_params(of_name, ",\"otherStations\":true,\"model\":\"claude-opus-5-6\""))
+  ch_must(ch_call(core, 3, "pick.borrow", cpa_params(of_name, "")).is_none(), "borrowing asked")
+  let _ = rt.run_ready()
+  (rt, core, elm)
+}
+
+/// Maple as its overview says it: its Codex account and, `more`, a copy lent to it; in the pool or not.
+fn cpa_maple(more : String, pool : Bool) -> String {
+  "{\"accountSubsets\":true," + (if pool { "\"autoChats\":{\"enabled\":true}," } else { "" }) + "\"profiles\":[{\"id\":\"c1\",\"name\":\"Codex\",\"runtimes\":[\"codex\"],\"models\":[\"gpt-6-astra\"],\"access\":{\"kind\":\"subscription\"}}" + more + "]}"
+}
+
+fn cpa_lend(rt : effect::Runtime, core : ClientCore, elm : ChStation) -> String {
+  elm.answer("POST", "/profiles/a/share", 200, "{}")
+  let _ = rt.run_ready()
+  ch_text(ch_later(core, 3), ["ok", "borrowed"])
+}
+
+fn cpa_copy_comes(rt : effect::Runtime, core : ClientCore) -> Unit {
+  ch_overview(core, "st1", cpa_maple(",{\"id\":\"ac\",\"runtimes\":[\"claude\"],\"models\":[\"claude-opus-5-6\"],\"share\":{\"id\":\"sh1\",\"role\":\"user\",\"host\":\"st2\"},\"check\":{\"state\":\"ok\"}}", true))
+  core.choose_overview_came(ch_st("st1"))
+  let _ = rt.run_ready()
+}
+
+test "choose preset auto: a borrowing cancelled, cleared or picked over before its answer puts nothing in the preset" {
+  for undo in [(CPA_ONE, ",\"open\":false", "gpt-6-astra"), (CPA_ONE, ",\"clear\":true", ""), (CPA_AUTO, ",\"clear\":true", ""), (CPA_AUTO, ",\"model\":\"gemini-4-neon\"", "gpt-6-astra")] {
+    let (rt, core, elm) = cpa_borrow(CPA_ONE)
+    let _ = ch_ok(core, 4, "pick.set", cpa_params(undo.0, undo.1))
+    let said = cpa_lend(rt, core, elm)
+    ch_must(said == "false", undo.0 + undo.1 + ": not borrowed for it: " + said)
+    ch_must(!core.choose_lent_on(ch_st("st1")) && core.choose.lent_keys.length() == 0, undo.1 + ": nothing on its way")
+    cpa_copy_comes(rt, core)
+    ch_must(present::cj_text(cpa_slot(core), "model").unwrap_or("") == undo.2, undo.0 + undo.1 + ": the preset's as it was: " + base_codec::json_stringify(cpa_slot(core)))
+  }
+}
+
+test "choose preset auto: a borrowing answered outlasts its panel, and never a model saved after it" {
+  let (rt, core, elm) = cpa_borrow(CPA_ONE)
+  ch_must(cpa_lend(rt, core, elm) == "true", "borrowed")
+  let _ = ch_ok(core, 4, "pick.set", cpa_params(CPA_ONE, ",\"open\":true"))
+  let _ = ch_ok(core, 5, "pick.set", cpa_params(CPA_ONE, ",\"open\":false"))
+  let panel = ch_pick(core, 6, ch_st("st1"), CPA_ONE)
+  ch_must(ch_text(panel, ["value", "model"]) == "gpt-6-astra" && ch_text(panel, ["draft", "model"]) == "claude-opus-5-6", "on its way: drafted, not held: " + ch_s(panel, "value"))
+  cpa_copy_comes(rt, core)
+  ch_must(ch_s(cpa_slot(core), "model") == "claude-opus-5-6", "held as its copy comes: " + base_codec::json_stringify(cpa_slot(core)))
+  for pair in [(CPA_ONE, CPA_AUTO), (CPA_AUTO, CPA_ONE)] {
+    let (rt, core, elm) = cpa_borrow(pair.0)
+    ch_must(cpa_lend(rt, core, elm) == "true", "borrowed from " + pair.0)
+    let _ = ch_ok(core, 4, "pick.save", cpa_params(pair.1, ",\"model\":\"gpt-6-astra\",\"runtime\":\"codex\",\"effort\":\"high\""))
+    cpa_copy_comes(rt, core)
+    ch_must(ch_s(cpa_slot(core), "model") == "gpt-6-astra", pair.1 + " saved after stands: " + base_codec::json_stringify(cpa_slot(core)))
+  }
+}
