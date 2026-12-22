@@ -1901,7 +1901,19 @@ fn replace_row_tolerant(
     q_sb.write_string("?")
   }
   match db.run("INSERT OR REPLACE INTO " + table + " (" + col_sb.to_string() + ") VALUES (" + q_sb.to_string() + ")", args) {
-    Ok(_) => Ok(())
+    Ok(_) => {
+      if table == "entries" {
+        match db.has_schema("table", "search_sidecar_epoch") {
+          Ok(true) => match db.run("UPDATE search_sidecar_epoch SET epoch = epoch + 1 WHERE id = 1", []) {
+            Ok(_) => ()
+            Err(e) => return Err(e)
+          }
+          Ok(false) => ()
+          Err(e) => return Err(e)
+        }
+      }
+      Ok(())
+    }
     Err(e) => Err(e)
   }
 }

@@ -2471,7 +2471,10 @@ test("sparse checkouts include local actions and the modules their jobs run", t 
             visit("pion/station-host/tests/ci-tap-suites.json");
             visit("pion/rules/js/rules.wasm");
             visit("cloud/pnpm-lock.yaml");
-            if (job === "station-host-rows-parity") visit("pion/station/packages/builders_legacy/src/activity.pion");
+            if (job === "station-host-rows-parity") {
+              visit("pion/station/packages/builders_legacy/src/activity.pion");
+              visit("pion/station/packages/builders_search/src/search_sidecar_epoch.pion");
+            }
             if (shard.startsWith("blackbox-")) {
               // Match run-node-http-blackbox.mjs discovery, including suites absent from the manifest.
               const dir = "pion/station-host/tests/e2e";
