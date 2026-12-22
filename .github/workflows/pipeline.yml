@@ -1905,6 +1905,7 @@ jobs:
           CLOUDFLARE_API_TOKEN: ${{ secrets.MONOID_CLOUDFLARE_API_TOKEN }}
           GITHUB_RUNNER: ${{ runner.environment }}
           MISSING_MAC: ${{ needs.plan.outputs.missing_mac_station_pion_list }}
+          STATION_HOST_SYMMAP_DIR: ${{ runner.temp }}/symmaps
         run: |
           limit=()
           if [ "$GITHUB_RUNNER" != self-hosted ]; then
@@ -1935,6 +1936,16 @@ jobs:
         uses: ./.github/actions/pion-cas
         timeout-minutes: 1
         with: { mode: save, slot: natives-mac-station-pion-darwin-arm64, key: "${{ steps.pion-cas.outputs.key }}", hit: "${{ steps.pion-cas.outputs.hit }}" }
+      - name: Upload darwin-arm64 station-pion symbol map
+        uses: actions/upload-artifact@v7
+        timeout-minutes: 1
+        continue-on-error: true
+        with:
+          name: station-pion-symmap-darwin-arm64-${{ github.sha }}
+          path: ${{ runner.temp }}/symmaps
+          if-no-files-found: ignore
+          retention-days: 30
+          compression-level: 0
 
   # A branch's the rest of main's Apple parts, into macos-ci's cache, only while vars.MINI1 is 'on': a job queued for
   # macos-ci with Mini1 away held the branch's run in progress, its concurrency group with it (2026-11-17), and a
@@ -4233,7 +4244,7 @@ jobs:
           # compiles the separate --release CAS stream.
           t_p1=$(date +%s)
           # (the release build, which refuses a binary linking anything but Apple's own: otool -L)
-          bash pion/station-host/scripts/build.sh darwin-arm64 "$binary" & p_bin=$!
+          STATION_HOST_SYMMAP_DIR="$RUNNER_TEMP/symmaps" bash pion/station-host/scripts/build.sh darwin-arm64 "$binary" & p_bin=$!
           (
             set -euo pipefail
             pionc build pion/station-host/host_connects/tests -o "$hc_bin"
@@ -4260,6 +4271,7 @@ jobs:
           p_dbg=
           if [ "$brc" -ne 0 ]; then exit "$brc"; fi
           file "$binary" | grep -E 'Mach-O 64-bit executable arm64'
+          python3 -c 'import gzip, sys; d = gzip.open(sys.argv[1], "rt", errors="replace").read(); sys.exit(0 if "pion_rt_allocator_slab_sample" in d else 1)' "$RUNNER_TEMP/symmaps/station-pion-darwin-arm64.nm.gz"
           t_p2=$(date +%s)
           echo "station-host-macos-build: phase1 build in $(( t_p2 - t_p1 ))s"
           # Overlap merge_group artifact packing with Phase 2 tests; $binary is immutable after Phase 1.
@@ -4366,6 +4378,17 @@ jobs:
           path: ${{ runner.temp }}/mq-station-pion-pack
           retention-days: 1
           compression-level: 1
+      - name: Upload merge_group station-pion symbol map (darwin-arm64)
+        if: github.event_name == 'merge_group' && steps.mq-pack.outputs.mq_upload == 'true'
+        uses: actions/upload-artifact@v7
+        timeout-minutes: 1
+        continue-on-error: true
+        with:
+          if-no-files-found: ignore
+          name: station-pion-symmap-darwin-arm64-${{ steps.mq-pack.outputs.native_key }}
+          path: ${{ runner.temp }}/symmaps/station-pion-darwin-arm64.nm.gz
+          retention-days: 30
+          compression-level: 0
       - id: cas-save-budget
         if: always() && !cancelled() && runner.environment != 'self-hosted'
         run: |
