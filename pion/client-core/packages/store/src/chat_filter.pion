@@ -549,48 +549,25 @@ fn merge_visible(
 ) -> sql::SqlResult[Array[ChatWindowRow]] {
   let n = q.limit
   let more = n - prefix.length()
+  if more <= 0 { return sql::SqlResult::Ok(prefix.copy()) }
   let cursors : Map[String, (Int, ChatWindowRow)] = Map::new()
   for row in prefix {
     let used = match cursors.get(row.station) { Some((i, _)) => i; None => 0 }
     cursors.set(row.station, (used + 1, row))
   }
-  let seek = (if q.mine { "" } else { visible_after + "0 UNION ALL " }) +
-  visible_after + "1 ORDER BY pinned_at DESC, last_active DESC, ord, id LIMIT ?5"
-  let stmt = (if q.mine { "" } else { visible_station + "0 UNION ALL " }) +
-  visible_station + "1 ORDER BY pinned_at DESC, last_active DESC, ord, id LIMIT ?4 OFFSET ?5"
-  let kt = sql::SqlParam::Text(keyed_apart(q.apart_threads))
-  let ks = sql::SqlParam::Text(keyed_apart(q.apart_sessions))
+  let apart = q.apart_threads.length() > 0 || q.apart_sessions.length() > 0
+  let seek = merge_visible_seek_sql(q.mine, apart)
+  let stmt = merge_visible_stmt_sql(q.mine, apart)
+  let kt = sql::SqlParam::Text(if apart { keyed_apart(q.apart_threads) } else { "" })
+  let ks = sql::SqlParam::Text(if apart { keyed_apart(q.apart_sessions) } else { "" })
   let first = if stations.length() == 1 { more } else { more / stations.length() + 1 }
   let page = fn(station : String, offset : Int, last : Option[ChatWindowRow]) -> sql::SqlResult[WindowPage] {
-    let start = match cursors.get(station) { Some((i, _)) => i; None => 0 }
-    let read = offset - start
-    let want = if read == 0 { first } else { read }
-    let size = if want < more - read { want } else { more - read }
-    let rows : Array[ChatWindowRow] = []
-    let got = match last {
-      Some(r) if r.pinned_at.is_none() && prefix.length() > 0 =>
-      read_window(db, seek, [sql::SqlParam::Text(station), sql::SqlParam::Int64(r.last_active),
-        sql::SqlParam::Double(r.ord), sql::SqlParam::Text(r.id), sql::SqlParam::Int(size)], rows)
-      _ => read_window(db, stmt, [sql::SqlParam::Text(station), kt, ks, sql::SqlParam::Int(size), sql::SqlParam::Int(offset)], rows)
-    }
-    match got {
-      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-      _ => ()
-    }
-    let end = offset + rows.length()
-    let count = match counts { Some(ns) => ns.get(station).unwrap_or((n, 0)).0; None => n }
-    let next = if rows.length() == size && end - start < more && end < count { end } else { 0 }
-    sql::SqlResult::Ok(WindowPage::{ rows: rows, at: 0, next: next })
+    merge_visible_page(db, counts, cursors, n, more, first, apart, seek, stmt, kt, ks, station, offset, last)
   }
   let heap : Array[WindowPage] = []
-  for station in stations {
-    let cursor = cursors.get(station)
-    let (offset, last) = match cursor { Some((i, row)) => (i, Some(row)); None => (0, None) }
-    if counts is Some(ns) && ns.get(station) is Some((count, _)) && offset >= count { continue }
-    match page(station, offset, last) {
-      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-      sql::SqlResult::Ok(p) => if p.rows.length() > 0 { heap.push(p) }
-    }
+  match fill_visible_heap(db, q, counts, stations, prefix.length(), cursors, n, more, first, apart, seek, stmt, kt, ks, heap) {
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(_) => ()
   }
   let out = prefix.copy()
   let mut size = heap.length()
