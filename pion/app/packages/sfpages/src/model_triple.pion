@@ -1424,9 +1424,10 @@ fn triple_body_node(b : view::View, src : sfbase::Source, station : String, of :
         return if said_twice().contains(k) { "model/" + picked() } else { k }
       }
     }
-    // (one taken out since it was pressed is no row)
+    // (one with no row here, taken out since it was pressed or pressed a level further, is told by its model's)
     let (key, model) = contents.pressed.get()
-    if key != "" && model == picked() && (key.starts_with("model/") || collections::arr_iter(combos()).any(fn(x) { triple_combo_key(Some(x)) == key })) { return key }
+    let there = if key.starts_with("model/") { own_row() } else { collections::arr_iter(combos()).any(fn(x) { triple_combo_key(Some(x)) == key }) }
+    if key != "" && model == picked() && there { return key }
     if own_row() { return "model/" + picked() }
     same_model().unwrap_or("model/" + picked())
   }

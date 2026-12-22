@@ -650,6 +650,28 @@ test "a configuration changed under its row is starred as it now runs, its own a
 }
 
 ///|
+test "small, many models: one picked a level further, then changed to how no row runs, is told by its model's configuration" {
+  let src = sfapp::fixture_app("newchat-providers-model")
+  let t = ui::Tester::new(fn(c) { sfapp::view(c, src) }, tree=sfapp::app_tree(src), w=390.0, h=844.0, platform=2)
+  t.run_for(sfapptest::squeeze_opening)
+  for l in ["全部模型", "OpenAI", "GPT-6 Astra"] {
+    t.click(.Button, label=l)
+    t.run_for(ui::move_most_ms)
+  }
+  for _ in 0..<2 {
+    t.click(.Button, label="返回")
+    t.run_for(ui::move_most_ms)
+  }
+  let (x, y, w, h) = t.get(.Slider, label="思考深度").rect
+  t.tap(x + w * 0.05, y + h / 2.0)
+  t.run_for(ui::move_most_ms)
+  let lit = collections::arr_filter(t.boxes_held(), fn(b) { b.kind == "text" && b.text == "GPT-6 Astra" && b.y < y && b.opacity > 0.0 })
+  let weights = collections::arr_map(lit, fn(b) { b.weight })
+  let most = collections::arr_fold(weights, 0, fn(m, v) { if v > m { v } else { m } })
+  if lit.length() < 2 || collections::arr_filter(weights, fn(v) { v == most }).length() != 1 { panic("one row and no more is drawn picked") }
+}
+
+///|
 /// The model's panel of a new chat with what `of` makes of its topic `pick`.
 fn model_pop_pick(of : (collections::OrderedMap[String, codec::Json]) -> Unit, w : Double, h : Double, platform : Int) -> ui::Tester {
   let base = sfapp::fixture_app("newchat-model")

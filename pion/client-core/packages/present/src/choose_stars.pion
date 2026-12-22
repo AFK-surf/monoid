@@ -76,11 +76,14 @@ pub fn offered_combos(
   overview_known : Bool,
   lang : String,
 ) -> (Array[base_codec::Json], Array[base_codec::Json]) {
+  // (the last starred first, so the most kept are the last that run here; then told the first starred first)
   let ranked : Array[base_codec::Json] = []
-  for i in (if starred.length() > combo_stars_most { starred.length() - combo_stars_most } else { 0 })..<starred.length() {
-    ranked.push(cj_with(starred[i], "count", base_codec::json_int(starred.length() - i)))
+  for i in 0..<starred.length() {
+    ranked.push(cj_with(starred[i], "count", base_codec::json_int(i + 1)))
   }
-  let pins = frequent_combos(ranked, options, current, fixed, show_runtime, ultrafast_available, overview_known, lang, most=ranked.length())
+  let latest = frequent_combos(ranked, options, current, fixed, show_runtime, ultrafast_available, overview_known, lang, most=combo_stars_most)
+  let pins : Array[base_codec::Json] = []
+  for i in 0..<latest.length() { pins.push(latest[latest.length() - 1 - i]) }
   let used : Array[base_codec::Json] = []
   for c in frequent_combos(history, options, current, fixed, show_runtime, ultrafast_available, overview_known, lang, most=CHOOSE_NEAR + pins.length()) {
     let mut pinned = false
