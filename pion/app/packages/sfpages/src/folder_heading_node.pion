@@ -125,8 +125,11 @@ fn list_day_or_group_heading_node(line : view::View, src : sfbase::Source, ws : 
           // the rows' end column, as the folders' section's + is)
           .then(end_in(row, end_w()))
           .then(if at != .Whole && (!loose() || loose_can_collapse()) { compact_side_corners() } else if loose() { folder_loose_head_at } else { ui::style() })
-          .then(if at != .Whole && !loose() { compact_row_apart } else { ui::style() })
+          .then(if at != .Whole && (!loose() || loose_can_collapse()) { compact_row_apart } else { ui::style() })
         }, loc="src/sfpages/folder_heading_node.pion@stillfail")
+        let row_hover = fn() { at != .Whole && !fdrag_actions_hidden() && !finger() && sf::lit_in_node(row) }
+        // (an expanded bare unclassified row shows a hairline divider instead of a full-row hover pill)
+        let row_lit = fn() { row_hover() && (folder() != "" || (loose_can_collapse() && (!loose_inline_rule() || collapsed()))) }
         row
         .row(.Is(true), loc="src/sfpages/folder_heading_node.pion@stillfail")
         .lines_up(.Is(Some(.Middle)), loc="src/sfpages/folder_heading_node.pion@stillfail")
@@ -144,7 +147,7 @@ fn list_day_or_group_heading_node(line : view::View, src : sfbase::Source, ws : 
         }), loc="src/sfpages/folder_heading_node.pion@stillfail")
         // (a folder's or collapsible unclassified line pointed at on a desktop lit as a chat's is, its corners the
         // list's rows' (Arc's); none while a chat is held over it, which draws its own)
-        .ground(.By(fn() { if at != .Whole && (folder() != "" || loose_can_collapse()) && !fdrag_actions_hidden() && !finger() && sf::lit_in_node(row) { sf::theme().p.hover } else { 0L } }), loc="src/sfpages/folder_heading_node.pion@stillfail")
+        .ground(.By(fn() { if row_lit() { sf::theme().p.hover } else { 0L } }), loc="src/sfpages/folder_heading_node.pion@stillfail")
         |> ignore
         // (its folder's mark, open while it is: the closed one and the open one put over each other, the one going as the
         // other comes, a little smaller as it goes; put at once on reuse, another group, a wake, an answer or reduced
@@ -288,7 +291,7 @@ fn list_day_or_group_heading_node(line : view::View, src : sfbase::Source, ws : 
                 .alpha(.By(fn() { open_t.shown(hl) }), loc="src/sfpages/folder_heading_node.pion@stillfail")
                 |> ignore
                 hl.box(fn(rule) {
-                  rule.grow(.Is(1.0), loc="src/sfpages/folder_heading_node.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfpages/folder_heading_node.pion@stillfail").height(.Is(Some(1.0)), loc="src/sfpages/folder_heading_node.pion@stillfail").ground(.By(fn() { sf::alpha(sf::theme().p.text, 0.08) }), loc="src/sfpages/folder_heading_node.pion@stillfail") |> ignore
+                  rule.grow(.Is(1.0), loc="src/sfpages/folder_heading_node.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfpages/folder_heading_node.pion@stillfail").height(.Is(Some(1.0)), loc="src/sfpages/folder_heading_node.pion@stillfail").ground(.By(fn() { sf::alpha(sf::theme().p.text, if row_hover() && loose_can_collapse() && !collapsed() { 0.16 } else { 0.08 }) }), loc="src/sfpages/folder_heading_node.pion@stillfail") |> ignore
                 }, loc="src/sfpages/folder_heading_node.pion@stillfail")
                 |> ignore
               }, loc="src/sfpages/folder_heading_node.pion@stillfail")

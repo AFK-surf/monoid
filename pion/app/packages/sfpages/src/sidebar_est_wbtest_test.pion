@@ -346,6 +346,22 @@ test "bare unclassified heading puts the hairline inline with its actions, toggl
           panic("platform=\{platform} organizes=\{organizes}: gap \{left_btn_x - (rule.0 + rule.2)} < 6.0")
         }
       }
+      // Hovering on desktop keeps the hairline divider with no full-row hover pill and no label swap.
+      if platform == 0 && at == .Side {
+        let btn_r = t.get(.Button, has="未归类").rect
+        t.move_to(btn_r.0 + 36.0, btn_r.1 + 14.0)
+        t.draw()
+        let hover_bg = sf::theme().p.hover
+        let pills = collections::arr_filter(t.drawn_rects(), fn(r) { r.4 == hover_bg && r.2 > 100.0 && (r.1 - btn_r.1).abs() < 1.0 })
+        if !pills.is_empty() { panic("platform=0 organizes=\{organizes}: expanded hairline row must not draw a full-row hover pill") }
+        let hover_ink = sf::alpha(sf::theme().p.text, 0.16)
+        let hover_rules = collections::arr_filter(t.drawn_rects(), fn(r) { r.4 == hover_ink && r.3 <= 1.01 && r.2 > 40.0 })
+        if hover_rules.length() != 1 { panic("platform=0 organizes=\{organizes}: expected 1 hovered hairline, got \{hover_rules.length()}") }
+        if t.find("未归类") is Some(_) { panic("platform=0 organizes=\{organizes}: hovered expanded hairline must keep divider, not show 未归类") }
+        if t.find("2") is Some(_) { panic("platform=0 organizes=\{organizes}: hovered expanded hairline must not show count") }
+        t.move_to(0.0, 190.0)
+        t.draw()
+      }
       // Collapsing swaps the inline hairline for title + count with zero vertical jump.
       t.click(.Button, has="未归类")
       t.run_for(ui::move_most_ms)
@@ -363,8 +379,8 @@ test "bare unclassified heading puts the hairline inline with its actions, toggl
     }
     t.dispose()
   }
-  run_case([folder, unfiled], 0, 280.0, .Side, false, 28.0)
-  run_case([folder, unfiled], 0, 280.0, .Side, true, 28.0)
+  run_case([folder, unfiled], 0, 280.0, .Side, false, 30.0)
+  run_case([folder, unfiled], 0, 280.0, .Side, true, 30.0)
   run_case([folder, unfiled], 2, 390.0, .Whole, false, 44.0)
   run_case([folder, unfiled], 2, 390.0, .Whole, true, 44.0)
   run_case([unfiled], 0, 280.0, .Side, true, 0.0)

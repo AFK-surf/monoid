@@ -19527,7 +19527,7 @@ let folder_loose_head_at : ui::Style = ui::style(radius=.Exact(0.0))
 let folder_head_least : Double = 28.0
 let folder_head_touch_least : Double = 44.0
 
-// (the unclassified's inline hairline row on a desktop: 2pt top/bottom around 24pt keys so hover pills never touch adjacent rows)
+// (the unclassified's inline hairline row on a desktop: 2pt top/bottom padding around 24pt keys inside the 28pt row; compact_row_apart separates adjacent rows)
 let folder_loose_inline_side : ui::Style = ui::css("row w=Full pt=S0_5 pb=S0_5 align=ACenter")
 
 // (the hairline over the unclassified, apart from the folders over it and from its heading)
