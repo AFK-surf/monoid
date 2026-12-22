@@ -430,7 +430,7 @@ fn SyncScheduler::shared_slice_k(self : SyncScheduler, s : SharedDeltaSlice, gen
     ev.settle_shared_unwritten(s.read_gen)
     ev.clear_staged_delta()
     let first = match s.listing { Some(l) => l.first; None => false }
-    ev.publish_changed_rows(s.affected, first)
+    ev.publish_changed_rows(s.affected, first, listed_now=first)
     ev.read_committed(OverlayDomain::Shared, s.archive)
     self.pending_refresh.remove(s.key)
     if !s.marks_handoff { self.completed_order.push("snapshot") }

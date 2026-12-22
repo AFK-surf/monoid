@@ -433,9 +433,12 @@ pub struct RowCommit {
   moved : Bool
 }
 
-fn StationEvents::publish_changed_rows(self : StationEvents, ids : Array[String], first : Bool) -> Unit {
+fn StationEvents::publish_changed_rows(self : StationEvents, ids : Array[String], first : Bool, listed_now : Bool = false) -> Unit {
   if ids.length() == 0 {
     self.take_rows_told(first)
+    if listed_now {
+      self.outbox.tell(CoreEvent::OverlayApplied(self.station, "", "chats_listed"))
+    }
     return
   }
   let commit = RowCommit::{ changed: None, moved: false }
