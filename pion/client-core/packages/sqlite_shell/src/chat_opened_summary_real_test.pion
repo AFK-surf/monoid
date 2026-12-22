@@ -54,10 +54,7 @@ test "opened summary: active names on a cold and warm WAL connection, aliases an
     for i in 0..<n { group.push(if mixed && i == 4 { ("ws/b", "s-4") } else { targets[i] }) }
     group.push(targets[0])
     let start = sh.ran.length()
-    let reader_file = match sh.db_of(reader.id) { Some(d) => d; None => panic("missing reader") }
-    let miss0 = reader_file.cache_misses()
     let rows = cor_ok(store::chat_opened_summary_active(reader, group))
-    if mixed { cor_must(reader_file.cache_misses() - miss0 <= 60L, "mixed cold page misses: " + (reader_file.cache_misses() - miss0).to_string()) }
     let mut counted = false
     let mut filtered = false
     for i in start..<sh.ran.length() {
@@ -89,6 +86,34 @@ test "opened summary: active names on a cold and warm WAL connection, aliases an
   }
   for n in [5, 8, 16, 31, 32, 37, 38, 40, 80, 127, 128, 500] { check(n, n >= 38, false) }
   for n in [80, 500] { check(n, true, true) }
+  // Finish derived columns inserted on reader so cold_mixed opens with chat_creator verified
+  // and measures the real listed MATERIALIZED scan on a fresh cold WAL connection.
+  cor_must(!cor_ok(store::derive_chat_step_in(reader, 2000)), "all mixed rows derived")
+  let mixed_500 : Array[(String, String)] = []
+  for i in 0..<500 { mixed_500.push(if i == 4 { ("ws/b", "s-4") } else { targets[i] }) }
+  mixed_500.push(targets[0])
+  let cold_mixed = cor_ok(store::open_account_db(sh.sh, "summary")).db
+  let cold_file = match sh.db_of(cold_mixed.id) { Some(d) => d; None => panic("missing cold mixed reader") }
+  let cold_start = sh.ran.length()
+  let cold_miss0 = cold_file.cache_misses()
+  let cold_rows = cor_ok(store::chat_opened_summary_active(cold_mixed, mixed_500))
+  let cold_misses = cold_file.cache_misses() - cold_miss0
+  cor_must(cold_mixed.id != reader.id, "cold mixed uses a separate connection")
+  cor_must(sh.ran.length() - cold_start == 1, "cold mixed active summary uses 1 SQL: " + (sh.ran.length() - cold_start).to_string())
+  let cold_sql = sh.ran[cold_start]
+  cor_must(cold_sql.contains("INDEXED BY chat_listed") && cold_sql.contains("c.session <> c.id") && cold_sql.contains("MATERIALIZED") && !cold_sql.contains("INDEXED BY chat_session"), "cold mixed uses listed materialized scan")
+  cor_must(cold_misses > 0L && cold_misses <= 60L, "cold mixed 500 page misses: " + cold_misses.to_string())
+  let cold_expected = cor_ok(store::chat_named_many(cold_mixed, mixed_500, false))
+  cor_must(cold_rows.length() == 5, "cold mixed five active pairs")
+  for t in mixed_500 {
+    let key = t.0 + "\u{1}" + t.1
+    if cold_expected.get(key) is Some(chat) && !chat.archived {
+      cor_must(cold_rows.get(key) is Some(row) && row.id == chat.id && (row.record.is_none() || row.record == chat.json), "cold mixed same active record as named lookup")
+    } else {
+      cor_must(!cold_rows.contains(key), "cold mixed archived or missing")
+    }
+  }
+  cold_mixed.close()
   let odd = "quote\"\\\n\u{2}key"
   cor_chat(reader, "ws/b", odd, odd, 0, 0.0, "escaped", 8000)
   cor_chat(reader, "ws/b", "null-session", "unused", 0, 0.0, "no session", 8001)

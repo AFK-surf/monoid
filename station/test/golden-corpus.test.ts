@@ -391,6 +391,7 @@ test("golden-corpus pi: production piSetup/piProvider contract", () => {
   for (const c of cases) {
     const provider = piProvider(c.input.route, c.input.model, c.input.effort, c.input.sessionRoute);
     assert.equal(provider.compat?.supportsDeveloperRole, c.expected.supportsDeveloperRole, c.id);
+    assert.equal(provider.compat?.supportsStore, c.expected.supportsStore, c.id);
     const setup = piSetup(
       c.input.route,
       c.input.model,

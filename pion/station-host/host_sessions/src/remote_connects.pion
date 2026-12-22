@@ -1036,7 +1036,7 @@ fn peer_owns_learned_connect(data : String, local : String, peer : String, works
 /// `account`: a new chat's run and why it is refused where the workspace's scheduling policy is in force
 /// (connect_account_sched.pion `connect_run`, of the event and the connect's bind as its station said it: the hub's
 /// description's, else the one the forwarding station sent), none given: as with no policy.
-fn handle_connect_event_db(db : sql_db::Db, data : String, here : String, home_ws : Option[String], now : Int64, peer : String, workspace : String, request : base_codec::Json, imported : Option[String] = None, account : Option[(host_connects::ConnectInboundEvent, base_codec::Json) -> (Option[InboundRun], String)] = None, made~ : Array[String] = [], on_rows~ : Option[(Array[base_codec::Json]) -> Unit] = None, hub_inbox_key : Option[station_store::HubInboxScope] = None, hub_relay_key : Option[station_store::HubRelayDedupKey] = None, hub_dup~ : Array[Bool] = [], told_bots~ : Option[Mutex[Map[String, Array[String]]]] = None, cfg_json : base_codec::Json = base_codec::json_null()) -> Result[Bool, String] {
+fn handle_connect_event_db(db : sql_db::Db, data : String, here : String, home_ws : Option[String], now : Int64, peer : String, workspace : String, request : base_codec::Json, imported : Option[String] = None, account : Option[(host_connects::ConnectInboundEvent, base_codec::Json) -> (Option[InboundRun], String)] = None, made~ : Array[String] = [], on_rows~ : Option[(Array[base_codec::Json]) -> Unit] = None, hub_inbox_key : Option[station_store::HubInboxScope] = None, hub_relay_key : Option[station_store::HubRelayDedupKey] = None, hub_dup~ : Array[Bool] = [], told_bots~ : Option[Mutex[Map[String, Array[String]]]] = None, cfg_json : base_codec::Json = base_codec::json_null(), console_only~ : Option[Bool] = None) -> Result[Bool, String] {
   if hub_inbox_precheck(db, hub_inbox_key, relay_key=hub_relay_key, now~)? {
     hub_dup.push(true)
     return Ok(false)
@@ -1138,9 +1138,14 @@ fn handle_connect_event_db(db : sql_db::Db, data : String, here : String, home_w
   match ev_opt {
     None => reconcile_own_notice_from_remote(db, local, prop(request, "event"), prop(request, "described"), now, hub_inbox_key~, hub_relay_key~, hub_dup~)
     Some(ev) => {
+      let peer_forwarded = !from_hub && origin != PLUGIN_ORIGIN && imported.is_none() && !(prop(request, "kept") is Bool(true))
       let desc = if from_hub {
         match remote_connect_of(data,local) { Some((_,known)) => known; None => prop(request,"described") }
-      } else { base_codec::json_null() }
+      } else if peer_forwarded {
+        prop(request, "described")
+      } else {
+        base_codec::json_null()
+      }
       let bind = prop(if from_hub { desc } else { prop(request,"described") },"bind")
       let auto = if ev.kind == "slack-edit" || ev.explicit_runtime != "" || ev.explicit_model != "" || imported.is_some() {
         None
@@ -1149,7 +1154,7 @@ fn handle_connect_event_db(db : sql_db::Db, data : String, here : String, home_w
       }
       let (picked, refused) = match account { Some(f) => f(ev, bind); None => (None, "") }
       let eff_cfg = if !(cfg_json is Null) { cfg_json } else { config_json_from_snapshot(data) }
-      handle_connect_inbound_in_db(db,data,home_ws,now,ev,auto=auto,hub_description=desc,picked=picked,refused=refused,quoted=quoted,quoted_text=quoted_text,quoted_files_json=quoted_files_json,origin_session~,card_message_id~,made=made,cfg_json=eff_cfg,on_rows~,hub_inbox_key~,hub_relay_key~,hub_dup~)
+      handle_connect_inbound_in_db(db,data,home_ws,now,ev,auto=auto,hub_description=desc,picked=picked,refused=refused,quoted=quoted,quoted_text=quoted_text,quoted_files_json=quoted_files_json,origin_session~,card_message_id~,made=made,cfg_json=eff_cfg,on_rows~,hub_inbox_key~,hub_relay_key~,hub_dup~,console_only=console_only)
     }
   }
 }
@@ -1447,6 +1452,7 @@ fn Remoting::connect_event(self : Remoting, w : World, s : Scope, engine : Sessi
     base_codec::json_null()
   }
   // (kept to the runtime, model and accounts its connect binds, as the connect's station said them)
+  let console_only = effective_console_only(owner.borrow.share, self.data)
   let account = fn(ev : host_connects::ConnectInboundEvent, bind : base_codec::Json) -> (Option[InboundRun], String) {
     let ws = if ev.workspace != "" { Some(ev.workspace) } else { home }
     let runtime = if ev.explicit_runtime != "" { ev.explicit_runtime } else { ev.bind_runtime }
@@ -1476,7 +1482,13 @@ fn Remoting::connect_event(self : Remoting, w : World, s : Scope, engine : Sessi
         let medium_bind = a.tiers.get("medium").unwrap_or(base_codec::json_null())
         let picked = tier_pick(w, self.db, owner, cfg, ws, medium_bind, new_chat=true)
         let med_rt = field(medium_bind, "runtime")
-        return check_peer_runtime(med_rt, field(medium_bind, "model"), connect_run(Some(w), self.db, owner, ws, picked, fn() -> InboundRun { inbound_run(self.data, ev, bind, auto) }, owner.wall_ms(w), bound=connect_bound(ev, medium_bind)))
+        let raw_bound = connect_bound(ev, medium_bind)
+        let eff_bound = if med_rt == "acp" {
+          raw_bound
+        } else {
+          filter_connect_bound_profiles_in(cfg, raw_bound, ws=ws, home=home, console_only=console_only)
+        }
+        return check_peer_runtime(med_rt, field(medium_bind, "model"), connect_run(Some(w), self.db, owner, ws, picked, fn() -> InboundRun { inbound_run(self.data, ev, bind, auto, ws=ws, home=home, console_only=console_only) }, owner.wall_ms(w), bound=eff_bound))
       }
       None => ()
     }
@@ -1495,12 +1507,19 @@ fn Remoting::connect_event(self : Remoting, w : World, s : Scope, engine : Sessi
         Err(e) => (Some(run),e)
       }
     }
-    check_peer_runtime("", "", connect_run(Some(w), self.db, owner, ws, None, fn() -> InboundRun { inbound_run(self.data, ev, bind, None) }, owner.wall_ms(w), bound=connect_bound(ev, bind)))
+    let raw_bound = connect_bound(ev, bind)
+    let eff_cfg = if !(cfg is Null) { cfg } else { config_json_from_snapshot(self.data) }
+    let eff_bound = if field(bind, "runtime") == "acp" {
+      raw_bound
+    } else {
+      filter_connect_bound_profiles_in(eff_cfg, raw_bound, ws=ws, home=home, console_only=console_only)
+    }
+    check_peer_runtime("", "", connect_run(Some(w), self.db, owner, ws, None, fn() -> InboundRun { inbound_run(self.data, ev, bind, None, ws=ws, home=home, console_only=console_only) }, owner.wall_ms(w), bound=eff_bound))
   }
   let made : Array[String] = []
   let hub_dup : Array[Bool] = []
   let now = clock_now_ms(w)
-  match handle_connect_event_db(self.db, self.data, here, home, now, author, req.workspace, request, imported=imported, account=Some(account), made~, on_rows=events_rows_sink(self.events), hub_inbox_key=hub_key, hub_relay_key~, hub_dup~, told_bots=Some(self.told_bots), cfg_json=cfg_json) {
+  match handle_connect_event_db(self.db, self.data, here, home, now, author, req.workspace, request, imported=imported, account=Some(account), made~, on_rows=events_rows_sink(self.events), hub_inbox_key=hub_key, hub_relay_key~, hub_dup~, told_bots=Some(self.told_bots), cfg_json=cfg_json, console_only=Some(console_only)) {
     Ok(deliver) => {
       let is_dup = hub_dup.length() > 0 && hub_dup[0]
       if !is_dup {

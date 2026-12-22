@@ -221,11 +221,125 @@ test("a console input runs the admin tests once in full ts checks, including whe
     assert.equal(run(view, 0), "");
     assert.equal(run(view, 1, "cloud-tests"), "");
     for (const file of ["web/AGENTS.md", "web/ui/README.md", "web/src/admin/notes.md", "web/public/privacy.html"]) assert.equal(run(file), "", file);
-    const both = view + "\ntest/admin-views.test.ts";
+    const both = view + "\nclient/format.ts";
     assert.equal(run(both), admin, "root suite deferred without wasm");
     mkdirSync(join(dir, "web/src/core/iroh-pkg"), { recursive: true });
     writeFileSync(join(dir, "web/src/core/iroh-pkg/built.js"), "");
     assert.equal(run(both), "1 tests after root after station pnpm test");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("standalone root test/*.test.ts edits run only changed files without triggering all root tests", () => {
+  const coreStart = check.indexOf("  # Core tests also run");
+  const coreEnd = check.indexOf("  # The clients' types", coreStart);
+  const tailStart = check.indexOf("  # `stillfail admin`, through stillfail-cli");
+  const tailEnd = check.indexOf("  # The station: it and its tests run", tailStart);
+  const recStart = check.indexOf("record_root_tests() {");
+  const recEnd = check.indexOf("plan_covers_ran=0", recStart);
+  const pipeStart = check.indexOf("  if [ $tests_ran = 0 ] && touches '^\\.github/(workflows/|actions/)|^scripts/.*\\.(ts|mjs|sh)$|^test/pipeline-gates\\.test\\.ts$'; then");
+  const pipeEnd = check.indexOf("\n  fi", pipeStart) + "\n  fi".length;
+  const natStart = check.indexOf("  native_full_re=");
+  const natEnd = check.indexOf("\n  # A release's deltas", natStart);
+  assert.ok(coreStart > 0 && coreEnd > coreStart && tailStart > 0 && tailEnd > tailStart && recStart > 0 && recEnd > recStart && pipeStart > 0 && natStart > 0);
+  const script = `
+    ${check.match(/^part\(\).*$/m)![0]}
+    ${check.match(/^touches\(\).*$/m)![0]}
+    ${check.match(/^touches_but\(\).*$/m)![0]}
+    ${check.slice(recStart, recEnd)}
+    prep() { :; }
+    wasm_pkg() { :; }
+    remembered() { :; }
+    later() { echo "LATER:$*"; }
+    step() {
+      if [ "$1" = --inline ]; then shift; fi
+      _name=$1; shift
+      while [ "$1" = after ]; do shift 2; done
+      if [ "$1" = heavy ]; then shift; fi
+      record_root_tests "$@"
+      echo "STEP:$_name:$*"
+    }
+    changed=$1 full=1 STILLFAIL_CHECK_PART=ts tests_ran=0 root_tests_ran="" ts_cloud='^cloud/' ts_root='^test/.*\\.ts$' ts_web='^web/' web_reads='^client/'
+    ${check.slice(coreStart, coreEnd)}
+    ${check.slice(pipeStart, pipeEnd)}
+    ${check.slice(natStart, natEnd)}
+    ${check.slice(tailStart, tailEnd)}`;
+  const dir = mkdtempSync(join(tmpdir(), "root-tests-scope-"));
+  try {
+    mkdirSync(join(dir, "test/browser"), { recursive: true });
+    mkdirSync(join(dir, "web/src/core/iroh-pkg"), { recursive: true });
+    writeFileSync(join(dir, "web/src/core/iroh-pkg/built.js"), "");
+    for (const f of [
+      "test/delta.test.ts",
+      "test/pipeline-gates.test.ts",
+      "test/admin-views.test.ts",
+      "test/stillfail-admin-wrapper.test.ts",
+      "test/core-client.test.ts",
+      "test/native-missing-plan.test.ts",
+      "test/native-release-fallback.test.ts",
+      "test/pq-identity-mldsa87.test.ts",
+    ]) writeFileSync(join(dir, f), "");
+    const run = (files: string[]) =>
+      execFileSync("sh", ["-ec", script, "sh", files.join("\n")], { cwd: dir, encoding: "utf8" }).trim().split("\n").filter(Boolean);
+
+    assert.deepEqual(run(["test/delta.test.ts"]), ["STEP:tests: changed:node --test --test-timeout=60000 test/delta.test.ts"]);
+    assert.deepEqual(run(["test/pq-identity-mldsa87.test.ts"]), ["STEP:tests: changed:node --test --test-timeout=60000 test/pq-identity-mldsa87.test.ts"]);
+    assert.deepEqual(run(["test/pipeline-gates.test.ts"]), ["STEP:CI: pipeline gates:node --test test/pipeline-gates.test.ts"]);
+    assert.deepEqual(run(["test/pipeline-gates.test.ts", "test/delta.test.ts"]), [
+      "STEP:CI: pipeline gates:node --test test/pipeline-gates.test.ts",
+      "STEP:tests: changed:node --test --test-timeout=60000 test/delta.test.ts",
+    ]);
+    assert.deepEqual(run(["test/admin-views.test.ts"]), ["STEP:tests: admin:node --test --test-concurrency=1 test/admin-views.test.ts"]);
+    assert.deepEqual(run(["test/admin-views.test.ts", "test/delta.test.ts"]), [
+      "STEP:tests: admin:node --test --test-concurrency=1 test/admin-views.test.ts",
+      "STEP:tests: changed:node --test --test-timeout=60000 test/delta.test.ts",
+    ]);
+    assert.deepEqual(run(["test/stillfail-admin-wrapper.test.ts"]), [
+      "STEP:stillfail admin wrapper test:node scripts/native.ts run cli -- node --test test/stillfail-admin-wrapper.test.ts",
+    ]);
+    assert.deepEqual(run(["test/native-missing-plan.test.ts", ".github/workflows/pipeline.yml"]), [
+      "STEP:CI: pipeline gates:node --test test/pipeline-gates.test.ts",
+      "STEP:natives: missing/status via GraphQL, release fallback, and shell-station wait:node --test test/native-missing-plan.test.ts test/native-release-fallback.test.ts",
+    ]);
+    assert.deepEqual(run(["test/gone.test.ts"]), []);
+    // Partial skip-pattern run must never suppress running the full changed file.
+    assert.deepEqual(run([".github/workflows/pipeline.yml", "test/delta.test.ts"]), [
+      "STEP:CI: pipeline gates:node --test test/pipeline-gates.test.ts",
+      "STEP:CI: workflow and action plan guards:node --test --test-skip-pattern=^((every|one) part's key|main-natives-linux\\.yml|one missing|plan\\.sh triggers|native\\.ts |a skipped draft|pipeline_run |only a successful shell|acquire-shell-station|wait-shell|acquire-pipeline-natives|Linux runner builds|a sparse checkout|pionGitAuthEnv|rustEnv) test/native-missing-plan.test.ts",
+      "STEP:tests: changed:node --test --test-timeout=60000 test/delta.test.ts",
+    ]);
+    // Standalone test/core-client.test.ts defers without real iroh wasm.
+    writeFileSync(join(dir, "web/src/core/iroh-pkg/.stand-in"), "");
+    assert.deepEqual(run(["test/core-client.test.ts"]), ["LATER:tests (need the iroh wasm)"]);
+    rmSync(join(dir, "web/src/core/iroh-pkg/.stand-in"));
+    assert.deepEqual(run(["test/core-client.test.ts"]), ["STEP:tests: changed:node --test --test-timeout=60000 test/core-client.test.ts"]);
+    // Non-standalone files, fixtures, helpers, subdirectories, and core/package paths keep the full root suite.
+    for (const f of [
+      "test/plan-matrix.ts",
+      "test/run-files.mjs",
+      "test/admin-storage.ts",
+      "test/admin-words.ts",
+      "test/pq-vault-vectors.json",
+      "test/browser/opfs-journal.mjs",
+      "test/e2e-local-cleanup.test.mjs",
+      "test/odd name.test.ts",
+      "client/format.ts",
+      "web/src/core/client.ts",
+      "package.json",
+    ]) {
+      const out = run([f]);
+      assert.ok(out.includes("STEP:tests:pnpm test"), `${f} runs full pnpm test: ${out.join(" | ")}`);
+      assert.ok(!out.some((l) => l.startsWith("STEP:tests: changed:")), `${f} skips tests: changed`);
+    }
+    // plan-linux still routes standalone test edits to check-linux.
+    assert.equal(
+      execFileSync("sh", ["-c", check, "scripts/check.sh", "plan-linux"], {
+        input: "test/delta.test.ts\n", encoding: "utf8", cwd: root,
+        env: { ...process.env, STILLFAIL_NO_PREP: "1", STILLFAIL_CHECK_BASE_RUNS: "true" },
+      }).trim(),
+      "linux",
+    );
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

@@ -5076,7 +5076,7 @@ fn Exporter::lstat_checked(self : Exporter, path : String) -> Result[Option[(Str
     Some(f) => if map_has(f.lstat_err, path) { return Err(()) }
     None => ()
   }
-  self.files.lstat_result(path)
+  self.files.lstat_result_floor(path)
 }
 
 /// Whether a test fault makes looking at `path` fail (`lstat_checked`'s `Err`).

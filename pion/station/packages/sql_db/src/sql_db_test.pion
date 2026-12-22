@@ -2482,6 +2482,8 @@ fn isolation_counters() -> Array[Int] {
     profile_status_write_gen(),
     profile_status_told_seq(),
     pending_cards_write_gen(),
+    search_threads_write_gen(),
+    search_jobs_write_gen(),
     jobs_added_gen(),
     opened_view_write_gen(),
     opened_view_told_seq(),
@@ -2498,6 +2500,8 @@ fn isolation_counters() -> Array[Int] {
     SHARED_SESSIONS_CONV_COMMITTING.load(),
     SHARED_PROFILE_STATUS_COMMITTING.load(),
     SHARED_PENDING_CARDS_COMMITTING.load(),
+    SHARED_SEARCH_THREADS_COMMITTING.load(),
+    SHARED_SEARCH_JOBS_COMMITTING.load(),
     SHARED_JOBS_ADDED_COMMITTING.load(),
     SHARED_OPENED_VIEW_COMMITTING.load(),
     SHARED_ANSWERS_COMMITTING.load(),
@@ -2530,6 +2534,8 @@ test "isolated writes keep connection generations and skip even pending notifica
   db.begin_sessions_conv_commit()
   db.begin_profile_status_commit()
   db.begin_pending_cards_commit()
+  db.begin_search_threads_commit()
+  db.begin_search_jobs_commit()
   db.begin_thread_project_commit()
   db.begin_opened_view_commit()
   db.begin_projects_live_commit()
@@ -2546,6 +2552,112 @@ test "isolated writes keep connection generations and skip even pending notifica
   expect(main.pending_outflow_chats_write && main.pending_outflow_all, "ordinary writer queues All")
   main.publish_shared_writes()
   expect(outflow_chats_write_gen() > before[0], "ordinary writer publishes")
+}
+
+test "search_threads_write_gen and search_jobs_write_gen track their tables, DDL, and committing barriers" {
+  let db = Db::mock_for_test(91L)
+  for sql in [
+    "INSERT INTO entries(thread, n, kind, text, at) VALUES(1, 1, 'message', 'hi', 1)",
+    "UPDATE threads SET title = 'x' WHERE id = 1",
+    "INSERT INTO letters(thread, n, text) VALUES(1, 1, 'l')",
+    "INSERT INTO thread_sessions(thread, session, connect, joined_at) VALUES(1, 's', 'ember', 1)",
+    "UPDATE sessions SET title = 't' WHERE key = 's'",
+    "INSERT INTO handed_over(session, station, at) VALUES('s', 'st', 1)",
+    "INSERT INTO closed_cards(thread, n, viewer, at) VALUES(1, 1, 'v', 1)",
+    "CREATE TABLE IF NOT EXISTS entries(thread INTEGER, n INTEGER)",
+    "DELETE FROM a; DELETE FROM b",
+  ] {
+    let before = search_threads_write_gen()
+    db.note_table_write(sql, false)
+    db.publish_shared_writes()
+    expect(search_threads_write_gen() == before + 1, "threads advances: " + sql)
+  }
+  for sql in [
+    "INSERT INTO deliveries(thread, n, session) VALUES(1, 1, 's')",
+    "UPDATE turn_state SET state = 'ok' WHERE id = 1",
+    "INSERT INTO session_bindings(session, k) VALUES('s', 'k')",
+    "UPDATE profile_status SET checked_at = 2 WHERE profile = 'p'",
+    "INSERT INTO usage(id, at, session) VALUES('u', 1, 's')",
+    "UPDATE usage_15m SET calls = 2 WHERE quarter = 1",
+    "INSERT INTO jobs(id, session_key) VALUES('j', 's')",
+  ] {
+    let before = search_threads_write_gen()
+    db.note_table_write(sql, false)
+    db.publish_shared_writes()
+    expect(search_threads_write_gen() == before, "threads stays: " + sql)
+  }
+  for sql in [
+    "INSERT INTO jobs(id, session_key) VALUES('j', 's')",
+    "UPDATE sessions SET ws = 'w' WHERE key = 's'",
+    "INSERT INTO thread_sessions(thread, session, connect, joined_at) VALUES(1, 's', 'ember', 1)",
+    "UPDATE threads SET surface = 'chat' WHERE id = 1",
+    "DELETE FROM handed_over WHERE session = 's'",
+    "DROP TABLE IF EXISTS jobs",
+    "DELETE FROM a; DELETE FROM b",
+  ] {
+    let before = search_jobs_write_gen()
+    db.note_table_write(sql, false)
+    db.publish_shared_writes()
+    expect(search_jobs_write_gen() == before + 1, "jobs advances: " + sql)
+  }
+  for sql in [
+    "INSERT INTO entries(thread, n, kind, text, at) VALUES(1, 1, 'message', 'hi', 1)",
+    "INSERT INTO deliveries(thread, n, session) VALUES(1, 1, 's')",
+    "UPDATE turn_state SET state = 'ok' WHERE id = 1",
+    "INSERT INTO session_bindings(session, k) VALUES('s', 'k')",
+    "UPDATE profile_status SET checked_at = 2 WHERE profile = 'p'",
+    "INSERT INTO usage(id, at, session) VALUES('u', 1, 's')",
+    "UPDATE usage_15m SET calls = 2 WHERE quarter = 1",
+    "INSERT INTO closed_cards(thread, n, viewer, at) VALUES(1, 1, 'v', 1)",
+    "INSERT INTO letters(thread, n, text) VALUES(1, 1, 'l')",
+  ] {
+    let before = search_jobs_write_gen()
+    db.note_table_write(sql, false)
+    db.publish_shared_writes()
+    expect(search_jobs_write_gen() == before, "jobs stays: " + sql)
+  }
+
+  // Committing barriers move gen before and after, without double-bump during publish.
+  let bt = search_threads_write_gen()
+  db.note_table_write("INSERT INTO entries(thread, n) VALUES(1, 2)", false)
+  expect(search_threads_write_gen() == bt, "uncommitted threads write does not advance before publish")
+  db.begin_search_threads_commit()
+  db.begin_search_threads_commit()
+  expect(search_threads_committing() && search_threads_write_gen() == bt + 1, "threads held while committing")
+  db.publish_shared_writes()
+  expect(search_threads_committing() && search_threads_write_gen() == bt + 1, "threads no double-bump")
+  db.end_search_threads_commit()
+  db.end_search_threads_commit()
+  expect(!search_threads_committing() && search_threads_write_gen() == bt + 2, "threads released after commit")
+
+  let bj = search_jobs_write_gen()
+  db.note_table_write("INSERT INTO jobs(id, session_key) VALUES('j2', 's')", false)
+  expect(search_jobs_write_gen() == bj, "uncommitted jobs write does not advance before publish")
+  db.begin_search_jobs_commit()
+  db.begin_search_jobs_commit()
+  expect(search_jobs_committing() && search_jobs_write_gen() == bj + 1, "jobs held while committing")
+  db.publish_shared_writes()
+  expect(search_jobs_committing() && search_jobs_write_gen() == bj + 1, "jobs no double-bump")
+  db.end_search_jobs_commit()
+  db.end_search_jobs_commit()
+  expect(!search_jobs_committing() && search_jobs_write_gen() == bj + 2, "jobs released after commit")
+
+  // bump_all_shared_writes advances both.
+  let bt2 = search_threads_write_gen()
+  let bj2 = search_jobs_write_gen()
+  bump_all_shared_writes()
+  expect(search_threads_write_gen() == bt2 + 1 && search_jobs_write_gen() == bj2 + 1, "bump_all advances both")
+}
+
+test "page_count and page_size PRAGMAs are whitelisted from conn_has_untrusted_temp" {
+  // Note: sql_db package tests link without libstillfail_shell.a, so live SQLite execution of
+  // Db::page_count()/Db::page_size() is asserted in host_upkeep/src/search_p0_test.pion.
+  for safe_sql in ["PRAGMA schema_version", "PRAGMA data_version", "PRAGMA page_count", "PRAGMA page_size"] {
+    expect(!pragma_taints_untrusted_temp(safe_sql), "safe pragma: " + safe_sql)
+  }
+  for tainted_sql in ["PRAGMA cache_size = 100", "PRAGMA user_version", "PRAGMA page_count = 1", "PRAGMA page_size = 4096"] {
+    expect(pragma_taints_untrusted_temp(tainted_sql), "tainted pragma: " + tainted_sql)
+  }
 }
 
 test "transaction note syntax and strict query-only probe classification" {

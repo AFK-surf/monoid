@@ -289,6 +289,9 @@ pub fn seg_fill_node(parent : view::View, labels : () -> Array[String], chosen :
   let labels = fn() { labels_now.get() }
   let chosen_now = signals::computed(fn(_) { chosen() }, loc="src/controls/seg_node.pion@ui")
   let chosen = fn() { chosen_now.get() }
+  // (in a small panel beside what opened it, whose rows and chips are the size of a menu's, theirs)
+  let in_small = in_small_panel_node(parent)
+  let words_size = fn() { ui::tree_theme().text_size(if in_small { .Ui } else { .Base }) }
   parent.by_room(fn(inner, given) {
     let thumb = match thumb {
       Some(kept) => kept
@@ -296,7 +299,7 @@ pub fn seg_fill_node(parent : view::View, labels : () -> Array[String], chosen :
     }
     let track_h = fn() {
       inner.words_redone() |> ignore
-      let (_, line) = ui::tree_theme().text_size(.Base)
+      let (_, line) = words_size()
       dmax(segmented_narrow_h, node_sp(inner, line).ceil() + 2.0 * seg_inset)
     }
     inner
@@ -311,7 +314,7 @@ pub fn seg_fill_node(parent : view::View, labels : () -> Array[String], chosen :
     // with their sides: Seg's flex)
     let fit : () -> Option[Fitted] = fn() {
       inner.words_redone() |> ignore
-      let base = ui::tree_theme().text_size(.Base).0
+      let base = words_size().0
       let size = node_sp(inner, base)
       let room = given.width() - 2.0 * seg_inset
       let need = collections::arr_fold(labels(), 0.0, fn(s, l) { s + node_words_w(l, size) + 2.0 * seg_side })
@@ -326,7 +329,7 @@ pub fn seg_fill_node(parent : view::View, labels : () -> Array[String], chosen :
     // one number)
     let shared = fn() {
       inner.words_redone() |> ignore
-      let size = node_sp(inner, ui::tree_theme().text_size(.Base).0)
+      let size = node_sp(inner, words_size().0)
       seg_shares(given.width() - 2.0 * seg_inset, collections::arr_map(labels(), fn(l) { node_words_w(l, size) + 2.0 * seg_side }))
     }
     let menu = fn() { (match fit() { Option::Some(at) if ((match at.fit { Fit::Menu => true, _ => false })) => true, _ => false }) }
@@ -349,7 +352,7 @@ pub fn seg_fill_node(parent : view::View, labels : () -> Array[String], chosen :
     let seg = if comma_look_set.untracked() {
       comma_segmented_node(inner, labels, chosen, choose, seg_inset, 0.0, item_widths, track_h, fn() {
         inner.words_redone() |> ignore
-        let base = ui::tree_theme().text_size(.Base).0
+        let base = words_size().0
         let k = smaller()
         if k == 1.0 { base } else { node_sp_of(inner, node_sp(inner, base) * k) }
       }, said, loc=loc)
@@ -362,7 +365,7 @@ pub fn seg_fill_node(parent : view::View, labels : () -> Array[String], chosen :
           .words(.By(fn() { collections::arr_get(labels(), idx).unwrap_or("") }), loc="src/controls/seg_node.pion@ui")
           .words_look(.By(fn() {
             opt.words_redone() |> ignore
-            let (size, line) = ui::tree_theme().text_size(.Base)
+            let (size, line) = words_size()
             let k = smaller()
             let (size, line) = if k == 1.0 {
               (size, line)

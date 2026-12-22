@@ -877,6 +877,7 @@ fn StationEvents::write_overview(
       if n > 0 {
         let prof_n = if profile_writes.length() > 0 { profile_writes[0] } else { 0 }
         self.rd.held.note_write_build(b.db.id, self.woke.station_build, prof_n, prev_profiles.is_none())
+        if prof_n > 0 { self.rd.held.note_profile_diff(b.db.id, prior_fields, value, prof_n) }
       }
       self.rd.profiles_split_proven = split >= 0
       if n == 0 {

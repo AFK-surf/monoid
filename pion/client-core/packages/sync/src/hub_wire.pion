@@ -150,6 +150,11 @@ struct SharedHubLink {
   mut deadline : Option[effect::Fiber[Unit]]
   mut token_cancel : Option[() -> Unit]
   mut token_refresh : Option[effect::Fiber[Unit]]
+  mut token_refresh_gen : Int64
+  mut token_refresh_attempt : Int
+  mut token_retry_after_ms : Int64
+  mut token_pending_forbidden : Bool
+  mut token_rotating : Bool
   mut token_eff_secs : Int64
   mut last_rotate_at_secs : Int64
   mut public_hash : String
@@ -476,7 +481,7 @@ fn hub_hello(
     ("signature", base_codec::json_str(signature)),
     ("token", base_codec::json_str(j_str(grant, "token"))),
     ("readOnly", base_codec::json_bool(j_bool(grant, "read_only"))),
-    ("caps", base_codec::json_arr([base_codec::json_str("streams-v1"), base_codec::json_str("duplex-v1"), base_codec::json_str("connectors")])),
+    ("caps", base_codec::json_arr([base_codec::json_str("streams-v1"), base_codec::json_str("duplex-v1"), base_codec::json_str("org-exp-v1"), base_codec::json_str("connectors")])),
   ]))
 }
 
@@ -820,7 +825,6 @@ fn SharedHubLink::start(
         aborts.push(f)
       }
     }
-    self.token_cancel = Some(cancel_token)
     let finish = fn(ex : effect::Exit[Unit]) -> Unit {
       self.token_cancel = None
       cancel_token()
@@ -843,6 +847,7 @@ fn SharedHubLink::start(
       }
       None => ()
     }
+    self.token_cancel = Some(cancel_token)
     // Bridge the token fetch onto this hub-reader fiber via a Deferred so ws_open_k and receive_k
     // always run on the live hub-reader fiber (interruptible by close()), never on an ended cloud fiber.
     let granted : effect::Deferred[base_codec::Json] = effect::Deferred::new()
@@ -1475,8 +1480,13 @@ fn HubClientPool::make_link(
     deadline: None,
     token_cancel: None,
     token_refresh: None,
+    token_refresh_gen: 0L,
+    token_refresh_attempt: 0,
+    token_retry_after_ms: 0L,
+    token_pending_forbidden: false,
+    token_rotating: false,
     token_eff_secs: 0L,
-    last_rotate_at_secs: 0L,
+    last_rotate_at_secs: -1L,
     public_hash: "",
     refresh_fetch_k: self.read_token_k,
     rotate_granted: fn(old : SharedHubLink, grant : base_codec::Json, cb : (Bool) -> Unit) -> Unit {

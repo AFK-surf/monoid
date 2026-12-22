@@ -162,6 +162,9 @@ test("another language's page lists the release's highlights in its words, else 
   assert.deepEqual(lines(withRelease(post, { code: "en", htmlLang: "en" }, said)), ["Retry button", "Vault notes", "Faster"], "the first three");
   assert.deepEqual(lines(withRelease(post, { code: "ja", htmlLang: "ja" }, said)), ["再試行ボタン"], "its own language's");
   assert.deepEqual(lines(withRelease(post, { code: "ko", htmlLang: "ko" }, said)), ["Retry button", "Vault notes", "Faster"], "English where it has none");
+  const zh = { code: "zh-CN", htmlLang: "zh-CN" };
+  assert.deepEqual(lines(withRelease(post, zh, said)), ["重试按钮", "密钥库可以写说明", "更快"], "Chinese without its own: the notes' lines, never English");
+  assert.deepEqual(lines(withRelease(post, zh, { ...release, highlights: { "zh-CN": ["一键重试"] } })), ["一键重试"], "Chinese with its own");
   assert.deepEqual(lines(withRelease(post, { code: "en", htmlLang: "en" }, { ...release, highlights: { en: ["<b>&"] } })), ["&lt;b>&amp;"], "escaped");
 });
 

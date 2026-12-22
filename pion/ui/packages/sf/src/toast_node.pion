@@ -174,8 +174,8 @@ fn toast_look(b : view::View, s : headless::ToastItem[Toast], key : String, widt
   }), from_foot=true, loc="src/controls/toast_node.pion@ui")
   |> ignore
   let action = fn() { s.toast().action }
-  // (its action while it is there: going out, none)
-  let acting = fn() { action() != "" && s.live() }
+  // (its action goes out with it, taking no press then: taken out at once, the toast would shrink as it goes)
+  let acting = fn() { action() != "" }
   // (its ground whole by half its way in, its words from there)
   let ground = fn() { dmin(1.0, 2.0 * t()) }
   let words = fn() {
@@ -221,7 +221,7 @@ fn toast_look(b : view::View, s : headless::ToastItem[Toast], key : String, widt
     tb.show(acting, fn(a) {
       if comma {
         let button = comma_ui::toast_action_node(a, "", false, fn() { }, words_now=action)
-        s.action(button, action).alpha(.By(words)) |> ignore
+        s.action(button, action).presses(.By(fn() { s.live() })).alpha(.By(words)) |> ignore
         return
       }
       let lit = fn() { a.pointed() || a.press_shown() }
@@ -233,7 +233,7 @@ fn toast_look(b : view::View, s : headless::ToastItem[Toast], key : String, widt
       .lines_up(.Is(Some(.Middle)), loc="src/controls/toast_node.pion@ui")
       .ground(.By(fn() { alpha(library_theme().p.text, if lit() { 0.16 } else { 0.09 }) }), loc="src/controls/toast_node.pion@ui")
       |> ignore
-      s.action(a, action) |> ignore
+      s.action(a, action).presses(.By(fn() { s.live() })) |> ignore
       a.box(fn(w) {
         // (its words faded in after the ground, as the toast's are)
         w

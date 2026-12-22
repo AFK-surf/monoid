@@ -2458,7 +2458,7 @@ jobs:
 
       - name: Check sfapp cache save budget (main / workflow_dispatch)
         id: save-budget
-        if: (github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch') && steps.cas-cache.outcome == 'success' && steps.cas-cache.outputs.cache-hit != 'true'
+        if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && steps.cas-cache.outcome == 'success' && steps.cas-cache.outputs.cache-hit != 'true'
         run: |
           if [ -z "$(find "$HOME/.cache/pion/cas/obj" "$HOME/.cache/pion/cas/sig" "$HOME/.cache/pion/cas/ccver" -type f \
             -newer "$RUNNER_TEMP/pion-ui-cas-start" ! -name '*.osha' -print -quit 2>/dev/null)" ]; then
@@ -2483,7 +2483,7 @@ jobs:
           fi
 
       - name: Save sfapp CAS (main / workflow_dispatch)
-        if: (github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch') && steps.cas-cache.outputs.cache-hit != 'true' && steps.save-budget.outputs.ok == 'true'
+        if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && steps.cas-cache.outputs.cache-hit != 'true' && steps.save-budget.outputs.ok == 'true'
         uses: actions/cache/save@v6
         timeout-minutes: 1
         continue-on-error: true

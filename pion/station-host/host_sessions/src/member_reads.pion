@@ -545,7 +545,7 @@ fn member_status(w : World, db : sql_db::Db, data : String, viewer : host_mesh::
     ("version", base_codec::json_str(current_station_version(w, data))), ("station", prop(cloud, "station")),
     ("origin", prop(cloud, "origin")),
     ("workspace", base_codec::json_str(ws_id)), ("workspaceName", base_codec::json_str(ws_name)),
-    ("enrolled", base_codec::json_bool(field(cloud, "station") != "")),
+    ("enrolled", base_codec::json_bool(field(cloud, "workspace") != "" && base_codec::json_get(cloud, "removed_at").is_none())),
     ("reached", base_codec::json_bool(reached)),
     ("agents", base_codec::json_obj([("busy", base_codec::json_int(busy)), ("warm", base_codec::json_int(warm)), ("total", base_codec::json_int(busy + warm + waiting))])),
     ("waiting", base_codec::json_int(waiting)),

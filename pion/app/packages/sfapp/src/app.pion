@@ -1086,6 +1086,7 @@ fn window_shell_tree(root : view::View, src : sfbase::Source, wid : Int) -> Unit
   host_reacts(root, wid, fn() { sfbase::local_space_seen(src) }, fn(seen) { sfbase::local_space_step(src, seen) })
   host_reacts(root, wid, fn() { sfpages::local_new_account(src) }, fn(account) { sfpages::local_new_account_made(src, account) })
   host_reacts(root, wid, fn() { sfbase::local_join_due(src) }, fn(due) { if due is Some(d) { sfbase::local_join(src, d) } })
+  host_reacts(root, wid, fn() { (ui::window_focused_id() >= 0 && sfbase::local_join_reach(src), sfbase::local_join_doing()) }, fn(now) { sfbase::local_join_again(now.0, now.1) })
   if sfbase::activity_supported() {
     host_reacts(root, wid, fn() {
       match app_is(src) {
@@ -1690,7 +1691,15 @@ fn lone_tree(v : view::View, src : sfbase::Source) -> Unit {
       _ => ()
     }
   })
+  // (the notification center's: its end over its chat, sfdesk's window_center.pion; else its page's alone)
+  sfdesk::window_center_frame(v, src, wid, fn(at) { lone_pages(at, src, wid, shown) })
+}
+
+///|
+/// The page a window of its own shows in `v` (lone_tree's), made again for another put in its place.
+fn lone_pages(v : view::View, src : sfbase::Source, wid : Int, shown : signals::Signal[Option[sfbase::Page]]) -> Unit {
   v.pick(at_once=true, fn() {
+    if sfdesk::window_center_covers(wid) { return None }
     sfpages::screen_revokes_now() |> ignore
     sfbase::workspace_owners_version.get() |> ignore
     match shown.get() {
@@ -1760,6 +1769,7 @@ fn lone_tree(v : view::View, src : sfbase::Source) -> Unit {
           q.reacts(fn() { ui::window_visible_of(wid) && ui::window_focused_of(wid) }, fn(active) {
             sfbase::notices_window_chat(wid, if active { Some(r) } else { None })
           })
+          q.owns(fn() { sfbase::notices_window_chat(wid, None) }) |> ignore
         }
         sfdesk::chat_window_node(q, src, r, wid)
       }
@@ -1917,7 +1927,8 @@ pub fn lone_window_tree(src : sfbase::Source, wid : Int) -> (view::View) -> Unit
         select_all: sf::t("desktop.contextMenu.selectAll"),
       }
     }, on_copied=fn() { sfbase::toast_later(sf::t("common.copied")) }, loc="src/sfapp/app.pion@stillfail")
-    sfbase::toasts_node(root, fn() { toast_bottom_now(root) }) |> ignore
+    // (at the notification center's end no composer is under it: at the window's foot, clear of what the page offers)
+    sfbase::toasts_node(root, fn() { if sfdesk::window_center_covers(wid) { sf::toast_bottom } else { toast_bottom_now(root) } }) |> ignore
     sf::loupe_node(root, fn() { true }, loc="src/sfapp/app.pion@stillfail")
     // (a station's screen's or a terminal's window: its dock 收入远程标签栏, as its bar's)
     sf::window_keys_node(root, line=fn() { .Bar }, dark=fn() {

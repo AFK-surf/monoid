@@ -37,10 +37,11 @@ pub struct OverviewReadings {
   by : Map[String, Array[(String, base_codec::Json)]]
   writes : Map[String, Int]
   build_writes : Map[String, (Int, Int, Int)]
+  profile_diffs : Map[String, Int]
 }
 
 pub fn OverviewReadings::new() -> OverviewReadings {
-  OverviewReadings::{ db_id: -1, by: Map::new(), writes: Map::new(), build_writes: Map::new() }
+  OverviewReadings::{ db_id: -1, by: Map::new(), writes: Map::new(), build_writes: Map::new(), profile_diffs: Map::new() }
 }
 
 /// A station's events' part of it: its readings held (the core's once hooked), whether a batch moved them (`told`: 0
@@ -98,7 +99,7 @@ pub fn StationReadings::new() -> StationReadings {
 /// `station`'s readings held for database `db_id` (none: nothing over its overview kept).
 pub fn OverviewReadings::of(self : OverviewReadings, db_id : Int, station : String) -> Array[(String, base_codec::Json)] {
   if self.db_id != db_id {
-    self.by.clear(); self.writes.clear(); self.build_writes.clear()
+    self.by.clear(); self.writes.clear(); self.build_writes.clear(); self.profile_diffs.clear()
     self.db_id = db_id
   }
   match self.by.get(station) {
@@ -224,7 +225,7 @@ fn fields_same_but_updates_progress(a : Array[(String, base_codec::Json)], b : A
 
 fn OverviewReadings::put(self : OverviewReadings, db_id : Int, station : String, fields : Array[(String, base_codec::Json)]) -> Unit {
   if self.db_id != db_id {
-    self.by.clear(); self.writes.clear(); self.build_writes.clear()
+    self.by.clear(); self.writes.clear(); self.build_writes.clear(); self.profile_diffs.clear()
     self.db_id = db_id
   }
   if fields.length() == 0 {
@@ -235,7 +236,7 @@ fn OverviewReadings::put(self : OverviewReadings, db_id : Int, station : String,
 }
 
 fn OverviewReadings::note_write(self : OverviewReadings, db_id : Int, mode : String, moved : Option[Map[String, Option[base_codec::Json]]]) -> Unit {
-  if self.db_id != db_id { self.by.clear(); self.writes.clear(); self.build_writes.clear(); self.db_id = db_id }
+  if self.db_id != db_id { self.by.clear(); self.writes.clear(); self.build_writes.clear(); self.profile_diffs.clear(); self.db_id = db_id }
   let label = match moved { None => "whole"; Some(m) if m.length() == 0 => "same"; Some(m) => { let ks = m.keys(); ks.sort(); if ks.length() <= 4 { ks.join("+") } else { ks[0] + "+" + ks[1] + "+" + ks[2] + "+" + ks[3] + "+.." } } }
   let b = mode + ":" + label; let k = if !self.writes.contains(b) && self.writes.length() >= 32 { "other" } else { b }
   self.writes.set(k, self.writes.get(k).unwrap_or(0) + 1)
@@ -251,7 +252,7 @@ pub fn ClientCore::take_overview_writes(self : ClientCore) -> String { self.over
 fn OverviewReadings::note_write_build(
   self : OverviewReadings, db_id : Int, build : String, profile_slots : Int, profile_full : Bool,
 ) -> Unit {
-  if self.db_id != db_id { self.by.clear(); self.writes.clear(); self.build_writes.clear(); self.db_id = db_id }
+  if self.db_id != db_id { self.by.clear(); self.writes.clear(); self.build_writes.clear(); self.profile_diffs.clear(); self.db_id = db_id }
   let b = if build.length() > 0 { build } else { "?" }
   let k = if !self.build_writes.contains(b) && self.build_writes.length() >= 32 { "other" } else { b }
   let cur = self.build_writes.get(k).unwrap_or((0, 0, 0))
@@ -286,6 +287,360 @@ pub fn OverviewReadings::take_write_builds(self : OverviewReadings) -> String {
 
 pub fn ClientCore::take_overview_write_builds(self : ClientCore) -> String {
   self.overview_readings.take_write_builds()
+}
+
+/// Owned vs borrowed prefix (`workspace_profiles.pion` / `present_station.pion` and `station/src/accounts/index.ts`).
+fn profile_owner_prefix(p : base_codec::Json) -> String {
+  match base_codec::json_get(p, "share") {
+    Some(base_codec::Json::Obj(sf)) =>
+    if base_codec::json_obj_get(sf, "role") is Some(base_codec::Json::Str("user")) ||
+    base_codec::json_obj_get(sf, "borrowed") is Some(base_codec::Json::Bool(true)) {
+      "b:"
+    } else {
+      "o:"
+    }
+    _ => "o:"
+  }
+}
+
+fn profile_id(p : base_codec::Json) -> Option[String] {
+  match base_codec::json_get(p, "id") {
+    Some(base_codec::Json::Str(id)) if id.length() > 0 => Some(id)
+    _ => None
+  }
+}
+
+fn profile_quota_subtag(k : String) -> String {
+  match k {
+    "windows" => "q.win"
+    "scoped" => "q.scp"
+    "resets" => "q.rst"
+    "resetExpiries" => "q.exp"
+    "usedPercent" => "q.used"
+    "checkedAt" => "q.chkAt"
+    "seenAt" => "q.seenAt"
+    "resetsAt" => "q.rstAt"
+    "credits" => "q.cred"
+    "state" => "q.st"
+    "error" => "q.err"
+    "machines" => "q.mach"
+    "cooldownUntil" => "q.cool"
+    _ => "q.oth"
+  }
+}
+
+fn profile_check_subtag(k : String) -> String {
+  match k {
+    "state" => "c.st"
+    "checkedAt" => "c.chkAt"
+    "models" => "c.mod"
+    "error" => "c.err"
+    _ => "c.oth"
+  }
+}
+
+fn profile_top_tag(k : String) -> String {
+  match k {
+    "share" => "share"
+    "access" => "access"
+    "models" => "models"
+    "named" => "named"
+    "usedBy" => "usedBy"
+    "status" => "status"
+    "enabled" => "enabled"
+    "priority" => "priority"
+    "name" => "name"
+    "runtime" => "runtime"
+    "provider" => "provider"
+    "account" => "account"
+    "order" => "order"
+    "fusion" => "fusion"
+    "pace" => "pace"
+    "cooldown" => "cooldown"
+    "machines" => "machines"
+    "defaults" => "defaults"
+    _ => "oth"
+  }
+}
+
+fn collect_obj_subtags(
+  old_fs : Array[(String, base_codec::Json)],
+  new_fs : Array[(String, base_codec::Json)],
+  map_key : (String) -> String,
+  tags : Map[String, Bool],
+) -> Unit {
+  let seen : Map[String, Bool] = Map::new()
+  for f in old_fs {
+    if seen.contains(f.0) { continue }
+    seen.set(f.0, true)
+    if !opt_json_equal(Some(f.1), base_codec::json_obj_get(new_fs, f.0)) {
+      tags.set(map_key(f.0), true)
+    }
+  }
+  for f in new_fs {
+    if seen.contains(f.0) { continue }
+    seen.set(f.0, true)
+    if !opt_json_equal(base_codec::json_obj_get(old_fs, f.0), Some(f.1)) {
+      tags.set(map_key(f.0), true)
+    }
+  }
+}
+
+fn profile_diff_label(old_p : base_codec::Json, new_p : base_codec::Json) -> String {
+  let (old_fs, new_fs) = match (old_p, new_p) {
+    (base_codec::Json::Obj(of), base_codec::Json::Obj(nf)) => (of, nf)
+    _ => return "oth"
+  }
+  let tags : Map[String, Bool] = Map::new()
+  let seen : Map[String, Bool] = Map::new()
+  let check_key = fn(k : String, ov : Option[base_codec::Json], nv : Option[base_codec::Json]) -> Unit {
+    if seen.contains(k) { return }
+    seen.set(k, true)
+    if opt_json_equal(ov, nv) { return }
+    if k == "quota" {
+      match (ov, nv) {
+        (Some(base_codec::Json::Obj(ofs)), Some(base_codec::Json::Obj(nfs))) =>
+        collect_obj_subtags(ofs, nfs, profile_quota_subtag, tags)
+        _ => tags.set("q.shape", true)
+      }
+    } else if k == "check" {
+      match (ov, nv) {
+        (Some(base_codec::Json::Obj(ofs)), Some(base_codec::Json::Obj(nfs))) =>
+        collect_obj_subtags(ofs, nfs, profile_check_subtag, tags)
+        _ => tags.set("c.shape", true)
+      }
+    } else {
+      tags.set(profile_top_tag(k), true)
+    }
+  }
+  for f in old_fs {
+    check_key(f.0, Some(f.1), base_codec::json_obj_get(new_fs, f.0))
+  }
+  for f in new_fs {
+    check_key(f.0, base_codec::json_obj_get(old_fs, f.0), Some(f.1))
+  }
+  let ks = tags.keys()
+  if ks.length() == 0 { return "same" }
+  ks.sort()
+  if ks.length() <= 3 { ks.join("+") } else { ks[0] + "+" + ks[1] + "+" + ks[2] + "+.." }
+}
+
+/// Anonymized profile-slot diff attribution (fixed whitelist labels only; zero PII).
+fn OverviewReadings::note_profile_diff(
+  self : OverviewReadings,
+  db_id : Int,
+  prior_fields : Option[Array[(String, base_codec::Json)]],
+  value : base_codec::Json,
+  profile_slots : Int,
+) -> Unit {
+  if profile_slots <= 0 { return }
+  if self.db_id != db_id {
+    self.by.clear(); self.writes.clear(); self.build_writes.clear(); self.profile_diffs.clear()
+    self.db_id = db_id
+  }
+  let bump = fn(bucket : String, delta : Int) -> Unit {
+    let k = if self.profile_diffs.contains(bucket) {
+      bucket
+    } else if self.profile_diffs.length() < 31 || (self.profile_diffs.length() == 31 && self.profile_diffs.contains("other")) {
+      bucket
+    } else {
+      "other"
+    }
+    self.profile_diffs.set(k, self.profile_diffs.get(k).unwrap_or(0) + delta)
+  }
+  let old_arr = match prior_fields {
+    Some(fs) => match base_codec::json_obj_get(fs, "profiles") { Some(base_codec::Json::Arr(xs)) => Some(xs); _ => None }
+    None => None
+  }
+  let new_arr = match value {
+    base_codec::Json::Obj(fs) => match base_codec::json_obj_get(fs, "profiles") { Some(base_codec::Json::Arr(xs)) => Some(xs); _ => None }
+    _ => None
+  }
+  let (old_ps, new_ps) = match (old_arr, new_arr) {
+    (Some(o), Some(n)) => (o, n)
+    _ => { bump("cold", profile_slots); return }
+  }
+  let diff_pair = fn(old_p : base_codec::Json, new_p : base_codec::Json) -> Unit {
+    if physical_equal(old_p, new_p) || protocol::json_equal(old_p, new_p) { return }
+    bump(profile_owner_prefix(new_p) + profile_diff_label(old_p, new_p), 1)
+  }
+  // Fast path: equal length and matching unique non-empty ids at each index.
+  let mut same_order = old_ps.length() == new_ps.length()
+  if same_order {
+    let seen_ids : Map[String, Bool] = Map::new()
+    for i in 0..<old_ps.length() {
+      match (profile_id(old_ps[i]), profile_id(new_ps[i])) {
+        (Some(a), Some(b)) if a == b && !seen_ids.contains(a) => seen_ids.set(a, true)
+        _ => { same_order = false; break }
+      }
+    }
+  }
+  if same_order {
+    for i in 0..<old_ps.length() {
+      diff_pair(old_ps[i], new_ps[i])
+    }
+    return
+  }
+  let old_counts : Map[String, Int] = Map::new()
+  let old_by_id : Map[String, base_codec::Json] = Map::new()
+  for op in old_ps {
+    match profile_id(op) {
+      Some(id) => {
+        old_counts.set(id, old_counts.get(id).unwrap_or(0) + 1)
+        old_by_id.set(id, op)
+      }
+      None => ()
+    }
+  }
+  let new_counts : Map[String, Int] = Map::new()
+  for np in new_ps {
+    match profile_id(np) {
+      Some(id) => new_counts.set(id, new_counts.get(id).unwrap_or(0) + 1)
+      None => ()
+    }
+  }
+  let old_dup_groups : Map[String, Array[base_codec::Json]] = Map::new()
+  let new_dup_groups : Map[String, Array[base_codec::Json]] = Map::new()
+  let dup_keys : Array[String] = []
+  let dup_key_seen : Map[String, Bool] = Map::new()
+  let old_noid : Array[base_codec::Json] = []
+  let new_noid : Array[base_codec::Json] = []
+  let add_dup = fn(
+    groups : Map[String, Array[base_codec::Json]],
+    id : String,
+    p : base_codec::Json,
+  ) -> Unit {
+    if !dup_key_seen.contains(id) {
+      dup_key_seen.set(id, true)
+      dup_keys.push(id)
+    }
+    match groups.get(id) {
+      Some(xs) => xs.push(p)
+      None => groups.set(id, [p])
+    }
+  }
+  for np in new_ps {
+    match profile_id(np) {
+      Some(id) if new_counts.get(id) == Some(1) =>
+      match old_counts.get(id) {
+        Some(1) =>
+        match old_by_id.get(id) {
+          Some(op) => diff_pair(op, np)
+          None => ()
+        }
+        None => bump(profile_owner_prefix(np) + "add", 1)
+        _ => add_dup(new_dup_groups, id, np)
+      }
+      Some(id) => add_dup(new_dup_groups, id, np)
+      None => new_noid.push(np)
+    }
+  }
+  for op in old_ps {
+    match profile_id(op) {
+      Some(id) if old_counts.get(id) == Some(1) =>
+      match new_counts.get(id) {
+        None => bump(profile_owner_prefix(op) + "del", 1)
+        Some(1) => ()
+        _ => add_dup(old_dup_groups, id, op)
+      }
+      Some(id) => add_dup(old_dup_groups, id, op)
+      None => old_noid.push(op)
+    }
+  }
+  let cancel_and_emit = fn(
+    old_grp : Array[base_codec::Json],
+    new_grp : Array[base_codec::Json],
+    budget : Int,
+  ) -> Int {
+    let min_len = if old_grp.length() < new_grp.length() { old_grp.length() } else { new_grp.length() }
+    let o_rem : Array[base_codec::Json] = []
+    let n_rem : Array[base_codec::Json] = []
+    for i in 0..<min_len {
+      if !(physical_equal(old_grp[i], new_grp[i]) || protocol::json_equal(old_grp[i], new_grp[i])) {
+        o_rem.push(old_grp[i])
+        n_rem.push(new_grp[i])
+      }
+    }
+    for i in min_len..<old_grp.length() { o_rem.push(old_grp[i]) }
+    for i in min_len..<new_grp.length() { n_rem.push(new_grp[i]) }
+    if o_rem.is_empty() {
+      for np in n_rem { bump(profile_owner_prefix(np) + "noid", 1) }
+      return budget
+    }
+    if n_rem.is_empty() {
+      for op in o_rem { bump(profile_owner_prefix(op) + "noid", 1) }
+      return budget
+    }
+    if o_rem.length() <= budget && n_rem.length() <= budget && o_rem.length() * n_rem.length() <= budget {
+      let next_budget = budget - o_rem.length() * n_rem.length()
+      let used_old : Array[Bool] = []
+      for _ in 0..<o_rem.length() { used_old.push(false) }
+      let rem_new : Array[base_codec::Json] = []
+      let rem_old : Array[base_codec::Json] = []
+      for np in n_rem {
+        let mut found = false
+        for j in 0..<o_rem.length() {
+          if !used_old[j] && (physical_equal(o_rem[j], np) || protocol::json_equal(o_rem[j], np)) {
+            used_old[j] = true
+            found = true
+            break
+          }
+        }
+        if !found { rem_new.push(np) }
+      }
+      for j in 0..<o_rem.length() {
+        if !used_old[j] { rem_old.push(o_rem[j]) }
+      }
+      for np in rem_new { bump(profile_owner_prefix(np) + "noid", 1) }
+      if rem_old.length() > rem_new.length() {
+        for j in rem_new.length()..<rem_old.length() {
+          bump(profile_owner_prefix(rem_old[j]) + "noid", 1)
+        }
+      }
+      next_budget
+    } else {
+      bump("other", 1)
+      budget
+    }
+  }
+  let mut cmp_budget = 4096
+  for id in dup_keys {
+    let old_grp = old_dup_groups.get(id).unwrap_or([])
+    let new_grp = new_dup_groups.get(id).unwrap_or([])
+    if new_grp.is_empty() {
+      for op in old_grp { bump(profile_owner_prefix(op) + "del", 1) }
+    } else if old_grp.is_empty() {
+      for np in new_grp { bump(profile_owner_prefix(np) + "add", 1) }
+    } else {
+      cmp_budget = cancel_and_emit(old_grp, new_grp, cmp_budget)
+    }
+  }
+  if !old_noid.is_empty() || !new_noid.is_empty() {
+    cmp_budget = cancel_and_emit(old_noid, new_noid, cmp_budget)
+  }
+}
+
+/// Top-8 anonymized profile diff buckets since the last take (`k1=n1,k2=n2,...`).
+pub fn OverviewReadings::take_profile_diffs(self : OverviewReadings) -> String {
+  if self.profile_diffs.length() == 0 { return "" }
+  let xs : Array[(String, Int)] = []
+  for k in self.profile_diffs.keys() { xs.push((k, self.profile_diffs.get(k).unwrap_or(0))) }
+  self.profile_diffs.clear()
+  for i in 1..<xs.length() {
+    let mut j = i
+    while j > 0 && (xs[j].1 > xs[j - 1].1 || (xs[j].1 == xs[j - 1].1 && xs[j].0 < xs[j - 1].0)) {
+      let t = xs[j]; xs[j] = xs[j - 1]; xs[j - 1] = t; j -= 1
+    }
+  }
+  let out : Array[String] = []
+  for i in 0..<(if xs.length() < 8 { xs.length() } else { 8 }) {
+    out.push(xs[i].0 + "=" + xs[i].1.to_string())
+  }
+  out.join(",")
+}
+
+pub fn ClientCore::take_overview_profile_diffs(self : ClientCore) -> String {
+  self.overview_readings.take_profile_diffs()
 }
 
 /// What is held of the stations `owns` says let go of (a workspace let go of, a station gone).

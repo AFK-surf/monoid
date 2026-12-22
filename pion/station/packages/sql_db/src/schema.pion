@@ -425,6 +425,12 @@ fn Db::schema_note(self : Db, sql : String, sqlite_readonly : Bool) -> Unit {
   if self.pending_pending_cards_write && commits {
     self.begin_pending_cards_commit()
   }
+  if self.pending_search_threads_write && commits {
+    self.begin_search_threads_commit()
+  }
+  if self.pending_search_jobs_write && commits {
+    self.begin_search_jobs_commit()
+  }
   if self.pending_jobs_added_write && commits {
     self.begin_jobs_added_commit()
   }
@@ -514,7 +520,22 @@ fn Db::schema_cookie(self : Db) -> Result[Int64, SqlError] {
 /// `PRAGMA data_version`: moves as another connection commits a change to the file (never for this connection's own:
 /// `table_generation` tells those), read as `schema_cookie` is, the query observer not told.
 pub fn Db::data_version(self : Db) -> Result[Int64, SqlError] {
-  let sql = "PRAGMA data_version"
+  self.pragma_i64("PRAGMA data_version")
+}
+
+/// `PRAGMA page_count`, read without triggering the query observer, `schema_note`, `note_table_write`, or
+/// `conn_has_untrusted_temp`.
+pub fn Db::page_count(self : Db) -> Result[Int64, SqlError] {
+  self.pragma_i64("PRAGMA page_count")
+}
+
+/// `PRAGMA page_size`, read without triggering the query observer, `schema_note`, `note_table_write`, or
+/// `conn_has_untrusted_temp`.
+pub fn Db::page_size(self : Db) -> Result[Int64, SqlError] {
+  self.pragma_i64("PRAGMA page_size")
+}
+
+fn Db::pragma_i64(self : Db, sql : String) -> Result[Int64, SqlError] {
   let ms0 = self.meter_start()
   let t0 = self.timing_t0(ms0)
   let kept = match self.prepared(sql, []) {
@@ -537,7 +558,7 @@ pub fn Db::data_version(self : Db) -> Result[Int64, SqlError] {
   } else {
     match got {
       Some(v) => Ok(v)
-      None => Err(sql_error(rc, "PRAGMA data_version gave no row"))
+      None => Err(sql_error(rc, sql + " gave no row"))
     }
   }
   reset_stmt(kept.stmt)

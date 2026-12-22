@@ -306,8 +306,8 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
     let local_here : Array[Bool] = [false]
     // (the workspace this machine's own chats are given to, till its first ask: local_given.pion)
     let local_to : Array[Option[LocalTo]] = [local_to_kept(w, data)]
-    // (the workspace left whose chats were taken back: looked at once)
-    let taken_back : Array[String] = [""]
+    // (the workspace left whose chats are this machine's own again: local_given.pion)
+    let local_back = LocalBack::new(w, data)
     let take_logins = fn() -> Unit {
       let ml = match machine_logins { Some(ml) if local_here[0] => ml; _ => return }
       let made = take_local_logins(w, data, ml.overview_json(w))
@@ -1048,16 +1048,16 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
                 local_here[0] = true
                 take_logins()
               }
-              if ask.viewer.workspace == host_mesh::LOCAL_WORKSPACE && app_carried(app, data) {
-                match left_workspace(w, data) {
-                  Some(ws) => if taken_back[0] != ws && local_taken_back(w, db, data, ws) { taken_back[0] = ws; publish() }
-                  None => { taken_back[0] = "" }
-                }
-              }
+              if app_carried(app, data) && local_back.look(w, db, data, ask.viewer.workspace == host_mesh::LOCAL_WORKSPACE) { publish() }
               match local_to[0] {
-                Some(to) if ask.viewer.workspace == to.workspace && station_common::ascii_lower(ask.viewer.email.trim()) == station_common::ascii_lower(to.email.trim()) => if local_given_done(w, db, data, to) {
-                  local_to[0] = None
-                  publish()
+                Some(to) if ask.viewer.workspace == to.workspace && station_common::ascii_lower(ask.viewer.email.trim()) == station_common::ascii_lower(to.email.trim()) => match local_came_alone(data, to.workspace) {
+                  Some(true) => if local_given_done(w, db, data, to) {
+                    local_to[0] = None
+                    local_back.given(to)
+                    publish()
+                  }
+                  Some(false) => if local_to_keep(w, data, None) is Ok(_) { local_to[0] = None }
+                  None => ()
                 }
                 _ => ()
               }
@@ -1119,7 +1119,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
           Some(Sys(id, bytes)) if id != 1L => {
             let (handled, changed) = profiles.handle_login_sys(w, profile_logins, id, bytes)
             if handled {
-              if changed { publish_overview(w, db, data, connects, owner, admin, events, member_events=Some(remoting.events), profile_logins=Some(profile_logins), machine_logins=machine_logins) }
+              if changed { publish_overview(w, db, data, connects, owner, admin, events, member_events=Some(remoting.events), profile_logins=Some(profile_logins), machine_logins=machine_logins, elevation=ops.elevation) }
             } else {
               match station_sys::decode_sys_event(bytes) {
                 Some(ev) => {
@@ -1151,7 +1151,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
               Some(HoldAllOrWait(keys,ch)) => handle_hold_all_or_wait(db,jobs,owner,keys.split("\n"),ch)
               Some(PruneTurnWaiter(key,wid)) => prune_turn_waiter(owner,key,wid)
               Some(HoldStopped(key,ch)) => handle_hold_stopped(db,jobs,owner,key,ch)
-              Some(Moved(keys)) => handle_moved_keys(w,s,engine,db,data,connects,owner,admin,events,remoting,passwords,vault,profile_logins,machine_logins,keys,take_inbound)
+              Some(Moved(keys)) => handle_moved_keys(w,s,engine,db,data,connects,owner,admin,events,remoting,passwords,vault,profile_logins,machine_logins,keys,take_inbound,elevation=ops.elevation)
               Some(MoveShown) => {
                 match owner.moves {
                   Some(m) => {
@@ -1240,7 +1240,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
               }
               Some(Told(name, data_json, to_json, key)) => apply_told_event(remoting, admin, copies, name, data_json, to_json, key)
               Some(MachineProfileFinish(runtime, list_json, done)) => {
-                let r = admin_post_machine_profile_finish(w, db, data, runtime, list_json, connects, owner, admin, events, Some(remoting.events), Some(profile_logins), machine_logins, pending=Some(profiles.pending_overviews))
+                let r = admin_post_machine_profile_finish(w, db, data, runtime, list_json, connects, owner, admin, events, Some(remoting.events), Some(profile_logins), machine_logins, pending=Some(profiles.pending_overviews), elevation=ops.elevation)
                 if r.status == 200 { profiles.after_machine_made(w,"machine-" + runtime) }
                 let _ = done.send(r)
               }
@@ -1419,7 +1419,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
                   }
                 }
               }
-              Some(DeleteConnectFinish(done)) => { directory_soon(moves); publish(); let _ = done.send(admin_get_overview_full(w, db, data, None, connects, owner, profile_logins=Some(profile_logins), machine_logins=machine_logins)) }
+              Some(DeleteConnectFinish(done)) => { directory_soon(moves); publish(); let _ = done.send(admin_get_overview_full(w, db, data, None, connects, owner, profile_logins=Some(profile_logins), machine_logins=machine_logins, elevation=ops.elevation)) }
               Some(JobUpkeepDone) => upkeep_gate.poll(waits, box, data, jobs, clock_now_ms(w))
               Some(RemoteUpkeep(task)) => remoting.remote_upkeep(task)
               Some(RemoteJobsEndsDone(req_id, res)) => remoting.finish_jobs_ends(req_id, res)
@@ -1514,7 +1514,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
                       connects_door.route_local(w,s,engine,db,owner,remoting.events.local_viewer(),"PUT",path,"",body,"",done,profiles.pending_overviews)
                       continue
                     }
-                    let res = admin_put_connect(w,db,data,cid,body,connects,owner,admin,events,member_events=Some(remoting.events),profile_logins=Some(profile_logins),machine_logins=machine_logins,pending=Some(profiles.pending_overviews))
+                    let res = admin_put_connect(w,db,data,cid,body,connects,owner,admin,events,member_events=Some(remoting.events),profile_logins=Some(profile_logins),machine_logins=machine_logins,pending=Some(profiles.pending_overviews),elevation=ops.elevation)
                     let _ = connects_reload.send(host_connects::ConnectsCtl::Reload)
                     directory_soon(moves)
                     owner.comma_bridge.reconcile_connects()
@@ -1620,22 +1620,22 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
                   }
                   PostLogin(body) => {
                     let rep = profile_logins.start_login(body, words=Some(host_upkeep::config_lang(w, data)))
-                    if rep.status == 200 { publish_overview(w, db, data, connects, owner, admin, events, member_events=Some(remoting.events), profile_logins=Some(profile_logins), machine_logins=machine_logins) }
+                    if rep.status == 200 { publish_overview(w, db, data, connects, owner, admin, events, member_events=Some(remoting.events), profile_logins=Some(profile_logins), machine_logins=machine_logins, elevation=ops.elevation) }
                     rep
                   }
                   DeleteLogin(id) => {
                     let rep = profile_logins.drop_login(id)
-                    if rep.status == 200 { publish_overview(w, db, data, connects, owner, admin, events, member_events=Some(remoting.events), profile_logins=Some(profile_logins), machine_logins=machine_logins) }
+                    if rep.status == 200 { publish_overview(w, db, data, connects, owner, admin, events, member_events=Some(remoting.events), profile_logins=Some(profile_logins), machine_logins=machine_logins, elevation=ops.elevation) }
                     rep
                   }
                   SubmitLoginCode(id, body) => {
                     let (rep, changed) = profile_logins.submit_code(id, body)
-                    if changed { publish_overview(w, db, data, connects, owner, admin, events, member_events=Some(remoting.events), profile_logins=Some(profile_logins), machine_logins=machine_logins) }
+                    if changed { publish_overview(w, db, data, connects, owner, admin, events, member_events=Some(remoting.events), profile_logins=Some(profile_logins), machine_logins=machine_logins, elevation=ops.elevation) }
                     rep
                   }
                   PoolLogin(kind, id, body, too_large, left) => {
                     let rep = profiles.pool_login_route(host_upkeep::config_lang(w, data), owner.borrow.share_events, kind, id, body, too_large, req_left=left)
-                    if rep.status == 200 && kind != "get" { publish_overview(w, db, data, connects, owner, admin, events, member_events=Some(remoting.events), profile_logins=Some(profile_logins), machine_logins=machine_logins) }
+                    if rep.status == 200 && kind != "get" { publish_overview(w, db, data, connects, owner, admin, events, member_events=Some(remoting.events), profile_logins=Some(profile_logins), machine_logins=machine_logins, elevation=ops.elevation) }
                     profiles.pool_login_publish(owner.borrow.share_events)
                     rep
                   }
@@ -2290,4 +2290,19 @@ fn runtime_changed(db : sql_db::Db, owner : TurnOwner, kind : String, installed 
   }
   sync_owner_read_procs(owner)
   cleared
+}
+
+// Forward copies overview changes reliably into the sessions actor mailbox (blocking on full mailbox, exiting on stop).
+pub fn forward_copies_changes(
+  copies : host_upkeep::CopiesHandle,
+  sessions : host_runtime::Mailbox[Request],
+  on_before_send~ : Option[() -> Unit] = None,
+  on_after_send~ : Option[(Bool) -> Unit] = None,
+) -> Unit {
+  while copies.next_change() {
+    if let Some(f) = on_before_send { f() }
+    let ok = sessions.send(Request::PublishOverview)
+    if let Some(f) = on_after_send { f(ok) }
+    if ok { wake() } else { break }
+  }
 }

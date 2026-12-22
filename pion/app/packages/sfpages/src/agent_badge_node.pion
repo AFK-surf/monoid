@@ -46,12 +46,13 @@ pub fn agent_badge_in(r : view::View, badge : String, side : Double, ground? : (
 
   let k = if side / 20.0 < 1.0 { side / 20.0 } else { 1.0 }
   match badge {
-    "block" | "failed" | "run" => {
+    "block" | "failed" | "run" | "waiting" => {
       let d = 12.0 * k
       let at = side - d + 3.0 * k
       let comma_kind = match badge {
         "block" => "wait"
         "failed" => "alert"
+        "waiting" => "waiting"
         _ => "busy"
       }
       r.over(.Is(true), loc="src/sfpages/agent_badge_node.pion@stillfail") |> ignore
@@ -96,34 +97,19 @@ pub fn agent_badge_in(r : view::View, badge : String, side : Double, ground? : (
           sf::comma_task_status_node(host, comma_kind, d)
         } else if badge == "run" {
           sf::spokes_node(host, 10.0 * k, sf::mark_yellow, loc="src/sfpages/agent_badge_node.pion@stillfail") |> ignore
+        } else if badge == "waiting" {
+          host
+          .grow(.Is(1.0), loc="src/sfpages/agent_badge_node.pion@stillfail")
+          .radius(.Is(d / 2.0), loc="src/sfpages/agent_badge_node.pion@stillfail")
+          .edge(.By(fn() { (chat_mark_ring * k, sf::mark_yellow()) }), loc="src/sfpages/agent_badge_node.pion@stillfail")
+          |> ignore
+          waiting_look(host)
         } else {
           let ink = if badge == "block" { sf::mark_blue } else { sf::mark_red }
           host.grow(.Is(1.0), loc="src/sfpages/agent_badge_node.pion@stillfail").radius(.Is(d / 2.0), loc="src/sfpages/agent_badge_node.pion@stillfail").ground(.By(fn() { ui::tree_theme().color(ink) }), loc="src/sfpages/agent_badge_node.pion@stillfail")
           |> ignore
         }
       }, loc="src/sfpages/agent_badge_node.pion@stillfail")
-    }
-    "waiting" => {
-      let d = 12.0 * k
-      let at = side - d + 3.0 * k
-      r
-      .over(.Is(true), loc="src/sfpages/agent_badge_node.pion@stillfail")
-      .width(.Is(Some(d)), loc="src/sfpages/agent_badge_node.pion@stillfail")
-      .height(.Is(Some(d)), loc="src/sfpages/agent_badge_node.pion@stillfail")
-      .offset(.Is((at, at)), loc="src/sfpages/agent_badge_node.pion@stillfail")
-      .radius(.Is(d / 2.0), loc="src/sfpages/agent_badge_node.pion@stillfail")
-      .padding(.Is((2.0 * k, 2.0 * k, 2.0 * k, 2.0 * k)), loc="src/sfpages/agent_badge_node.pion@stillfail")
-      .ground(.By(ground), loc="src/sfpages/agent_badge_node.pion@stillfail")
-      |> ignore
-      r.box(fn(ring) {
-        ring
-        .grow(.Is(1.0), loc="src/sfpages/agent_badge_node.pion@stillfail")
-        .radius(.Is(d / 2.0), loc="src/sfpages/agent_badge_node.pion@stillfail")
-        .edge(.By(fn() { (chat_mark_ring * k, sf::mark_yellow()) }), loc="src/sfpages/agent_badge_node.pion@stillfail")
-        |> ignore
-        waiting_look(ring)
-      }, loc="src/sfpages/agent_badge_node.pion@stillfail")
-      |> ignore
     }
     // (none: over it, of no size, nothing drawn)
     _ => r.over(.Is(true), loc="src/sfpages/agent_badge_node.pion@stillfail").width(.Is(Some(0.0)), loc="src/sfpages/agent_badge_node.pion@stillfail").height(.Is(Some(0.0)), loc="src/sfpages/agent_badge_node.pion@stillfail") |> ignore
@@ -158,6 +144,7 @@ pub fn agent_badge_slot(m : view::View, badge : () -> String, side : Double) -> 
               "block" => "wait"
               "failed" => "alert"
               "run" => "busy"
+              "waiting" => "waiting"
               _ => ""
             }
           } else {
@@ -181,7 +168,7 @@ pub fn agent_badge_slot(m : view::View, badge : () -> String, side : Double) -> 
         }, fn(said) {
           let (now, comma, ground, ink) = said
           match now {
-            "block" | "failed" | "run" if comma => {
+            "block" | "failed" | "run" | "waiting" if comma => {
               ui::cycle_look_clear(c)
               let d = 12.0 * k
               let at = side - d + 3.0 * k

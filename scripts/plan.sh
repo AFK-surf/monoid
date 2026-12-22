@@ -338,8 +338,10 @@ decide() {
   else
     station_host_macos=false
   fi
-  station_host_sessions=false
-  if [ "${GITHUB_REF:-}" = refs/heads/main ] || [ "${range:-}" = all ] || [ "$station_host_all" = true ] || [ "$station_host_macos_sessions" = true ] || has '^(pion/tools/codecgen/|client/i18n/(catalog/[^/]+/station\.json|brand\.ts)$|station/(src/|test/(mb-admin-cli\.test\.ts|mb-station-e2e\.test\.ts|sessions-host-ops\.json|mb-harness\.ts)$)|scripts/(acquire-shell-station|acquire-pipeline-natives|wait-shell|plan)\.sh$)'; then station_host_sessions=true; fi
+  local station_host_sessions_changed=false
+  if [ "${range:-}" = all ] || [ "$station_host_all" = true ] || [ "$station_host_macos_sessions" = true ] || has '^(pion/tools/codecgen/|client/i18n/(catalog/[^/]+/station\.json|brand\.ts)$|station/(src/|test/(mb-admin-cli\.test\.ts|mb-station-e2e\.test\.ts|sessions-host-ops\.json|mb-harness\.ts)$)|scripts/(acquire-shell-station|acquire-pipeline-natives|wait-shell|plan)\.sh$)'; then station_host_sessions_changed=true; fi
+  station_host_sessions=$station_host_sessions_changed
+  if [ "${GITHUB_REF:-}" = refs/heads/main ]; then station_host_sessions=true; fi
   if [ "${GITHUB_EVENT_NAME:-}" = pull_request ]; then
     station_host_macos=false
     station_host_macos_unit=false
@@ -387,7 +389,7 @@ decide() {
     station_host_macos_unit=false
     station_host_macos_sessions=false
     station_host_macos_build=false
-    station_host_sessions=false
+    station_host_sessions=$station_host_sessions_changed
   fi
 }
 

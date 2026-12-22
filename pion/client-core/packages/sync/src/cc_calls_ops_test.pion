@@ -1057,6 +1057,8 @@ test "cloud op: workspace.enroll passes active UI language to cloud enrollments"
   core.lang = "ja"
   let _ = core.handle_wire("{\"id\":92,\"call\":\"workspace.enroll\",\"params\":{\"account\":\"u-alice\",\"workspace\":\"" + OPS_WS + "\",\"name\":\"mini\"}}")
   cc_calls_ops_must(asked.length() == 2 && asked[1].3 == "{\"name\":\"mini\",\"lang\":\"ja\"}", "enroll body updates with lang: " + asked[1].3)
+  let _ = core.handle_wire("{\"id\":93,\"call\":\"workspace.enroll\",\"params\":{\"account\":\"u-alice\",\"workspace\":\"" + OPS_WS + "\",\"name\":\"mini\",\"alone\":true,\"computer\":\"ab\"}}")
+  cc_calls_ops_must(asked.length() == 3 && asked[2].3.contains("\"alone\":true") && asked[2].3.contains("\"computer\":\"ab\""), "a computer joining by itself says so, and which: " + asked[2].3)
   let bare = base_codec::json_obj([("account", base_codec::json_str("u-alice")), ("workspace", base_codec::json_str(OPS_WS)), ("name", base_codec::json_str("box"))])
   match ops_request("workspace.enroll", bare) {
     OpResult::Ok(req) => {

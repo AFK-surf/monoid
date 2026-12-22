@@ -155,9 +155,16 @@ test "who signs in new here gets a workspace of their own, this machine joined t
   // (the workspaces of theirs the cloud says, and how many stations the one has)
   let has = signals::signal(false)
   let stations = signals::signal(0)
+  let invited = signals::signal(true)
   let mut refuse = true
+  // (whether the core's status says no connection)
+  let trouble = signals::signal(false)
   let src : sfbase::Source = sfbase::Source::{ ..base,
     topic_read: fn(name, params) {
+      if name == "status" && trouble.get() { return sfbase::Topic::{ ..(base.topic_read)(name, params), value: Some(settings::obj([("state", settings::str("trouble"))])) } }
+      if name == "workspace" && collections::ordered_map_get_mapkey(params, "workspace") == Some(settings::str("w9")) {
+        return sfbase::Topic::{ ..(base.topic_read)(name, params), value: Some(settings::obj([("added", codec::Json::Array([])), ("invitations", codec::Json::Array(if invited.get() { [settings::str("i1")] } else { [] }))])) }
+      }
       let t = (base.topic_read)(name, params)
       let more = match name {
         "accounts" => account
@@ -200,13 +207,38 @@ test "who signs in new here gets a workspace of their own, this machine joined t
   t.frame()
   t.frame()
   lf_expect(named("workspace.create").length() == 1, "workspaces made: " + named("workspace.create").length().to_string())
+  // someone invited there already would read these chats, their person never asked: not joined while so
+  lf_expect(named("local.give").length() == 0, "given with someone invited")
+  invited.set(false)
+  t.frame()
   let give = named("local.give")
   lf_expect(give.length() == 1 && settings::text(Some(give[0].params), "station") == sfbase::local_workspace + "/ab", "not given")
   lf_expect(settings::text(Some(give[0].params), "workspace") == "w9" && settings::text(Some(give[0].params), "sub") == "u9", "given to another")
   lf_expect(t.app_told("local_station_act").length() == 0, "joined with no token")
-  // refused: not asked again until its station's door moves, then joined
+  // refused: not asked again until the app comes to the front or its station's door moves, then joined
   t.frame()
   lf_expect(named("workspace.enroll").length() == 1, "asked again at once")
+  lf_expect(settings::flag(Some(named("workspace.enroll")[0].params), "alone"), "not held to nobody else there")
+  lf_expect(settings::text(Some(named("workspace.enroll")[0].params), "computer") == "ab", "not said which: one its person took out would ask for good")
+  sfbase::local_join_again(false, false)
+  t.frame()
+  lf_expect(named("workspace.enroll").length() == 1, "asked again behind")
+  sfbase::local_join_again(true, true)
+  t.frame()
+  lf_expect(named("workspace.enroll").length() == 1, "asked while one is under way")
+  sfbase::local_join_again(true, false)
+  t.frame()
+  lf_expect(named("workspace.enroll").length() == 2, "not asked again in front")
+  sfbase::local_join_again(true, true)
+  sfbase::local_join_again(true, false)
+  t.frame()
+  lf_expect(named("workspace.enroll").length() == 2, "asked again and again")
+  // (the core's status is looked at once a try failed, and no longer than till this machine is in)
+  let reach = fn() -> Bool { signals::untracked(fn() { sfbase::local_join_reach(src) }) }
+  lf_expect(reach(), "no connection, said with one")
+  trouble.set(true)
+  lf_expect(!reach(), "the network not looked at after a failed try")
+  sfbase::local_join_again(false, false)
   refuse = false
   t.set_app_said("local_door", "{\"port\":4761,\"token\":\"t2\",\"station\":\"ab\"}")
   settings::local_station_heard("{\"runner\":\"other\",\"door\":\"2\",\"bundled\":true}")
@@ -217,11 +249,12 @@ test "who signs in new here gets a workspace of their own, this machine joined t
   stations.set(1)
   settings::local_station_heard("{\"runner\":\"other\",\"door\":\"2\",\"bundled\":true,\"workspace\":{\"id\":\"w9\"}}")
   t.frame()
+  lf_expect(reach(), "the network looked at still once in")
   stations.set(0)
   t.frame()
   settings::local_station_heard("{\"runner\":\"other\",\"door\":\"3\",\"bundled\":true,\"workspace\":{\"id\":\"w9\",\"removed\":true}}")
   t.frame()
-  lf_expect(named("workspace.enroll").length() == 2, "joined again")
+  lf_expect(named("workspace.enroll").length() == 3, "joined again")
   // and its chats are this device's own again: asked back once, beside the account
   let back = fn() -> Int { collections::arr_filter(named("local.open"), fn(m) { settings::flag(Some(m.params), "back") }).length() }
   lf_expect(back() == 1, "asked back " + back().to_string())
@@ -238,4 +271,28 @@ test "an agent signed in to in the terminal that its person took off here is off
   r.t.frame()
   let asks = r.asked("profile.useMachineLogin")
   lf_expect(asks.length() == 1 && settings::text(Some(asks[0].params), "runtime") == "claude", "not used")
+}
+
+test "signed in, this machine in a workspace and nothing open of its own: the app's station runs as the app opens, an installed one is let be" {
+  for case in [
+    ("{\"runner\":\"none\",\"bundled\":true,\"workspace\":{\"id\":\"w9\"}}", true),
+    // (taken out while the app was closed: run too, to give its chats back)
+    ("{\"runner\":\"none\",\"bundled\":true,\"workspace\":{\"id\":\"w9\",\"removed\":true}}", true),
+    ("{\"runner\":\"none\",\"bundled\":true,\"installed\":true,\"service\":\"x\",\"workspace\":{\"id\":\"w9\"}}", false),
+    ("{\"runner\":\"none\",\"bundled\":true}", false),
+  ] {
+    let (said, runs) = case
+    new_run()
+    let base = sffixture::fixture("home")
+    let src : sfbase::Source = sfbase::Source::{ ..base, call: fn(name, params, done) {
+      if name == "local.open" { done(Ok(settings::obj([("open", codec::Json::False)]))) } else { (base.call)(name, params, done) }
+    } }
+    let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1280.0, h=800.0, loc="src/sfapp/local_first_wbtest.mbt:171:11-171:90@stillfail")
+    t.set_app_said("local_door", lf_can)
+    sfbase::local_space_reset()
+    settings::local_station_heard(said)
+    t.frame()
+    t.frame()
+    lf_expect((t.app_told("local_station_act") == ["open"]) == runs, said + ": " + t.app_told("local_station_act").join(","))
+  }
 }

@@ -97,13 +97,14 @@ fn create_chat(w : World, db : sql_db::Db, data : String, session : String, args
   let cfg = cfg_res.unwrap_or(base_codec::json_null())
   let statuses = statuses_kept(db)
   let speed = field(args,"speed")
+  let eff_console_only = match owner { Some(o) => Some(effective_console_only(o.borrow.share, data)); None => None }
   let pick_with_speed = fn(ws : String, home : String, rt : String, mod : Option[String], sp : String) -> Result[station_drivers::Profile,sql_db::SqlError] {
     match (owner, rt != "acp") {
       (Some(o), true) => match cfg_res {
         Ok(c) => pick_new_chat_profile(w,db,o,c,ws,home,rt,mod,sp,now)
         Err(e) => Err(reject(e))
       }
-      _ => peer_profile(w,db,data,ws,home,rt,mod,"")
+      _ => peer_profile(w,db,data,ws,home,rt,mod,"",console_only=eff_console_only)
     }
   }
   create_chat_in_db(db,data,session,args,now,lang,cloud,
@@ -119,7 +120,17 @@ fn create_chat(w : World, db : sql_db::Db, data : String, session : String, args
     staged_attachments=staged_attachments,
     told~,
     pick_profile_speed=Some(pick_with_speed),
+    console_only=eff_console_only,
   )
+}
+
+let LED_OPENER_REFUSAL : String = "this chat was opened by another agent, and opens none itself: ask its opener (session_send) or a person to open more"
+
+fn check_not_led_for_chat_create(db : sql_db::Db, session : String) -> Result[Unit,sql_db::SqlError] {
+  match db.first("SELECT 1 FROM opened_chats WHERE child_station='' AND child=?1 AND (led IS NULL OR led!=0) LIMIT 1",[base_codec::json_str(session)])? {
+    Some(_) => Err(reject(LED_OPENER_REFUSAL))
+    None => Ok(())
+  }
 }
 
 fn create_chat_in_db(
@@ -142,8 +153,10 @@ fn create_chat_in_db(
   // (what it changed, to be told once committed: store.ts `createSession`, `openThread`, `insertOpened`)
   told~ : Array[base_codec::Json] = [],
   pick_profile_speed~ : Option[(String, String, String, Option[String], String) -> Result[station_drivers::Profile,sql_db::SqlError]] = None,
+  console_only~ : Option[Bool] = None,
 ) -> Result[String,sql_db::SqlError] {
   if is_external_plugin_session(db,session) { return Err(reject(PLUGIN_EXTERNAL_REFUSAL)) }
+  check_not_led_for_chat_create(db,session)?
   let text = field(args,"text").trim()
   let mode = field(args,"for")
   if text == "" || (mode != "me" && mode != "person") { return Err(reject("give an opening message and who the chat is for")) }
@@ -176,6 +189,7 @@ fn create_chat_in_db(
   }
   let res = db.tx(fn(t : sql_db::Db) -> Result[String,sql_db::SqlError] {
     told.clear()
+    check_not_led_for_chat_create(t,session)?
     let userkey = field(args,"key")
     if userkey != "" {
       match t.first("SELECT child FROM opened_chats WHERE parent_station='' AND parent=? AND key=? AND child_station='' LIMIT 1",[caller,base_codec::json_str(userkey)])? {
@@ -230,7 +244,12 @@ fn create_chat_in_db(
       }
       let mod_opt = match use_model { Str(s) => optional(s); _ => None }
       let profile = if rt == "acp" || pprof != "" {
-        peer_profile_at(None,t,data,ws,field(cloud,"workspace"),rt,mod_opt,pprof)?
+        let p = peer_profile_at(None,t,data,ws,field(cloud,"workspace"),rt,mod_opt,pprof,console_only=console_only)?
+        // Leave non-Codex ultrafast to `set_created_chat_options` so it keeps the runtime-specific refusal text.
+        if pprof != "" && rt == "codex" && pspeed.trim() == "ultrafast" {
+          validate_pinned_profile_speed(t,rt,p,mod_opt,pspeed)?
+        }
+        p
       } else {
         match pick_profile_speed {
           Some(f) => f(ws,field(cloud,"workspace"),rt,mod_opt,pspeed)?
@@ -248,7 +267,7 @@ fn create_chat_in_db(
       let has_cfg_profiles = values(prop(cfg,"profiles")).length() > 0
       let selected = field(args,"profile").trim()
       if explicit_rt == Some("acp") || (explicit_rt.is_none() && selected != "" && config_profile_has_runtime(cfg,config_profile_named(cfg,selected)?,"acp")) {
-        let profile = peer_profile_at(None,t,data,ws,field(cloud,"workspace"),"acp",explicit_mod,selected)?
+        let profile = peer_profile_at(None,t,data,ws,field(cloud,"workspace"),"acp",explicit_mod,selected,console_only=console_only)?
         use_rt = base_codec::json_str("acp")
         default_model = profile.model.unwrap_or("")
         use_prof = base_codec::json_str(profile.id)
@@ -276,7 +295,14 @@ fn create_chat_in_db(
         match base_codec::json_get(args,"model") { Some(v) => use_model=v; _ => () }
         let mod = match use_model { Str(s) => optional(s); _ => None }
         if selected != "" || rt != caller_runtime || base_codec::json_get(args,"model").is_some() {
-          let profile = if selected != "" { peer_profile_at(None,t,data,ws,field(cloud,"workspace"),rt,mod,selected)? } else {
+          let profile = if selected != "" {
+            let p = peer_profile_at(None,t,data,ws,field(cloud,"workspace"),rt,mod,selected,console_only=console_only)?
+            let sp = field(args,"speed")
+            if rt == "codex" && sp.trim() == "ultrafast" {
+              validate_pinned_profile_speed(t,rt,p,mod,sp)?
+            }
+            p
+          } else {
             pick_profile(ws,field(cloud,"workspace"),rt,mod)?
           }
           use_rt = base_codec::json_str(rt)

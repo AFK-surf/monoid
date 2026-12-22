@@ -599,23 +599,6 @@ test "every op is named once and an unknown one is refused" (w : World) {
   check(envelope(Ok(base_codec::Json::Null)) == "{\"value\":null}" && envelope(Err("x")) == "{\"error\":\"x\"}", "envelope")
 }
 
-test "the unrolled SHA-1 is SHA-1, whatever the pieces" {
-  let data = Bytes::new(100000)
-  for i in 0..<data.length() {
-    data[i] = ((i * 31 + 7) % 256) as Byte
-  }
-  let cuts = [0, 1, 55, 56, 63, 64, 65, 119, 128, 4097, 99999, 100000]
-  for k in 0..<cuts.length() {
-    let n = cuts[k]
-    let want = crypto::Sha1::new()
-    want.update(data.slice(0, n))
-    let got = Sha1Fast::new()
-    got.update_slice(data, 0, n / 3)
-    got.update_slice(data, n / 3, n)
-    check(got.finalize_hex() == want.finalize_hex(), "length " + n.to_string())
-  }
-}
-
 fn raw(json : String) -> base_codec::Json {
   match parse_args(json) {
     Ok(j) => j
@@ -808,4 +791,18 @@ test "a value is stringified as base_codec writes it" {
     check(stringify(cases[i]) == base_codec::json_stringify(cases[i]), "case " + i.to_string())
   }
   check(envelope(Ok(jstr("a\"b"))) == "{\"value\":\"a\\\"b\"}", "envelope")
+}
+
+test "lstat keeps whole milliseconds when Node time rounds up" (w : World) {
+  let dir = tmp(w)
+  let path = p(dir, "edge")
+  put_file(w, path, Bytes::new(0))
+  match fs::set_times_ns(w, path, 1797952595L, 0, 1797952595L, 110999900) {
+    Ok(_) => ()
+    Err(_) => panic("set_times_ns")
+  }
+  let st = ok(w, "fs.lstat", args([("path", jstr(path))]))
+  let _ = fs::remove_all(w, dir)
+  check(js(field(st, "mtimeMs")) == "1797952595111", "Node mtime")
+  check(js(field(st, "mtimeFloorMs")) == "1797952595110", "whole milliseconds")
 }

@@ -583,25 +583,22 @@ fn apv_side(s : ApvSource) -> ui::Tester {
 }
 
 ///|
-test "待处理's rows to a pointer: hover's snooze and the right click's menu each put over the window as first opened, chosen and closed" {
+test "待处理's rows to a pointer: hover's snooze done at once with no menu, the right click's menu put over the window as first opened, chosen and closed" {
   let s = apv_source([])
   let t = apv_side(s)
   let roots = fn() { collections::opt_unwrap(ui::view_tree()).root().kids().length() }
   let before = roots()
   let one_h = sf::t("web-main.attention.snooze.1h")
-  // (the card's hover: its snooze presets from its clock)
+  // (the card's hover: its clock puts it off at once, an hour where no time was chosen before)
   let (x, y, w, h) = collections::opt_unwrap(apv_at(t, "卡片一条"))
   t.move_to(x + w / 2.0, y + h / 2.0)
   t.run_for(ui::move_most_ms)
   if roots() != before { panic("hovered: a menu put over the window before one was opened") }
-  let (bx, by, bw, bh) = collections::opt_unwrap(t.query(.Button, label=sf::t("web-main.attention.snooze"))).rect
+  let (bx, by, bw, bh) = collections::opt_unwrap(t.query(.Button, label=attention_snooze_words("1h"))).rect
   t.move_to(bx + bw / 2.0, by + bh / 2.0)
   t.tap(bx + bw / 2.0, by + bh / 2.0)
   t.run_for(ui::move_most_ms)
-  if roots() != before + 1 || apv_at(t, one_h) is Option::None { panic("its snooze presets not opened over the window alone") }
-  t.tap_text(one_h)
-  t.run_for(ui::move_most_ms)
-  if apv_at(t, one_h) is Some(_) { panic("its snooze presets still drawn once chosen") }
+  if roots() != before { panic("its clock put a menu over the window") }
   match collections::arr_iter(s.calls).find_first(fn(c) { c.0 == "inbox.snooze" }) {
     Some((_, p)) => if apv_key(p) != "chat:ws1/st1/s-1" { panic("snoozed another: " + apv_key(p)) }
     Option::None => panic("its snooze not said")
@@ -611,14 +608,14 @@ test "待处理's rows to a pointer: hover's snooze and the right click's menu e
   t.right_click(ux + uw / 2.0, uy + uh / 2.0)
   t.run_for(ui::move_most_ms)
   let archive = sf::t("web-main.attention.archive")
-  if roots() != before + 2 || apv_at(t, one_h) is Option::None { panic("its context menu not opened over the window alone") }
+  if roots() != before + 1 || apv_at(t, one_h) is Option::None { panic("its context menu not opened over the window alone") }
   t.key_told(ui::key_escape, 0, t.time())
   t.run_for(ui::move_most_ms)
   if apv_at(t, one_h) is Some(_) || apv_at(t, archive) is Some(_) { panic("its context menu still drawn once let go") }
   // (opened again: the same menu, made once)
   t.right_click(ux + uw / 2.0, uy + uh / 2.0)
   t.run_for(ui::move_most_ms)
-  if roots() != before + 2 || apv_at(t, one_h) is Option::None { panic("opened again, not the menu it had") }
+  if roots() != before + 1 || apv_at(t, one_h) is Option::None { panic("opened again, not the menu it had") }
   t.tap_text(one_h)
   t.run_for(ui::move_most_ms)
   if apv_at(t, one_h) is Some(_) { panic("its context menu still drawn once chosen") }
@@ -626,11 +623,11 @@ test "待处理's rows to a pointer: hover's snooze and the right click's menu e
   let (sx, sy, sw, sh) = collections::opt_unwrap(apv_at(t, "延后一条"))
   t.move_to(sx + sw / 2.0, sy + sh / 2.0)
   t.run_for(ui::move_most_ms)
-  if t.query(.Button, label=sf::t("web-main.attention.snooze")) is Some(_) { panic("a snoozed row offers its snooze") }
+  if t.query(.Button, label=attention_snooze_words("1h")) is Some(_) { panic("a snoozed row offers its snooze") }
   t.right_click(sx + sw / 2.0, sy + sh / 2.0)
   t.run_for(ui::move_most_ms)
   let wake = sf::t("web-main.attention.unsnooze")
-  if roots() != before + 3 || t.query(.MenuItem, label=wake) is Option::None && apv_at(t, wake) is Option::None { panic("a snoozed row's menu not its wake") }
+  if roots() != before + 2 || t.query(.MenuItem, label=wake) is Option::None && apv_at(t, wake) is Option::None { panic("a snoozed row's menu not its wake") }
   let faults = collections::arr_filter(t.audit(), fn(f) { !f.starts_with("info:") })
   if !(faults.is_empty()) { panic(faults.join(" | ")) }
   apv_done()

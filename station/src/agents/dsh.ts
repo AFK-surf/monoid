@@ -115,10 +115,11 @@ export function dshSetup(route: DshRoute | null, model: string | undefined, effo
     const entry: Json = { id: model, ...(seesImages(model) ? { input: ["text", "image"] } : {}), ...capacity(model) };
     const provider: Json = { displayName: route.name, api: route.api, baseURL: route.baseURL, apiKeyEnv: DSH_KEY, models: [entry] };
     if (route.headers) provider.headers = expandRoute(route.headers, sessionRoute);
-    // pi-ai gives a reasoning model's instructions the "developer" role on an OpenAI protocol at an address it does not
-    // know, which only OpenAI's own API takes: a gateway refuses the whole request (FB-7: 400 Unexpected role
-    // "developer"). Everywhere else they go as "system", which OpenAI takes too.
-    if (route.api !== "anthropic-messages" && !openaiOwn(route.baseURL)) provider.compat = { supportsDeveloperRole: false };
+    // pi-ai gives a reasoning model's instructions the "developer" role and sends `store: false` on an OpenAI protocol
+    // at an address it does not know. Gateways refuse the "developer" role (FB-7: 400 Unexpected role "developer"),
+    // and endpoints such as Google Gemini's OpenAI-compatible API reject `store` with HTTP 400. Everywhere outside
+    // OpenAI's own API, instructions go as "system" and `store` is omitted.
+    if (route.api !== "anthropic-messages" && !openaiOwn(route.baseURL)) provider.compat = { supportsDeveloperRole: false, supportsStore: false };
     const reasoning = piEffort(effort);
     chosenEffort = reasoning;
     if (reasoning) {

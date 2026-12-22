@@ -473,7 +473,7 @@ test "opened_summary_tone and subchats_summary_mark_node match top-level chat ma
 }
 
 ///|
-test "subchats_summary_mark_node in comma look uses static 12pt task status icons for fail, need, and run" {
+test "subchats_summary_mark_node in comma look uses static 12pt task status icons for fail, need, run, and waiting" {
   let tone : signals::Signal[String] = signals::signal("run")
   let t = ui::Tester::new(fn(c) { sf::begin(c) |> ignore }, w=120.0, h=40.0, platform=0, time=0.0)
   t.check_looks(false)
@@ -485,19 +485,12 @@ test "subchats_summary_mark_node in comma look uses static 12pt task status icon
   t.frame_at(0.0)
   let icon_pics = fn() { collections::arr_filter(t.drawn_instances(), fn(a) { a[5] == 4.0 && (a[2] - 12.0).abs() < 0.05 && (a[3] - 12.0).abs() < 0.05 }) }
   let mut err = ""
-  for st in ["run", "need", "fail"] {
+  for st in ["run", "need", "fail", "waiting"] {
     tone.set(st)
     t.draw()
     if icon_pics().length() != 1 || !t.drawn_lines().is_empty() || t.wanted_after() != dmath::inf() {
       err = "comma subchat summary \{st} expected 1 static 12pt icon (pics=\{icon_pics().length()}, lines=\{t.drawn_lines().length()})"
       break
-    }
-  }
-  if err == "" {
-    tone.set("waiting")
-    t.draw()
-    if !icon_pics().is_empty() || t.wanted_after() == dmath::inf() {
-      err = "comma subchat summary waiting should keep breathing ring"
     }
   }
   if err == "" {
@@ -658,5 +651,33 @@ test "Comma look: archived sub-chat rows use single-line height and 10pt corner 
   }
   if !(faults == []) {
     panic("assertion failed: list faults in Comma look archived sub-chats: " + faults.join("; "))
+  }
+}
+
+///|
+test "subchat_row_body_node reads injected now instead of global sfbase::src_now" {
+  sf::set_words(sfbase::fill)
+  let prev = sfbase::src_now.v
+  sfbase::src_now.v = fn() { 0.0 }
+  let base_now = 1_000_000.0
+  let o = sfbase::OpenedChat::{
+    ..subchat_of("run-clock", mark="run"),
+    since: Some(base_now - 130_000.0),
+  }
+  let t = ui::Tester::new(fn(_c) { }, w=360.0, h=120.0, platform=2)
+  t.check_looks(false)
+  ui::set_view_app(fn(root) {
+    subchat_row_body_node(root, fn() { Some(o) }, .Side, now=fn() { base_now })
+  })
+  t.draw()
+  t.run_for(ui::move_most_ms)
+  let want = sf::t("web-pages.chat.subchatRunFor", args=[("time", sfbase::elapsed(130_000.0))])
+  let zero = sf::t("web-pages.chat.subchatRunFor", args=[("time", sfbase::elapsed(0.0))])
+  let has_want = t.find(want) is Some(_)
+  let has_zero = t.find(zero) is Some(_)
+  t.dispose()
+  sfbase::src_now.v = prev
+  if want == zero || !has_want || has_zero {
+    panic("expected running clock '\{want}' (not '\{zero}'), got has_want=\{has_want} has_zero=\{has_zero}")
   }
 }

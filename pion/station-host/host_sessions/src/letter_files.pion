@@ -376,6 +376,10 @@ fn start_create_chat_files(
   done : host_http::Pending,
 ) -> Option[Result[String, String]] {
   if is_external_plugin_session(db, session) { return Some(Err(PLUGIN_EXTERNAL_REFUSAL)) }
+  match check_not_led_for_chat_create(db, session) {
+    Ok(_) => ()
+    Err(e) => return Some(Err(e.message))
+  }
   let text = field(args, "text").trim()
   let mode = field(args, "for")
   if text == "" || (mode != "me" && mode != "person") {

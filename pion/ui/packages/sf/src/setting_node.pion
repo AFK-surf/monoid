@@ -219,7 +219,7 @@ pub fn card_select_node(parent : view::View, title : () -> String, value : () ->
         Some(b) => c.show(b, fn(r) { spinner_node(r, loc=loc) |> ignore }, loc=loc) |> ignore
         None => ()
       }
-      select_node(c, value, options, choose, label=title, disabled?=disabled, whole=true, loc=loc)
+      select_node(c, value, options, choose, label=title, disabled?=disabled, whole=true, row_end=true, loc=loc)
     })
     .Narrow => {
       let current_words = fn() {

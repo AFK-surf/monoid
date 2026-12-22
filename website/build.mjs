@@ -351,7 +351,7 @@ export function latestRelease(root = here("..")) {
 
 /** A locale's page with the release in its changelog: the version on the cover, the date in the locale's own words, how
  *  many of each kind (the bars and the headline's numbers), and its first three new things: in Chinese, which the notes
- *  are written in, each up to its first "；"; in another language its highlights for that language, else the English
+ *  are written in, its highlights or else the notes' lines, each up to its first "；"; in another language its highlights for that language, else the English
  *  ones (latestRelease), else none (the list is left out rather than shown in a language the page is not in). */
 export function withRelease(html, loc, release) {
   if (!release) return html;
@@ -359,7 +359,7 @@ export function withRelease(html, loc, release) {
   const [y, m, d] = release.date.split("-").map(Number);
   const date = new Intl.DateTimeFormat(loc.htmlLang, { year: "numeric", month: "long", day: "numeric", timeZone: "UTC" }).format(Date.UTC(y, m - 1, d));
   const said = release.highlights?.[loc.code] ?? release.highlights?.en ?? [];
-  const shown = (loc.code === "zh-CN" ? [...release.lines.new, ...release.lines.improved].map((l) => l.split("；")[0]) : said).slice(0, 3).map(esc);
+  const shown = (loc.code === "zh-CN" && !release.highlights?.["zh-CN"] ? [...release.lines.new, ...release.lines.improved].map((l) => l.split("；")[0]) : said).slice(0, 3).map(esc);
   return html
     .replace(/(<(?:text|b)\b[^>]*data-release="version"[^>]*>)[^<]*/, `$1${"0.1." + release.version}`)
     .replace(/(data-release="date">)[^<]*/, `$1${date}`)
@@ -398,6 +398,26 @@ function sheetAndScript() {
     .split("\n").map((l) => l.trim()).filter((l) => l && !l.startsWith("//")).join("\n");
   return { css, js };
 }
+
+/** How many stars the repository has, asked of GitHub as the site is built, so a reader's browser asks nobody. None where
+ *  GitHub does not answer (the bar's button then says GitHub alone), and none in a test, which asks nothing of the network. */
+function readStars() {
+  if (process.env.NODE_TEST_CONTEXT) return undefined;
+  const ask = `const t = process.env.GITHUB_TOKEN;
+    const r = await fetch("https://api.github.com/repos/AFK-surf/monoid", { signal: AbortSignal.timeout(5000), headers: { accept: "application/vnd.github+json", ...(t && { authorization: "Bearer " + t }) } });
+    if (r.ok) console.log((await r.json()).stargazers_count);`;
+  try {
+    const n = execFileSync(process.execPath, ["--input-type=module", "-e", ask], { encoding: "utf8", timeout: 8000, stdio: ["ignore", "pipe", "ignore"] }).trim();
+    return /^[1-9]\d*$/.test(n) ? +n : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** The page with the repository's stars on the bar's GitHub button. */
+export const withStars = (html, loc, stars) => (stars === undefined ? html : html
+  .replace('data-stars=""', `data-stars="${stars}"`)
+  .replace('<span class="gh-n"></span>', `<span class="gh-n">${stars.toLocaleString(loc.htmlLang)}</span>`));
 
 function finish(html, css, js, cfg) {
   html = html
@@ -635,8 +655,10 @@ function main(argv) {
   const kb = (n) => (n / 1024).toFixed(1) + " KB", bytes = (s) => Buffer.byteLength(s);
   const release = latestRelease();
   console.log(release ? `release 0.1.${release.version} (${release.date}) in the changelog` : "! no release notes: the changelog as the template has it");
+  const stars = readStars();
+  console.log(stars === undefined ? "! no star count: the GitHub button has its name alone" : `${stars} stars on the GitHub button`);
   for (const loc of cfg.locales) {
-    const rendered = render(tpl, cfg, loc, loadDict(loc.code)), html = withInstallLang(withRelease(rendered.html, loc, release), loc), { missing } = rendered;
+    const rendered = render(tpl, cfg, loc, loadDict(loc.code)), html = withStars(withInstallLang(withRelease(rendered.html, loc, release), loc), loc, stars), { missing } = rendered;
     if (missing.length) {
       const msg = `${loc.code}: ${missing.length} key(s) not translated, shown in English: ${missing.slice(0, 4).join(", ")}${missing.length > 4 ? " … (--check lists them all)" : ""}`;
       if (has("--strict")) throw new Error(msg);

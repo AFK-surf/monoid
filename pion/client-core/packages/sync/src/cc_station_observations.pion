@@ -149,6 +149,42 @@ fn ClientCore::preload_hosts(self : ClientCore, stations : Array[present::Statio
   }
 }
 
+fn ClientCore::read_kept_station_memories(self : ClientCore, st : String, names : Array[String]) -> Option[Map[String, base_codec::Json]] {
+  let out : Map[String, base_codec::Json] = Map::new()
+  if !self.station_is_accounts(st) || !self.station_read_open(st) { return Some(out) }
+  let seen : Map[String, Bool] = Map::new()
+  let need_disk : Array[String] = []
+  let fenced = self.observations_fenced(st)
+  for name in names {
+    if seen.contains(name) { continue }
+    seen.set(name, true)
+    match self.station_observations.get(st + "\n" + name) {
+      Some(rec) if rec.looked => if !present::cj_none(rec.value) { out.set(name, rec.value) }
+      _ => if !fenced { need_disk.push(name) }
+    }
+  }
+  if need_disk.length() == 0 { return Some(out) }
+  if need_disk.length() < 2 || !workspace_db_trusted(self.db) { return None }
+  let mut i = 0
+  while i < need_disk.length() {
+    let end = if i + 200 < need_disk.length() { i + 200 } else { need_disk.length() }
+    let kinds : Array[base_codec::Json] = []
+    for j in i..<end { kinds.push(base_codec::json_str("memory\n" + need_disk[j])) }
+    let rows = match store::rows_typed(self.db,
+      "SELECT station.kind, station.json FROM json_each(?1) AS k CROSS JOIN station ON station.address = ?2 AND station.kind = k.value",
+      [sql::SqlParam::Text(base_codec::json_stringify(base_codec::json_arr(kinds))), sql::SqlParam::Text(st)],
+      fn(r : sql::SqlRow) -> (String, String) { (r.col_text(0), r.col_text(1)) }) {
+      sql::SqlResult::Ok(rs) => rs
+      sql::SqlResult::Err(_) => return None
+    }
+    for row in rows {
+      if row.0.starts_with("memory\n") && base_codec::json_parse(row.1) is base_codec::JsonParseResult::Ok(v) && !present::cj_none(v) { out.set(row.0.slice(7, row.0.length()), v) }
+    }
+    i = end
+  }
+  Some(out)
+}
+
 fn ClientCore::kept_observation(self : ClientCore, st : String, name : String) -> base_codec::Json {
   if !self.station_read_open(st) {
     return base_codec::json_null()

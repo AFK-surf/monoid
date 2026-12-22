@@ -23,6 +23,7 @@ fn admin_put_connect(
   profile_logins : Option[ProfileLogins] = None,
   machine_logins : Option[host_upkeep::MachineLogins] = None,
   pending : Option[PendingOverviews] = None,
+  elevation : Option[host_upkeep::ElevationDoor] = None,
 ) -> host_http::Reply {
   let patch = match base_codec::json_parse(body) {
     Ok(Obj(fs)) => base_codec::json_obj(fs)
@@ -90,8 +91,8 @@ fn admin_put_connect(
     }
     None => ()
   }
-  publish_overview(w, db, data, connects, owner, admin, events, member_events=member_events, profile_logins=profile_logins, machine_logins=machine_logins)
-  admin_get_overview_full(w, db, data, None, connects, owner, profile_logins=profile_logins, machine_logins=machine_logins)
+  publish_overview(w, db, data, connects, owner, admin, events, member_events=member_events, profile_logins=profile_logins, machine_logins=machine_logins, elevation=elevation)
+  admin_get_overview_full(w, db, data, None, connects, owner, profile_logins=profile_logins, machine_logins=machine_logins, elevation=elevation)
 }
 
 fn admin_delete_connect_begin(

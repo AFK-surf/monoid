@@ -89,6 +89,9 @@ fn Sql::stop_soon_timer(self : Sql) -> Unit {
 fn Sql::rollback_soon(self : Sql) -> Unit {
   self.soon_open = false
   self.soon_before_commit.clear()
+  self.savepoint_owners.clear()
+  self.savepoint_depth = 0
+  self.savepoint_undo.clear()
   self.stop_soon_timer()
   self.soon_losses += 1L
   let _ = self.exec_now("ROLLBACK")
@@ -184,6 +187,9 @@ pub fn Sql::flush_soon(self : Sql) -> SqlResult[Unit] {
   // so what was read and shared since, a page's first value among it, stands)
   match self.exec_now("COMMIT", seen=false) {
     SqlResult::Ok(_) => {
+      self.savepoint_owners.clear()
+      self.savepoint_depth = 0
+      self.savepoint_undo.clear()
       self.soon_commits += 1L
       SqlResult::Ok(())
     }

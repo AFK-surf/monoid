@@ -713,6 +713,41 @@ fn pending_cards_write_touches(tbl : String, sql : String) -> Bool {
   }
 }
 
+// Local `again=true` search reuse (`host_upkeep` `search_again_cache.pion`) tracks DB tables read by `chat`/`message`
+// searches separately from `job` searches so hot writes to unrelated tables (`deliveries`, `turn_state`,
+// `session_bindings`, `profile_status`, `usage_*`) do not invalidate cached search groups. No foreign-key
+// `ON DELETE CASCADE` exists in `station/src/store/` or `station_store`; the only external triggers writing watched
+// search tables live on `search_scope_members`, maintained from the already-watched tables below.
+let SHARED_SEARCH_THREADS_GEN : AtomicInt = AtomicInt::new(0)
+let SHARED_SEARCH_THREADS_COMMITTING : AtomicInt = AtomicInt::new(0)
+
+pub fn search_threads_write_gen() -> Int { SHARED_SEARCH_THREADS_GEN.load() }
+
+/// Whether a commit of this process that may change `chat`/`message` search results is under way.
+pub fn search_threads_committing() -> Bool { SHARED_SEARCH_THREADS_COMMITTING.load() > 0 }
+
+fn search_threads_write_touches(tbl : String, _sql : String) -> Bool {
+  match tbl {
+    "entries" | "threads" | "letters" | "thread_sessions" | "sessions" | "handed_over" | "closed_cards" => true
+    _ => false
+  }
+}
+
+let SHARED_SEARCH_JOBS_GEN : AtomicInt = AtomicInt::new(0)
+let SHARED_SEARCH_JOBS_COMMITTING : AtomicInt = AtomicInt::new(0)
+
+pub fn search_jobs_write_gen() -> Int { SHARED_SEARCH_JOBS_GEN.load() }
+
+/// Whether a commit of this process that may change `job` search results is under way.
+pub fn search_jobs_committing() -> Bool { SHARED_SEARCH_JOBS_COMMITTING.load() > 0 }
+
+fn search_jobs_write_touches(tbl : String, _sql : String) -> Bool {
+  match tbl {
+    "jobs" | "sessions" | "thread_sessions" | "threads" | "handed_over" => true
+    _ => false
+  }
+}
+
 // Absent job ids kept by `RemoteJobsEndsDesk` (`host_sessions/src/remote_jobs_ends.pion`) only become invalid when a
 // row is inserted into `jobs` (or `job_ends`) or its `id`/rowid changes; `DELETE` and status `UPDATE`s never make an
 // absent id present. A commit that may add a job id holds `SHARED_JOBS_ADDED_COMMITTING` while SQLite commits and
@@ -1911,6 +1946,8 @@ fn bump_all_shared_writes() -> Unit {
   let _ = SHARED_SESSIONS_CONV_GEN.fetch_add(1)
   tell_profile_status([ProfileStatusTouch::All], true)
   let _ = SHARED_PENDING_CARDS_GEN.fetch_add(1)
+  let _ = SHARED_SEARCH_THREADS_GEN.fetch_add(1)
+  let _ = SHARED_SEARCH_JOBS_GEN.fetch_add(1)
   tell_jobs_added([JobAddedTouch::All])
   tell_opened_view([OpenedViewTouch::All], true)
   let _ = SHARED_USAGE_15M_HIST_GEN.fetch_add(1)
@@ -2068,7 +2105,7 @@ fn Db::flush_shared_writes_with(self : Db, succeeded : Bool) -> Unit {
   }
   if !self.isolated_shared_writes {
     self.note_shared_write_result(succeeded)
-    if self.pending_outflow_chats_write || self.pending_mesh_announcements_write || self.pending_thread_ws_write || self.pending_job_ws_write || self.pending_jobs_schedule_write || self.pending_projects_live_write || self.pending_thread_project_write || self.pending_rig_adds_write || self.pending_session_paths_write || self.pending_sessions_conv_write || self.pending_profile_status_write || self.pending_pending_cards_write || self.pending_jobs_added_write || self.pending_opened_view_write || self.pending_usage_15m_hist_write || self.pending_usage_15m_sessions.length() > 0 || self.has_pending_usage_range() || self.has_pending_answers() {
+    if self.pending_outflow_chats_write || self.pending_mesh_announcements_write || self.pending_thread_ws_write || self.pending_job_ws_write || self.pending_jobs_schedule_write || self.pending_projects_live_write || self.pending_thread_project_write || self.pending_rig_adds_write || self.pending_session_paths_write || self.pending_sessions_conv_write || self.pending_profile_status_write || self.pending_pending_cards_write || self.pending_search_threads_write || self.pending_search_jobs_write || self.pending_jobs_added_write || self.pending_opened_view_write || self.pending_usage_15m_hist_write || self.pending_usage_15m_sessions.length() > 0 || self.has_pending_usage_range() || self.has_pending_answers() {
       if self.raw.autocommit() { self.publish_shared_writes() }
     }
     self.end_opened_view_commit()
@@ -2080,6 +2117,8 @@ fn Db::flush_shared_writes_with(self : Db, succeeded : Bool) -> Unit {
     self.end_sessions_conv_commit()
     self.end_profile_status_commit()
     self.end_pending_cards_commit()
+    self.end_search_threads_commit()
+    self.end_search_jobs_commit()
     self.end_jobs_added_commit()
     self.end_outflow_commit()
     self.end_usage_15m_commit()
@@ -2235,6 +2274,44 @@ fn Db::end_pending_cards_commit(self : Db) -> Unit {
     let _ = SHARED_PENDING_CARDS_GEN.fetch_add(1)
     let _ = SHARED_PENDING_CARDS_COMMITTING.fetch_add(-1)
     self.committing_pending_cards = false
+  }
+}
+
+/// Before SQLite commits what may change `chat`/`message` search results: generation moved and held as committing.
+fn Db::begin_search_threads_commit(self : Db) -> Unit {
+  if self.isolated_shared_writes { return }
+  if !self.committing_search_threads {
+    self.committing_search_threads = true
+    let _ = SHARED_SEARCH_THREADS_COMMITTING.fetch_add(1)
+    let _ = SHARED_SEARCH_THREADS_GEN.fetch_add(1)
+  }
+}
+
+/// After it (committed or not): generation moved again, and no longer held.
+fn Db::end_search_threads_commit(self : Db) -> Unit {
+  if self.committing_search_threads {
+    let _ = SHARED_SEARCH_THREADS_GEN.fetch_add(1)
+    let _ = SHARED_SEARCH_THREADS_COMMITTING.fetch_add(-1)
+    self.committing_search_threads = false
+  }
+}
+
+/// Before SQLite commits what may change `job` search results: generation moved and held as committing.
+fn Db::begin_search_jobs_commit(self : Db) -> Unit {
+  if self.isolated_shared_writes { return }
+  if !self.committing_search_jobs {
+    self.committing_search_jobs = true
+    let _ = SHARED_SEARCH_JOBS_COMMITTING.fetch_add(1)
+    let _ = SHARED_SEARCH_JOBS_GEN.fetch_add(1)
+  }
+}
+
+/// After it (committed or not): generation moved again, and no longer held.
+fn Db::end_search_jobs_commit(self : Db) -> Unit {
+  if self.committing_search_jobs {
+    let _ = SHARED_SEARCH_JOBS_GEN.fetch_add(1)
+    let _ = SHARED_SEARCH_JOBS_COMMITTING.fetch_add(-1)
+    self.committing_search_jobs = false
   }
 }
 
@@ -2722,6 +2799,14 @@ fn Db::publish_shared_writes(self : Db) -> Unit {
     self.pending_pending_cards_write = false
     if !self.committing_pending_cards { let _ = SHARED_PENDING_CARDS_GEN.fetch_add(1) }
   }
+  if self.pending_search_threads_write {
+    self.pending_search_threads_write = false
+    if !self.committing_search_threads { let _ = SHARED_SEARCH_THREADS_GEN.fetch_add(1) }
+  }
+  if self.pending_search_jobs_write {
+    self.pending_search_jobs_write = false
+    if !self.committing_search_jobs { let _ = SHARED_SEARCH_JOBS_GEN.fetch_add(1) }
+  }
   self.publish_jobs_added()
   self.publish_opened_view()
   if self.pending_usage_15m_hist_write {
@@ -2752,6 +2837,8 @@ fn Db::note_all_shared_writes(self : Db) -> Unit {
   self.pending_sessions_conv_write = true
   self.note_profile_status(ProfileStatusTouch::All)
   self.pending_pending_cards_write = true
+  self.pending_search_threads_write = true
+  self.pending_search_jobs_write = true
   self.pending_jobs_added_write = true
   self.pending_jobs_added_all = true
   self.pending_jobs_added_ids.clear()
@@ -2809,6 +2896,8 @@ fn Db::note_table_write(self : Db, sql : String, reads_only : Bool) -> Unit {
       if sessions_conv_write_touches(tbl, sql) { self.pending_sessions_conv_write = true }
       if tbl == "profile_status" { self.note_profile_status(self.profile_status_touch) }
       if pending_cards_write_touches(tbl, sql) { self.pending_pending_cards_write = true }
+      if search_threads_write_touches(tbl, sql) { self.pending_search_threads_write = true }
+      if search_jobs_write_touches(tbl, sql) { self.pending_search_jobs_write = true }
       if jobs_added_write_touches(tbl, sql) { self.note_jobs_added_write() }
       if opened_view_write_touches(tbl, sql) { self.note_opened_view_write() }
       if answers_write_touches(tbl, sql) { self.note_answers_write() }

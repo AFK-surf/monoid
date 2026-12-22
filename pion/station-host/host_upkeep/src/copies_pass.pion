@@ -337,6 +337,7 @@ fn Copies::pass_export_step(
       }
       self.removal_more = removing && more
       if more { self.gather_at = now_ms() }
+      self.publish_overview_snapshot(export_error=Some(None), empty=Some(jtrue(passed, "empty")))
       Some(CopyExportPass::{ heads: heads, workspaces: wss, more: more, removing: removing })
     }
     Err(e) => {
@@ -346,6 +347,7 @@ fn Copies::pass_export_step(
       // (what was told goes with the next one, a while from now)
       self.merge(told)
       self.retry_after_failure_at(now_ms())
+      self.publish_overview_snapshot(export_error=Some(Some(e)))
       None
     }
   }

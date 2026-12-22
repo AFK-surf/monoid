@@ -470,10 +470,13 @@ fn WaitPool::start(self : WaitPool, w : World, s : Scope, grants : Option[VaultR
       let inbox = move queue
       // (this thread's own compiled schedule plugins: a compiled module never leaves the thread that made it)
       let sched_cache = host_plugins::CompiledSchedCache::new()
+      // (this thread's own 16 MiB search read connection: closed on idle timeout or worker exit)
+      let search_conn = host_upkeep::SearchReadConn::new()
       while true {
         let next_job = match inbox.recv_timeout(30000L) {
           Ok(v) => v
           Err(_) => {
+            search_conn.close()
             pion_rt_trim_thread()
             continue
           }
@@ -554,7 +557,7 @@ fn WaitPool::start(self : WaitPool, w : World, s : Scope, grants : Option[VaultR
           Some(PeerRename(job)) => job.run(w)
           Some(LoginCallback(job)) => job.run(w)
           Some(OpsAsked(job)) => job.run(w, assets=assets_dir)
-          Some(MemberSearch(job)) => job.run(w)
+          Some(MemberSearch(job)) => job.run(w, read_conn=Some(search_conn))
           Some(PeerOutflowRead(job)) => job.run(w)
           Some(CommaRouterTitle(job)) => job.run()
           Some(CommaCapabilities(job)) => job.run(w)
@@ -618,6 +621,7 @@ fn WaitPool::start(self : WaitPool, w : World, s : Scope, grants : Option[VaultR
         let _ = held.fetch_add(-1)
         pion_rt_trim_thread()
       }
+      search_conn.close()
     })
   }
 }

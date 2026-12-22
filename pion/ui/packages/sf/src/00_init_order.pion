@@ -3796,6 +3796,10 @@ let input_size : Double = 14.0
 // origin: parts.mbt:705:1:36:36
 let select_words : ui::TextStyle = ui::text_style(size=.Body, leading=.L6, wrap=false, color=.Fg)
 
+/// What is chosen in a select at a row's end (select_node's `row_end`): a row's title's size (Rows::title), the
+/// segmented control's too.
+let select_row_words : ui::TextStyle = ui::text_style(size=.Ui, leading=.L6, wrap=false, color=.Fg)
+
 // origin: parts.mbt:709:1:32:32
 let one_of_listed_most : Int = 5
 
@@ -5412,6 +5416,9 @@ let select_y : Double = 6.0
 
 // origin: select_node.mbt:97:1:27:27
 let select_gap : Double = 8.0
+
+/// Between a select's words and its chevron at a row's end (its sides a segmented option's, segmented_in).
+let select_row_gap : Double = 6.0
 
 // origin: select_node.mbt:100:1:38:38
 let select_disabled_alpha : Double = 0.55
@@ -7203,7 +7210,7 @@ pub let file_capsule_words_end : Double = 24.0
 
 // origin: files.mbt:160:1:28:28
 fn card_box() -> ui::Style {
-  style_kept(372, fn() { ui::style(row=true, max_w=.Fixed(file_card_w), h=file_capsule_h, pl=.S3_5, pr=room(file_capsule_words_end), gap=.S2, bg=ui::Color::Neutral, radius=.InnerOr(.Full), align=.ACenter) })
+  style_kept(372, fn() { ui::style(row=true, max_w=.Fixed(file_card_w), min_h=file_capsule_h, pl=.S3_5, pr=room(file_capsule_words_end), py=.S1_5, gap=.S2, bg=ui::Color::Neutral, radius=.InnerOr(.Full), align=.ACenter) })
 }
 
 // origin: tokens.mbt:2309:5:33:33

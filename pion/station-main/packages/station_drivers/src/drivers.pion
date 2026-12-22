@@ -1338,7 +1338,7 @@ pub fn build_pi_launch(opts : OpenOptions) -> Result[DriverLaunchSpec, String] {
         prov_entries.push(("headers", base_codec::json_obj(hdr_entries)))
       }
       if route.api != "anthropic-messages" && !is_openai_own(route.base_url) {
-        prov_entries.push(("compat", base_codec::json_obj([("supportsDeveloperRole", base_codec::json_bool(false))])))
+        prov_entries.push(("compat", base_codec::json_obj([("supportsDeveloperRole", base_codec::json_bool(false)), ("supportsStore", base_codec::json_bool(false))])))
       }
       setup_entries.push(("provider", base_codec::json_obj(prov_entries)))
       args.push("--model")
@@ -1594,7 +1594,7 @@ pub fn build_dsh_launch(opts : OpenOptions) -> Result[DriverLaunchSpec, String] 
         prov.push(("headers", base_codec::json_obj(hdrs)))
       }
       if api != "anthropic-messages" && !is_openai_own(base_url) {
-        prov.push(("compat", base_codec::json_obj([("supportsDeveloperRole", base_codec::json_bool(false))])))
+        prov.push(("compat", base_codec::json_obj([("supportsDeveloperRole", base_codec::json_bool(false)), ("supportsStore", base_codec::json_bool(false))])))
       }
       match reasoning {
         Some(r) => prov.push(("reasoning", base_codec::json_str(r)))

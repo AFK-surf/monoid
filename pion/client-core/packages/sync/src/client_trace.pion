@@ -294,6 +294,8 @@ fn client_error_type_of(e : effect::EffectError) -> Option[String] {
         "station_offline"
       } else if text == "hub_rst:4" {
         "workspace_locked"
+      } else if text == "hub_rst:5" {
+        "forbidden"
       } else if text == "hub_rst:6" {
         "unsupported"
       } else if text.starts_with("lock_unconfirmed:") || text.starts_with(LINK_UNCONFIRMED) {

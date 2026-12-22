@@ -598,6 +598,7 @@ fn level_place_with(
   include_attachments~ : Bool = true,
   include_transcripts~ : Bool = true,
   allow_encoding_fallback~ : Bool = true,
+  on_partial~ : (Int64, Int) -> Unit = fn(_to : Int64, _lacking : Int) -> Unit { () },
 ) -> Result[Levelled, Failed] {
   let own = original
   let origin = own.origin
@@ -763,6 +764,7 @@ fn level_place_with(
       k.to = own.to
       k.made = -1L
       k.kept = Map::new()
+      on_partial(own.to, lacking_tr.length())
     }
     for h in batch { send(h, true, true, found.get(h))? }
     i += CHUNK_SOURCE_BATCH

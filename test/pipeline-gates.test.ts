@@ -422,6 +422,30 @@ test("main pushes skip checks but a failed or cancelled dispatch check holds dep
   }
 });
 
+test("pipeline: station-host-sessions guards external fixtures and static source scanners before --affected-from", () => {
+  const job = docs[".github/workflows/pipeline.yml"]!.jobs!["station-host-sessions"]!;
+  const testStep = job.steps!.find((s) => s.name === "Run Linux host_sessions unit tests")!;
+  const budgetStep = job.steps!.find((s) => s.name === "Check host_sessions reach save budget (main / workflow_dispatch)")!;
+  const run = String(testStep.run ?? "");
+  const budget = String(budgetStep.run ?? "");
+  assert.match(run, /^set -euo pipefail$/m, "test step fails loudly on missing find paths");
+  assert.match(
+    run,
+    /\[ -s "\$reach_in" \] && \[ -s "\$ext_in" \] && \[ "\$\(cat "\$ext_in"\)" = "\$ext_now" \]/,
+    "affected-from requires both reach.json and matching ext.sha256",
+  );
+  assert.match(run, /reach_args\+=\(--affected-from "\$reach_in"\)\n\s+use_aff=1/, "use_aff is set only with matching ext.sha256");
+  assert.match(budget, /if \[ ! -s "\$reach_out" \] \|\| \[ ! -s "\$ext_out" \]; then/, "reach save requires ext.sha256");
+  assert.match(budget, /mv "\$ext_out" "\$reach_dir\/ext\.sha256"/, "reach save persists ext.sha256 beside reach.json");
+  const guardMatch = /if \[ "\$use_aff" -eq 1 \]; then\n([\s\S]*?)\nfi/.exec(run);
+  assert.ok(guardMatch, "host-sessions-guards block runs under use_aff == 1");
+  const filters = guardMatch[1]!.match(/--filter "/g) ?? [];
+  assert.equal(filters.length, 24, "all 24 static source scanner tests are guarded");
+  assert.match(guardMatch[1]!, /host-sessions-guards\.out/, "guard output writes host-sessions-guards.out");
+  assert.match(guardMatch[1]!, /assert d\.get\("ok"\) is True and d\.get\("total", 0\) >= 24/, "guard fails closed if fewer than 24 tests run");
+  assert.match(guardMatch[1]!, /assert found, "missing JSON summary line"/, "guard fails closed if JSON summary is missing");
+});
+
 test("put-*: each waits for its own part's chain alone, never for another part's", () => {
   assert.doesNotMatch(pipeline, /^  put:\n/m, "no one put for every part");
   assert.deepEqual([...pipeline.matchAll(/^  (put-[\w-]+):\n/gm)].map((m) => m[1]).sort(), Object.keys(PUTS).sort());
@@ -1526,7 +1550,7 @@ test("pion-station-main: station-host-sessions and station-host-upkeep run every
     ["runtime", /pionc run pion\/station-host\/tests\/runtime /],
     ["streams", /pionc run pion\/station-host\/tests\/streams /],
     ["plugins", /pionc run pion\/station-host\/host_plugins\/tests /],
-    ["host_upkeep unit", /pionc test --json --timings --package host_upkeep pion\/station-host/],
+    ["host_upkeep unit", /pionc test --json --timings --package host_upkeep pion\/station-host(?!.*--filter)/],
     ["connects", /pionc build pion\/station-host\/host_connects\/tests /],
     ["devices", /pionc run pion\/station-host\/host_devices\/tests\/integration /],
     ["mesh presence tools", /pionc run pion\/station-host\/host_mesh\/integration -- --presence-tools/],
@@ -1535,6 +1559,11 @@ test("pion-station-main: station-host-sessions and station-host-upkeep run every
   for (const [name, re] of suites) {
     assert.equal(count(sessions, re) + count(upkeep, re), 1, `${name} runs in exactly one of the two jobs`);
   }
+  const upkeepGuard = /pionc test --json --timings --package host_upkeep pion\/station-host --jobs 4 --filter "each periodic step has one caller" --filter "parity\(storage-classes\): every top-level name"/;
+  assert.equal(count(sessions, upkeepGuard), 0, "host_upkeep reach guard is not station-host-sessions'");
+  assert.equal(count(upkeep, upkeepGuard), 1, "host_upkeep reach guard runs once in station-host-upkeep");
+  const guardAt = upkeep.search(upkeepGuard);
+  assert.ok(upkeep.slice(Math.max(0, guardAt - 400), guardAt).includes('if [ "$rc_u" -eq 0 ] && [ "$upkeep_use_aff" -eq 1 ]; then'), "host_upkeep reach guard only runs when affected-from is used");
   for (const flag of ["--core-part-a", "--core-part-b", "--linux-desktop-media", "--comma-ws", "--tail-only --without-x11", "--x11-desktop-e2e", "--read-lane-only"]) {
     assert.equal(count(upkeep, new RegExp(`"\\$hc_bin" ${flag}( |$)`)), 1, `host_connects tests ${flag} in station-host-upkeep`);
   }

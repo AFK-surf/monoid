@@ -1406,3 +1406,103 @@ test "subchats folded heads and more rows share the panel separator in Comma" {
   }
   sf::set_comma_look(false)
 }
+
+///|
+test "small: stretched subchats sheet fills height, reveals search without clipping archived row, and shows elapsed clock from src.now" {
+  let prev_now = sfbase::src_now.v
+  sfbase::src_now.v = fn() { 0.0 }
+  let fake_now = 1_000_000.0
+  let since_at = fake_now - 130_000.0
+  for comma in [false, true] {
+    new_run()
+    sf::set_comma_look(comma)
+    let base = sffixture::fixture("chat-subchats-tall")
+    let src : sfbase::Source = sfbase::Source::{ ..base, now: fn() { fake_now }, topic_read: fn(name, params) {
+      let raw = (base.topic_read)(name, params)
+      if name != "chat" {
+        return raw
+      }
+      match raw.value {
+        Some(codec::Json::Object(m)) => {
+          let m = m.copy()
+          match m.get("opened") {
+            Some(codec::Json::Array(arr)) => {
+              let out : Array[codec::Json] = []
+              for item in arr {
+                match item {
+                  codec::Json::Object(om) => {
+                    let om = om.copy()
+                    if om.get("mark") is Some(codec::Json::String("run")) {
+                      om.set("since", codec::Json::Number(since_at, Option::None))
+                    }
+                    out.push(codec::Json::Object(om))
+                  }
+                  _ => out.push(item)
+                }
+              }
+              m.set("opened", codec::Json::Array(out))
+            }
+            _ => ()
+          }
+          sfbase::Topic::{ ..raw, value: Some(codec::Json::Object(m)) }
+        }
+        _ => raw
+      }
+    } }
+    open_fixture_over("chat-subchats-tall", src)
+    let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2, loc="src/sfapp/opener_wbtest_test.pion:subchats_stretch@stillfail")
+    t.run_for(ui::move_most_ms)
+    let want_clock = sf::t("web-pages.chat.subchatRunFor", args=[("time", sfbase::elapsed(130_000.0))])
+    let zero_clock = sf::t("web-pages.chat.subchatRunFor", args=[("time", sfbase::elapsed(0.0))])
+    let clock_ok = t.find(want_clock) is Some(_) && t.find(zero_clock) is Option::None
+    let dlg0 = collections::opt_unwrap(collections::arr_last(t.all(.Dialog))).rect
+    let cx = dlg0.0 + dlg0.2 / 2.0
+    t.drag(cx, dlg0.1 + 16.0, cx, 30.0)
+    t.run_for(ui::move_most_ms)
+    let dlg = collections::opt_unwrap(collections::arr_last(t.all(.Dialog))).rect
+    let stretched = dlg.3 >= 844.0 * 0.9
+    let first = collections::opt_unwrap(t.query(.Button, label="安卓构建与冒烟测试")).rect
+    t.wheel(cx, first.1 + 80.0, -80.0)
+    t.run_for(ui::move_most_ms)
+    let search_pos = t.find("搜索子会话")
+    let search_ok = match search_pos {
+      Some((_, sy)) => sy >= dlg.1 && sy < dlg.1 + dlg.3
+      Option::None => false
+    }
+    let mut arch_ok = false
+    let mut arch_info = "none"
+    for w in t.words() {
+      if w.0 == "已归档" {
+        arch_ok = w.2 >= dlg.1 && w.2 + w.4 <= dlg.1 + dlg.3 + 0.5 && w.5 >= 0.99
+        arch_info = "y=\{w.2} h=\{w.4} a=\{w.5}"
+      }
+    }
+    let faults = t.audit()
+    sf::set_comma_look(false)
+    if !clock_ok {
+      sfbase::src_now.v = prev_now
+      panic("comma=\{comma}: expected running clock '\{want_clock}' (not '\{zero_clock}') from src.now")
+    }
+    if !stretched {
+      sfbase::src_now.v = prev_now
+      panic("comma=\{comma}: expected stretched subchats sheet >= 90% viewport, got \{dlg.3}")
+    }
+    if !search_ok {
+      let s_info = match search_pos {
+        Some((sx, sy)) => "(\{sx}, \{sy})"
+        Option::None => "none"
+      }
+      sfbase::src_now.v = prev_now
+      panic("comma=\{comma}: search field not revealed inside stretched sheet (search=\{s_info}, dlg_y=\{dlg.1}, dlg_h=\{dlg.3})")
+    }
+    if !arch_ok {
+      sfbase::src_now.v = prev_now
+      panic("comma=\{comma}: archived row clipped or faded after revealing search (arch=\{arch_info}, dlg_y=\{dlg.1}, dlg_h=\{dlg.3})")
+    }
+    if !(faults == []) {
+      sfbase::src_now.v = prev_now
+      panic("comma=\{comma}: unexpected audit faults: " + faults.join("; "))
+    }
+  }
+  sfbase::src_now.v = prev_now
+}

@@ -6,6 +6,8 @@ import "ui"
 import "utf16"
 
 // monoid-process-global: Notification windows belong to the process window registry.
+// Each window opened by a notice, in opening order: whether the next notice's chat may take it (window_chat.pion's
+// notice_window_free); false once the person chose its level.
 let windows_here_notice : collections::OrderedMap[Int, Bool] = collections::ordered_map_new()
 
 // monoid-process-global: Only the first shell restores the device's windows.

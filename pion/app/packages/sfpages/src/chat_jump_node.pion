@@ -576,6 +576,7 @@ fn chat_goes_to(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, jump 
     sfbase::go_tos.remove(chat)
     sfbase::go_to_elsewhere.remove(chat)
     sfbase::go_to_passages.remove(chat)
+    sfbase::go_to_asks.remove(chat)
     sfbase::go_to_words.remove(chat)
     sfbase::go_back_offsets.remove(chat)
     sfbase::go_back_pieces.remove(chat)
@@ -735,7 +736,11 @@ fn chat_goes_to(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, jump 
         // (⌘F's: no flash, the time the reader is at brought before the eyes; the bell's: its ask)
         let finds = collections::ordered_map_get_mapkey(find_goes, chat) == Some(target)
         find_goes.remove(chat)
-        let card = jump.ask_to == target
+        // (a notice's, a row of 待处理's: its ask too, while it waits; not the one the chat's end stands on, no card of it)
+        let came = sfbase::go_to_asks.get(chat) == Some(target)
+        let asked = came && cv.state_ask != Some(target) && asks_of(cv).contains(target)
+        sfbase::go_to_asks.remove(chat)
+        let card = jump.ask_to == target || asked
         jump.ask_to = -1.0
         jump.around = -1.0
         jump.around_in_flight = false
@@ -796,8 +801,12 @@ fn chat_goes_to(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, jump 
             find_open_found(chat, words, m.seq)
           } else {
             let at = v.cause_at()
-            jump.flashed.set((k, at, passage))
-            sfbase::flash_rest_nodes.v = at + sfbase::flash_ms
+            // (a chat just put in a window of its own by a notice or 下一条, nothing of it seen before: it stands at that
+            // message, nothing to tell apart; lit, a long one would have the whole window grey with each press)
+            if !(came && jump.sight.untracked() is None && v.lent(sfbase::standalone_chat_lent) is Some(_)) {
+              jump.flashed.set((k, at, passage))
+              sfbase::flash_rest_nodes.v = at + sfbase::flash_ms
+            }
             // (the chat's reading told the message gone to and what of it is lit, as the old page's list tells it:
             // where the reader is, reader_top's)
             let rd = sfbase::reading_of(chat)

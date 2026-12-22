@@ -73,8 +73,57 @@ fn attention_snooze_presets(now_ms : Double) -> Array[(String, Double)] {
   ]
 }
 
-/// Snooze item `i` in workspace `ws` until `until_ms` (`<= 0` restores immediately).
-fn attention_snooze_item(src : sfbase::Source, ws : String, i : codec::Json, until_ms : Double) -> Unit {
+///|
+/// How long a row is put off for (attention_snooze_presets', in their order): the prefs' `snoozeFor`.
+// monoid-process-global: A constant list, never written.
+let attention_spans : Array[String] = ["1h", "3h", "tomorrow"]
+
+///|
+/// How long 延后 puts off for at one press: as last chosen on this device, 1 hour at first.
+fn attention_snooze_span(src : sfbase::Source) -> String {
+  let kept = settings::pref_from(src.topic("prefs", collections::ordered_map_new()).get().value, "snoozeFor")
+  if attention_spans.contains(kept) { kept } else { "1h" }
+}
+
+///|
+/// What putting off for `span` is called on the key that does it.
+fn attention_snooze_words(span : String) -> String {
+  sf::t(match span {
+    "3h" => "web-main.attention.snoozeNow.3h"
+    "tomorrow" => "web-main.attention.snoozeNow.tomorrow"
+    _ => "web-main.attention.snoozeNow.1h"
+  })
+}
+
+///|
+/// When what is put off now for `span` is back.
+fn attention_snooze_until(src : sfbase::Source, span : String) -> Double {
+  attention_snooze_presets((src.now)())[collections::arr_search(attention_spans, span).unwrap_or(0)].1
+}
+
+///|
+/// Row `i` put off for `span` at once, the next press's too; the toast that says so has 撤销 (`undone` then done), none
+/// where its place says it (`told` false); `stays`: that 撤销 could not be done, the row still put off.
+fn attention_snooze_for(src : sfbase::Source, i : codec::Json, span : String, told? : Bool, undone? : () -> Unit, stays? : () -> Unit) -> Unit {
+  let ws = settings::text(Some(i), "workspace")
+  let until = attention_snooze_until(src, span)
+  if span != signals::untracked(fn() { attention_snooze_span(src) }) {
+    settings::set_pref_with(src.call, fn(words) { sfbase::toast_later(words) }, "snoozeFor", span)
+  }
+  attention_snooze_item(src, ws, i, until)
+  if !told.unwrap_or(true) { return }
+  sfbase::toast_later(sf::t(match span {
+    "3h" => "web-main.attention.snoozedFor.3h"
+    "tomorrow" => "web-main.attention.snoozedFor.tomorrow"
+    _ => "web-main.attention.snoozedFor.1h"
+  }), action=sf::t("android-chat.archived.undo"), run=fn() {
+    match undone { Some(f) => f(), None => () }
+    attention_snooze_item(src, ws, i, 0.0, failed?=stays)
+  })
+}
+
+/// Snooze item `i` in workspace `ws` until `until_ms` (`<= 0` restores immediately). `failed`: it could not be done.
+fn attention_snooze_item(src : sfbase::Source, ws : String, i : codec::Json, until_ms : Double, failed? : () -> Unit) -> Unit {
   let v = Some(i)
   let dk = attention_dismiss_key(i)
   let key = attention_key(i)
@@ -92,9 +141,11 @@ fn attention_snooze_item(src : sfbase::Source, ws : String, i : codec::Json, unt
   }
   ui::haptic(.Confirm)
   sfbase::act(src, sf::t(if until_ms > 0.0 { "web-main.attention.snooze" } else { "web-main.attention.unsnooze" }), "", "inbox.snooze", codec::Json::Object(collections::ordered_map_from_array(pairs)), ok=fn(_) {
-    if until_ms > 0.0 { attention_hide_ok(key) }
+    // (woken before the inbox let it go: listed again as it was)
+    if until_ms > 0.0 { attention_hide_ok(key) } else if !attention_in_flight.contains(key) { attention.gone.remove(key, loc="src/sfdesk/attention_inbox.pion@stillfail") }
   }, failed=fn() {
     if until_ms > 0.0 { attention_hide_failed(key) }
+    match failed { Some(f) => f(), None => () }
   })
 }
 
@@ -211,7 +262,7 @@ fn attention_open_history(src : sfbase::Source, w : sfbase::Workspace, notice : 
     title: notice.title,
     station_name: notice.station_name,
   }
-  if notice.seq > 0.0 { sfbase::go_to(chat, notice.seq) }
+  if notice.seq > 0.0 { sfbase::go_to(chat, notice.seq, ask=true) }
   sfbase::history_push()
   let pages = sfbase::app.nav.pages()
   if pages.length() > 0 && pages[0] == .Place("attention") {
@@ -778,7 +829,7 @@ fn attention_open_beside(i : codec::Json, src? : sfbase::Source) -> Unit {
   }
   wide.attention_pick.set(attention_key(i))
   if settings::text(v, "kind") == "wait" && settings::field(v, "seq") is Some(codec::Json::Number(seq, _)) {
-    sfbase::go_to(chat, seq)
+    sfbase::go_to(chat, seq, ask=true)
   }
   sfbase::history_push()
   let pages = sfbase::app.nav.pages()
@@ -857,6 +908,17 @@ pub fn attention_read_open(src : sfbase::Source, w : sfbase::Workspace) -> Bool 
     }
     Option::None => ()
   }
+  attention_advance(src, w, r)
+  true
+}
+
+///|
+/// ⌘⇧S beside 待处理: the chat open put off for as long as last chosen (attention_snooze_for), on to the next. Whether it
+/// took the key.
+pub fn attention_snooze_open(src : sfbase::Source, w : sfbase::Workspace) -> Bool {
+  guard side_place() == "attention" && wide.attention_tab.untracked() != "history" && attention_open_chat() is Some(r) else { return false }
+  guard attention_row_of(src, w, r) is Some(i) else { return false }
+  attention_snooze_for(src, i, signals::untracked(fn() { attention_snooze_span(src) }))
   attention_advance(src, w, r)
   true
 }

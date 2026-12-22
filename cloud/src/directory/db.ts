@@ -81,6 +81,14 @@ export class DirectoryDb {
     return this.rows("SELECT station FROM station_members WHERE workspace = ? AND rig IS NULL", workspace).map((r) => r.station as string);
   }
 
+  /** Whether `workspace` is one person's: nobody else in it, added or holding an open invitation. */
+  onePersons(workspace: string): boolean {
+    const n = (sql: string, ...args: (string | number)[]) => this.one(sql, workspace, ...args)!.n as number;
+    return n("SELECT COUNT(*) AS n FROM members WHERE workspace = ?") === 1
+      && n("SELECT COUNT(*) AS n FROM added WHERE workspace = ?") === 0
+      && n("SELECT COUNT(*) AS n FROM invitations WHERE workspace = ? AND expires_at > ?", nowSeconds()) === 0;
+  }
+
   /** The workspaces a station is in, its home first: the earliest full workspace, or earliest rig workspace if rig-only. */
   memberships(station: string): string[] {
     return this.rows("SELECT workspace FROM station_members WHERE station = ? ORDER BY (rig IS NOT NULL), enrolled_at, rowid", station).map((r) => r.workspace as string);

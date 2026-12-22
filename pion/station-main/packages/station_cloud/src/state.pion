@@ -311,6 +311,12 @@ pub fn pending_lock_path(data : String, sep : String = "/") -> String {
   nodepath::join(sep, [mesh_dir(data, sep=sep), "lock-pending.json"])
 }
 
+/// The workspace this station came into by itself, its person alone there (the cloud's `alone` word as it enrolled): this
+/// machine's own chats are given to that one, and to none it was put in by hand (host_sessions local_given.pion).
+pub fn came_alone_path(data : String, sep : String = "/") -> String {
+  nodepath::join(sep, [mesh_dir(data, sep=sep), "came-alone"])
+}
+
 pub fn turned_off_path(path : String) -> String {
   path + ".off"
 }
