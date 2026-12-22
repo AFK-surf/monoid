@@ -34,7 +34,9 @@ fn handoff_request(key : String, here : String, reason : String, runtime : Strin
     ("connectId",base_codec::json_str(connect)),("channel",base_codec::json_str(channel)),
     ("runtime",base_codec::json_str(runtime)),("model",base_codec::json_str(model)),("session",session),
   ]
-  if speed != "" { fields.push(("speed",base_codec::json_str(speed))) }
+  let sp = speed.trim()
+  let route_speed = if (runtime == "codex" && sp != "") || (runtime == "claude" && sp != "" && sp != "ultrafast") { sp } else { "" }
+  if route_speed != "" { fields.push(("speed",base_codec::json_str(route_speed))) }
   if account != "" { fields.push(("currentAccountId",base_codec::json_str(account))) }
   base_codec::json_obj(fields)
 }
