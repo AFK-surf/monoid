@@ -759,8 +759,9 @@ static WCHAR *own_release(const WCHAR *data, WCHAR *out, size_t cap) {
   command[1535] = 0;
   // (one app at a time: another's, unpacking now, is waited for, then found there)
   HANDLE one = CreateMutexW(NULL, FALSE, L"Local\\stillfail-station-unpack");
-  if (one && WaitForSingleObject(one, 120000) == WAIT_TIMEOUT) {
-    CloseHandle(one);
+  DWORD got = one ? WaitForSingleObject(one, 120000) : WAIT_FAILED;
+  if (got != WAIT_OBJECT_0 && got != WAIT_ABANDONED) {
+    if (one) CloseHandle(one);
     return _wcsdup(L"unpack");
   }
   // (and may have put a newer one there: that one is run, and never taken away for this)
@@ -771,7 +772,8 @@ static WCHAR *own_release(const WCHAR *data, WCHAR *out, size_t cap) {
     _snwprintf(bin, MAX_PATH * 2, L"%ls\\mesh\\target\\release\\stillfail-station.exe", out);
   }
   WCHAR *failed = local_file_exists(bin) ? NULL : local_run(command, NULL, data);
-  if (one) ReleaseMutex(one), CloseHandle(one);
+  ReleaseMutex(one);
+  CloseHandle(one);
   if (!failed && local_file_exists(bin)) return NULL;
   free(failed);
   return _wcsdup(L"unpack");

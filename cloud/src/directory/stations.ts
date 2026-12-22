@@ -43,10 +43,25 @@ export class DirectoryStations {
     return removedShared;
   }
 
-  async createEnrollment(sub: string, workspace: string, name: string): Promise<{ token: string; expires_at: number }> {
+  /**
+   * `alone`: the desktop app adds its own computer by itself, with its person's chats on it. Good only while nobody else
+   * is in the workspace or was let into it, and no station is there: looked at here and again as it is redeemed, since
+   * its person may invite someone on another device in between, who would read chats nobody asked them about.
+   */
+  async createEnrollment(sub: string, workspace: string, name: string, alone = false): Promise<{ token: string; expires_at: number }> {
     this.#db.role(sub, workspace, MANAGERS);
     this.#db.enterprise.checkByod(workspace);
-    return this.enrollment(sub, workspace, name);
+    if (alone && !this.#alone(workspace)) fail(409, "not_alone");
+    return this.enrollment(sub, workspace, name, false, alone);
+  }
+
+  /** Whether `workspace` is one person's, nobody else added or invited, with no whole station but `station`. */
+  #alone(workspace: string, station: string | null = null): boolean {
+    const n = (sql: string, ...args: (string | number | null)[]) => this.#db.one(sql, ...args)!.n as number;
+    return n("SELECT COUNT(*) AS n FROM members WHERE workspace = ?", workspace) === 1
+      && n("SELECT COUNT(*) AS n FROM added WHERE workspace = ?", workspace) === 0
+      && n("SELECT COUNT(*) AS n FROM invitations WHERE workspace = ? AND expires_at > ?", workspace, nowSeconds()) === 0
+      && n("SELECT COUNT(*) AS n FROM station_members WHERE workspace = ? AND rig IS NULL AND station IS NOT ?", workspace, station) === 0;
   }
 
   /**
@@ -59,7 +74,7 @@ export class DirectoryStations {
     return this.enrollment(sub, workspace, name, true);
   }
 
-  async enrollment(sub: string, workspace: string, name: unknown, rig = false): Promise<{ token: string; expires_at: number }> {
+  async enrollment(sub: string, workspace: string, name: unknown, rig = false, alone = false): Promise<{ token: string; expires_at: number }> {
     const clean = cleanName(name) ?? fail(400, "invalid_name");
     if (rig ? this.#rigsFull(workspace) : this.#stationsFull(workspace)) fail(429, rig ? "too_many_rigs" : "too_many_stations");
     // (pasted after a command: never beginning with `-`, auth.ts pastedSecret)
@@ -70,7 +85,7 @@ export class DirectoryStations {
     if (rig) this.#db.role(sub, workspace);
     this.#db.enterprise.checkByod(workspace);
     this.#db.run("DELETE FROM enrollments WHERE expires_at <= ?", nowSeconds());
-    this.#db.run("INSERT INTO enrollments (token_hash, workspace, name, created_by, expires_at, rig) VALUES (?, ?, ?, ?, ?, ?)", hash, workspace, clean, sub, expires, rig ? 1 : null);
+    this.#db.run("INSERT INTO enrollments (token_hash, workspace, name, created_by, expires_at, rig, alone) VALUES (?, ?, ?, ?, ?, ?, ?)", hash, workspace, clean, sub, expires, rig ? 1 : null, alone ? 1 : null);
     return { token, expires_at: expires };
   }
 
@@ -234,7 +249,7 @@ export class DirectoryStations {
   async enroll(token: string, station: string, version: string | null, join = false, locks = false, rig = false, caps = ""): Promise<{ workspace: string; workspace_name: string; name: string; home: string; rig?: { owner: string; owner_email: string; owner_name: string }; org?: { id: string } }> {
     const hash = await digest(token);
     if (join) this.#db.enterprise.checkStationJoin(station);
-    let row = this.#db.one("SELECT workspace, name, created_by, rig FROM enrollments WHERE token_hash = ? AND expires_at > ?", hash, nowSeconds());
+    let row = this.#db.one("SELECT workspace, name, created_by, rig, alone FROM enrollments WHERE token_hash = ? AND expires_at > ?", hash, nowSeconds());
     // An org workspace token stays in org_enrollments until the binding commits.
     // (an org's station never joins a second workspace: directory/orgs.ts `redeemOrgEnrollment`)
     const redeemed = !row && !rig ? this.#db.enterprise.redeemOrgEnrollment(hash, station, version, join) : null;
@@ -243,7 +258,7 @@ export class DirectoryStations {
       this.#host.sendState(station, true, capsChanged);
       return { workspace: "", workspace_name: "", name: redeemed.name, home: this.#db.memberships(station)[0] ?? "", org: { id: redeemed.org } };
     }
-    if (redeemed) row = { workspace: redeemed.workspace, name: redeemed.name, created_by: redeemed.actor, rig: null };
+    if (redeemed) row = { workspace: redeemed.workspace, name: redeemed.name, created_by: redeemed.actor, rig: null, alone: null };
     if (!row) fail(404, "enrollment_not_found");
     if ((row!.rig === 1) !== rig) fail(409, row!.rig === 1 ? "rig_enrollment" : "station_enrollment");
     const workspace = row!.workspace as string;
@@ -266,6 +281,7 @@ export class DirectoryStations {
     // Re-enrolling in the same workspace under the other mode counts toward that mode's cap.
     const sameKind = member && (existing?.rig === 1) === rig;
     if (!sameKind && (rig ? this.#rigsFull(workspace) : this.#stationsFull(workspace, station))) fail(429, rig ? "too_many_rigs" : "too_many_stations");
+    if (row!.alone === 1 && !this.#alone(workspace, station)) fail(409, "not_alone");
     const left = join ? [] : was.filter((w) => w !== workspace);
     // A whole station whose identity this cloud never enrolled before, enrolled by one who claimed a referral: the
     // claim counts (referrals.ts). Each identity is noted as enrolled for good, and the account as having begun.

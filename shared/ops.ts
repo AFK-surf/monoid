@@ -230,7 +230,7 @@ export const PARAMS: Record<string, string> = {
   "workspace.revokeInvitation": "workspace:string invitation:string",
   "workspace.setRole": "workspace:string member:string role?:string",
   "workspace.removeMember": "workspace:string member:string",
-  "workspace.enroll": "workspace:string name?:string",
+  "workspace.enroll": "workspace:string name?:string alone?:boolean",
   "workspace.createProvisionKey": "workspace:string name?:string days?:number",
   "workspace.revokeProvisionKey": "workspace:string key:string",
   "workspace.revokeOperatorProvision": "workspace:string",

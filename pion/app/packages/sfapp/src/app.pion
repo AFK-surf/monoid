@@ -1082,7 +1082,7 @@ fn window_shell_tree(root : view::View, src : sfbase::Source, wid : Int) -> Unit
   host_reacts(root, wid, fn() { sfbase::local_space_seen(src) }, fn(seen) { sfbase::local_space_step(src, seen) })
   host_reacts(root, wid, fn() { sfpages::local_new_account(src) }, fn(account) { sfpages::local_new_account_made(src, account) })
   host_reacts(root, wid, fn() { sfbase::local_join_due(src) }, fn(due) { if due is Some(d) { sfbase::local_join(src, d) } })
-  host_reacts(root, wid, fn() { ui::window_focused_id() >= 0 && sfbase::local_join_reach(src) }, fn(now) { sfbase::local_join_again(now) })
+  host_reacts(root, wid, fn() { (ui::window_focused_id() >= 0 && sfbase::local_join_reach(src), sfbase::local_join_doing()) }, fn(now) { sfbase::local_join_again(now.0, now.1) })
   if sfbase::activity_supported() {
     host_reacts(root, wid, fn() {
       match app_is(src) {

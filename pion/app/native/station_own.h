@@ -109,7 +109,8 @@ static inline int station_own_run(char *const argv[], const char *log) {
 }
 
 // The release carried unpacked where it is not yet ($1 the data, $2 the archive, $3 its build), whole or not at all
-// (beside its place, then renamed), the ones before it removed. Its paths are arguments, never in its words.
+// (beside its place, then renamed), the ones before it removed where no other app can be at it ($4 "alone"). Its paths
+// are arguments, never in its words.
 static const char *const station_own_unpack_sh =
     "set -eu\n"
     "dir=$1/bundled to=$1/bundled/$3\n"
@@ -125,6 +126,7 @@ static const char *const station_own_unpack_sh =
     "  mv \"$part\" \"$to\"\n"
     "fi\n"
     // (a station running here may be of one of them: let be till none runs)
+    "[ \"$4\" = alone ] || exit 0\n"
     "pid=$(sed -n 's/.*\"pid\":[ ]*\\([0-9][0-9]*\\).*/\\1/p' \"$1/run/station.json\" 2>/dev/null || true)\n"
     "if [ -n \"$pid\" ] && kill -0 \"$pid\" 2>/dev/null; then exit 0; fi\n"
     "for d in \"$dir\"/* \"$dir\"/.part.*; do\n"
@@ -182,16 +184,19 @@ static inline char *station_own_release(const char *data, const char *carried, c
     *why = "noStation";
     return NULL;
   }
-  char *argv[] = {"/bin/sh", "-c", (char *)station_own_unpack_sh, "sh", (char *)data, archive, build, NULL};
+  char *argv[] = {"/bin/sh", "-c", (char *)station_own_unpack_sh, "sh", (char *)data, archive, build, "alone", NULL};
   // (one app at a time over this data: another's, unpacking now, is waited for, then found there)
   mkdir(data, 0700);
   char *held = station_own_join(data, ".unpack.lock");
   int lock = held ? open(held, O_RDWR | O_CREAT | O_CLOEXEC, 0600) : -1;
-  while (lock >= 0 && flock(lock, LOCK_EX) != 0 && errno == EINTR) {
+  int taken;
+  while ((taken = lock < 0 ? -1 : flock(lock, LOCK_EX)) != 0 && lock >= 0 && errno == EINTR) {
   }
+  // (a disk that has no locks: still unpacked, nothing of another's taken away; any other failure is tried again)
+  if (taken != 0 && lock >= 0 && (errno == EOPNOTSUPP || errno == ENOTSUP || errno == ENOLCK || errno == ENOSYS || errno == EINVAL)) argv[7] = "shared", taken = 0;
   // (and may have put a newer one there: that one is run, and never taken away for this)
   long now = station_own_newest(data);
-  int code = now > has ? 0 : station_own_run(argv, NULL);
+  int code = taken != 0 ? -1 : now > has ? 0 : station_own_run(argv, NULL);
   if (now > has) snprintf(build, sizeof build, "%ld", now);
   if (lock >= 0) close(lock);
   free(held);

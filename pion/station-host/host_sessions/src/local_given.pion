@@ -143,7 +143,8 @@ fn local_given_done(w : World, db : sql_db::Db, data : String, to : LocalTo) -> 
 // The other way: this station, carried by the app here, taken out of the workspace its person was alone in (they were
 // asked as they let someone in). Their chats there are this machine's own again, chat by chat: each no other person
 // wrote in (one a colleague wrote in, or a connect's people, stays the workspace's, left as any station's are). Whose
-// they are is who gave them (`localOwner`); of a station joined before that was kept, the one address that wrote there.
+// they are is who gave them (`localOwner`); of a station joined before that was kept, the owner of its workspace who
+// asked it first since (`LocalBack::learn`). Never guessed of who wrote there: not known, they stay where they are.
 // In no workspace any more, its accounts serve them alone too.
 
 /// The workspace this station was taken out of and whether it was its home one (its chats say none), of what `cloud`
@@ -160,21 +161,12 @@ fn left_workspace(cloud : base_codec::Json, owner : Option[LocalTo]) -> Option[(
   }
 }
 
-fn local_chats_back(db : sql_db::Db, ws : String, home~ : Bool = true, owner~ : String = "") -> Result[Int, String] {
+fn local_chats_back(db : sql_db::Db, ws : String, owner : String, home~ : Bool = true) -> Result[Int, String] {
   let done = db.tx(fn(t : sql_db::Db) -> Result[Int, sql_db::SqlError] {
     let of = base_codec::json_str(ws)
     // (one of the home workspace's says none; a connect's people are no address)
     let theirs = "SELECT key FROM sessions WHERE ws = ?1" + (if home { " OR ws IS NULL" } else { "" })
-    let mut who = station_common::ascii_lower(owner.trim())
-    if who == "" {
-      let people = t.all(
-        "SELECT DISTINCT lower(e.author) AS who FROM entries e JOIN thread_sessions ts ON ts.thread = e.thread WHERE e.author_kind = 'person' AND instr(e.author, '@') > 0 AND ts.session IN (" + theirs + ") LIMIT 2",
-        [of],
-      )?
-      if people.length() > 1 { return Ok(0) }
-      who = if people.length() == 1 { text_column(people[0], "who") } else { "" }
-    }
-    let who = base_codec::json_str(who)
+    let who = base_codec::json_str(station_common::ascii_lower(owner.trim()))
     let keys : Array[base_codec::Json] = []
     for r in t.all(theirs + " EXCEPT SELECT ts.session FROM thread_sessions ts JOIN entries e ON e.thread = ts.thread WHERE e.author_kind = 'person' AND lower(e.author) <> ?2 EXCEPT SELECT session_key FROM session_creators WHERE instr(email_lower, '@') > 0 AND email_lower <> ?2", [of, who])? {
       keys.push(sql_db::row_val(r, "key"))
@@ -215,22 +207,31 @@ fn LocalBack::given(self : LocalBack, to : LocalTo) -> Unit {
   self.seen = ""
 }
 
+/// Of a station that joined before whose its chats are was kept: its person made that workspace for themselves, so they
+/// are the owner who asks it.
+fn LocalBack::learn(self : LocalBack, w : World, data : String, viewer : host_mesh::Viewer) -> Unit {
+  if self.owner.is_some() || self.left.length() > 0 || viewer.role != "owner" { return }
+  let to = LocalTo::{ workspace: viewer.workspace, email: viewer.email, sub: viewer.sub }
+  if to.workspace == "" || to.workspace == host_mesh::LOCAL_WORKSPACE || to.email == "" || to.sub == "" { return }
+  if local_owner_keep(w, data, to) is Ok(_) { self.owner = Some(to) }
+}
+
 /// Looked at as something is asked, once for each cloud.json: with an owner kept whoever asks, else as the app here does.
-/// Whether chats or accounts changed. Whose the chats are is guessed only on a station that never kept it: with one
-/// workspace settled, or an owner kept, no other's are taken for anyone's.
+/// Whether chats or accounts changed.
 fn LocalBack::look(self : LocalBack, w : World, db : sql_db::Db, data : String, by_app : Bool) -> Bool {
   if self.owner.is_none() && self.left.length() == 0 && !by_app { return false }
   let snap = match host_native::cloud_snapshot(data) { Ok(s) => s; Err(_) => return false }
   // (no stamp: the file was only just written, so nothing says it is the one looked at)
   if snap.stamp != "" && snap.stamp == self.seen { return false }
   let cloud = match base_codec::json_parse(snap.raw) { Ok(c) => c; Err(_) => return false }
-  let (ws, home) = match left_workspace(cloud, self.owner) { Some(l) => l; None => { self.say_left(data, cloud, snap.raw); self.seen = snap.stamp; return false } }
+  let (ws, home) = match left_workspace(cloud, self.owner) { Some(l) => l; None => { if self.say_left(data, cloud, snap.raw) { self.seen = snap.stamp }; return false } }
   let settled = self.left.contains(ws)
-  if !settled && (self.owner.is_some() || self.left.length() == 0) {
-    match local_chats_back(db, ws, home=home, owner=match self.owner { Some(o) => o.email; None => "" }) {
+  match self.owner {
+    Some(o) if !settled => match local_chats_back(db, ws, o.email, home=home) {
       Err(e) => { host_upkeep::station_log_warn(w, "sessions", "the chats not taken back yet", [("error", base_codec::json_str(e))]); return false }
       Ok(n) => host_upkeep::station_log_info(w, "sessions", "the chats of a workspace left are this machine's own again", [("sessions", base_codec::json_int(n))])
     }
+    _ => ()
   }
   // (in another still, its accounts are that one's as they were; the app is told by its door, as nothing it follows says it)
   let elsewhere = matches_null(prop(cloud, "removed_at")) || joined_workspaces_in_json(snap.raw).length() > 0
@@ -247,19 +248,20 @@ fn LocalBack::look(self : LocalBack, w : World, db : sql_db::Db, data : String, 
 }
 
 /// The last workspace left while in another, said in this process's door too: the app may not have heard the one before's.
-fn LocalBack::say_left(self : LocalBack, data : String, cloud : base_codec::Json, raw : String) -> Unit {
+/// Whether it is said, or nothing is to be.
+fn LocalBack::say_left(self : LocalBack, data : String, cloud : base_codec::Json, raw : String) -> Bool {
   let here = joined_workspaces_in_json(raw)
   if matches_null(prop(cloud, "removed_at")) { here.push(field(cloud, "workspace")) }
   let mut last = ""
   for l in self.left { if !here.contains(l) { last = l } }
-  if last != "" && here.length() > 0 { let _ = local_door_back(data, last) }
+  last == "" || here.length() == 0 || local_door_back(data, last) is Ok(_)
 }
 
-/// `back` said in the app's door (host_main local_door.pion): the workspace left whose chats are here again. No door, no
-/// app to tell.
+/// `back` said in the app's door (host_main local_door.pion): the workspace left whose chats are here again. An error
+/// with no door there yet: tried again as something is asked next.
 fn local_door_back(data : String, ws : String) -> Result[Unit, String] {
   let path = data + "/run/app.json"
-  let said = match station_sys::read_file_strict(path) { Ok(b) => b.to_string(); Err(station_sys::StrictReadErr::NotFound) => return Ok(()); Err(_) => return Err("cannot read " + path) }
+  let said = match station_sys::read_file_strict(path) { Ok(b) => b.to_string(); Err(_) => return Err("cannot read " + path) }
   match base_codec::json_parse(said) {
     Ok(Obj(fs)) => {
       base_codec::json_obj_set(fs, "back", base_codec::json_str(ws))

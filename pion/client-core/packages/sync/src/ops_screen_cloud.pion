@@ -394,8 +394,8 @@ fn ops_cloud_request(op : String, params : base_codec::Json) -> OpResult {
   if op == "workspace.enroll" {
     let ws = match p_at(params, "workspace") { Ok(s) => s; Err(e) => return OpResult::Invalid(e) }
     let body = match base_codec::json_get(params, "lang") {
-      Some(base_codec::Json::Str(_)) => p_pick(params, ["name", "lang"])
-      _ => j_set_field(p_pick(params, ["name"]), "lang", base_codec::json_str("zh"))
+      Some(base_codec::Json::Str(_)) => p_pick(params, ["name", "lang", "alone"])
+      _ => j_set_field(p_pick(params, ["name", "alone"]), "lang", base_codec::json_str("zh"))
     }
     return make_cloud_op(params, "POST", "/v1/workspaces/" + ws + "/enrollments", Some(body))
   }

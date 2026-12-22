@@ -1,0 +1,49 @@
+// The desktop app adds its own computer to its person's workspace by itself (stations.ts `#alone`), with their chats on
+// it: only while nobody else is in it or let into it and it has no station, as asked and again as the token is used.
+import assert from "node:assert/strict";
+import test from "node:test";
+import { harness } from "./harness.ts";
+
+const said = async (response: { status: number; json(): Promise<unknown> }) => (response.status === 200 ? 200 : [response.status, ((await response.json()) as any).error]);
+
+test("a computer added by itself: refused once anyone was let in, or a station is there, before its token or after", async () => {
+  const h = await harness();
+  try {
+    const admin = h.as(await h.login("alice"), "admin");
+    const bob = h.as(await h.login("bob"));
+    const station = async () => {
+      const pair = (await crypto.subtle.generateKey({ name: "Ed25519" }, true, ["sign", "verify"])) as CryptoKeyPair;
+      const id = Buffer.from((await crypto.subtle.exportKey("raw", pair.publicKey)) as ArrayBuffer).toString("hex");
+      const enroll = async (token: string) => {
+        const signature = Buffer.from(await crypto.subtle.sign("Ed25519", pair.privateKey, new TextEncoder().encode(`stillfail-station-enroll-v1:${h.origin}:${token}:${id}`))).toString("hex");
+        return said(await h.fetch("/v1/stations/enroll", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ token, station: id, signature }) }));
+      };
+      return { id, enroll };
+    };
+    const { code } = (await (await admin("POST", "/v1/admin/invite-codes", {})).json()) as any;
+    const w = ((await (await bob("POST", "/v1/workspaces", { name: "Bob", invite_code: code })).json()) as any).id as string;
+    const ask = (body: Record<string, unknown>) => bob("POST", `/v1/workspaces/${w}/enrollments`, { name: "Mac", ...body });
+    const token = async (body: Record<string, unknown>) => ((await (await ask(body)).json()) as any).token as string;
+    const mac = await station();
+
+    // Someone invited on another device between the token and its use: the computer stays out.
+    const before = await token({ alone: true });
+    const link = (await (await bob("POST", `/v1/workspaces/${w}/invitations`, { role: "member" })).json()) as any;
+    assert.deepEqual(await mac.enroll(before), [409, "not_alone"]);
+    assert.deepEqual(await said(await ask({ alone: true })), [409, "not_alone"]);
+    assert.deepEqual(((await (await bob("GET", `/v1/workspaces/${w}`)).json()) as any).stations, []);
+
+    // The invitation taken back: the same token is good again, and good once more where the computer is in already.
+    assert.equal((await bob("DELETE", `/v1/workspaces/${w}/invitations/${link.id}`)).status, 200);
+    const again = await token({ alone: true });
+    assert.equal(await mac.enroll(before), 200);
+    assert.equal(await mac.enroll(again), 200);
+
+    // Not beside a station there; one a person adds by hand is never held to it.
+    assert.deepEqual(await said(await ask({ alone: true })), [409, "not_alone"]);
+    assert.equal((await bob("POST", `/v1/workspaces/${w}/members`, { role: "member", emails: ["carol@example.test"] })).status, 200);
+    assert.equal(await (await station()).enroll(await token({})), 200);
+  } finally {
+    await h.close();
+  }
+});

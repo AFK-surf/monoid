@@ -550,8 +550,8 @@ export class CoreDirectory extends DurableObject<Env> {
 
   // ── stations, revocations, and push ─────────────────────────────────────
 
-  createEnrollment(sub: string, workspace: string, name: string): Promise<{ token: string; expires_at: number }> {
-    return this.#stations.createEnrollment(sub, workspace, name);
+  createEnrollment(sub: string, workspace: string, name: string, alone = false): Promise<{ token: string; expires_at: number }> {
+    return this.#stations.createEnrollment(sub, workspace, name, alone);
   }
 
   createRigEnrollment(sub: string, workspace: string, name: string): Promise<{ token: string; expires_at: number }> {

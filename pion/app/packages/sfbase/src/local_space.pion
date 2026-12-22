@@ -67,6 +67,7 @@ pub fn local_space_reset() -> Unit {
   local_emptied_told.v = false
   local_left_told.v = ""
   local_join_failed.v = false
+  local_join_came.v = (false, false)
   local_join_tries.set(0)
   local_held.set(false)
   // (last: what follows it may take its first step at once)
@@ -339,9 +340,19 @@ pub fn local_join_reach(src : Source) -> Bool {
   settings::text(src.topic("status", ordered_none()).get().value, "state") != "trouble"
 }
 
-/// The app come to the front again or its network back (`now`): a try that failed is made again.
-pub fn local_join_again(now : Bool) -> Unit {
-  if !now || !local_join_failed.v || settings::text(signals::untracked(settings::local_station_now), "doing") != "" { return }
+/// Whether the installer is at work on this machine's station.
+pub fn local_join_doing() -> Bool { settings::text(settings::local_station_now(), "doing") != "" }
+
+// monoid-process-global: the one station this machine has, whichever window asks
+let local_join_came : signals::Ref[(Bool, Bool)] = signals::ref_new((false, false))
+
+/// The app come to the front again or its network back (`now`): a try that failed is made again, once for each time it
+/// came; one still under way then (`doing`) as it ends.
+pub fn local_join_again(now : Bool, doing : Bool) -> Unit {
+  let (was, due) = local_join_came.v
+  local_join_came.v = (now, now && (due || !was))
+  if !local_join_came.v.1 || doing || !local_join_failed.v { return }
+  local_join_came.v = (now, false)
   local_join_failed.v = false
   local_join_tries.set(local_join_tries.untracked() + 1)
 }
@@ -354,7 +365,7 @@ pub fn local_join(src : Source, due : LocalJoin) -> Unit {
   if station == "" { return }
   let sub = settings::text(due.account, "sub")
   let join = fn() {
-    (src.call)("workspace.enroll", settings::obj([("workspace", settings::str(due.workspace)), ("name", settings::str(local_machine_name())), ("account", settings::str(sub))]), fn(r) {
+    (src.call)("workspace.enroll", settings::obj([("workspace", settings::str(due.workspace)), ("name", settings::str(local_machine_name())), ("account", settings::str(sub)), ("alone", codec::Json::True)]), fn(r) {
       match r {
         Ok(v) => match settings::text(Some(v), "token") {
           "" => local_join_failed.v = true
@@ -364,6 +375,8 @@ pub fn local_join(src : Source, due : LocalJoin) -> Unit {
             hostapi::app_tell("local_station_act", "join " + local_install_ask(token, lock=settings::text(Some(v), "lock")))
           }
         }
+        // (somebody let in meanwhile on another device: this computer stays its person's alone, nothing for them to do)
+        Err(e) if settings::text(Some(e), "code") == "not_alone" => ()
         Err(e) => { local_join_failed.v = true; toast_later(settings::error_text(e)) }
       }
     })
