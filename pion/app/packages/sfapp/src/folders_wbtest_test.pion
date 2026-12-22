@@ -128,7 +128,7 @@ test "folders: touch keeps the unclassified heading free of desktop actions" {
 }
 
 ///|
-test "folders: 一键整理 at the unclassified's heading on a desktop, always open; the folders' section offers + a folder alone" {
+test "folders: 一键整理 at the unclassified's heading on a desktop, collapsible; the folders' section offers + a folder alone" {
   let (t, src) = folder_desk("projects-arc")
   let org = fn() { collections::opt_unwrap(t.query(.Button, label="一键整理")).rect }
   let (ox, oy, ow, oh) = org()
@@ -137,28 +137,27 @@ test "folders: 一键整理 at the unclassified's heading on a desktop, always o
   if (oy + oh / 2.0 - loose_y).abs() > 1.0 { panic("一键整理 in line with 未归类: \{oy + oh / 2.0} vs \{loose_y}") }
   if (oy + oh / 2.0 - sec_y).abs() < 12.0 { panic("一键整理 not in the folders' section's line") }
   let (ax, _, aw, _) = collections::opt_unwrap(t.query(.Button, label="新建文件夹")).rect
-  if (ax + aw - (ox + ow) - 26.0).abs() > 0.5 { panic("organize ends 26pt before the folder button: \{ax + aw} vs \{ox + ow}") }
+  // Chevron sits in the end column, + 30pt to its left, 一键整理 26pt left of + (56pt left of the end column).
+  if (ax + aw - (ox + ow) - 56.0).abs() > 0.5 { panic("organize ends 56pt before the folder button: \{ax + aw} vs \{ox + ow}") }
   // (one of it: the list's bar is not there beside it)
   if t.all(.Button, label="一键整理").length() != 1 { panic("one 一键整理") }
-  let stays = fn() {
-    if t.query(.Button, has="未归类") is Some(_) || sfbase::group_collapsed(src, "ws1", "unclassified") { panic("unclassified is a section") }
-    if t.find("给设置页加一个深色模式开关") is None { panic("unclassified chat hidden") }
-  }
-  stays()
+  if t.query(.Button, has="未归类") is None || sfbase::group_collapsed(src, "ws1", "unclassified") { panic("unclassified starts open and collapsible") }
+  if t.find("给设置页加一个深色模式开关") is None { panic("unclassified chat hidden while open") }
   t.tap_text("未归类")
-  t.run_for(ui::move_most_ms)
-  stays()
+  t.run_for(ui::move_most_ms * 2.0)
+  if !sfbase::group_collapsed(src, "ws1", "unclassified") || t.find("给设置页加一个深色模式开关") is Some(_) { panic("tapping 未归类 should collapse unclassified") }
+  t.tap_text("未归类")
+  t.run_for(ui::move_most_ms * 2.0)
+  if sfbase::group_collapsed(src, "ws1", "unclassified") || t.find("给设置页加一个深色模式开关") is None { panic("tapping 未归类 again should expand unclassified") }
   sfbase::toggle_group_collapsed(src, "ws1", "unclassified")
-  t.run_for(ui::move_most_ms)
-  stays()
+  t.run_for(ui::move_most_ms * 2.0)
+  if !sfbase::group_collapsed(src, "ws1", "unclassified") { panic("toggle_group_collapsed should collapse unclassified") }
   sfbase::set_all_groups_collapsed(src, "ws1", true)
   t.run_for(ui::move_most_ms * 2.0)
-  stays()
-  if !sfbase::group_collapsed(src, "ws1", "folder:board") { panic("named folder stayed open") }
+  if !sfbase::group_collapsed(src, "ws1", "unclassified") || !sfbase::group_collapsed(src, "ws1", "folder:board") { panic("collapse all should collapse both folders and unclassified") }
   sfbase::toggle_group_collapsed(src, "ws1", "folder:board")
   t.run_for(ui::move_most_ms)
-  if sfbase::group_collapsed(src, "ws1", "folder:board") { panic("named folder stayed closed") }
-  stays()
+  if sfbase::group_collapsed(src, "ws1", "folder:board") || !sfbase::group_collapsed(src, "ws1", "unclassified") { panic("expanding board keeps unclassified closed") }
   t.run_for(ui::move_most_ms)
   let (cx, _, _, _) = org()
   if (cx - ox).abs() > 0.5 { panic("after collapse all, 一键整理 where it was: \{cx} vs \{ox}") }
@@ -1548,7 +1547,7 @@ test "folders: section actions share the end column and folder actions stay to i
   let (rx, _, rw, _) = t.get(.Link, label="首页的列表改成按天分组").rect
   let col = rx + rw - sf::list_end_column(.Side)
   if (more + 30.0 - col).abs() > 0.5 { panic("hover action inset") }
-  if (add - mid(plus)).abs() > 0.5 || (mid(plus) - col).abs() > 0.5 { panic("unclassified + outside the end column") }
+  if (add - col).abs() > 0.5 || (mid(plus) + 30.0 - col).abs() > 0.5 { panic("unclassified + must align with folder More 30pt left of end column") }
   if (mid(plus) - mid(org) - 26.0).abs() > 0.5 || org.0 + org.2 > plus.0 { panic("organize must sit 26pt left of +") }
   if (org.1 + org.3 / 2.0 - plus.1 - plus.3 / 2.0).abs() > 0.5 { panic("unclassified buttons at different heights") }
 }
@@ -1565,7 +1564,10 @@ test "folders: the open and closed chevrons share the end column, also while the
     })
   }
   if !arrow("board", false) { panic("open chevron") }
-  if arrow("未归类", true) || arrow("未归类", false) { panic("chevron on unclassified") }
+  if !arrow("未归类", false) { panic("open chevron on unclassified") }
+  sfbase::set_group_collapsed(src, "ws1", "unclassified", true)
+  t.run_for(ui::move_most_ms * 2.0)
+  if !arrow("未归类", true) { panic("closed chevron on unclassified") }
   sfbase::set_group_collapsed(src, "ws1", "folder:board", true)
   t.run_for(ui::move_most_ms * 2.0)
   if !arrow("board", true) { panic("closed chevron") }
@@ -1937,15 +1939,21 @@ test "folders: a phone offers creation and organization in their sections and st
   let src = fixture_app("projects-arc-compact")
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2, loc="src/sfapp/folders_wbtest_test.pion:1500@stillfail")
   t.run_for(first_page_ms + ui::move_most_ms)
-  let mut column = 0.0
-  for pair in [("新建文件夹", "已固定"), ("一键整理", "未归类")] {
-    let buttons = t.all(.Button, label=pair.0)
-    if buttons.length() != 1 { panic(pair.0) }
-    let (x, y, w, h) = buttons[0].rect
-    if column != 0.0 && (x + w / 2.0 - column).abs() > 1.0 { panic("section buttons in different columns") }
-    column = x + w / 2.0
-    if w < 44.0 || h < 44.0 || (y + h / 2.0 - collections::opt_unwrap(t.find(pair.1)).1).abs() > 1.0 { panic("section target " + pair.0) }
-  }
+  let add_buttons = t.all(.Button, label="新建文件夹")
+  if add_buttons.length() != 1 { panic("新建文件夹") }
+  let (ax, ay, aw, ah) = add_buttons[0].rect
+  let column = ax + aw / 2.0
+  if aw < 44.0 || ah < 44.0 || (ay + ah / 2.0 - collections::opt_unwrap(t.find("已固定")).1).abs() > 1.0 { panic("section target 新建文件夹") }
+  let org_buttons = t.all(.Button, label="一键整理")
+  if org_buttons.length() != 1 { panic("一键整理") }
+  let (ox, oy, ow, oh) = org_buttons[0].rect
+  // Touch keeps the unclassified chevron in the end column (`column`), with 一键整理 33pt to its left (7 + 4 + 22).
+  if (ox + ow / 2.0 + 33.0 - column).abs() > 1.0 { panic("organize button not aligned beside unclassified chevron") }
+  if ow < 44.0 || oh < 44.0 || (oy + oh / 2.0 - collections::opt_unwrap(t.find("未归类")).1).abs() > 1.0 { panic("section target 一键整理") }
+  let loose_cy = oy + oh / 2.0
+  if !collections::arr_iter(t.drawn_instances()).any(fn(a) {
+    a[5] == 11.0 && (a[0] + a[2] / 2.0 - column).abs() <= 0.5 && (a[1] + a[3] / 2.0 - loose_cy).abs() < 2.0 && a[2] > a[3]
+  }) { panic("unclassified chevron not in end column on phone") }
   let empty = collections::opt_unwrap(t.find("design-review"))
   let heading = collections::opt_unwrap(collections::arr_iter(t.semantics()).find_first(fn(s) { !s.hidden && s.role is view::Role::Button && s.label.starts_with("design-review ") })).rect
   let target = heading.1 + heading.3 + 22.0
@@ -1971,7 +1979,13 @@ test "folders: six compact sidebar marks align with the archive column and the p
     if centre != col { panic("\{name} at \{centre}, expected \{col}") }
   }
   check("add folder", mid(t.get(.Button, label="新建文件夹").rect))
-  check("unclassified", mid(collections::opt_unwrap(loose_chat_button(t))))
+  let loose_plus = collections::opt_unwrap(loose_chat_button(t))
+  check("unclassified + plus chevron slot", mid(loose_plus) + 30.0)
+  let loose_cy = loose_plus.1 + loose_plus.3 / 2.0
+  let loose_arrow = collections::opt_unwrap(collections::arr_iter(t.drawn_instances()).find_first(fn(a) {
+    a[5] == 11.0 && a[0] > x + w - 32.0 && (a[1] + a[3] / 2.0 - loose_cy).abs() < 2.0 && a[2] > a[3]
+  }))
+  check("unclassified chevron", loose_arrow[0] + loose_arrow[2] / 2.0)
   let (hx, hy) = collections::opt_unwrap(t.find("board"))
   let arrow = collections::opt_unwrap(collections::arr_iter(t.drawn_instances()).find_first(fn(a) {
     a[5] == 11.0 && a[0] > x + w - 32.0 && (a[1] + a[3] / 2.0 - hy).abs() < 2.0 && a[2] > a[3]
@@ -2002,9 +2016,14 @@ test "folders: narrow desktop keeps the unclassified shortcut in the whole row c
   t.run_for(first_page_ms + ui::move_most_ms)
   let (x, y, w, h) = t.get(.Link, label="首页的列表改成按天分组").rect
   let col = x + w - 30.0
-  for r in [t.get(.Button, label="新建文件夹").rect, collections::opt_unwrap(loose_chat_button(t))] {
-    if r.0 + r.2 / 2.0 != col { panic("narrow desktop shortcut outside the end column") }
-  }
+  let add_r = t.get(.Button, label="新建文件夹").rect
+  if add_r.0 + add_r.2 / 2.0 != col { panic("narrow desktop add folder outside the end column") }
+  let loose_plus = collections::opt_unwrap(loose_chat_button(t))
+  if loose_plus.0 + loose_plus.2 / 2.0 + 30.0 != col { panic("narrow desktop unclassified + outside the chevron-offset column") }
+  let loose_cy = loose_plus.1 + loose_plus.3 / 2.0
+  if !collections::arr_iter(t.drawn_instances()).any(fn(a) {
+    a[5] == 11.0 && (a[0] + a[2] / 2.0 - col).abs() <= 0.5 && (a[1] + a[3] / 2.0 - loose_cy).abs() < 2.0 && a[2] > a[3]
+  }) { panic("narrow desktop unclassified chevron outside the end column") }
   let agent = collections::opt_unwrap(collections::arr_iter(t.all(.Image, label="anthropic · claude")).find_first(fn(a) {
     a.rect.1 >= y && a.rect.1 + a.rect.3 <= y + h
   }))
@@ -2196,21 +2215,24 @@ test "folders: bare unclassified puts the hairline inline with its actions acros
     guard matched is Some((rule, btn)) else {
       panic("\{tag}: no inline rule aligned with \{btn_label} (rules=\{rules.length()})")
     }
-    if mode == "projects-arc-bare-compact" {
+    let col = if mode == "projects-arc-bare-compact" {
       let add_btn = t.get(.Button, label="新建文件夹").rect
-      let add_mid_x = add_btn.0 + add_btn.2 / 2.0
-      if (btn.0 + btn.2 / 2.0 - add_mid_x).abs() > 0.5 {
-        panic("\{tag}: \{btn_label} mid \{btn.0 + btn.2 / 2.0} != 新建文件夹 mid \{add_mid_x}")
-      }
+      add_btn.0 + add_btn.2 / 2.0
     } else {
       let below_row = collections::opt_unwrap(collections::arr_iter(t.all(.Link)).find_first(fn(l) { l.rect.0 < 400.0 && l.rect.1 > rule.1 }))
       let cr = below_row.rect
-      let col = cr.0 + cr.2 - (if w <= 400.0 { 30.0 } else { sf::dmax(0.0, (cr.3 - 24.0) / 2.0) + 12.0 })
-      if (btn.0 + btn.2 / 2.0 - col).abs() > 0.5 {
-        panic("\{tag}: \{btn_label} mid \{btn.0 + btn.2 / 2.0} != compact end col \{col}")
-      }
+      cr.0 + cr.2 - (if w <= 400.0 { 30.0 } else { sf::dmax(0.0, (cr.3 - 24.0) / 2.0) + 12.0 })
+    }
+    let btn_offset = if platform == 2 { 33.0 } else { 30.0 }
+    if (btn.0 + btn.2 / 2.0 + btn_offset - col).abs() > 0.5 {
+      panic("\{tag}: \{btn_label} mid \{btn.0 + btn.2 / 2.0} + \{btn_offset} != end col \{col}")
     }
     let rule_cy = rule.1 + rule.3 / 2.0
+    if !collections::arr_iter(t.drawn_instances()).any(fn(a) {
+      a[5] == 11.0 && (a[0] + a[2] / 2.0 - col).abs() <= 0.5 && (a[1] + a[3] / 2.0 - rule_cy).abs() < 2.0 && a[2] > a[3]
+    }) {
+      panic("\{tag}: unclassified open chevron not aligned with end col \{col}")
+    }
     for r in rules {
       if r.1 < rule.1 - 1.0 && rule.1 - r.1 < 40.0 {
         panic("\{tag}: stacked rule found above inline rule at \{r.1} vs \{rule.1}")
@@ -2244,7 +2266,59 @@ test "folders: bare unclassified puts the hairline inline with its actions acros
         t.draw()
       }
     }
+    // Collapsing bare unclassified replaces the inline hairline with 未归类 + count, hides ungrouped rows,
+    // keeps the heading at the exact same height, and introduces zero corner faults.
+    if platform == 2 {
+      // Scroll the unclassified row clear of the floating bottom tab bar on mobile before tapping it.
+      t.drag(195.0, 520.0, 195.0, 220.0, steps=12)
+      t.run_for(ui::move_most_ms * 2.0)
+    }
+    let loose_btn_before = t.get(.Button, has="未归类").rect
+    let tap_cy = loose_btn_before.1 + loose_btn_before.3 / 2.0
+    let below_chat = collections::arr_iter(t.all(.Link)).find_first(fn(l) { l.rect.0 < 400.0 && l.rect.1 > loose_btn_before.1 + loose_btn_before.3 - 1.0 })
+    t.tap(loose_btn_before.0 + 36.0, tap_cy)
+    t.run_for(ui::move_most_ms * 2.0)
+    let loose_btn_after = t.get(.Button, has="未归类").rect
+    if (loose_btn_after.1 - loose_btn_before.1).abs() > 0.5 || (loose_btn_after.3 - loose_btn_before.3).abs() > 0.5 {
+      panic("\{tag}: unclassified heading shifted on collapse: \{loose_btn_before.1}x\{loose_btn_before.3} -> \{loose_btn_after.1}x\{loose_btn_after.3}")
+    }
+    if t.find("未归类") is None { panic("\{tag}: collapsed bare unclassified missing 未归类 label") }
+    if below_chat is Some(bc) && t.query(.Link, label=bc.label) is Some(_) {
+      panic("\{tag}: ungrouped chat \{bc.label} remained visible after collapse")
+    }
+    if !collections::arr_iter(t.drawn_instances()).any(fn(a) {
+      a[5] == 11.0 && (a[0] + a[2] / 2.0 - col).abs() <= 0.5 && (a[1] + a[3] / 2.0 - tap_cy).abs() < 2.0 && a[2] < a[3]
+    }) {
+      panic("\{tag}: collapsed unclassified missing closed chevron at end col \{col}")
+    }
+    let closed_faults = collections::arr_filter(t.corner_faults(), fn(f) { !f.starts_with("「预设 ") })
+    if !closed_faults.is_empty() { panic("\{tag}: collapsed corner faults: \{closed_faults.join("; ")}") }
+    // Re-expanding restores the inline hairline and ungrouped chats.
+    t.tap(loose_btn_after.0 + 36.0, tap_cy)
+    t.run_for(ui::move_most_ms * 2.0)
+    if below_chat is Some(bc) && t.query(.Link, label=bc.label) is None {
+      panic("\{tag}: ungrouped chat \{bc.label} did not return after expand")
+    }
     sf::set_comma_look(false)
     t.dispose()
   }
+}
+
+///|
+test "folders: collapsing unclassified keeps the active open chat visible while hiding its ungrouped siblings" {
+  let (t, src) = folder_desk("projects-arc-bare-compact")
+  let active = "给设置页加一个深色模式开关"
+  let sibling = "迁移数据库的演练"
+  t.click(.Link, label=active)
+  t.run_for(ui::move_most_ms)
+  if t.query(.Link, label=sibling) is None { panic("expected sibling before collapse") }
+  let loose_btn = t.get(.Button, has="未归类").rect
+  t.tap(loose_btn.0 + 24.0, loose_btn.1 + loose_btn.3 / 2.0)
+  t.run_for(ui::move_most_ms * 2.0)
+  if !sfbase::group_collapsed(src, "ws1", "unclassified") { panic("unclassified did not collapse") }
+  if t.query(.Link, label=active) is None { panic("active unclassified chat hidden on collapse") }
+  if t.query(.Link, label=sibling) is Some(_) { panic("inactive unclassified sibling stayed visible on collapse") }
+  t.tap(loose_btn.0 + 24.0, loose_btn.1 + loose_btn.3 / 2.0)
+  t.run_for(ui::move_most_ms * 2.0)
+  if t.query(.Link, label=sibling) is None { panic("inactive unclassified sibling did not return on expand") }
 }

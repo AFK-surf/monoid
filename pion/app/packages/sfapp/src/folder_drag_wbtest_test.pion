@@ -1191,3 +1191,24 @@ test "folders: edge scrolling under a pointer at rest carries the lit heading an
     t.dispose()
   }
 }
+
+///|
+test "folders: dropping a filed chat onto collapsed unclassified moves it out without expanding unclassified" {
+  let (t, src) = folder_desk("projects-arc-bare-compact")
+  let loose_btn = t.get(.Button, has="未归类").rect
+  t.tap(loose_btn.0 + 24.0, loose_btn.1 + loose_btn.3 / 2.0)
+  t.run_for(ui::move_most_ms * 2.0)
+  if !sfbase::group_collapsed(src, "ws1", "unclassified") { panic("unclassified did not collapse") }
+  if t.find("给设置页加一个深色模式开关") is Some(_) { panic("unclassified chat still shown when collapsed") }
+  let filed = "整理发布清单"
+  let (fx, fy) = found_or(t.find(filed), filed)
+  let (lx, ly) = found_or(t.find("未归类"), "未归类")
+  t.hold_drag(fx, fy, lx, ly, steps=12)
+  t.draw()
+  if sfpages::fdrag_over_group() != "unclassified" { panic("not over collapsed unclassified: \{sfpages::fdrag_over_group()}") }
+  t.release(lx, ly)
+  t.run_for(ui::move_most_ms * 2.0)
+  if folder_of_title(src, filed) != "" { panic("chat stayed in folder: \{folder_of_title(src, filed)}") }
+  if !sfbase::group_collapsed(src, "ws1", "unclassified") { panic("drop unexpectedly expanded unclassified") }
+  if t.find("给设置页加一个深色模式开关") is Some(_) { panic("unclassified rows unexpectedly expanded") }
+}

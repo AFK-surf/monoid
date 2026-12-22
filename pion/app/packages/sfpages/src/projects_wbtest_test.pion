@@ -148,15 +148,23 @@ test "PR2 W1: groups_collapsed_default XOR exception, prefs.groupCollapsed persi
   if sfbase::group_collapsed(src, ws, "folder:monoid") { panic("assertion failed at projects_wbtest.mbt:1257: expected false") }
   if sfbase::all_groups_collapsed(src, ws, ["folder:monoid", "folder:farview"]) { panic("assertion failed at projects_wbtest.mbt:1258: expected false") }
 
-  let fixed = [["unclassified"], ["pin:st1/c1", "unclassified"]]
+  let fixed = [["pin:st1/c1"]]
   for keys in fixed {
     if sfbase::all_groups_collapsed(src, ws, keys) { panic("only fixed sections, default open") }
   }
-  // Collapse all -> existing AND future (near_foot) groups are collapsed, and persisted to prefs.groupCollapsed!
+  if sfbase::group_collapsed(src, ws, "unclassified") { panic("unclassified default open") }
+  // Collapse all -> existing AND future (near_foot) groups (including unclassified) are collapsed, and persisted to prefs.groupCollapsed!
   sfbase::set_all_groups_collapsed(src, ws, true)
   for keys in fixed {
     if !sfbase::all_groups_collapsed(src, ws, keys) { panic("only fixed sections, default closed") }
   }
+  if !(sfbase::group_collapsed(src, ws, "unclassified")) { panic("unclassified should collapse under collapse all") }
+  if !(sfbase::all_groups_collapsed(src, ws, ["folder:monoid", "unclassified"])) { panic("unclassified counted in all_groups_collapsed") }
+  sfbase::toggle_group_collapsed(src, ws, "unclassified")
+  if sfbase::group_collapsed(src, ws, "unclassified") { panic("toggle should expand unclassified") }
+  if sfbase::all_groups_collapsed(src, ws, ["folder:monoid", "unclassified"]) { panic("open unclassified means not all collapsed") }
+  sfbase::set_group_collapsed(src, ws, "unclassified", true)
+  if !(sfbase::group_collapsed(src, ws, "unclassified")) { panic("set_group_collapsed should collapse unclassified") }
   if !(sfbase::group_collapsed(src, ws, "folder:monoid")) { panic("assertion failed at projects_wbtest.mbt:1262: expected true") }
   if !(sfbase::group_collapsed(src, ws, "folder:farview")) { panic("assertion failed at projects_wbtest.mbt:1263: expected true") }
   if !(sfbase::group_collapsed(src, ws, "folder:future_loaded")) { panic("assertion failed at projects_wbtest.mbt:1264: expected true") }

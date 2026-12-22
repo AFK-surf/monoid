@@ -111,3 +111,33 @@ test "w177 collapsed folder focuses the first open row in expanded order" {
     assert_eq(base_codec::json_stringify(folded[0]), base_codec::json_stringify(full[0]))
   }
 }
+
+test "personal arc collapses unclassified under top groups, keeps active chat, suppresses tail more, and stays open when alone" {
+  let doc = parse_json_or_null("{\"folders\":{\"f\":{\"name\":\"F\"}}}")
+  let body = parse_json_or_null("{\"more\":5,\"days\":[{\"label\":\"D\",\"items\":[{\"id\":\"a\",\"station\":\"s\",\"pinFolder\":\"f\",\"lastActiveAt\":9},{\"id\":\"u1\",\"station\":\"s\",\"lastActiveAt\":7,\"unread\":true},{\"id\":\"u2\",\"station\":\"s\",\"lastActiveAt\":5}]}]}")
+  let pg_closed = group_paging_of("{\"d\":false,\"x\":[\"unclassified\"]}", Some(("s", "u2")), Map::new())
+  let made = personal_arc(body, doc, pg_closed, "en", false, 40, Map::new())
+  assert(base_codec::json_get(made, "more").is_none())
+  let mut found = false
+  for group in j_arr(made, "groups") {
+    if j_str(group, "key") == "unclassified" {
+      found = true
+      assert(j_bool(group, "collapsed"))
+      assert_eq(j_opt_int(group, "chatCount"), Some(7))
+      let items = j_arr(group, "items")
+      assert_eq(items.length(), 1)
+      assert_eq(j_str(items[0], "id"), "u2")
+    }
+  }
+  assert(found)
+  // Without any folders or pins above it, bare unclassified stays open so chats are never stranded.
+  let empty_doc = parse_json_or_null("{\"folders\":{}}")
+  let loose_only = parse_json_or_null("{\"more\":5,\"days\":[{\"label\":\"D\",\"items\":[{\"id\":\"u1\",\"station\":\"s\",\"lastActiveAt\":7},{\"id\":\"u2\",\"station\":\"s\",\"lastActiveAt\":5}]}]}")
+  let pg_all = group_paging_of("{\"d\":true,\"x\":[]}", None, Map::new())
+  let alone = personal_arc(loose_only, empty_doc, pg_all, "en", false, 40, Map::new())
+  assert_eq(j_opt_int(alone, "more"), Some(5))
+  let alone_u = j_arr(alone, "groups")[0]
+  assert_eq(j_str(alone_u, "key"), "unclassified")
+  assert(!j_bool(alone_u, "collapsed"))
+  assert_eq(j_arr(alone_u, "items").length(), 2)
+}

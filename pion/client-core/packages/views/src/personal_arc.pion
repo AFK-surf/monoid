@@ -102,18 +102,34 @@ fn personal_arc_made(body : b::Json,doc : b::Json,pg : GroupPaging,lang : String
       groups.push(group)
     }
   }
-  if loose.items.length() > 0 { groups.push(make_group("unclassified","unclassified","",None,loose,Map::new(),lang)) }
+  let has_top = pins.length() > 0 || groups.length() > 0
+  let loose_collapsed = has_top && pg.collapsed("unclassified")
+  let body_more = j_opt_int(body,"more").unwrap_or(0)
+  if loose.items.length() > 0 {
+    if pg.has_open() && focused.is_none() {
+      for item in loose.items {
+        if pg.is_open(item.row) { focused = Some(("unclassified",item.row)); break }
+      }
+    }
+    let shown = if loose_collapsed { GroupBucket::{items:[],breaks:[]} } else { loose }
+    let mut loose_group = make_group("unclassified","unclassified","",None,loose,Map::new(),lang,shown=shown,collapsed=loose_collapsed)
+    if loose_collapsed && body_more > 0 {
+      loose_group = cl_with(loose_group,"chatCount",b::json_int(loose.items.length() + body_more))
+    }
+    groups.push(loose_group)
+  }
   let ordered = arc_groups(pins,groups,top)
   let mut remaining = window
   let mut extra = 0
   for group in ordered {
     let n = j_arr(group,"items").length()
-    if j_str(group,"kind") == "folder" && pg.opened(j_str(group,"key")) {
+    let kind = j_str(group,"kind")
+    if (kind == "folder" || kind == "unclassified") && pg.opened(j_str(group,"key")) {
       if remaining >= 0 { extra += n }
     } else { remaining -= n }
   }
   pg.first_made = window + (if extra > GROUP_OPEN_BONUS_MAX { GROUP_OPEN_BONUS_MAX } else { extra })
-  let (shown,past) = arc_paged(ordered,pg.first_made,j_opt_int(body,"more").unwrap_or(0))
+  let (shown,past) = arc_paged(ordered,pg.first_made,if loose_collapsed && loose.items.length() > 0 { 0 } else { body_more })
   // A focused row in an emitted folder takes no space from its normal page.
   let mut injected = false
   if focused is Some((key,row)) {
