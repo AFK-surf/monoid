@@ -38,7 +38,7 @@ type Reply = { status: number; body: Buffer | string };
 async function rig() {
   const f = withModels(new Rig({ link: true, workspaces: [ws], projectsOn: () => true }));
   const told: (string | null)[] = [];
-  const routes = projectRoutes({ store: f.hub.store, agents: { hub: f.hub } as any, data: f.dir, events: { projectsChanged: (w: string | null) => told.push(w) } } as any);
+  const routes = projectRoutes({ store: f.hub.store, agents: { hub: f.hub } as any, data: f.dir, events: { projectsChanged: (w: string | null) => told.push(w) } } as any, { home: () => ws } as any);
   const call = async (method: string, path: string, body: unknown): Promise<Reply> => {
     const req = makeReq(method, path, body);
     for (const r of routes) {

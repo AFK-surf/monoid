@@ -15,7 +15,7 @@ import { Rig, settle, testClock } from "./hub-fakes.ts";
 async function workers() {
   const timer = testClock();
   await timer.adjust(1000);
-  const r = new Rig({ clock: timer.clock });
+  const r = new Rig({ clock: timer.clock, workspaces: ["ws"] });
   const { hub, store } = r;
   r.edit(raw => {
     raw.archivedWorkspaceDays = 0;
