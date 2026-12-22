@@ -7,6 +7,7 @@
 import "base_codec"
 import "shell"
 import "sql"
+import "store"
 
 /// A turn this long is held.
 let HELD_MS : Int64 = 100L
@@ -25,8 +26,8 @@ let FG_BUCKETS : Int = 8
 let FG_OVER_US : Int64 = 16000L
 let FG_EXTRA_MAX_BYTES : Int = 1024
 // Each count string has its own budget, separate from slow-turn attribution.
-let FG_BY_MAX_BYTES : Int = 384
-let FG_BY_LEADERS_MOST : Int = 12
+let FG_BY_MAX_BYTES : Int = 640
+let FG_BY_LEADERS_MOST : Int = 24
 
 struct HeldTurns {
   mut rounds : Int
@@ -314,6 +315,7 @@ fn held_turn(sess : RuntimeSession, raw : Option[base_codec::Json], t0_us : Int6
     Some(attrs) => {
       match sess.core.take_overview_writes() { "" => (); ov_w => attrs.push(("stillfail.overview.write_top", base_codec::json_str(ov_w))) }
       match sess.core.take_overview_write_builds() { "" => (); ov_b => attrs.push(("stillfail.overview.write_builds", base_codec::json_str(ov_b))) }
+      match store::take_pref_writes(sess.core.db) { "" => (); pw => attrs.push(("stillfail.pref.write_top", base_codec::json_str(pw))) }
       sess.core.client_span("core.held", attrs)
     }
     None => ()
@@ -506,39 +508,93 @@ fn fg_count_add(by : Map[String, Int], key : String) -> Unit {
 
 /// Keep a bounded list in count order, breaking ties by name. Subtract only
 /// the leaders we actually send so even a literal "other" is counted once.
-fn fg_counts_json(by : Map[String, Int]) -> base_codec::Json {
-  let best : Array[(String, Int)] = []
+/// Keys in `pinned` (surviving `*_over16_top` leaders) are promoted ahead of
+/// unpinned keys during selection and preserved ahead of them during trimming.
+fn fg_counts_json(by : Map[String, Int], pinned : Map[String, Bool] = Map::new()) -> base_codec::Json {
+  fg_counts_json_kept(by, pinned=pinned).0
+}
+
+fn fg_counts_json_kept(by : Map[String, Int], pinned : Map[String, Bool] = Map::new()) -> (base_codec::Json, Map[String, Bool]) {
+  let insert_desc = fn(list : Array[(String, Int)], key : String, n : Int) -> Unit {
+    let mut i = list.length()
+    if i >= FG_BY_LEADERS_MOST {
+      let (lk, lc) = list[i - 1]
+      if lc > n || (lc == n && lk <= key) { return }
+    }
+    list.push((key, n))
+    while i > 0 {
+      let (k, count) = list[i - 1]
+      if count > n || (count == n && k < key) { break }
+      list[i] = list[i - 1]
+      i -= 1
+    }
+    list[i] = (key, n)
+    if list.length() > FG_BY_LEADERS_MOST { let _ = list.pop() }
+  }
+  let pin_list : Array[(String, Int)] = []
+  let rest_list : Array[(String, Int)] = []
   let mut total = 0
   for key in by.keys() {
     let n = by.get(key).unwrap_or(0)
     total += n
     if key == "other" { continue }
-    let mut i = best.length()
-    best.push((key, n))
+    if pinned.get(key) == Some(true) {
+      insert_desc(pin_list, key, n)
+    } else {
+      insert_desc(rest_list, key, n)
+    }
+  }
+  let mut chosen : Array[(String, Int, Bool)] = []
+  let push_sorted = fn(key : String, n : Int, is_pin : Bool) -> Unit {
+    let mut i = chosen.length()
+    chosen.push((key, n, is_pin))
     while i > 0 {
-      let (k, count) = best[i - 1]
+      let (k, count, _) = chosen[i - 1]
       if count > n || (count == n && k < key) { break }
-      best[i] = best[i - 1]
+      chosen[i] = chosen[i - 1]
       i -= 1
     }
-    best[i] = (key, n)
-    if best.length() > FG_BY_LEADERS_MOST { let _ = best.pop() }
+    chosen[i] = (key, n, is_pin)
+  }
+  for item in pin_list {
+    if chosen.length() >= FG_BY_LEADERS_MOST { break }
+    push_sorted(item.0, item.1, true)
+  }
+  for item in rest_list {
+    if chosen.length() >= FG_BY_LEADERS_MOST { break }
+    push_sorted(item.0, item.1, false)
   }
   let mut encoded = ""
   while true {
     let mut other = total
     let out : Array[(String, base_codec::Json)] = []
-    for i in 0..<best.length() {
-      let (key, n) = best[i]
+    for i in 0..<chosen.length() {
+      let (key, n, _) = chosen[i]
       out.push((key, base_codec::json_int(n)))
       other -= n
     }
     if other > 0 { out.push(("other", base_codec::json_int(other))) }
     encoded = base_codec::json_stringify(base_codec::json_obj(out))
-    if encoded.to_bytes().length() <= FG_BY_MAX_BYTES || best.length() == 0 { break }
-    let _ = best.pop()
+    if encoded.to_bytes().length() <= FG_BY_MAX_BYTES || chosen.length() == 0 { break }
+    let mut drop = -1
+    let mut j = chosen.length() - 1
+    while j >= 0 {
+      if !chosen[j].2 {
+        drop = j
+        break
+      }
+      j -= 1
+    }
+    if drop < 0 { drop = chosen.length() - 1 }
+    let next : Array[(String, Int, Bool)] = []
+    for i in 0..<chosen.length() {
+      if i != drop { next.push(chosen[i]) }
+    }
+    chosen = next
   }
-  base_codec::json_str(encoded)
+  let kept : Map[String, Bool] = Map::new()
+  for item in chosen { kept.set(item.0, true) }
+  (base_codec::json_str(encoded), kept)
 }
 
 /// Rank once per window. Keep the totals in microseconds until we know which leaders fit.
@@ -645,7 +701,7 @@ fn FgExtra::trim(self : FgExtra, stage : FgTrim) -> Bool {
   }
 }
 
-fn fg_append_extra(h : HeldTurns, attrs : Array[(String, base_codec::Json)]) -> Unit {
+fn fg_build_extra(h : HeldTurns) -> Array[FgExtra] {
   let sides : Array[FgExtra] = []
   if h.fg_sub_over_16 > 0 { sides.push(FgExtra::new("stillfail.sub", h.fg_sub_over16_by, h.fg_sub_worst_detail)) }
   if h.fg_call_over_16 > 0 { sides.push(FgExtra::new("stillfail.call", h.fg_call_over16_by, h.fg_call_worst_detail)) }
@@ -666,8 +722,61 @@ fn fg_append_extra(h : HeldTurns, attrs : Array[(String, base_codec::Json)]) -> 
       bytes += side.bytes
     }
   }
+  sides
+}
+
+fn fg_bare_key(prefix : String, key_prefix : String, k : String) -> Option[String] {
+  if k == "other" { return None }
+  if k.starts_with(key_prefix) {
+    let name = k.slice(key_prefix.length(), k.length())
+    if name == "" && prefix == "stillfail.sub" {
+      Some("subscribe")
+    } else if name == "other" {
+      None
+    } else {
+      Some(name)
+    }
+  } else if prefix == "stillfail.sub" && k == "subscribe" {
+    Some("subscribe")
+  } else {
+    None
+  }
+}
+
+fn fg_pinned_keys(sides : Array[FgExtra], prefix : String, key_prefix : String) -> Map[String, Bool] {
+  let pinned : Map[String, Bool] = Map::new()
   for side in sides {
-    for pair in side.attrs { attrs.push(pair) }
+    if side.prefix != prefix { continue }
+    for item in side.top.best {
+      if let Some(bare) = fg_bare_key(prefix, key_prefix, item.0) {
+        pinned.set(bare, true)
+      }
+    }
+  }
+  pinned
+}
+
+/// Drop any `*_over16_top` named leader whose denominator key did not survive `*_by` trimming.
+/// Dropped entries remain in `top.count`/`top.us`, so `fg_top` folds them into `"other"` with totals conserved.
+fn fg_pair_extra_sides(sides : Array[FgExtra], sub_kept : Map[String, Bool], call_kept : Map[String, Bool]) -> Unit {
+  for side in sides {
+    let (key_prefix, kept) = match side.prefix {
+      "stillfail.sub" => ("subscribe:", sub_kept)
+      "stillfail.call" => ("call:", call_kept)
+      _ => continue
+    }
+    let next : Array[(String, Int, Int64)] = []
+    for item in side.top.best {
+      match fg_bare_key(side.prefix, key_prefix, item.0) {
+        Some(bare) if kept.get(bare) == Some(true) => next.push(item)
+        _ => ()
+      }
+    }
+    if next.length() != side.top.best.length() {
+      side.top.best.clear()
+      for item in next { side.top.best.push(item) }
+      side.encode()
+    }
   }
 }
 
@@ -747,10 +856,26 @@ fn fg_record(h : HeldTurns, now : Int64, held_us : Int64, raw : base_codec::Json
   h.fg_seq += 1
   attrs.push(("stillfail.fg_seq", base_codec::json_int(h.fg_seq)))
   if stations >= 0 { attrs.push(("stillfail.stations_n", base_codec::json_int(stations))) }
-  if h.fg_sub_by.length() > 0 { attrs.push(("stillfail.sub_by", fg_counts_json(h.fg_sub_by))) }
-  if h.fg_call_by.length() > 0 { attrs.push(("stillfail.call_by", fg_counts_json(h.fg_call_by))) }
-  if h.fg_sub_over_16 > 0 || h.fg_call_over_16 > 0 {
-    fg_append_extra(h, attrs)
+  let sides = if h.fg_sub_over_16 > 0 || h.fg_call_over_16 > 0 { fg_build_extra(h) } else { [] }
+  let pinned_sub = fg_pinned_keys(sides, "stillfail.sub", "subscribe:")
+  let pinned_call = fg_pinned_keys(sides, "stillfail.call", "call:")
+  let mut sub_kept : Map[String, Bool] = Map::new()
+  let mut call_kept : Map[String, Bool] = Map::new()
+  if h.fg_sub_by.length() > 0 {
+    let (j, k) = fg_counts_json_kept(h.fg_sub_by, pinned=pinned_sub)
+    sub_kept = k
+    attrs.push(("stillfail.sub_by", j))
+  }
+  if h.fg_call_by.length() > 0 {
+    let (j, k) = fg_counts_json_kept(h.fg_call_by, pinned=pinned_call)
+    call_kept = k
+    attrs.push(("stillfail.call_by", j))
+  }
+  if sides.length() > 0 {
+    fg_pair_extra_sides(sides, sub_kept, call_kept)
+    for side in sides {
+      for pair in side.attrs { attrs.push(pair) }
+    }
   }
   h.fg_sub_by.clear()
   h.fg_call_by.clear()

@@ -821,10 +821,10 @@ test "core.fg counts fast turns by name and starts fresh at each window" {
   held_must(base_codec::json_obj_get(next, "stillfail.call_by") is Some(base_codec::Json::Str("{\"b\":1}")), text)
 }
 
-test "core.fg counts keep twelve leaders and fold escaped names into a single other" {
+test "core.fg counts keep twenty-four leaders and fold escaped names into a single other" {
   let by : Map[String, Int] = Map::new()
   by.set("other", 9)
-  for key in ["m", "l", "k", "j", "i", "h", "g", "f", "e", "d", "c", "b", "a"] { by.set(key, 1) }
+  for key in ["y", "x", "w", "v", "u", "t", "s", "r", "q", "p", "o", "n", "m", "l", "k", "j", "i", "h", "g", "f", "e", "d", "c", "b", "a"] { by.set(key, 1) }
   let read = fn() -> String {
     match fg_counts_json(by) {
       base_codec::Json::Str(s) => s
@@ -832,14 +832,261 @@ test "core.fg counts keep twelve leaders and fold escaped names into a single ot
     }
   }
   let top = read()
-  held_must(top == "{\"a\":1,\"b\":1,\"c\":1,\"d\":1,\"e\":1,\"f\":1,\"g\":1,\"h\":1,\"i\":1,\"j\":1,\"k\":1,\"l\":1,\"other\":10}", top)
+  held_must(
+    top == "{\"a\":1,\"b\":1,\"c\":1,\"d\":1,\"e\":1,\"f\":1,\"g\":1,\"h\":1,\"i\":1,\"j\":1,\"k\":1,\"l\":1,\"m\":1,\"n\":1,\"o\":1,\"p\":1,\"q\":1,\"r\":1,\"s\":1,\"t\":1,\"u\":1,\"v\":1,\"w\":1,\"x\":1,\"other\":10}",
+    top,
+  )
   let mut pad = ""
-  for _ in 0..<50 { pad = pad + "界\"\\" }
+  for _ in 0..<85 { pad = pad + "界\"\\" }
   by.set(pad, 3)
   let trimmed = read()
-  held_must(trimmed.to_bytes().length() <= 384 && trimmed == "{" + base_codec::json_stringify(base_codec::json_str(pad)) + ":3,\"a\":1,\"b\":1,\"other\":20}", trimmed)
+  held_must(trimmed.to_bytes().length() <= 640 && trimmed == "{" + base_codec::json_stringify(base_codec::json_str(pad)) + ":3,\"a\":1,\"b\":1,\"c\":1,\"d\":1,\"other\":30}", trimmed)
   by.set(pad + pad, 4)
-  held_must(read() == "{\"other\":29}", read())
+  held_must(read() == "{\"other\":41}", read())
+}
+
+fn fg_num_is(obj : base_codec::Json, key : String, want : Int) -> Bool {
+  match base_codec::json_get(obj, key) {
+    Some(base_codec::Json::Num(d, _)) => d.to_int() == want
+    _ => false
+  }
+}
+
+test "core.fg pinned keys survive 24-leader cap and 640B trim ahead of unpinned keys, without double-counting other" {
+  let by : Map[String, Int] = Map::new()
+  let pinned : Map[String, Bool] = Map::new()
+  for i in 0..<26 {
+    let k = if i < 10 { "h0" + i.to_string() } else { "h" + i.to_string() }
+    by.set(k, 10)
+  }
+  by.set("slow", 1)
+  pinned.set("slow", true)
+  let out1 = match fg_counts_json(by, pinned=pinned) { base_codec::Json::Str(s) => s; _ => panic("expected str") }
+  let obj1 = fg_fixture(out1)
+  held_must(fg_num_is(obj1, "slow", 1), "pinned survives cap: " + out1)
+  held_must(fg_num_is(obj1, "other", 30), "other holds 3 evicted hot keys: " + out1)
+
+  // Trigger 640B trim with an oversized unpinned key and ensure pinned low-count key survives.
+  let mut pad = ""
+  for _ in 0..<85 { pad = pad + "界\"\\" }
+  by.set(pad, 50)
+  let out2 = match fg_counts_json(by, pinned=pinned) { base_codec::Json::Str(s) => s; _ => panic("expected str") }
+  let obj2 = fg_fixture(out2)
+  held_must(out2.to_bytes().length() <= 640, "over 640B: " + out2.to_bytes().length().to_string())
+  held_must(fg_num_is(obj2, "slow", 1), "pinned survives 640B trim: " + out2)
+  held_must(base_codec::json_get(obj2, "h25").is_none(), "unpinned dropped before pinned: " + out2)
+
+  // Literal "other" in both `by` and `pinned` must be counted exactly once.
+  let by3 : Map[String, Int] = Map::new()
+  let pin3 : Map[String, Bool] = Map::new()
+  by3.set("other", 9)
+  pin3.set("other", true)
+  for i in 0..<25 { by3.set("k" + i.to_string(), 1) }
+  let out3 = match fg_counts_json(by3, pinned=pin3) { base_codec::Json::Str(s) => s; _ => panic("expected str") }
+  let obj3 = fg_fixture(out3)
+  let mut other_seen = 0
+  let mut sum = 0
+  match obj3 {
+    base_codec::Json::Obj(fs) => {
+      for f in fs {
+        if f.0 == "other" { other_seen += 1 }
+        match f.1 { base_codec::Json::Num(n, _) => sum += n.to_int(); _ => panic("non-num") }
+      }
+    }
+    _ => panic("expected obj")
+  }
+  held_must(other_seen == 1 && sum == 34 && fg_num_is(obj3, "other", 10), "single other invariant: " + out3)
+}
+
+test "core.fg end-to-end pairs 30 topics and calls so rare slow keys satisfy over <= by" {
+  let h = HeldTurns::new()
+  for i in 0..<28 {
+    let name = if i < 10 { "t0" + i.to_string() } else { "t" + i.to_string() }
+    let sub_msg = base_codec::json_obj([("subscribe", base_codec::json_obj([("topic", base_codec::json_str(name))]))])
+    let call_msg = base_codec::json_obj([("call", base_codec::json_str("c_" + name))])
+    for _ in 0..<5 {
+      let _ = fg_record(h, 1L, 500L, sub_msg)
+      let _ = fg_record(h, 1L, 500L, call_msg)
+    }
+  }
+  for slow in ["rare_a", "rare_b"] {
+    let _ = fg_record(h, 1L, 20000L, base_codec::json_obj([("subscribe", base_codec::json_obj([("topic", base_codec::json_str(slow))]))]))
+    let _ = fg_record(h, 1L, 22000L, base_codec::json_obj([("call", base_codec::json_str("c_" + slow))]))
+  }
+  let attrs = match fg_record(h, 60001L, 500L, fg_fixture("{\"call\":\"c_t00\"}")) {
+    Some(a) => a
+    None => panic("missing minute window")
+  }
+  for side in [("stillfail.sub", "subscribe:", ["rare_a", "rare_b"]), ("stillfail.call", "call:", ["c_rare_a", "c_rare_b"])] {
+    let (prefix, key_prefix, expected) = side
+    let by_obj = match base_codec::json_obj_get(attrs, prefix + "_by") {
+      Some(base_codec::Json::Str(s)) => fg_fixture(s)
+      _ => panic("missing " + prefix + "_by")
+    }
+    let top_arr = match base_codec::json_obj_get(attrs, prefix + "_over16_top") {
+      Some(base_codec::Json::Str(s)) => fg_fixture(s)
+      _ => panic("missing " + prefix + "_over16_top")
+    }
+    let over_map : Map[String, Int] = Map::new()
+    match top_arr {
+      base_codec::Json::Arr(xs) => {
+        for x in xs {
+          let k = match base_codec::json_get(x, "k") { Some(base_codec::Json::Str(s)) => s; _ => continue }
+          let n = match base_codec::json_get(x, "n") { Some(base_codec::Json::Num(d, _)) => d.to_int(); _ => 0 }
+          if k == "other" { continue }
+          let bare = if k.starts_with(key_prefix) { k.slice(key_prefix.length(), k.length()) } else { k }
+          over_map.set(bare, n)
+          let by_n = match base_codec::json_get(by_obj, bare) { Some(base_codec::Json::Num(d, _)) => d.to_int(); _ => -1 }
+          held_must(by_n >= n, prefix + " missing/inverted denominator for " + bare + ": over=" + n.to_string() + " by=" + by_n.to_string())
+        }
+      }
+      _ => panic("top not arr")
+    }
+    for want in expected {
+      held_must(over_map.get(want) == Some(1), prefix + " expected slow key " + want)
+      held_must(fg_num_is(by_obj, want, 1), prefix + " expected denominator key " + want)
+    }
+  }
+}
+
+test "core.held reports stillfail.pref.write_top after workspace_pref writes and clears next window" {
+  let h = Harness::new()
+  let sess = signed_in_session(h)
+  sess.core.client_reports.enabled = true
+  sess.core.client_reports.on = Some(true)
+  let _ = sess.core.take_client_spans()
+  let _ = store::take_pref_writes(sess.core.db)
+  let run_held = fn() -> String {
+    pion_rt_test_set_mono_us(1000000L)
+    held_begin(sess)
+    pion_rt_test_set_mono_us(1150000L)
+    held_turn(sess, None, 1000000L, wake=true)
+    pion_rt_test_set_mono_us(0L)
+    let mut told = ""
+    for sp in sess.core.take_client_spans() {
+      let text = base_codec::json_stringify(sp)
+      if text.contains("\"core.held\"") { told = text }
+    }
+    told
+  }
+  let w1 = run_held()
+  held_must(w1.length() > 0 && !w1.contains("stillfail.pref.write_top"), "window 1 should omit pref.write_top: " + w1)
+  h.rt.advance(HELD_TOLD_EVERY_MS.to_int())
+  match store::put_workspace_pref(sess.core.db, "ws1", "opened", "[]") {
+    sql::SqlResult::Ok(_) => ()
+    sql::SqlResult::Err(e) => panic("opened write: " + e.to_string())
+  }
+  match store::put_workspace_pref(sess.core.db, "ws1", "secret_dyn_99", "\"x\"") {
+    sql::SqlResult::Ok(_) => ()
+    sql::SqlResult::Err(e) => panic("unknown write: " + e.to_string())
+  }
+  let w2 = run_held()
+  held_must(w2.contains("\"stillfail.pref.write_top\":\"") && w2.contains("opened=1/") && w2.contains("other=1/") && !w2.contains("secret_dyn_99"), "window 2 should report anonymized pref.write_top: " + w2)
+  h.rt.advance(HELD_TOLD_EVERY_MS.to_int())
+  let w3 = run_held()
+  held_must(w3.length() > 0 && !w3.contains("stillfail.pref.write_top"), "window 3 should clear pref.write_top: " + w3)
+}
+
+test "core.fg pairs empty call name, trims oversized slow call into other, and folds literal call:other" {
+  // 1) 24 high-count fast calls + 1 slow empty-string call (`{"call":""}` -> "call:" pairs with `""`).
+  let h1 = HeldTurns::new()
+  for i in 0..<24 {
+    let name = if i < 10 { "f0" + i.to_string() } else { "f" + i.to_string() }
+    for _ in 0..<5 {
+      let _ = fg_record(h1, 1L, 500L, base_codec::json_obj([("call", base_codec::json_str(name))]))
+    }
+  }
+  let _ = fg_record(h1, 1L, 25000L, fg_fixture("{\"call\":\"\"}"))
+  let attrs1 = match fg_record(h1, 60001L, 500L, fg_fixture("{\"call\":\"f00\"}")) {
+    Some(a) => a
+    None => panic("missing window 1")
+  }
+  let by1 = match base_codec::json_obj_get(attrs1, "stillfail.call_by") {
+    Some(base_codec::Json::Str(s)) => fg_fixture(s)
+    _ => panic("missing call_by 1")
+  }
+  let top1 = match base_codec::json_obj_get(attrs1, "stillfail.call_over16_top") {
+    Some(base_codec::Json::Str(s)) => fg_fixture(s)
+    _ => panic("missing call_over16_top 1")
+  }
+  held_must(fg_num_is(by1, "", 1), "empty call key must be pinned in call_by: " + base_codec::json_stringify(by1))
+  let mut saw_empty = false
+  match top1 {
+    base_codec::Json::Arr(xs) => {
+      for x in xs {
+        let k = match base_codec::json_get(x, "k") { Some(base_codec::Json::Str(s)) => s; _ => "" }
+        if k == "call:" { saw_empty = true }
+      }
+    }
+    _ => panic("top1 not arr")
+  }
+  held_must(saw_empty, "call: must stay in call_over16_top: " + base_codec::json_stringify(top1))
+
+  // 2) Single 700-byte slow call name is trimmed out of call_by and synchronously folded into slow-side "other".
+  let h2 = HeldTurns::new()
+  let mut huge = ""
+  for _ in 0..<70 { huge = huge + "abcdefghij" }
+  let _ = fg_record(h2, 1L, 30000L, base_codec::json_obj([("call", base_codec::json_str(huge))]))
+  let attrs2 = match fg_record(h2, 60001L, 500L, fg_fixture("{\"call\":\"ok\"}")) {
+    Some(a) => a
+    None => panic("missing window 2")
+  }
+  let by2 = match base_codec::json_obj_get(attrs2, "stillfail.call_by") {
+    Some(base_codec::Json::Str(s)) => fg_fixture(s)
+    _ => panic("missing call_by 2")
+  }
+  let top2 = match base_codec::json_obj_get(attrs2, "stillfail.call_over16_top") {
+    Some(base_codec::Json::Str(s)) => fg_fixture(s)
+    _ => panic("missing call_over16_top 2")
+  }
+  held_must(base_codec::json_get(by2, huge).is_none() && fg_num_is(by2, "other", 2), "700B key trimmed to other: " + base_codec::json_stringify(by2))
+  match top2 {
+    base_codec::Json::Arr(xs) => {
+      held_must(xs.length() == 1, "only other should remain in top2: " + base_codec::json_stringify(top2))
+      let k = match base_codec::json_get(xs[0], "k") { Some(base_codec::Json::Str(s)) => s; _ => "" }
+      held_must(k == "other" && fg_num_is(xs[0], "n", 1) && fg_num_is(xs[0], "ms", 30), "top2 folded accurately: " + base_codec::json_stringify(top2))
+    }
+    _ => panic("top2 not arr")
+  }
+
+  // 3) Literal {"call":"other"} slow call + trimmed key fold into slow-side "other" with 0 unpaired named keys.
+  let h3 = HeldTurns::new()
+  let _ = fg_record(h3, 1L, 20000L, fg_fixture("{\"call\":\"other\"}"))
+  let _ = fg_record(h3, 1L, 21000L, base_codec::json_obj([("call", base_codec::json_str(huge))]))
+  let _ = fg_record(h3, 1L, 19000L, fg_fixture("{\"call\":\"paired\"}"))
+  let attrs3 = match fg_record(h3, 60001L, 500L, fg_fixture("{\"call\":\"paired\"}")) {
+    Some(a) => a
+    None => panic("missing window 3")
+  }
+  let by3 = match base_codec::json_obj_get(attrs3, "stillfail.call_by") {
+    Some(base_codec::Json::Str(s)) => fg_fixture(s)
+    _ => panic("missing call_by 3")
+  }
+  let top3 = match base_codec::json_obj_get(attrs3, "stillfail.call_over16_top") {
+    Some(base_codec::Json::Str(s)) => fg_fixture(s)
+    _ => panic("missing call_over16_top 3")
+  }
+  held_must(fg_num_is(by3, "paired", 2) && fg_num_is(by3, "other", 2), "by3 counts: " + base_codec::json_stringify(by3))
+  let mut other_n = 0
+  let mut other_ms = 0
+  match top3 {
+    base_codec::Json::Arr(xs) => {
+      for x in xs {
+        let k = match base_codec::json_get(x, "k") { Some(base_codec::Json::Str(s)) => s; _ => "" }
+        let n = match base_codec::json_get(x, "n") { Some(base_codec::Json::Num(d, _)) => d.to_int(); _ => 0 }
+        let ms = match base_codec::json_get(x, "ms") { Some(base_codec::Json::Num(d, _)) => d.to_int(); _ => 0 }
+        if k == "other" {
+          other_n += n
+          other_ms += ms
+        } else {
+          held_must(k == "call:paired" && n == 1, "unpaired named key in top3: " + k)
+          held_must(fg_num_is(by3, "paired", 2), "paired missing in by3")
+        }
+      }
+    }
+    _ => panic("top3 not arr")
+  }
+  held_must(other_n == 2 && other_ms == 41, "top3 other folded both call:other and huge: " + base_codec::json_stringify(top3))
 }
 
 test "core.fg reports the station map size when the turn closes the window" {

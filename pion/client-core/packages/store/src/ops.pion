@@ -541,11 +541,21 @@ pub fn put_workspace_pref(db : sql::Sql, workspace : String, key : String, json 
   }
   pref_settle_soon(db)
   let before_gen = db.table_generation("workspace_pref")
-  match db.run_typed(sql_pref_put(), [
-    sql::SqlParam::Text(workspace),
-    sql::SqlParam::Text(key),
-    sql::SqlParam::Text(json),
-  ]) {
+  match db.run_typed(
+    sql_pref_put(),
+    [
+      sql::SqlParam::Text(workspace),
+      sql::SqlParam::Text(key),
+      sql::SqlParam::Text(json),
+    ],
+    // Attribute immediately after statement execution (`n > 0`) — before automatic `flush_soon()` commit —
+    // matching `sql_native` `write_top` even when the outer COMMIT fails, while `row_cache` advances only on Ok.
+    on_run=Some(fn(n : Int) -> Unit {
+      if n > 0 {
+        note_pref_write(db, workspace, key, json)
+      }
+    }),
+  ) {
     sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
     sql::SqlResult::Ok(_) => {
       pref_written_keep(db, before_gen, workspace, key, Some(json))
@@ -832,7 +842,12 @@ fn pref_write_in_burst(b : sql::Burst, workspace : String, key : String, json : 
       if let Some(raw) = old { pref_pending_restore(db, mark, workspace, key, raw) }
       sql::SqlResult::Err(e)
     }
-    sql::SqlResult::Ok(_) => {
+    sql::SqlResult::Ok(n) => {
+      if n > 0 {
+        if json is Some(raw) {
+          note_pref_write(db, workspace, key, raw)
+        }
+      }
       if let Some(raw) = old {
         db.on_savepoint_rollback(fn() -> Unit { pref_pending_restore(db, mark, workspace, key, raw) })
       }
