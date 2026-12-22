@@ -47,7 +47,8 @@ The Changelog section names the newest stable release: the build puts its versio
 from `docs/releases/0.1.<n>.md` over the template's (`latestRelease`, `withRelease` in build.mjs), reading origin/main's
 notes too, since a release's notes land on main after its commit. The notes are Chinese; the other pages take their
 lines from `docs/releases/0.1.<n>.highlights.json` (`{ "en": [three lines], "zh-TW": […], "ja": […], "ko": […] }`, the
-same three things the Chinese page shows), a language without its own taking English's, and show no lines when the
+same three things the Chinese page shows; with a `"zh-CN"` list the Chinese page takes that in place of the notes' own
+long lines), a language without its own taking English's, and show no lines when the
 release has none. Write it with the release's notes. Only a stable release deploys monoid.build, so it changes with
 each one.
 
@@ -56,3 +57,6 @@ CC0 photographs on StockSnap (`3LMPSCJQGQ`, `WD9GZ6WUOA`, `IVZBYWKEFM`). Never u
 
 The pictures of the app (`css/20-app.css`) are drawn in its own look, light and dark: take their colours, sizes, icons and
 words from the app (`docs/images/readme-*.webp`, `design/icons`, `client/i18n/catalog`), never from the page's palette.
+
+Colour stands only behind those pictures: the mesh gradients in `assets/mesh/`, which `node website/mesh.mjs` draws. The page itself
+stays neutral.
