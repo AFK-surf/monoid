@@ -1,0 +1,154 @@
+import "base_codec"
+import "effect"
+import "i18n"
+import "present"
+import "store"
+
+fn choice_health_patch(state : String) -> String {
+  "{\"sharing\":true,\"profiles\":[{\"id\":\"a\",\"runtimes\":[\"claude\"],\"models\":[\"claude-opus-5-5\"],\"check\":{\"state\":\"" + state + "\"}}]}"
+}
+
+test "choice health refreshes kept models and loans in the same minute" {
+  let (core, db) = pfd_open()
+  let st = pcs_address(1)
+  let original = present::cj_arr(store::station_part_parsed(mm_overview("")), "profiles")[0]
+  for state in ["ok", "auth", "transient", "ok", "login", "ok", "needs_login", "ok"] {
+    let check = if state == "auth" || state == "transient" {
+      present::cj_with(present::cj_with(present::cj_at(original, "check"), "state", base_codec::json_str("failed")), "reason", base_codec::json_str(state))
+    } else {
+      present::cj_with(present::cj_at(original, "check"), "state", base_codec::json_str(state))
+    }
+    let profile_set = base_codec::json_arr([present::cj_with(original, "check", check)])
+    if core.overview_cache.model_overviews.contains(st) {
+      let delta = match pfd_patch(core, 1, "{\"profiles\":" + pfd_s(profile_set) + "}") { Some(d) => d; None => panic("missing delta") }
+      ch_must(delta.borrow_changed && delta.model_changed, "refresh both projections for " + state)
+    }
+    let ov = core.choose_model_overview_or_null(st)
+    let remote = core.choose_borrow_overview(st)
+    ch_must(present::cj_arr(remote, "profiles").length() == 1, "readable lender")
+    let profile = present::cj_arr(remote, "profiles")[0]
+    let lent = core.choose_lent_models(st, remote, profile, ["claude-opus-5-5"])
+    let own = core.choose_models_of(st, ov, OPS_WS, None)
+    ch_must(core.overview_cache.model_overviews.contains(st) && core.overview_cache.borrow_overviews.contains(st), "both projections kept")
+    ch_must(own.is_empty() == (state == "auth" || state == "login" || state == "needs_login") && lent.is_empty() == own.is_empty(), "choices for " + state)
+  }
+  db.dispose()
+}
+
+test "choice health shows a problem when no account passes and recovers" {
+  let core = ch_core(effect::Runtime::new(), ChStation::new())
+  for state in ["failed", "login", "needs_login"] {
+    ch_overview(core, "st1", choice_health_patch(state))
+    let page = ch_new_chat(core, 1)
+    ch_must(ch_s(page, "blocked") == "models" && present::cj_text(page, "problem").is_some(), "no models for " + state)
+    match core.choose_ask_on(ch_st("st1"), "new", None) {
+      Ok(_) => panic("created with unavailable profiles")
+      Err(e) => ch_must(e.message == i18n::tr(core.lang, "core-logic.choose.error.unavailable_profiles"), e.message)
+    }
+    ch_must(ch_s(ch_pick(core, 2, ch_st("st1"), "new"), "options") == "[]", "no choices")
+  }
+  ch_overview(core, "st1", choice_health_patch("ok"))
+  ch_must(ch_text(ch_new_chat(core, 3), ["model", "model"]) == "claude-opus-5-5", "model returns")
+}
+
+fn choice_health_bound(state : String) -> ClientCore {
+  let core = ch_core(effect::Runtime::new(), ChStation::new())
+  let records = "{\"records\":{\"pr1\":{\"id\":\"pr1\",\"owner\":\"u-alice\",\"rev\":1,\"updatedAt\":5,\"createdAt\":5,\"createdBy\":\"lin@example.com\",\"home\":\"st1\",\"name\":\"Ship\",\"instructions\":\"\",\"dirs\":[{\"path\":\"/w/app\",\"repo\":\"github.com/x/app\",\"station\":\"" + ch_st("st1") + "\"}],\"station\":\"st1\",\"model\":{\"model\":\"gpt-6-astra\",\"runtime\":\"codex\"}}},\"before\":[]}"
+  let _ = store::put_workspace_pref(core.db, CH_WS, "presetRecords", records)
+  let _ = ch_new_chat(core, 1)
+  let _ = ch_ok(core, 2, "newChat.pick", "{\"scope\":\"" + CH_WS + "\",\"preset\":\"pr1\",\"presetStation\":\"" + ch_st("st1") + "\"}")
+  let ov = store::station_part_parsed(ch_ov1())
+  let accounts = present::cj_arr(ov, "profiles")
+  let down = present::cj_with(accounts[2], "check", base_codec::json_obj([("state", base_codec::json_str(state))]))
+  ch_overview(core, "st1", pfd_s(present::cj_with(ov, "profiles", base_codec::json_arr([accounts[0], down]))))
+  core
+}
+
+test "choice health explains a preset model lost after selection" {
+  for state in ["failed", "login", "needs_login"] {
+    let core = choice_health_bound(state)
+    let page = ch_new_chat(core, 3)
+    let model = present::model_name("gpt-6-astra", core.lang)
+    let expected = i18n::tr(core.lang, "core-logic.choose.problem.preset_model_missing", args=[("name", "Maple"), ("preset", "Ship"), ("model", model)])
+    ch_must(ch_s(page, "problem") == expected, "missing preset model for " + state + ": " + ch_s(page, "problem"))
+  }
+}
+
+test "choice health refuses to start a preset on a different model" {
+  for state in ["failed", "login", "needs_login"] {
+    let core = choice_health_bound(state)
+    let model = present::model_name("gpt-6-astra", core.lang)
+    match core.choose_ask_on(ch_st("st1"), "new", None) {
+      Ok(_) => panic("started with a different model for " + state)
+      Err(e) => ch_must(e.message == i18n::tr(core.lang, "core-logic.choose.error.preset_model_station", args=[("name", "Ship"), ("model", model)]), "preset refusal")
+    }
+  }
+}
+
+test "choice health skips an unavailable station for a bound model" {
+  let pm = store::station_part_parsed("{\"runtime\":\"claude\",\"model\":\"claude-opus-5-5\"}")
+  let pool : Array[base_codec::Json] = []
+  for id in ["st1", "st2"] {
+    pool.push(base_codec::json_obj([("id", base_codec::json_str(id)), ("station", base_codec::json_str(ch_st(id)))]))
+  }
+  for state in ["failed", "login", "needs_login"] {
+    let core = ch_core(effect::Runtime::new(), ChStation::new())
+    ch_overview(core, "st1", choice_health_patch(state))
+    ch_overview(core, "st2", choice_health_patch("ok"))
+    let best = core.choose_pick_best(pool, CH_WS, Some(pm))
+    ch_must(ch_s(best.unwrap_or(base_codec::Json::Null), "id") == "st2", "skip " + state)
+  }
+}
+
+test "choice health keeps reported efforts when a lender's failed check clears" {
+  let (core, db) = pfd_open()
+  let st = pcs_address(1)
+  let original = present::cj_arr(store::station_part_parsed(mm_overview("")), "profiles")[0]
+  let efforts = store::station_part_parsed("{\"claude\":{\"claude-opus-5-5\":[\"high\"]}}")
+  let check = present::cj_with(present::cj_at(original, "check"), "modelEfforts", efforts)
+  for state in ["failed", "unknown", "failed", "absent"] {
+    let p = if state == "absent" { present::cj_without(original, "check") } else {
+      present::cj_with(original, "check", present::cj_with(check, "state", base_codec::json_str(state)))
+    }
+    let delta = match pfd_patch(core, 1, "{\"profiles\":[" + pfd_s(p) + "]}") { Some(d) => d; None => panic("missing delta") }
+    ch_must(delta.borrow_changed, "borrow changed for " + state)
+    let remote = core.choose_borrow_overview(st)
+    let profiles = present::cj_arr(remote, "profiles")
+    ch_must(profiles.length() == 1, "readable " + state)
+    let projected = present::cj_at(profiles[0], "check")
+    ch_must(ch_s(projected, "state") == (if state == "failed" { "failed" } else { "absent" }), "projected state")
+    if state == "absent" {
+      ch_must(present::cj_get(profiles[0], "check").is_none(), "drop old efforts with the check")
+    } else {
+      ch_must(base_codec::json_eq(present::cj_at(projected, "modelEfforts"), efforts), "keep reported efforts")
+    }
+  }
+  let no_state = present::cj_with(original, "check", present::cj_without(check, "state"))
+  ch_must(base_codec::json_eq(present::cj_at(project_borrow_profile(no_state), "check"), base_codec::json_obj([("modelEfforts", efforts)])), "efforts alone")
+  db.dispose()
+}
+
+test "choice health skips failed checks even when transient for a switch" {
+  for state in ["failed", "login", "error", "invalid", "disabled"] {
+    let p = present::cj_arr(store::station_part_parsed(choice_health_patch(state)), "profiles")[0]
+    let check = present::cj_with(present::cj_at(p, "check"), "reason", base_codec::json_str("transient"))
+    ch_must(profile_list_fit([present::cj_with(p, "check", check)], "claude", "", 0.0).is_none(), state)
+  }
+}
+
+test "choice health explains borrowing and keeps Auto choices from another station" {
+  let core = ch_core(effect::Runtime::new(), ChStation::new())
+  let colab = #|{"id":"colab","runtimes":[],"check":{"state":"ok"}}
+  ch_must(!all_profiles_unavailable([store::station_part_parsed(colab)]), "Colab alone has no unavailable runtime")
+  ch_overview(core, "st1", "{\"profiles\":[{\"id\":\"a\",\"runtimes\":[\"claude\"],\"check\":{\"state\":\"failed\",\"reason\":\"auth\"}}," + colab + "]}")
+  let page = ch_new_chat(core, 1)
+  ch_must(ch_s(page, "problem") == i18n::tr(core.lang, "core-logic.choose.problem.unavailable_profiles", args=[("name", "Maple")]), "unavailable profiles")
+  ch_overview(core, "st2", "{\"sharing\":true,\"profiles\":[{\"id\":\"g1\",\"runtimes\":[\"agy\"],\"models\":[\"gemini-4-neon\"],\"access\":{\"kind\":\"subscription\"}}]}")
+  let loan = ch_new_chat(core, 2)
+  ch_must(present::cj_none(present::cj_at(loan, "blocked")) && ch_s(loan, "problem") == i18n::tr(core.lang, "core-logic.choose.problem.unavailable_borrow", args=[("name", "Maple")]), base_codec::json_stringify(loan))
+  ch_overview(core, "st1", "{\"autoChats\":{\"enabled\":true},\"profiles\":[{\"id\":\"a\",\"check\":{\"state\":\"failed\"}}]}")
+  ch_overview(core, "st2", "{\"autoChats\":{\"enabled\":true},\"profiles\":[{\"id\":\"b\",\"runtimes\":[\"claude\"],\"models\":[\"claude-opus-5-5\"]}]}")
+  let _ = ch_ok(core, 3, "newChat.pick", "{\"scope\":\"" + CH_WS + "\",\"autoStation\":true}")
+  let auto_page = ch_new_chat(core, 4)
+  ch_must(ch_s(auto_page, "autoStation") == "true" && present::cj_none(present::cj_at(auto_page, "blocked")) && ch_text(auto_page, ["model", "model"]) == "claude-opus-5-5", base_codec::json_stringify(auto_page))
+}

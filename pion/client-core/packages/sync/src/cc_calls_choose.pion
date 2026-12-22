@@ -709,6 +709,13 @@ fn ClientCore::choose_ask_on(self : ClientCore, station : String, of_name : Stri
     speed = present::model_speed_of(present::cj_get(saved, "speed"))
     context = present::cj_num(saved, "context")
   } else if (r.entry.is_none() || runtime.is_none()) && carry.is_none() {
+    let joined = match self.choose_kept_workspace(scope_ws) {
+      Some(k) => k.station_joined(sid) == Some(true)
+      None => false
+    }
+    if all_profiles_unavailable(present::cj_arr(present::serving_in(ov, scope_ws, joined), "profiles")) {
+      return Err(invalid_params(i18n::tr(lang, "core-logic.choose.error.unavailable_profiles")))
+    }
     return Err(invalid_params(i18n::tr(lang, "core-logic.choose.error.enable_models")))
   }
   match carry {

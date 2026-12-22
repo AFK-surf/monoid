@@ -14,7 +14,7 @@ import { type Asked, provider, temp, upon } from "./accounts-fakes.ts";
 /// Cursor: the login confirmed once `confirm` is called (its poll answers 404 until then), a key minted for its session
 /// token, and the API that knows the keys minted.
 async function cursor() {
-  const s = { confirmed: false, keys: [] as string[], revoked: new Set<string>() };
+  const s = { modelsStatus: 200, confirmed: false, keys: [] as string[], revoked: new Set<string>() };
   const basic = (a: Asked) => Buffer.from(String(a.headers.authorization ?? "").replace(/^Basic /, ""), "base64").toString().replace(/:$/, "");
   const p = await provider((a: Asked) => {
     if (a.url === "/backend/auth/poll") return s.confirmed ? { status: 200, body: { accessToken: "session-token", refreshToken: "refresh" } } : { status: 404, body: "Not found" };
@@ -28,7 +28,7 @@ async function cursor() {
     const key = basic(a);
     const known = s.keys.includes(key) && !s.revoked.has(key);
     if (a.url === "/api/v1/me") return known ? { status: 200, body: { apiKeyName: "still.fail · m1", userEmail: "cu@example.com", createdAt: "2026-10-20T00:00:00Z" } } : { status: 401, body: { code: "error", message: "Invalid User API Key" } };
-    if (a.url === "/api/v1/models") return known ? { status: 200, body: { items: [{ id: "default", displayName: "Auto" }, { id: "composer-2.5", displayName: "Composer 2.5" }] } } : { status: 401, body: {} };
+    if (a.url === "/api/v1/models") return known ? { status: s.modelsStatus, body: { items: [{ id: "default", displayName: "Auto" }, { id: "composer-2.5", displayName: "Composer 2.5" }] } } : { status: 401, body: {} };
     return { status: 404, body: {} };
   });
   const urls: CursorUrls = { website: `${p.base}/site`, backend: `${p.base}/backend`, api: `${p.base}/api` };
@@ -93,6 +93,10 @@ test("a Cursor profile is checked by its key: signed in with its models, asked t
     await upon((wake) => logins.changes(wake), () => (logins.get("cu")?.state === "done" ? true : undefined), "done");
     const ok = await check();
     assert.deepEqual([ok.state, ok.detail, ok.models], ["ok", "Signed in, cu@example.com", ["default", "composer-2.5"]]);
+    for (c.s.modelsStatus of [401, 403, 429, 503]) {
+      const down = await check();
+      assert.deepEqual([down.state, down.models], ["ok", null]);
+    }
     c.s.revoked.add("crsr_1");
     const again = await check();
     assert.equal(again.state, "login");

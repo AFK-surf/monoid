@@ -147,7 +147,7 @@ fn profile_list_fit(profiles : Array[base_codec::Json], runtime : String, model 
       continue
     }
     let chk_state = cj_string(present::cj_get(p, "check").unwrap_or(base_codec::Json::Null), "state").unwrap_or("")
-    if chk_state == "error" || chk_state == "invalid" || chk_state == "disabled" {
+    if chk_state == "failed" || chk_state == "login" || chk_state == "error" || chk_state == "invalid" || chk_state == "disabled" {
       continue
     }
     if present::cj_is_obj(present::cj_at(p, "trouble")) {

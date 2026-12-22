@@ -24,7 +24,7 @@ import { AgyNoCatalog, agyAccountFile, agyCompany, agyEmailIn, agyToken, classif
 import { agyVerify } from "./agy-quota.ts";
 import { expandDevinFusion } from "../agents/devin.ts";
 import { type KiroMethod, kiroAccountFile, kiroMacSessionHome, kiroMethodNoted, noteKiroAccount } from "../agents/kiro.ts";
-import { isVibeAuthFailure, vibeHome } from "../agents/vibe.ts";
+import { isVibeAuthFailure, vibeHome, VibeTooOld } from "../agents/vibe.ts";
 import { accountRestricted, RUNTIME_KINDS, runtimeKind, runtimeLabel, type Profile as RuntimeProfile } from "../agents/runtime.ts";
 import type { Clock } from "effect";
 import { acpEnvValid, acpLocal, acpSpec, customAcp } from "../agents/generic-acp-profile.ts";
@@ -145,6 +145,7 @@ function localAgy(p: Profile): boolean {
 
 /// How often allowances are asked again while someone follows.
 const QUOTA_EVERY_MS = 5 * 60_000;
+const TRANSIENT_RETRY_PER_ROUND = 4;
 /// Backoff ladder for consecutive unanswered quota reads (5m -> 15m -> 30m -> 60m cap), evaluated on the existing
 /// `QUOTA_EVERY_MS` polling tick without adding timers.
 const QUOTA_BACKOFF_STEPS_MS = [QUOTA_EVERY_MS, 3 * QUOTA_EVERY_MS, 6 * QUOTA_EVERY_MS, 12 * QUOTA_EVERY_MS] as const;
@@ -583,6 +584,8 @@ export class Accounts {
   /// it (told to a person who asks it again: askedQuota) and when (it is not asked again before the next round).
   private quotaUnanswered = new Map<string, { detail: string; at: number }>();
   /// Per-profile exponential backoff for consecutive unanswered quota reads (`5m -> 15m -> 30m -> 60m` cap).
+  readonly #checkRetryBackoff = new Map<string, { streak: number; retryAt: number }>();
+  readonly #checksRunning = new Map<string, number>();
   private quotaBackoff = new Map<string, { streak: number; retryAt: number }>();
   /// Each profile's checks in the order they started, and the latest kept (`check`).
   private checksStarted = new Map<string, number>();
@@ -811,7 +814,8 @@ export class Accounts {
     this.background.every(QUOTA_EVERY_MS, () => {
       // timer: providers push no quota or new model changes
       // (a station nobody follows serves its own and its borrowers' sessions all the same: their models are read too)
-      this.refreshDueModels();
+      const asked = this.refreshDueModels();
+      this.retryDueTransientChecks(asked);
       if (this.deps.following?.() === true) this.refreshQuotas(false);
       // A borrowed account its host could not lend stays out of the pool until asked again: with nobody following (a
       // station serving only Slack or Feishu), nothing else would, and sessions would go on falling over to accounts
@@ -1410,6 +1414,7 @@ export class Accounts {
       this.deps.hub?.accounts.clearCreditCooldown?.(id);
     }
     const after = this.profile(id);
+    this.#checkRetryBackoff.delete(id);
     this.clearQuotaBackoff(id);
     const wasEnabled = before?.enabled !== false;
     const nowEnabled = after?.enabled !== false;
@@ -1694,6 +1699,7 @@ export class Accounts {
       const home = joinPath(this.deps.data, gone.home);
       void rm(kiroMacSessionHome(this.deps.data, home), { recursive: true, force: true }).catch(() => {});
     }
+    this.#checkRetryBackoff.delete(id);
     this.#pendingStatusWrites.delete(id);
     this.deps.store.forgetProfileHours(id);
     this.deps.store.deleteProfileSpent?.(id);
@@ -2479,6 +2485,7 @@ export class Accounts {
   /// shows them at once.
   private afterSignIn(id: string, loginStartedAt?: number) {
     this.authRevoked.delete(id);
+    this.#checkRetryBackoff.delete(id);
     this.clearQuotaBackoff(id);
     this.#outsideRestrictedProbeAt.delete(id);
     this.quotaUnanswered.delete(id);
@@ -2647,6 +2654,7 @@ export class Accounts {
         forced = true;
       }
     }
+    if (check.state !== "failed") delete check.reason;
     if (!anew && sameProfileCheck(before, check)) {
       check.checkedAt = before!.checkedAt;
       if (immediate && this.#pendingStatusWrites.has(id)) this.flushStatusWrites(true);
@@ -2676,6 +2684,7 @@ export class Accounts {
     if (
       before !== undefined &&
       (
+        before.state !== check.state || before.reason !== check.reason ||
         !sameModels(before.models, check.models) ||
         JSON.stringify(before.acpModelNames ?? null) !== JSON.stringify(check.acpModelNames ?? null) ||
         JSON.stringify(before.modelEfforts ?? null) !== JSON.stringify(check.modelEfforts ?? null) ||
@@ -2684,7 +2693,10 @@ export class Accounts {
       ) &&
       profile !== undefined &&
       !borrowed(profile)
-    ) this.deps.shared?.statusUpdated?.(id);
+    ) {
+      if (this.#pendingStatusWrites.has(id)) this.flushStatusWrites(true);
+      this.deps.shared?.statusUpdated?.(id);
+    }
     this.changed();
     return true;
   }
@@ -2735,6 +2747,7 @@ export class Accounts {
     const previous = this.checks.get(id);
     const check: ProfileCheck = {
       state: "failed",
+      reason: notRenewed ? "auth" : "transient",
       detail: notRenewed ? tr(stationLang(), "station.share.notRenewed") : tr(stationLang(), "station.share.hostOffline", { host }),
       models: null,
       checkedAt: 0,
@@ -2876,6 +2889,7 @@ export class Accounts {
       // check then asks nothing of it)
       return this.deps.modelServers.use(served, () => this.askedCheck(id, lang, false, anew, viewer)).catch(() => this.askedCheck(id, lang, false, anew, viewer));
     }
+    this.#checkRetryBackoff.delete(id);
     this.clearQuotaBackoff(id);
     const wasRestricted = this.quotas.get(id)?.restricted === true;
     if (byPerson || anew || wasRestricted) this.#outsideRestrictedProbeAt.delete(id);
@@ -2922,7 +2936,7 @@ export class Accounts {
       } };
     } catch {
       // A harness may echo its environment on startup. A check never sends those bytes to the overview.
-      return { name: "ACP", check: { state: "failed", detail: tr(lang, "station.profile.acpInvalidCommand"), models: null, checkedAt } };
+      return { name: "ACP", check: { state: "failed", reason: "transient", detail: tr(lang, "station.profile.acpInvalidCommand"), models: null, checkedAt } };
     }
   }
 
@@ -2932,9 +2946,16 @@ export class Accounts {
   /// `rediscover`: what the profile can decide with is probed again, not kept.
   /// `anew`: a person asked for it (`keepCheck`).
   async check(id: string, lang: Lang = stationLang(), recheck = false, stands = false, rediscover = false, anew = false, allowDisabled = false): Promise<ProfileCheck> {
-    const result = await this.#check(id, lang, recheck, stands, rediscover, anew, allowDisabled);
-    if (!stands && this.#pendingStatusWrites.has(id)) this.flushStatusWrites(true);
-    return result;
+    this.#checksRunning.set(id, (this.#checksRunning.get(id) ?? 0) + 1);
+    try {
+      const result = await this.#check(id, lang, recheck, stands, rediscover, anew, allowDisabled);
+      if (!stands && this.#pendingStatusWrites.has(id)) this.flushStatusWrites(true);
+      return result;
+    } finally {
+      const left = this.#checksRunning.get(id)! - 1;
+      if (left === 0) this.#checksRunning.delete(id);
+      else this.#checksRunning.set(id, left);
+    }
   }
 
   async #check(id: string, lang: Lang, recheck: boolean, stands: boolean, rediscover: boolean, anew: boolean, allowDisabled = false): Promise<ProfileCheck> {
@@ -2943,7 +2964,8 @@ export class Accounts {
     if (profile.enabled === false && !allowDisabled) throw new Refusal(409, tr(lang, "station.profile.disabled", { profile: profile.name }));
     const kind = accessKind(profile);
     if (borrowed(profile) && kind === "subscription" && this.deps.shared) return this.checkBorrowed(profile, lang, stands, anew);
-    this.modelsAskedAt.set(id, this.background.now());
+    const startedAt = this.background.now();
+    this.modelsAskedAt.set(id, startedAt);
     // Signed in to Kimi: asked with its current token (renewed first where due), none once signed out.
     // The plan its models are read under: its allowance's as the check starts (an allowance read meanwhile says
     // nothing of a list asked before it), else the one the check itself says.
@@ -3058,6 +3080,7 @@ export class Accounts {
           const detail = verify !== "" ? tr(lang, "station.quota.agyVerifyAt", { url: verify }) : tr(lang, "station.quota.agyVerify");
           if (!borrowed(profile)) probedQuota = { state: "blocked", windows: [], detail, checkedAt: this.background.now() };
           check.state = "failed";
+          check.reason = "blocked";
           check.detail = detail;
         } else if (kind === "subscription" && agyClassifyFailure(error) === "auth") {
           check.state = "login";
@@ -3076,13 +3099,16 @@ export class Accounts {
             const { signedOut: _, unanswered: __, recheck: ___, ...asked } = probed;
             probedQuota = { ...asked, checkedAt: this.background.now() };
             check.state = "failed";
+            check.reason = "blocked";
             check.detail = probed.detail || tr(lang, "station.profile.agyFailed", { error });
           } else {
             check.state = "failed";
+            check.reason = "transient";
             check.detail = tr(lang, "station.profile.agyFailed", { error });
           }
         } else {
           check.state = "failed";
+          check.reason = "transient";
           check.detail = tr(lang, "station.profile.agyFailed", { error });
         }
       }
@@ -3148,6 +3174,7 @@ export class Accounts {
         const msg = (e as Error).message || String(e);
         Object.assign(check, {
           state: isVibeAuthFailure(msg) && accessKind(profile) === "subscription" ? "needs_login" : "failed",
+          reason: e instanceof VibeTooOld ? "config" : isVibeAuthFailure(msg) ? "auth" : "transient",
           detail: msg,
           models: null,
           checkedAt: wall.now(),
@@ -3193,6 +3220,12 @@ export class Accounts {
     if ("restricted" in check) delete check.restricted;
     if ((this.loginGeneration.get(id) ?? 0) !== loginGen || this.checkStale(id, order)) return this.checks.get(id) ?? check;
     this.checkKept(id, order);
+    // Every completed attempt counts, including a result identical to the one already kept.
+    if (!borrowed(profile) && check.state === "failed" && check.reason === "transient") {
+      const streak = (this.#checkRetryBackoff.get(id)?.streak ?? 0) + 1;
+      const delay = QUOTA_BACKOFF_STEPS_MS[Math.min(streak - 1, QUOTA_BACKOFF_STEPS_MS.length - 1)]!;
+      this.#checkRetryBackoff.set(id, { streak, retryAt: startedAt + delay });
+    } else this.#checkRetryBackoff.delete(id);
     this.keepCheck(id, check, false, !stands, anew);
     if (profileRestricted !== null && check.state === "ok" && !borrowed(profile)) {
       this.blockRestricted(id, profileRestricted, true);
@@ -3297,7 +3330,7 @@ export class Accounts {
         return previous;
       }
       this.checkKept(profile.id, order);
-      check = { state: "failed", detail: tr(lang, "station.share.hostOffline", { host }), models: null, checkedAt: 0 };
+      check = { state: "failed", reason: "transient", detail: tr(lang, "station.share.hostOffline", { host }), models: null, checkedAt: 0 };
       if (previous?.modelEffortErrors !== undefined) check.modelEffortErrors = previous.modelEffortErrors;
       if (previous !== undefined && previous.models !== null) {
         check.models = previous.models;
@@ -3731,7 +3764,7 @@ export class Accounts {
     const profile = this.profile(id);
     if (!profile || profile.enabled === false || borrowed(profile) || accessKind(profile) !== "subscription") return false;
     const check = this.checks.get(id);
-    if (check === undefined || this.quotaPollingPaused(id)) return false;
+    if (check === undefined || this.#checksRunning.has(id) || this.quotaPollingPaused(id)) return false;
     return now - (this.modelsAskedAt.get(id) ?? check.checkedAt ?? 0) >= MODELS_EVERY_MS;
   }
 
@@ -3741,8 +3774,28 @@ export class Accounts {
   private refreshModelsIfDue(id: string) {
     const now = this.background.now();
     if (!this.modelsDue(id, now)) return;
+    this.dispatchModelCheck(id, now);
+  }
+
+  private dispatchModelCheck(id: string, now: number) {
     this.modelsAskedAt.set(id, now);
     this.background.spawn(() => this.check(id, stationLang(), false, true).catch(() => undefined));
+  }
+
+  private retryDueTransientChecks(asked: ReadonlySet<string>) {
+    if (this.closed || this.deps.checkOnStart === false || this.isConsoleOnly()) return;
+    const now = this.background.now();
+    const ready: { id: string; due: number }[] = [];
+    for (const p of this.profiles()) {
+      const { id } = p;
+      const check = this.checks.get(id);
+      if (p.enabled === false || borrowed(p) || check?.state !== "failed" || check.reason !== "transient") continue;
+      if (this.#checksRunning.has(id) || asked.has(id) || this.quotaPollingPaused(id)) continue;
+      const due = this.#checkRetryBackoff.get(id)?.retryAt ?? (check.checkedAt > 0 ? check.checkedAt + QUOTA_EVERY_MS : 0);
+      if (now >= due) ready.push({ id, due });
+    }
+    ready.sort((a, b) => a.due - b.due || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+    for (const { id } of ready.slice(0, TRANSIENT_RETRY_PER_ROUND)) this.dispatchModelCheck(id, now);
   }
 
   /// The allowance round's share of the hour's model reads: the oldest due first, at most what spreads every own
@@ -3753,7 +3806,9 @@ export class Accounts {
     const most = Math.max(1, Math.ceil((own.length * QUOTA_EVERY_MS) / MODELS_EVERY_MS));
     const asked = (id: string) => this.modelsAskedAt.get(id) ?? this.checks.get(id)?.checkedAt ?? 0;
     const due = own.filter((p) => this.modelsDue(p.id, now)).sort((a, b) => asked(a.id) - asked(b.id));
-    for (const p of due.slice(0, most)) this.refreshModelsIfDue(p.id);
+    const selected = due.slice(0, most);
+    for (const p of selected) this.dispatchModelCheck(p.id, now);
+    return new Set(selected.map((p) => p.id));
   }
 
   // One permit per station. Pass it directly to the next caller so a new arrival cannot steal it.

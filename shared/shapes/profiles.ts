@@ -29,6 +29,7 @@ export const PROFILE_SHAPES: Record<string, Shape> = {
     ["modelEffortDefaults", opt(map(map("String"))), { doc: "Runtime → model → its own reasoning level, where the runtime says one (Codex); absent on older stations." }],
     ["modelEffortErrors", opt(map("String")), { doc: "Runtime → last catalog probe error when effort levels could not be read; cleared once a catalog probe succeeds." }],
     ["state", "String", { doc: "ok | login | failed | unknown" }],
+    ["reason", opt("String"), { doc: "Failed checks only. auth | config | blocked | transient. Older stations omit it." }],
     ["detail", "String", { said: true }],
     ["models", opt(vec("String"))],
     ["reauthAt", opt("i64"), { client: opt("I54"), doc: "When a time-limited subscription grant (such as Google AI Ultra's 7-day OAuth) must be signed in again, in epoch ms." }],

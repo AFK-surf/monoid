@@ -177,7 +177,7 @@ fn ProfileJob::run_check_any(self : ProfileJob, w : World, id : String, profile_
     match config_profile(w,self.data,id) {
       Some(p) => p
       None => {
-        self.told(Checked(self.ask,id,"{\"state\":\"failed\",\"detail\":\"profile removed\"}",false,ticket,generation,""))
+        self.told(Checked(self.ask,id,"{\"state\":\"failed\",\"reason\":\"config\",\"detail\":\"profile removed\"}",false,ticket,generation,""))
         return
       }
     }

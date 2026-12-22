@@ -92,6 +92,10 @@ test "profile_mode console_only: member routes refuse with 403 consoleManaged wh
       host_mesh::MemberAsk::new(pmco_viewer(), method, path, "{}", body, 1L, inbox)
     }
 
+    let failed = check_result_at(1L, "failed", "offline", None, None)
+    keep_checked_at(db, "local-p1", failed, "", false, 1L)
+    debug_assert(!door.retry_due_transient_checks(db, [mr_profile("local-p1", false)], QUOTA_EVERY_MS + 1L, Map::new()), "console only skips retries")
+
     // Every disallowed route returns 403 station.refused.profile.consoleManaged
     pmco_assert_403_console(door.route(w, db, owner, ask("POST", "/profiles", "{\"runtime\":\"claude\"}"), ov), "POST /profiles")
     pmco_assert_403_console(door.route(w, db, owner, ask("POST", "/logins", "{\"runtime\":\"claude\"}"), ov), "POST /logins")

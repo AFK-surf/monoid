@@ -218,9 +218,19 @@ fn project_borrow_profile(p : base_codec::Json) -> base_codec::Json {
     Some(c) => out.push(("contextDefault", present::cj_opt_num(Some(c))))
     None => ()
   }
-  let check_efforts = present::cj_at(present::cj_at(p, "check"), "modelEfforts")
-  if present::cj_is_obj(check_efforts) {
-    out.push(("check", base_codec::json_obj([("modelEfforts", check_efforts)])))
+  let check = present::cj_at(p, "check")
+  let efforts = present::cj_at(check, "modelEfforts")
+  // Keep transient failures distinct from recovery even though both allow borrowing.
+  let state = present::cj_string(check, "state")
+  let unavailable = state == Some("failed") || state == Some("login") || state == Some("needs_login")
+  if present::cj_is_obj(efforts) || unavailable {
+    let fields : Array[(String, base_codec::Json)] = []
+    if present::cj_is_obj(efforts) { fields.push(("modelEfforts", efforts)) }
+    if unavailable {
+      fields.push(("state", present::cj_at(check, "state")))
+      if present::cj_string(check, "reason") is Some(reason) { fields.push(("reason", base_codec::json_str(reason))) }
+    }
+    out.push(("check", base_codec::json_obj(fields)))
   }
   let quota = project_borrow_quota(present::cj_at(p, "quota"))
   if !present::cj_none(quota) {

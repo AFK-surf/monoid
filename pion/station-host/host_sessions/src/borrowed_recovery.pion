@@ -238,9 +238,10 @@ fn protect_borrowed_quota(
 
 // Preserves cached `models` metadata from `prev_check` when an explicit borrowed check fails offline
 // (`station/src/accounts/index.ts:2520-2527`).
-fn borrowed_offline_check(prev_check : Option[base_codec::Json], detail : String) -> base_codec::Json {
+fn borrowed_offline_check(prev_check : Option[base_codec::Json], detail : String, reason : String = "transient") -> base_codec::Json {
   let fields : Array[(String, base_codec::Json)] = [
     ("state", base_codec::json_str("failed")),
+    ("reason", base_codec::json_str(reason)),
     ("detail", base_codec::json_str(detail)),
     ("models", base_codec::json_null()),
     ("checkedAt", sql_db::int64_to_json(0L)),
