@@ -1492,6 +1492,9 @@ test "T19 relay_remote: concurrent places/open, 429 deadline+default, mixed-vers
     spawn(s, fn() -> Unit {
       while plane_stop.load() == 0 {
         match fake_plane.recv_next(25L) {
+          Ok(Some(host_mesh::PlaneMessage::Rosters(reply))) => {
+            reply.tell(Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([("station", base_codec::json_str("st-req")), ("home", base_codec::json_str("ws_1"))]), None)))
+          }
           Ok(Some(host_mesh::PlaneMessage::List(_, _, reply))) => {
             reply.tell(Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([("station", base_codec::json_str("st-req")), ("home", base_codec::json_str("ws_1"))]), None)))
           }

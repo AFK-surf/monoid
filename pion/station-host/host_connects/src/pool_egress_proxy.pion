@@ -1102,68 +1102,78 @@ fn run_pool_egress_tcp_hub(
   let proxies : Map[String, PoolEgressTcpProxy] = Map::new()
   let login_proxies : Map[String, PoolEgressTcpProxy] = Map::new()
   let mut login_seq = 0
-  while !host_runtime::cancelled(stop) {
-    match rx.recv_timeout(200L) {
-      Ok(Some(cmd)) => match cmd {
-        EnsureBind(source_ip, hosts, reply) => {
-          let req_hosts = hosts.to_array()
-          let key = "bind\n" + source_ip + "\n" + pool_egress_tcp_hosts_key(req_hosts)
-          let mut hit : Option[String] = None
-          match proxies.get(key) {
-            Some(existing) if existing.alive.load() == 1 => hit = Some(existing.url)
-            Some(dead) => { dead.close(); let _ = proxies.remove(key) }
-            None => ()
-          }
-          match hit {
-            Some(url) => { let _ = reply.send(Ok(url)) }
-            None => match PoolEgressTcpProxy::start(w, s, source_ip, req_hosts) {
-              Ok(proxy) => { let url = proxy.url; proxies.set(key, proxy); let _ = reply.send(Ok(url)) }
-              Err(e) => { let _ = reply.send(Err(e)) }
-            }
-          }
-        }
-        EnsureUpstream(upstream_proxy_url, hosts, reply) => {
-          let req_hosts = hosts.to_array()
-          let key = "proxy\n" + upstream_proxy_url + "\n" + pool_egress_tcp_hosts_key(req_hosts)
-          let mut hit : Option[String] = None
-          match proxies.get(key) {
-            Some(existing) if existing.alive.load() == 1 => hit = Some(existing.url)
-            Some(dead) => { dead.close(); let _ = proxies.remove(key) }
-            None => ()
-          }
-          match hit {
-            Some(url) => { let _ = reply.send(Ok(url)) }
-            None => match PoolEgressTcpProxy::start_upstream(w, s, upstream_proxy_url, req_hosts) {
-              Ok(proxy) => { let url = proxy.url; proxies.set(key, proxy); let _ = reply.send(Ok(url)) }
-              Err(e) => { let _ = reply.send(Err(e)) }
-            }
-          }
-        }
-        OpenLogin(upstream_proxy_url, reply) => {
-          match PoolEgressTcpProxy::start_upstream(w, s, upstream_proxy_url, []) {
-            Ok(proxy) => {
-              login_seq += 1
-              let hid = "login-" + login_seq.to_string()
-              let url = proxy.url
-              login_proxies.set(hid, proxy)
-              let _ = reply.send(Ok((hid, url)))
-            }
-            Err(e) => { let _ = reply.send(Err(e)) }
-          }
-        }
-        CloseLogin(hid) => {
-          match login_proxies.get(hid) {
-            Some(proxy) => {
-              proxy.close()
-              let _ = login_proxies.remove(hid)
-            }
-            None => ()
-          }
-        }
+  let done = host_runtime::CancelToken::new()
+  scope(w, fn(hub_s : Scope) -> Unit {
+    // Wake `rx.recv()` immediately on shutdown instead of polling `recv_timeout(200L)`.
+    spawn(hub_s, fn() -> Unit {
+      if !host_runtime::wait_for_done(w, done, stop) {
+        rx.close()
       }
-      _ => ()
+    })
+    while !host_runtime::cancelled(stop) {
+      match rx.recv() {
+        Some(cmd) => match cmd {
+          EnsureBind(source_ip, hosts, reply) => {
+            let req_hosts = hosts.to_array()
+            let key = "bind\n" + source_ip + "\n" + pool_egress_tcp_hosts_key(req_hosts)
+            let mut hit : Option[String] = None
+            match proxies.get(key) {
+              Some(existing) if existing.alive.load() == 1 => hit = Some(existing.url)
+              Some(dead) => { dead.close(); let _ = proxies.remove(key) }
+              None => ()
+            }
+            match hit {
+              Some(url) => { let _ = reply.send(Ok(url)) }
+              None => match PoolEgressTcpProxy::start(w, s, source_ip, req_hosts) {
+                Ok(proxy) => { let url = proxy.url; proxies.set(key, proxy); let _ = reply.send(Ok(url)) }
+                Err(e) => { let _ = reply.send(Err(e)) }
+              }
+            }
+          }
+          EnsureUpstream(upstream_proxy_url, hosts, reply) => {
+            let req_hosts = hosts.to_array()
+            let key = "proxy\n" + upstream_proxy_url + "\n" + pool_egress_tcp_hosts_key(req_hosts)
+            let mut hit : Option[String] = None
+            match proxies.get(key) {
+              Some(existing) if existing.alive.load() == 1 => hit = Some(existing.url)
+              Some(dead) => { dead.close(); let _ = proxies.remove(key) }
+              None => ()
+            }
+            match hit {
+              Some(url) => { let _ = reply.send(Ok(url)) }
+              None => match PoolEgressTcpProxy::start_upstream(w, s, upstream_proxy_url, req_hosts) {
+                Ok(proxy) => { let url = proxy.url; proxies.set(key, proxy); let _ = reply.send(Ok(url)) }
+                Err(e) => { let _ = reply.send(Err(e)) }
+              }
+            }
+          }
+          OpenLogin(upstream_proxy_url, reply) => {
+            match PoolEgressTcpProxy::start_upstream(w, s, upstream_proxy_url, []) {
+              Ok(proxy) => {
+                login_seq += 1
+                let hid = "login-" + login_seq.to_string()
+                let url = proxy.url
+                login_proxies.set(hid, proxy)
+                let _ = reply.send(Ok((hid, url)))
+              }
+              Err(e) => { let _ = reply.send(Err(e)) }
+            }
+          }
+          CloseLogin(hid) => {
+            match login_proxies.get(hid) {
+              Some(proxy) => {
+                proxy.close()
+                let _ = login_proxies.remove(hid)
+              }
+              None => ()
+            }
+          }
+        }
+        None => break
+      }
     }
-  }
+    host_runtime::cancel(done)
+  })
   let _ = POOL_EGRESS_TCP_HUB.lock()
   POOL_EGRESS_TCP_HUB.set(None)
   POOL_EGRESS_TCP_HUB.unlock()
