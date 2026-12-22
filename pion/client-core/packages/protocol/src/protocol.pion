@@ -508,6 +508,12 @@ fn topic_spec_fields(name : String) -> Option[Array[(String, ParamKind, ParamHow
       ("station", ParamKind::PStr, ParamHow::HSkip),
     ])
   }
+  if name == "usageRecap" {
+    return Some([
+      ("scope", ParamKind::PStr, ParamHow::HReq),
+      ("year", ParamKind::PU32, ParamHow::HSkip),
+    ])
+  }
   if name == "resources" {
     return Some([
       ("scope", ParamKind::PStr, ParamHow::HReq),
@@ -702,7 +708,7 @@ pub fn is_view(t : Topic) -> Bool {
   n == "chat" || n == "history" || n == "agentCard" || n == "stationNet" || n == "stationDiag" ||
   n == "chatSearch" || n == "search" || n == "archive" || n == "chatJobs" || n == "chatGpus" || n == "chatLetters" ||
   n == "chatThings" || n == "chatOutline" || n == "chatSubchats" || n == "imageNear" || n == "longJobs" ||
-  n == "workspaceMarks" || n == "decisions" || n == "usage" || n == "usageWorkload" || n == "agentRates" || n == "fleet" ||
+  n == "workspaceMarks" || n == "decisions" || n == "usage" || n == "usageRecap" || n == "usageWorkload" || n == "agentRates" || n == "fleet" ||
   n == "stationUpdates" || n == "settings" || n == "resources" ||
   n == "workspaceWays" || n == "folders" || n == "folder" || n == "projects" || n == "project" || n == "tags" || n == "hub"
 }

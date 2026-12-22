@@ -88,7 +88,7 @@ let MOVED_OPS : ImmArray[String] = [
   "recentConnectPeople", "usageTurns", "usageCalls", "outflowMessages", "archiveLook",
   "recentChatList", "searchChatList", "threadList", "sharedOf", "sharedChats", "chatMarks", "entries",
   "letters", "summary", "sessions", "session", "threads", "thread", "turnNotices", "saidNotices",
-  "chats", "chatRows", "outflowChats", "openJobs", "resourceChats", "usage", "usageWorkload",
+  "chats", "chatRows", "outflowChats", "openJobs", "resourceChats", "usage", "usageRecap", "usageWorkload",
   "outflowUsage", "timeline", "transcriptState", "tailRead", "sessionPlace", "internalCardEditPage",
   "internalCardMessagePage", "internalMeshControl", "internalJobsEnds", "internalProfileHours", "changed",
 ]
@@ -335,6 +335,7 @@ fn Reader::answer_in(
     "openJobs" => readops_views::open_jobs(db, self.client, self.data, self.sep, signals, ask)
     "resourceChats" => readops_views::resource_chats(db, self.client, self.data, self.sep, ask)
     "usage" => Err(readops_core::ReadError::App("use answer_in_result for lossless usage"))
+    "usageRecap" => readops_usage::usage_recap_json(db, self.state, self.data, ask)
     "outflowUsage" => readops_usage::outflow_usage(db, self.state, self.data, ask)
     "timeline" => readops_local::timeline(db, self.state, self.data, ask)
     "transcriptState" => readops_local::transcript_state(db, self.state, self.data, args)

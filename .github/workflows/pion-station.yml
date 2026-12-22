@@ -1796,9 +1796,9 @@ jobs:
               printf '%s\n' "$USAGE_OUT"
               exit 1
             fi
-            check_tap_strict "usage-counter.test.ts" "$USAGE_OUT" 46
-            grep -qE '^# tests 46$' <<<"$USAGE_OUT"
-            grep -qE '^# pass 46$' <<<"$USAGE_OUT"
+            check_tap_strict "usage-counter.test.ts" "$USAGE_OUT" 47
+            grep -qE '^# tests 47$' <<<"$USAGE_OUT"
+            grep -qE '^# pass 47$' <<<"$USAGE_OUT"
           ) > "$LOG_DIR/lane-2.log" 2>&1 &
           pid2=$!
 

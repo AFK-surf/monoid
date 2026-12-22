@@ -1182,6 +1182,8 @@ export class ReferenceUsageCounter {
     if (this.#counted.size > 0) {
       if (last === 0 && only === null) log.info("usage", "usage read from recent transcripts", { calls: added, ms: this.#clock.currentTimeMillisUnsafe() - started });
       store.usageChanged([...this.#counted], Number.isFinite(this.#from) ? this.#from : undefined);
+    } else if (last === 0 && only === null) {
+      store.usageChanged([], undefined, true);
     }
     return added;
   }

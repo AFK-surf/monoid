@@ -1,0 +1,1007 @@
+// Personal full-year usage recap readop (`usageRecap`, GET /usage/recap?year=<Y>&tz=<min>).
+// Aggregates strictly the authenticated viewer's own usage across the full civil year in a single pass
+// over `readops_local::usage_groups` (which hits `usage_groups_cache`), resolving only the top 32
+// candidate thread IDs for `chats`.
+
+import "base_codec"
+import "js_json"
+import "jscase"
+import "readops_chats"
+import "readops_core"
+import "readops_local"
+import "sql_db"
+
+fn resolve_usage_owners(
+  db : sql_db::Db,
+  visible : Array[readops_local::Group],
+  thread_creators : Map[String, String],
+  thread_own : Map[String, Bool],
+) -> Result[(Map[String, String], Array[String]), readops_core::ReadError] {
+  let owners_map : Map[String, String] = Map::new()
+  let owner_sessions : Array[String] = []
+  let session_creators : Map[String, Option[String]] = Map::new()
+  let session_homes : Map[String, Option[(base_codec::Json, Bool, Option[String])]] = Map::new()
+  let session_thread_creators : Map[String, Option[String]] = Map::new()
+  let session_history_owners : Map[String, Option[String]] = Map::new()
+  let session_ancestors : Map[String, Array[String]] = Map::new()
+  let entry_thread_owners : Map[String, Option[String]] = Map::new()
+  let tried_owner_keys : Map[String, Bool] = Map::new()
+  let mut fallback_schema_checked = false
+  let mut has_opened_chats = false
+  let mut has_turns_person = false
+  let mut has_entries = false
+  let mut has_usage_15m = false
+  let mut has_usage = false
+  let valid_owner = fn(v : base_codec::Json) -> Option[String] {
+    match v {
+      base_codec::Json::Str(cb) => if cb != "" && cb != "system:auto" { Some(cb) } else { None }
+      _ => None
+    }
+  }
+  let ensure_fallback_schema = fn() -> Result[Unit, readops_core::ReadError] {
+    if fallback_schema_checked {
+      return Ok(())
+    }
+    fallback_schema_checked = true
+    has_opened_chats = match readops_local::table_installed(db, "opened_chats") {
+      Ok(b) => b
+      Err(e) => return Err(e)
+    }
+    has_turns_person = match readops_core::one(db, "SELECT 1 AS x FROM pragma_table_info('turns') WHERE name = 'person' LIMIT 1", []) {
+      Ok(Some(_)) => true
+      Ok(None) => false
+      Err(e) => return Err(e)
+    }
+    has_entries = match readops_local::table_installed(db, "entries") {
+      Ok(b) => b
+      Err(e) => return Err(e)
+    }
+    has_usage_15m = match readops_local::table_installed(db, "usage_15m") {
+      Ok(b) => b
+      Err(e) => return Err(e)
+    }
+    has_usage = match readops_local::table_installed(db, "usage") {
+      Ok(b) => b
+      Err(e) => return Err(e)
+    }
+    Ok(())
+  }
+  let session_creator_of = fn(sk : String) -> Result[Option[String], readops_core::ReadError] {
+    match session_creators.get(sk) {
+      Some(cached) => Ok(cached)
+      None => {
+        let looked : Option[String] = match readops_core::one(db, "SELECT created_by FROM sessions WHERE key = ?", [base_codec::json_str(sk)]) {
+          Ok(Some(r)) => valid_owner(readops_core::field(r, "created_by"))
+          Ok(None) => None
+          Err(e) => return Err(e)
+        }
+        session_creators.set(sk, looked)
+        Ok(looked)
+      }
+    }
+  }
+  let session_home_of = fn(sk : String) -> Result[Option[(base_codec::Json, Bool, Option[String])], readops_core::ReadError] {
+    match session_homes.get(sk) {
+      Some(cached) => Ok(cached)
+      None => {
+        let looked : Option[(base_codec::Json, Bool, Option[String])] = match readops_core::one(
+          db,
+          "SELECT id, surface, created_by FROM threads WHERE home = ? ORDER BY id ASC LIMIT 1",
+          [base_codec::json_str(sk)],
+        ) {
+          Ok(Some(r)) => {
+            let id = readops_core::field(r, "id")
+            let is_own = readops_chats::mb_json_eq(readops_core::field(r, "surface"), base_codec::json_str("chat"))
+            let cb = valid_owner(readops_core::field(r, "created_by"))
+            Some((id, is_own, cb))
+          }
+          Ok(None) => None
+          Err(e) => return Err(e)
+        }
+        session_homes.set(sk, looked)
+        Ok(looked)
+      }
+    }
+  }
+  let session_thread_creator_of = fn(sk : String) -> Result[Option[String], readops_core::ReadError] {
+    match session_thread_creators.get(sk) {
+      Some(cached) => Ok(cached)
+      None => {
+        let mut looked : Option[String] = match session_home_of(sk) {
+          Ok(Some((_, _, cb))) => cb
+          Ok(None) => None
+          Err(e) => return Err(e)
+        }
+        if looked.is_none() {
+          looked = match readops_core::one(
+            db,
+            "SELECT t.created_by FROM thread_sessions ts JOIN threads t ON t.id = ts.thread WHERE ts.session = ? ORDER BY ts.rowid ASC LIMIT 1",
+            [base_codec::json_str(sk)],
+          ) {
+            Ok(Some(r)) => valid_owner(readops_core::field(r, "created_by"))
+            Ok(None) => None
+            Err(e) => return Err(e)
+          }
+        }
+        session_thread_creators.set(sk, looked)
+        Ok(looked)
+      }
+    }
+  }
+  let local_ancestors_of = fn(sk : String) -> Result[Array[String], readops_core::ReadError] {
+    match session_ancestors.get(sk) {
+      Some(cached) => Ok(cached)
+      None => {
+        let out : Array[String] = []
+        if has_opened_chats {
+          let visited : Map[String, Bool] = Map::new()
+          visited.set(sk, true)
+          let mut cur = sk
+          for _ in 0..<8 {
+            let parent_opt : Option[String] = match readops_core::one(
+              db,
+              "SELECT parent FROM opened_chats WHERE child_station = '' AND child = ? AND parent_station = ''",
+              [base_codec::json_str(cur)],
+            ) {
+              Ok(Some(r)) => match readops_core::field(r, "parent") {
+                base_codec::Json::Str(p) => if p != "" { Some(p) } else { None }
+                _ => None
+              }
+              Ok(None) => None
+              Err(e) => return Err(e)
+            }
+            match parent_opt {
+              Some(p) => {
+                if visited.contains(p) {
+                  break
+                }
+                visited.set(p, true)
+                out.push(p)
+                cur = p
+              }
+              None => break
+            }
+          }
+        }
+        session_ancestors.set(sk, out)
+        Ok(out)
+      }
+    }
+  }
+  let native_entry_owner_of = fn(th : base_codec::Json) -> Result[Option[String], readops_core::ReadError] {
+    if !has_entries {
+      return Ok(None)
+    }
+    let tk = readops_core::js_text(th)
+    match entry_thread_owners.get(tk) {
+      Some(cached) => Ok(cached)
+      None => {
+        let looked : Option[String] = match readops_core::one(
+          db,
+          "SELECT author FROM entries WHERE thread = ? AND kind = 'message' AND author_kind = 'person' ORDER BY n ASC LIMIT 1",
+          [th],
+        ) {
+          Ok(Some(r)) => valid_owner(readops_core::field(r, "author"))
+          Ok(None) => None
+          Err(e) => return Err(e)
+        }
+        entry_thread_owners.set(tk, looked)
+        Ok(looked)
+      }
+    }
+  }
+  let history_owner_of = fn(sk : String) -> Result[Option[String], readops_core::ReadError] {
+    match session_history_owners.get(sk) {
+      Some(cached) => Ok(cached)
+      None => {
+        let mut looked : Option[String] = None
+        if has_turns_person {
+          looked = match readops_core::one(
+            db,
+            "SELECT person FROM turns WHERE session_key = ? ORDER BY started_at ASC LIMIT 1",
+            [base_codec::json_str(sk)],
+          ) {
+            Ok(Some(r)) => valid_owner(readops_core::field(r, "person"))
+            Ok(None) => None
+            Err(e) => return Err(e)
+          }
+        }
+        if looked.is_none() && has_entries {
+          match session_home_of(sk) {
+            Ok(Some((home_id, true, _))) => {
+              match home_id {
+                base_codec::Json::Num(_, _) => {
+                  looked = match native_entry_owner_of(home_id) {
+                    Ok(v) => v
+                    Err(e) => return Err(e)
+                  }
+                }
+                _ => ()
+              }
+            }
+            Ok(_) => ()
+            Err(e) => return Err(e)
+          }
+        }
+        if looked.is_none() && has_usage_15m {
+          match readops_core::one(
+            db,
+            "SELECT scope, quarter FROM usage_15m WHERE session = ? LIMIT 1",
+            [base_codec::json_str(sk)],
+          ) {
+            Ok(Some(first_q)) => {
+              let sc = readops_core::field(first_q, "scope")
+              let q = readops_core::field(first_q, "quarter")
+              looked = match readops_core::one(
+                db,
+                "SELECT person FROM usage_15m WHERE session = ? AND scope = ? AND quarter = ? AND person != '' AND person != 'system:auto' LIMIT 1",
+                [base_codec::json_str(sk), sc, q],
+              ) {
+                Ok(Some(r)) => valid_owner(readops_core::field(r, "person"))
+                Ok(None) => None
+                Err(e) => return Err(e)
+              }
+            }
+            Ok(None) => ()
+            Err(e) => return Err(e)
+          }
+        }
+        if looked.is_none() && !has_usage_15m && has_usage {
+          looked = match readops_core::one(
+            db,
+            "SELECT person FROM usage WHERE session = ? ORDER BY at ASC LIMIT 1",
+            [base_codec::json_str(sk)],
+          ) {
+            Ok(Some(r)) => valid_owner(readops_core::field(r, "person"))
+            Ok(None) => None
+            Err(e) => return Err(e)
+          }
+        }
+        session_history_owners.set(sk, looked)
+        Ok(looked)
+      }
+    }
+  }
+  let auto_sessions : Array[String] = []
+  let seen_auto : Map[String, Bool] = Map::new()
+  for i in 0..<visible.length() {
+    match (visible[i].person, visible[i].session) {
+      (base_codec::Json::Str("system:auto"), base_codec::Json::Str(sk)) => {
+        if sk != "" && !sk.starts_with("channel:") && !seen_auto.contains(sk) {
+          seen_auto.set(sk, true)
+          auto_sessions.push(sk)
+        }
+      }
+      _ => ()
+    }
+  }
+  let chunk_size = 500
+  let mut aoff = 0
+  while aoff < auto_sessions.length() {
+    let end = if aoff + chunk_size < auto_sessions.length() { aoff + chunk_size } else { auto_sessions.length() }
+    let chunk : Array[base_codec::Json] = []
+    for j in aoff..<end {
+      let sk = auto_sessions[j]
+      session_creators.set(sk, None)
+      chunk.push(base_codec::json_str(sk))
+    }
+    let q = "SELECT key, created_by FROM sessions WHERE key IN (" + sql_in_placeholders(chunk.length()) + ")"
+    let fetched = match db.all(q, chunk) {
+      Ok(rs) => rs
+      Err(e) => return Err(readops_core::ReadError::Sql(e))
+    }
+    for j in 0..<fetched.length() {
+      let r = fetched[j]
+      match readops_core::field(r, "key") {
+        base_codec::Json::Str(k) => session_creators.set(k, valid_owner(readops_core::field(r, "created_by")))
+        _ => ()
+      }
+    }
+    aoff = end
+  }
+  let unresolved_homes : Array[String] = []
+  for i in 0..<auto_sessions.length() {
+    let sk = auto_sessions[i]
+    match session_creators.get(sk) {
+      Some(None) => unresolved_homes.push(sk)
+      _ => ()
+    }
+  }
+  if unresolved_homes.length() > 1 {
+    let mut hoff = 0
+    while hoff < unresolved_homes.length() {
+      let end = if hoff + chunk_size < unresolved_homes.length() { hoff + chunk_size } else { unresolved_homes.length() }
+      let chunk : Array[base_codec::Json] = []
+      for j in hoff..<end {
+        let sk = unresolved_homes[j]
+        session_homes.set(sk, None)
+        chunk.push(base_codec::json_str(sk))
+      }
+      let vals = StringBuilder::new()
+      for j in 0..<chunk.length() {
+        if j > 0 { vals.write_string(", ") }
+        vals.write_string("(?)")
+      }
+      let q = "WITH keys(home) AS (VALUES " + vals.to_string() + ") SELECT k.home, t.id, t.surface, t.created_by FROM keys k JOIN threads t ON t.id = (SELECT t2.id FROM threads t2 WHERE t2.home = k.home ORDER BY t2.id ASC LIMIT 1)"
+      let fetched = match db.all(q, chunk) {
+        Ok(rs) => rs
+        Err(e) => return Err(readops_core::ReadError::Sql(e))
+      }
+      for j in 0..<fetched.length() {
+        let r = fetched[j]
+        match readops_core::field(r, "home") {
+          base_codec::Json::Str(h) => {
+            match session_homes.get(h) {
+              Some(None) => {
+                let id = readops_core::field(r, "id")
+                let is_own = readops_chats::mb_json_eq(readops_core::field(r, "surface"), base_codec::json_str("chat"))
+                let cb = valid_owner(readops_core::field(r, "created_by"))
+                session_homes.set(h, Some((id, is_own, cb)))
+              }
+              _ => ()
+            }
+          }
+          _ => ()
+        }
+      }
+      hoff = end
+    }
+  }
+  for i in 0..<visible.length() {
+    match (visible[i].person, visible[i].session) {
+      (base_codec::Json::Str("system:auto"), base_codec::Json::Str(sk)) => {
+        if sk != "" && !sk.starts_with("channel:") && !owners_map.contains(sk) {
+          let th_key = match visible[i].thread {
+            base_codec::Json::Num(_, _) => readops_core::js_text(visible[i].thread)
+            _ => ""
+          }
+          let try_key = sk + "\u{0}" + th_key
+          if tried_owner_keys.contains(try_key) {
+            continue
+          }
+          tried_owner_keys.set(try_key, true)
+          let mut owner = match session_creator_of(sk) {
+            Ok(v) => v
+            Err(e) => return Err(e)
+          }
+          if owner.is_none() && th_key != "" {
+            owner = thread_creators.get(th_key)
+          }
+          if owner.is_none() {
+            match ensure_fallback_schema() {
+              Ok(_) => ()
+              Err(e) => return Err(e)
+            }
+            owner = match session_thread_creator_of(sk) {
+              Ok(v) => v
+              Err(e) => return Err(e)
+            }
+            let ancestors = if owner.is_none() {
+              match local_ancestors_of(sk) {
+                Ok(xs) => xs
+                Err(e) => return Err(e)
+              }
+            } else {
+              []
+            }
+            if owner.is_none() {
+              for j in 0..<ancestors.length() {
+                let anc = ancestors[j]
+                owner = match session_creator_of(anc) {
+                  Ok(v) => v
+                  Err(e) => return Err(e)
+                }
+                if owner.is_none() {
+                  owner = match session_thread_creator_of(anc) {
+                    Ok(v) => v
+                    Err(e) => return Err(e)
+                  }
+                }
+                if owner.is_some() {
+                  break
+                }
+              }
+            }
+            if owner.is_none() {
+              owner = match history_owner_of(sk) {
+                Ok(v) => v
+                Err(e) => return Err(e)
+              }
+            }
+            if owner.is_none() && th_key != "" && thread_own.contains(th_key) {
+              owner = match native_entry_owner_of(visible[i].thread) {
+                Ok(v) => v
+                Err(e) => return Err(e)
+              }
+            }
+            if owner.is_none() {
+              for j in 0..<ancestors.length() {
+                owner = match history_owner_of(ancestors[j]) {
+                  Ok(v) => v
+                  Err(e) => return Err(e)
+                }
+                if owner.is_some() {
+                  break
+                }
+              }
+            }
+          }
+          match owner {
+            Some(cb) => {
+              owners_map.set(sk, cb)
+              owner_sessions.push(sk)
+            }
+            None => ()
+          }
+        }
+      }
+      _ => ()
+    }
+  }
+  Ok((owners_map, owner_sessions))
+}
+
+struct RecapDayAgg {
+  day : String
+  mut cost_nano : Int64
+  mut calls : Double
+  mut tokens : Double
+  mut priced : Bool
+}
+
+struct RecapModelAgg {
+  model : String
+  mut cost_nano : Int64
+  mut priced : Bool
+  mut unpriced : Bool
+  mut calls : Double
+  mut tokens : Double
+}
+
+struct RecapChatAgg {
+  thread : Int64
+  thread_json : base_codec::Json
+  mut cost_nano : Int64
+  mut priced : Bool
+  mut unpriced : Bool
+  mut calls : Double
+  mut tokens : Double
+}
+
+fn recap_nano_of(c : Double) -> Int64 {
+  if c >= 0.0 {
+    (c * 1000000000.0 + 0.5).to_int64()
+  } else {
+    (c * 1000000000.0 - 0.5).to_int64()
+  }
+}
+
+fn recap_dollars_of(nano : Int64) -> Double {
+  nano.to_double() / 1000000000.0
+}
+
+fn recap_cmp_desc_f64(a : Double, b : Double) -> Int {
+  if a > b { -1 } else if a < b { 1 } else { 0 }
+}
+
+fn recap_cmp_desc_i64(a : Int64, b : Int64) -> Int {
+  if a > b { -1 } else if a < b { 1 } else { 0 }
+}
+
+fn recap_empty_response(
+  year : Int,
+  from : Int64,
+  to : Int64,
+  tz : Int64,
+  since : base_codec::Json,
+  detail : base_codec::Json,
+  reading : Bool,
+) -> base_codec::Json {
+  let fields : Array[(String, base_codec::Json)] = [
+    ("year", base_codec::json_int(year)),
+    ("from", readops_local::i64_json(from)),
+    ("to", readops_local::i64_json(to)),
+    ("tz", readops_local::i64_json(tz)),
+    ("since", since),
+  ]
+  match detail {
+    base_codec::Json::Null => ()
+    _ => fields.push(("detailSince", detail))
+  }
+  fields.push(("reading", base_codec::json_bool(reading)))
+  fields.push(
+    (
+      "total",
+      base_codec::json_obj([
+        ("cost", base_codec::json_num(0.0)),
+        ("priced", base_codec::json_bool(false)),
+        ("unpriced", base_codec::json_bool(false)),
+        ("calls", base_codec::json_num(0.0)),
+        ("input", base_codec::json_num(0.0)),
+        ("cacheRead", base_codec::json_num(0.0)),
+        ("cacheWrite", base_codec::json_num(0.0)),
+        ("output", base_codec::json_num(0.0)),
+      ]),
+    ),
+  )
+  fields.push(("days", base_codec::json_arr([])))
+  fields.push(("models", base_codec::json_arr([])))
+  fields.push(("chats", base_codec::json_arr([])))
+  base_codec::json_obj(fields)
+}
+
+pub fn usage_recap_json(
+  db : sql_db::Db,
+  state : readops_core::ReaderState,
+  data : String,
+  ask : base_codec::Json,
+) -> Result[base_codec::Json, readops_core::ReadError] {
+  let args = readops_core::json_val_or_null(ask, "args")
+  let year_i64 = match big_given(readops_core::json_val(args, "year")) {
+    Ok(v) => v
+    Err(_) => return Err(readops_core::ReadError::App("invalid recap year"))
+  }
+  if year_i64 < 2000L || year_i64 > 2100L {
+    return Err(readops_core::ReadError::App("invalid recap year"))
+  }
+  let year = year_i64.to_int()
+  let tz_raw = match readops_core::json_val(args, "tz") {
+    None | Some(base_codec::Json::Null) => 0L
+    v => match big_given(v) {
+      Ok(n) => n
+      Err(e) => return Err(e)
+    }
+  }
+  let tz = if tz_raw < -1440L { -1440L } else if tz_raw > 1440L { 1440L } else { tz_raw }
+  let reading = match readops_core::json_val(args, "reading") {
+    Some(base_codec::Json::Bool(true)) => true
+    Some(base_codec::Json::Bool(false)) => false
+    _ => false
+  }
+  let viewer_opt = match readops_core::json_val(args, "viewer") {
+    None | Some(base_codec::Json::Null) => None
+    v => v
+  }
+  let from = js_json::days_from_civil(year, 1, 1) * 86400000L - tz * 60000L
+  let to = js_json::days_from_civil(year + 1, 1, 1) * 86400000L - tz * 60000L
+  let since = match usage_since(db) {
+    Ok(s) => s
+    Err(e) => return Err(e)
+  }
+  let detail = match detail_since(db) {
+    Ok(d) => d
+    Err(e) => return Err(e)
+  }
+  let viewer_email = match viewer_opt {
+    Some(v) => match readops_core::json_val(v, "email") {
+      Some(base_codec::Json::Str(s)) => jscase::ascii_lower(jscase::trim(s))
+      _ => ""
+    }
+    None => ""
+  }
+  let viewer_sub = match viewer_opt {
+    Some(v) => match readops_core::json_val(v, "sub") {
+      Some(base_codec::Json::Str(s)) => jscase::trim(s)
+      _ => ""
+    }
+    None => ""
+  }
+  if viewer_email == "" && viewer_sub == "" {
+    return Ok(recap_empty_response(year, from, to, tz, since, detail, reading))
+  }
+  let viewer = readops_local::viewer_of(viewer_opt)
+  let visible = match readops_local::usage_groups(db, from, to, tz, viewer) {
+    Ok(gs) => gs
+    Err(e) => return Err(e)
+  }
+  if visible.length() == 0 {
+    return Ok(recap_empty_response(year, from, to, tz, since, detail, reading))
+  }
+  let thread_creators : Map[String, String] = Map::new()
+  let thread_own : Map[String, Bool] = Map::new()
+  let auto_thread_ids : Array[base_codec::Json] = []
+  let seen_auto_tid : Map[String, Bool] = Map::new()
+  for i in 0..<visible.length() {
+    let g = visible[i]
+    let sk = match g.session {
+      base_codec::Json::Str(s) => s
+      _ => ""
+    }
+    let is_auto = match g.person {
+      base_codec::Json::Str("system:auto") => true
+      _ => false
+    }
+    if is_auto && !sk.starts_with("channel:") {
+      match g.thread {
+        base_codec::Json::Num(d, _) if js_json::is_safe_integer(d) && d > 0.0 => {
+          let tk = d.to_int64().to_string()
+          if !seen_auto_tid.contains(tk) {
+            seen_auto_tid.set(tk, true)
+            auto_thread_ids.push(g.thread)
+          }
+        }
+        _ => ()
+      }
+    }
+  }
+  if auto_thread_ids.length() > 0 {
+    let mut off = 0
+    while off < auto_thread_ids.length() {
+      let end = if off + 500 < auto_thread_ids.length() { off + 500 } else { auto_thread_ids.length() }
+      let chunk : Array[base_codec::Json] = []
+      let marks = StringBuilder::new()
+      for j in off..<end {
+        if j > off { marks.write_string(", ") }
+        marks.write_string("?")
+        chunk.push(auto_thread_ids[j])
+      }
+      let sql = "SELECT id, surface, created_by FROM threads WHERE id IN (" + marks.to_string() + ")"
+      match db.all(sql, chunk) {
+        Ok(rows) => {
+          for r in rows {
+            let id_text = readops_core::js_text(readops_core::field(r, "id"))
+            if id_text == "" {
+              continue
+            }
+            if readops_chats::mb_json_eq(readops_core::field(r, "surface"), base_codec::json_str("chat")) {
+              thread_own.set(id_text, true)
+            }
+            match readops_core::field(r, "created_by") {
+              base_codec::Json::Str(cb) if cb != "" && cb != "system:auto" => thread_creators.set(id_text, cb)
+              _ => ()
+            }
+          }
+        }
+        Err(e) => return Err(readops_core::ReadError::Sql(e))
+      }
+      off = end
+    }
+  }
+  let (owners_map, _) = match resolve_usage_owners(db, visible, thread_creators, thread_own) {
+    Ok(v) => v
+    Err(e) => return Err(e)
+  }
+  let known = readops_core::Known::of(state.client, data, state.sep, ask)
+  let ref_matches : Map[String, Bool] = Map::new()
+  let matches_viewer_ref = fn(r : String) -> Result[Bool, readops_core::ReadError] {
+    if r == "" || r == "system:auto" {
+      return Ok(false)
+    }
+    match ref_matches.get(r) {
+      Some(m) => return Ok(m)
+      None => ()
+    }
+    let creator = match known.creator(base_codec::json_str(r)) {
+      Ok(c) => c
+      Err(e) => return Err(e)
+    }
+    let cid = match readops_core::json_val(creator, "id") {
+      Some(base_codec::Json::Str(s)) => jscase::trim(s)
+      _ => ""
+    }
+    let cemail = match readops_core::json_val(creator, "email") {
+      Some(base_codec::Json::Str(s)) => jscase::ascii_lower(jscase::trim(s))
+      _ => ""
+    }
+    let m = (viewer_sub != "" && cid == viewer_sub) ||
+    (viewer_email != "" && (jscase::ascii_lower(cid) == viewer_email || cemail == viewer_email))
+    ref_matches.set(r, m)
+    Ok(m)
+  }
+
+  let price_cache : Map[String, Option[readops_local::Price]] = Map::new()
+  let mut tot_cost_nano : Int64 = 0L
+  let mut tot_priced = false
+  let mut tot_unpriced = false
+  let mut tot_calls : Double = 0.0
+  let mut tot_input : Double = 0.0
+  let mut tot_cache_read : Double = 0.0
+  let mut tot_cache_write : Double = 0.0
+  let mut tot_output : Double = 0.0
+
+  let days_map : Map[String, RecapDayAgg] = Map::new()
+  let day_keys : Array[String] = []
+  let models_map : Map[String, RecapModelAgg] = Map::new()
+  let model_keys : Array[String] = []
+  let chats_map : Map[String, RecapChatAgg] = Map::new()
+  let chat_keys : Array[String] = []
+
+  for i in 0..<visible.length() {
+    let g = visible[i]
+    let sk = match g.session {
+      base_codec::Json::Str(s) => s
+      _ => ""
+    }
+    let is_channel = sk.starts_with("channel:")
+    let eff_ref = match g.person {
+      base_codec::Json::Str("system:auto") => if is_channel { "" } else { owners_map.get(sk).unwrap_or("") }
+      base_codec::Json::Str(p) => p
+      _ => ""
+    }
+    let matched = match matches_viewer_ref(eff_ref) {
+      Ok(b) => b
+      Err(e) => return Err(e)
+    }
+    if !matched {
+      continue
+    }
+    let cost_val = readops_local::cost_cached(state, price_cache, g)
+    let (cost_nano, is_priced) = match cost_val {
+      base_codec::Json::Num(c, _) => (recap_nano_of(c), true)
+      _ => (0L, false)
+    }
+    let cw = g.cache_write + g.cache_write_long
+    let tokens = g.input + g.cache_read + cw + g.output
+
+    tot_cost_nano = tot_cost_nano + cost_nano
+    if is_priced { tot_priced = true } else { tot_unpriced = true }
+    tot_calls = tot_calls + g.calls
+    tot_input = tot_input + g.input
+    tot_cache_read = tot_cache_read + g.cache_read
+    tot_cache_write = tot_cache_write + cw
+    tot_output = tot_output + g.output
+
+    match days_map.get(g.day) {
+      Some(d) => {
+        d.cost_nano = d.cost_nano + cost_nano
+        d.calls = d.calls + g.calls
+        d.tokens = d.tokens + tokens
+        if is_priced { d.priced = true }
+      }
+      None => {
+        let d = RecapDayAgg::{
+          day: g.day,
+          cost_nano: cost_nano,
+          calls: g.calls,
+          tokens: tokens,
+          priced: is_priced,
+        }
+        days_map.set(g.day, d)
+        day_keys.push(g.day)
+      }
+    }
+
+    match g.model {
+      base_codec::Json::Str(m) if m != "" => {
+        match models_map.get(m) {
+          Some(ma) => {
+            ma.cost_nano = ma.cost_nano + cost_nano
+            if is_priced { ma.priced = true } else { ma.unpriced = true }
+            ma.calls = ma.calls + g.calls
+            ma.tokens = ma.tokens + tokens
+          }
+          None => {
+            let ma = RecapModelAgg::{
+              model: m,
+              cost_nano: cost_nano,
+              priced: is_priced,
+              unpriced: !is_priced,
+              calls: g.calls,
+              tokens: tokens,
+            }
+            models_map.set(m, ma)
+            model_keys.push(m)
+          }
+        }
+      }
+      _ => ()
+    }
+
+    if !is_channel {
+      match g.thread {
+        base_codec::Json::Num(d, _) if js_json::is_safe_integer(d) && d > 0.0 => {
+          let tid = d.to_int64()
+          let tk = tid.to_string()
+          match chats_map.get(tk) {
+            Some(ca) => {
+              ca.cost_nano = ca.cost_nano + cost_nano
+              if is_priced { ca.priced = true } else { ca.unpriced = true }
+              ca.calls = ca.calls + g.calls
+              ca.tokens = ca.tokens + tokens
+            }
+            None => {
+              let ca = RecapChatAgg::{
+                thread: tid,
+                thread_json: g.thread,
+                cost_nano: cost_nano,
+                priced: is_priced,
+                unpriced: !is_priced,
+                calls: g.calls,
+                tokens: tokens,
+              }
+              chats_map.set(tk, ca)
+              chat_keys.push(tk)
+            }
+          }
+        }
+        _ => ()
+      }
+    }
+  }
+
+  let sorted_days = readops_core::stable_sort(day_keys, readops_local::utf8_order)
+  let days_arr : Array[base_codec::Json] = []
+  for i in 0..<sorted_days.length() {
+    match days_map.get(sorted_days[i]) {
+      Some(d) if d.cost_nano > 0L || d.calls > 0.0 => {
+        days_arr.push(
+          base_codec::json_arr([
+            base_codec::json_str(d.day),
+            base_codec::json_num(recap_dollars_of(d.cost_nano)),
+            base_codec::json_num(d.calls),
+            base_codec::json_num(d.tokens),
+            base_codec::json_int(if d.priced { 1 } else { 0 }),
+          ]),
+        )
+      }
+      _ => ()
+    }
+  }
+
+  let model_list : Array[RecapModelAgg] = []
+  for i in 0..<model_keys.length() {
+    match models_map.get(model_keys[i]) {
+      Some(ma) => model_list.push(ma)
+      None => ()
+    }
+  }
+  let sorted_models = readops_core::stable_sort(
+    model_list,
+    fn(a : RecapModelAgg, b : RecapModelAgg) -> Int {
+      let c1 = recap_cmp_desc_i64(a.cost_nano, b.cost_nano)
+      if c1 != 0 { return c1 }
+      let c2 = recap_cmp_desc_f64(a.tokens, b.tokens)
+      if c2 != 0 { return c2 }
+      let c3 = recap_cmp_desc_f64(a.calls, b.calls)
+      if c3 != 0 { return c3 }
+      readops_local::utf8_order(a.model, b.model)
+    },
+  )
+  let models_arr : Array[base_codec::Json] = []
+  for i in 0..<sorted_models.length() {
+    let m = sorted_models[i]
+    models_arr.push(
+      base_codec::json_obj([
+        ("model", base_codec::json_str(m.model)),
+        ("cost", base_codec::json_num(recap_dollars_of(m.cost_nano))),
+        ("priced", base_codec::json_bool(m.priced)),
+        ("unpriced", base_codec::json_bool(m.unpriced)),
+        ("calls", base_codec::json_num(m.calls)),
+        ("tokens", base_codec::json_num(m.tokens)),
+      ]),
+    )
+  }
+
+  let chat_list : Array[RecapChatAgg] = []
+  for i in 0..<chat_keys.length() {
+    match chats_map.get(chat_keys[i]) {
+      Some(ca) => chat_list.push(ca)
+      None => ()
+    }
+  }
+  let sorted_chats = readops_core::stable_sort(
+    chat_list,
+    fn(a : RecapChatAgg, b : RecapChatAgg) -> Int {
+      let c1 = recap_cmp_desc_i64(a.cost_nano, b.cost_nano)
+      if c1 != 0 { return c1 }
+      let c2 = recap_cmp_desc_f64(a.tokens, b.tokens)
+      if c2 != 0 { return c2 }
+      let c3 = recap_cmp_desc_f64(a.calls, b.calls)
+      if c3 != 0 { return c3 }
+      if a.thread < b.thread { -1 } else if a.thread > b.thread { 1 } else { 0 }
+    },
+  )
+  let cand_limit = if sorted_chats.length() < 32 { sorted_chats.length() } else { 32 }
+  let cand_ids : Array[base_codec::Json] = []
+  for i in 0..<cand_limit {
+    cand_ids.push(sorted_chats[i].thread_json)
+  }
+  let chats_arr : Array[base_codec::Json] = []
+  if cand_ids.length() > 0 {
+    let threads_by_id = match load_usage_threads_map(db, cand_ids) {
+      Ok(m) => m
+      Err(e) => return Err(e)
+    }
+    let need_first : Array[base_codec::Json] = []
+    for i in 0..<cand_limit {
+      let id = sorted_chats[i].thread_json
+      let id_text = readops_core::js_text(id)
+      match threads_by_id.get(id_text) {
+        Some(t) => {
+          let own = readops_chats::mb_json_eq(readops_core::field(t, "surface"), base_codec::json_str("chat"))
+          let title_null = match readops_core::field(t, "title") { base_codec::Json::Null => true; _ => false }
+          let auto_null = match readops_core::field(t, "auto_title") { base_codec::Json::Null => true; _ => false }
+          if !own && title_null && auto_null {
+            need_first.push(id)
+          }
+        }
+        None => ()
+      }
+    }
+    let first_texts_opt = load_usage_first_texts_map(db, need_first)
+    for i in 0..<cand_limit {
+      if chats_arr.length() >= 10 {
+        break
+      }
+      let ca = sorted_chats[i]
+      let id_text = readops_core::js_text(ca.thread_json)
+      let t = match threads_by_id.get(id_text) {
+        Some(row) => row
+        None => continue
+      }
+      let own = readops_chats::mb_json_eq(readops_core::field(t, "surface"), base_codec::json_str("chat"))
+      let title_null = match readops_core::field(t, "title") { base_codec::Json::Null => true; _ => false }
+      let auto_null = match readops_core::field(t, "auto_title") { base_codec::Json::Null => true; _ => false }
+      let first = if !own && title_null && auto_null {
+        match first_texts_opt {
+          Some(m) => m.get(id_text).unwrap_or(base_codec::json_null())
+          None => match readops_core::first_text(db, ca.thread_json) {
+            Ok(v) => v
+            Err(_) => base_codec::json_null()
+          }
+        }
+      } else {
+        base_codec::json_null()
+      }
+      let channel = if own {
+        base_codec::json_null()
+      } else {
+        let connect : Option[String] = match readops_core::field(t, "first_connect") {
+          base_codec::Json::Str(s) => Some(s)
+          _ => None
+        }
+        match known.channel(connect, readops_core::field(t, "channel")) {
+          Ok(ch) => ch
+          Err(e) => return Err(e)
+        }
+      }
+      let title = jscase::trim(readops_chats::chat_title(readops_core::thread_json(t), first, channel, "", ""))
+      if title == "" {
+        continue
+      }
+      chats_arr.push(
+        base_codec::json_obj([
+          ("thread", readops_local::i64_json(ca.thread)),
+          ("title", base_codec::json_str(title)),
+          ("cost", base_codec::json_num(recap_dollars_of(ca.cost_nano))),
+          ("priced", base_codec::json_bool(ca.priced)),
+          ("unpriced", base_codec::json_bool(ca.unpriced)),
+          ("calls", base_codec::json_num(ca.calls)),
+          ("tokens", base_codec::json_num(ca.tokens)),
+        ]),
+      )
+    }
+  }
+
+  let fields : Array[(String, base_codec::Json)] = [
+    ("year", base_codec::json_int(year)),
+    ("from", readops_local::i64_json(from)),
+    ("to", readops_local::i64_json(to)),
+    ("tz", readops_local::i64_json(tz)),
+    ("since", since),
+  ]
+  match detail {
+    base_codec::Json::Null => ()
+    _ => fields.push(("detailSince", detail))
+  }
+  fields.push(("reading", base_codec::json_bool(reading)))
+  fields.push(
+    (
+      "total",
+      base_codec::json_obj([
+        ("cost", base_codec::json_num(recap_dollars_of(tot_cost_nano))),
+        ("priced", base_codec::json_bool(tot_priced)),
+        ("unpriced", base_codec::json_bool(tot_unpriced)),
+        ("calls", base_codec::json_num(tot_calls)),
+        ("input", base_codec::json_num(tot_input)),
+        ("cacheRead", base_codec::json_num(tot_cache_read)),
+        ("cacheWrite", base_codec::json_num(tot_cache_write)),
+        ("output", base_codec::json_num(tot_output)),
+      ]),
+    ),
+  )
+  fields.push(("days", base_codec::json_arr(days_arr)))
+  fields.push(("models", base_codec::json_arr(models_arr)))
+  fields.push(("chats", base_codec::json_arr(chats_arr)))
+  Ok(base_codec::json_obj(fields))
+}

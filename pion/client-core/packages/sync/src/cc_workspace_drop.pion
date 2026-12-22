@@ -121,6 +121,7 @@ fn ClientCore::purge_workspace_memory(self : ClientCore, ws : String, stations :
     }
   }
   self.drop_workspace_workloads(ws, stations)
+  self.drop_workspace_recaps(ws, stations)
   self.membership.workspace_event_base.remove(ws)
   self.archive_forget_where(fn(st) { station_set.contains(st) || choose_scope_of(st) == ws })
   for st in self.archives_unconfirmed.keys() {

@@ -587,6 +587,7 @@ fn ClientCore::station_stream_opened(
   // (foreground & shown-only stream reads NEVER wait on `reconnect_bg_slots`)
   self.usage_stream_opened(st, resumed)
   self.workloads_stream_opened(st, resumed)
+  self.recaps_stream_opened(st)
   self.jobs_stream_opened(st, resumed)
   // (the logs shown read again as its stream opens: `sync.ts`' reconnect `readLog`)
   self.job_logs_opened(st)
@@ -668,6 +669,11 @@ fn ClientCore::slots_heard(self : ClientCore, st : String, path : String, bytes 
   if path.starts_with("/usage/workload?") {
     match self.workload_out.get(st + "\n" + path) {
       Some(k) => self.workload_places.heard(k, bytes)
+      None => ()
+    }
+  } else if path.starts_with("/usage/recap?") {
+    match self.recap_out.get(st + "\n" + path) {
+      Some(k) => self.recap_places.heard(k, bytes)
       None => ()
     }
   } else if path.starts_with("/usage?") {
@@ -848,6 +854,7 @@ pub fn ClientCore::station_memory_told(self : ClientCore, st : String, name : St
   } else if name == "usage" {
     self.read_profile_pace_if_shown(st, force=false)
     self.usage_event_told(st, data)
+    self.refresh_station_recaps_shown(st)
   } else if name == "chat-moved" {
     self.chat_move_told(st, data)
   } else if name == "session-came" {
@@ -983,6 +990,7 @@ pub fn ClientCore::topic_hidden(self : ClientCore, topic : protocol::Topic) -> U
   if topic.name == "profilesOverview" { self.profiles_overview_hidden(topic) }
   if topic.name == "profiles" { self.profile_rows_hidden(topic) }
   if topic.name == "usage" || topic.name == "fleet" { self.usage_topic_hidden(topic) }
+  if topic.name == "usageRecap" { self.recap_topic_hidden(topic) }
   self.host_topics_moved(topic)
   self.transcripts_hidden(topic)
   self.rates_topic_moved(topic)

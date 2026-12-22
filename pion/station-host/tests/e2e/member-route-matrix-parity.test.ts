@@ -3,8 +3,10 @@ import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { test } from "node:test";
 import { readOnlyMay } from "../../../../station/src/api/admin.ts";
+import { Store } from "../../../../station/src/store/store.ts";
 import { Twins, skip, type Station } from "./cross-engine-harness.ts";
 
 const ROUTES = [
@@ -72,6 +74,7 @@ const ROUTES = [
   "GET /tools/access",
   "GET /usage",
   "GET /usage/calls/:p",
+  "GET /usage/recap",
   "GET /usage/workload",
   "GET /workspace-settings",
   "GET /workspaces",
@@ -463,7 +466,7 @@ function request({ s, key, thread }: Chat, route: string) {
     "/sessions/delete": { subchats: [] },
     "/batch": { gets: ["/sessions"] },
   };
-  const query = path === "/search" ? "?q=example" : ["/drive/list", "/drive/stat", "/drive/read"].includes(path)
+  const query = path === "/search" ? "?q=example" : path === "/usage/recap" ? "?year=2026&tz=0" : ["/drive/list", "/drive/stat", "/drive/read"].includes(path)
     ? "?root=" + encodeURIComponent(s.out) + (path === "/drive/list" ? "" : "&path=sample.txt") : "";
   return s.ask(method, path + query, method === "GET" ? undefined : bodies[path] ?? {});
 }
@@ -485,7 +488,7 @@ test("member routes on Node and Pion through the mesh", { skip, timeout: 60_000 
     const differences: string[] = [];
     const category = (status: number) => [403, 404].includes(status) ? status : Math.floor(status / 100);
     const mustSucceed = new Set(["GET /sessions/:p", "GET /threads/:p", "GET /jobs/:p", "GET /folders",
-      "PUT /folders", "POST /folders/migrate-from-projects"]);
+      "PUT /folders", "POST /folders/migrate-from-projects", "GET /usage/recap"]);
     const as = (role: string, ws = "w1") => Promise.all(chats.map(({ s }) => twins.connect(s, role, ws)));
     await as("member", "w2");
     for (const route of ["GET /sessions/:p", "GET /threads/:p", "GET /jobs/:p", "PUT /sessions/:p/pin", "PUT /threads/:p/read", "POST /jobs/:p/stop"]) {
@@ -511,6 +514,112 @@ test("member routes on Node and Pion through the mesh", { skip, timeout: 60_000 
       }
     }
     assert.deepEqual(differences, []);
+  } finally {
+    await twins.stop();
+  }
+});
+
+function recapEtagOf(headers?: Record<string, string>): string {
+  if (!headers) return "";
+  for (const [k, v] of Object.entries(headers)) {
+    if (k.toLowerCase() === "etag") return v;
+  }
+  return "";
+}
+
+test("Node and Pion twins return identical 200 JSON, identical ETag, 304 on If-None-Match, and isolate viewers on GET /usage/recap", { skip, timeout: 60_000 }, async () => {
+  const twins = new Twins();
+  try {
+    await twins.start([]);
+    for (const kind of ["node", "pion"] as const) {
+      const s = await twins.station(kind, { later: true });
+      twins.stations.push(s);
+      const st = Store.open(join(s.data, "stillfail.db"));
+      const at2026 = Date.UTC(2026, 6, 4, 15, 0, 0);
+      const at2025 = Date.UTC(2025, 6, 4, 15, 0, 0);
+      st.insertSession({
+        key: "s-lin",
+        connect: "ember",
+        runtime: "claude",
+        profile: "cc",
+        workspace: "/w/s-lin",
+        token: "s-lin",
+        createdAt: at2026,
+        lastActiveAt: at2026,
+        createdBy: "lin@example.com",
+        ws: null,
+      });
+      st.insertSession({
+        key: "s-pat",
+        connect: "ember",
+        runtime: "claude",
+        profile: "cc",
+        workspace: "/w/s-pat",
+        token: "s-pat",
+        createdAt: at2026,
+        lastActiveAt: at2026,
+        createdBy: "pat@example.com",
+        ws: null,
+      });
+      const thLin = st.openThreadOf("ember", "CHAT", "t-lin", "Lin Year Chat", "lin@example.com", "s-lin");
+      const thPat = st.openThreadOf("ember", "CHAT", "t-pat", "Pat Year Chat", "pat@example.com", "s-pat");
+      st.recordUsage("/lin.jsonl", { session: "s-lin", offset: 2, model: null }, "claude", [
+        [
+          { id: "u1", at: at2026, model: "claude-opus-5-5", subagent: false, fast: false, input: 10_000, cacheRead: 2000, cacheWrite: 500, cacheWriteLong: 0, output: 3000, calls: 4, context: null, window: null },
+          { turn: null, person: "system:auto", thread: thLin.id, profile: "cc" },
+        ],
+        [
+          { id: "u2", at: at2025, model: "claude-opus-5-5", subagent: false, fast: false, input: 99_000, cacheRead: 0, cacheWrite: 0, cacheWriteLong: 0, output: 9000, calls: 9, context: null, window: null },
+          { turn: null, person: "lin@example.com", thread: thLin.id, profile: "cc" },
+        ],
+      ]);
+      st.recordUsage("/pat.jsonl", { session: "s-pat", offset: 1, model: null }, "claude", [
+        [
+          { id: "u3", at: at2026, model: "claude-sonnet-5-5", subagent: false, fast: false, input: 4000, cacheRead: 0, cacheWrite: 0, cacheWriteLong: 0, output: 1000, calls: 2, context: null, window: null },
+          { turn: null, person: "pat@example.com", thread: thPat.id, profile: "cc" },
+        ],
+      ]);
+      st.close();
+    }
+    await Promise.all(twins.stations.map((s) => twins.launch(s)));
+    const [node, pion] = twins.stations;
+
+    // Viewer 1: lin@example.com -> identical 200 JSON + identical ETag + 304 on If-None-Match
+    await Promise.all(twins.stations.map((s) => twins.connect(s, "member", "w1", { sub: "u-lin", email: "lin@example.com", name: "Lin" })));
+    const [nLin, pLin] = await Promise.all([
+      node.ask("GET", "/usage/recap?year=2026&tz=0"),
+      pion.ask("GET", "/usage/recap?year=2026&tz=0"),
+    ]);
+    assert.equal(nLin.status, 200);
+    assert.equal(pLin.status, 200);
+    assert.deepEqual(pLin.json, nLin.json, "Node and Pion 200 JSON must match identically for lin");
+    assert.equal(nLin.json.total.calls, 4);
+    const nEtag = recapEtagOf(nLin.headers);
+    const pEtag = recapEtagOf(pLin.headers);
+    assert.ok(nEtag.length > 0, "Node must return ETag");
+    assert.equal(pEtag, nEtag, "Node and Pion must produce identical ETag");
+
+    const [n304, p304] = await Promise.all([
+      node.ask("GET", "/usage/recap?year=2026&tz=0", undefined, { "if-none-match": nEtag }),
+      pion.ask("GET", "/usage/recap?year=2026&tz=0", undefined, { "if-none-match": pEtag }),
+    ]);
+    assert.equal(n304.status, 304, "Node must return 304 on If-None-Match");
+    assert.equal(p304.status, 304, "Pion must return 304 on If-None-Match");
+
+    // Viewer 2: pat@example.com with lin's ETag -> 200, different ETag, isolated data, identical across Node & Pion
+    await Promise.all(twins.stations.map((s) => twins.connect(s, "member", "w1", { sub: "u-pat", email: "pat@example.com", name: "Pat" })));
+    const [nPat, pPat] = await Promise.all([
+      node.ask("GET", "/usage/recap?year=2026&tz=0", undefined, { "if-none-match": nEtag }),
+      pion.ask("GET", "/usage/recap?year=2026&tz=0", undefined, { "if-none-match": pEtag }),
+    ]);
+    assert.equal(nPat.status, 200, "Node must not 304 across viewers");
+    assert.equal(pPat.status, 200, "Pion must not 304 across viewers");
+    assert.deepEqual(pPat.json, nPat.json, "Node and Pion 200 JSON must match identically for pat");
+    assert.equal(nPat.json.total.calls, 2);
+    const nPatEtag = recapEtagOf(nPat.headers);
+    const pPatEtag = recapEtagOf(pPat.headers);
+    assert.notEqual(nPatEtag, nEtag, "Viewer ETags must differ");
+    assert.equal(pPatEtag, nPatEtag, "Node and Pion pat ETags must match");
   } finally {
     await twins.stop();
   }
