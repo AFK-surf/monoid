@@ -982,7 +982,7 @@ fn recap_native_year_node(slot : view::View, sess : RecapSession, nat : RecapNat
       |> ignore
       card.scrolls(view::Scroll::new(), slop=ui::touch_slop(), bar=ui::tree_scroll_bar(), fn(sc) {
         sc.pick(fn() { sess.summary_sig.get() }, fn(c, _) {
-          recap_poster_canvas_node(c, sess.summary, false, avail_w=Some(panel_avail_w))
+          recap_poster_canvas_node(c, sess.summary, false, avail_w=Some(panel_avail_w), frosted=winter_snow_on())
         }, loc=nr_loc)
       })
     }, loc=nr_loc)
@@ -996,6 +996,8 @@ fn recap_native_year_node(slot : view::View, sess : RecapSession, nat : RecapNat
       }, Some("download"), true, fn() { recap_export_poster_3x(sess, false) }, compact=btn_compact)
     }, loc=nr_loc)
     |> ignore
+    // (the summary's cards frosted over, wiped clear by the pointer: over the panel, under none of its presses)
+    winter_snow_frost_layer_node(panel)
   }, loc=nr_loc)
 }
 

@@ -1602,6 +1602,8 @@ fn composer_box_node(foot : view::View, src : sfbase::Source, r : sfbase::ChatRe
       Option::None => .By(fn() { if sfbase::speech_holds(w.key) { Option::None } else { Some(.IBeam) } })
     }, loc="src/sfpages/composer_node.pion@stillfail")
     |> ignore
+    // (winter snow's crest on its top edge: STILLFAIL_SNOW alone)
+    sfnoel::snow_ledge(box, "composer:" + w.key, radius=signals::untracked(box_radius))
     // (its solid edge in Comma's look, where its glass is drawn solid: a layer of its own under all it holds, so what
     // hangs on a corner of what waits in it (a quote's ✕) is drawn over the edge, not cut by it; none made otherwise)
     if comma_solid_edge {
