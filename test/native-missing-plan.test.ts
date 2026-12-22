@@ -3294,6 +3294,46 @@ test("pipeline.yml plan gives a lone mesh the same dedicated job as a split buil
   }
 });
 
+test("pipeline.yml plan routes reader-only linux-x64 builds to natives-readers-linux on branches only", { skip: process.platform === "win32" }, (t) => {
+  const run = nativesStep(t);
+  const cases = [
+    ["station-pion:linux-x64"],
+    ["pion-reader:linux-x64"],
+    ["pion-reader:linux-x64", "station-pion:linux-x64"],
+  ];
+  // (a) pull_request and merge_group: reader-only linux-x64 goes to natives-readers-linux without starting natives-build-linux.
+  for (const [event, ref] of [["pull_request", "refs/pull/42/merge"], ["merge_group", "refs/heads/gh-readonly-queue/main/pr-42"]] as const) {
+    for (const parts of cases) {
+      const { out } = run(event, { station: "true" }, parts, ref);
+      assert.equal(out.linux_host_matrix, '{"include":[]}', `${event} ${parts.join(" ")}`);
+      assert.deepEqual(JSON.parse(out.linux_host_readers_matrix!).include, [
+        { target: "linux-x64", parts: parts.join(" ") },
+      ], `${event} ${parts.join(" ")}`);
+      const manifests = out.branch_manifests!.split(" ").filter(Boolean);
+      assert.ok(manifests.includes("natives-linux-x64-readers"), `${event} ${parts.join(" ")}: ${out.branch_manifests}`);
+      assert.ok(!manifests.includes("natives-linux-x64"), `${event} ${parts.join(" ")}: ${out.branch_manifests}`);
+    }
+    // (c) Non-reader linux-x64 missing alongside station-pion (without shell-station) stays merged in one VM.
+    const mixed = run(event, { station: "true" }, ["runner:linux-x64", "station-pion:linux-x64"], ref).out;
+    assert.deepEqual(JSON.parse(mixed.linux_host_matrix!).include, [
+      { target: "linux-x64", slot: "default", label: "linux-x64", parts: "runner:linux-x64 station-pion:linux-x64" },
+    ], `${event} mixed`);
+    assert.equal(mixed.linux_host_readers_matrix, '{"include":[]}', `${event} mixed`);
+    const mixedManifests = mixed.branch_manifests!.split(" ").filter(Boolean);
+    assert.ok(mixedManifests.includes("natives-linux-x64"), `${event} mixed: ${mixed.branch_manifests}`);
+    assert.ok(!mixedManifests.includes("natives-linux-x64-readers"), `${event} mixed: ${mixed.branch_manifests}`);
+  }
+  // (b) main keeps reader-only linux-x64 in natives-build-linux for mq-station-pion reuse and publishing.
+  for (const parts of cases) {
+    const { out } = run("push", { station: "true" }, parts, "refs/heads/main");
+    assert.deepEqual(JSON.parse(out.linux_host_matrix!).include, [
+      { target: "linux-x64", slot: "default", label: "linux-x64", parts: parts.join(" ") },
+    ], `main ${parts.join(" ")}`);
+    assert.equal(out.linux_host_readers_matrix, '{"include":[]}', `main ${parts.join(" ")}`);
+    assert.equal(out.branch_manifests, "", `main ${parts.join(" ")}`);
+  }
+});
+
 test("the mesh gate pins a late producer and never asks a session to build", { skip: process.platform === "win32" }, (t) => {
   const dir = mkdtempSync(join(tmpdir(), "gate-mesh-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));

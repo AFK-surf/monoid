@@ -265,6 +265,20 @@ jobs:
       # keys are the sources' hashes: scripts/native.ts). None, and they are skipped. A branch's Apple parts only where
       # a job of its uses them (check-mac, mac-build: station, desktop-build: release_smoke): a part main had not yet
       # published held every branch, a page's or the cloud's too, on natives-mac (2026-11-17).
+      # Keep lengthy notes here (not inside `run:`) because `vars.MINI1` makes GitHub Actions compile `run:` into a
+      # `format(...)` expression capped at 21,000 characters:
+      # - One `native.ts missing` for every list below, split here: each call started Node, listed the release and read
+      #   the checkout's keys again, three to eight calls 20-40 s of plan (main 44674271258, 2026-11-20). `pick` is what
+      #   of $all is in the lists named (each part:target, as the BRANCH_ lists say them), in $all's order.
+      # - Separate heavy independent Rust builds (shell-station and mesh) onto their own VMs so a Cargo.lock bump never
+      #   compiles two 200-crate iroh trees on one 4-core runner, and group the same entries by consumer so Android and
+      #   web releases can start as soon as their own native parts are ready.
+      # - On branches, route reader-only linux-x64 builds to natives-readers-linux so station-host-sessions skips
+      #   waiting for them.
+      # - Where natives-mac and natives-mac-reader build (their runs-on, as JSON): Mini1's quick runner for main, for a
+      #   branch's reader, and for a branch missing mesh or shell-apple (cold builds of the first two there took 228
+      #   and 323 s before packing; Mini1's pionc CAS stays on its disk). The lighter parts use macos-26, and every run
+      #   while vars.MINI1 is 'off'.
       - id: natives
         env:
           GH_TOKEN: ${{ github.token }}
@@ -278,9 +292,6 @@ jobs:
             echo "mac_shell_key=$mac_shell_key" >> "$GITHUB_OUTPUT"
             echo "mac_ghostty_vt_key=$mac_ghostty_vt_key" >> "$GITHUB_OUTPUT"
           fi
-          # One `native.ts missing` for every list below, split here: each call started Node, listed the release and
-          # read the checkout's keys again, three to eight calls 20-40 s of plan (main 44674271258, 2026-11-20). `pick`
-          # is what of $all is in the lists named (each part:target, as the BRANCH_ lists say them), in $all's order.
           pick() { printf '%s\n' $all | awk 'BEGIN { for (i = 1; i < ARGC; i++) w[ARGV[i]] = 1; ARGC = 1 } $0 in w' "$@"; }
           # With pipefail, an early grep match can give printf SIGPIPE and make the match look absent.
           needs_mini() { [[ ${missing_mac:-} =~ (^|[[:space:]])(mesh|rescue|shell-apple):darwin-arm64($|[[:space:]]) ]]; }
@@ -459,9 +470,6 @@ jobs:
             missing_mac_station_pion=""
           fi
           echo "mac_bundle_from_host=$mac_bundle_from_host" >> "$GITHUB_OUTPUT"
-          # Separate heavy independent Rust builds (shell-station and mesh) onto their own VMs so a Cargo.lock bump
-          # never compiles two 200-crate iroh trees on one 4-core runner, and group the same entries by consumer
-          # so Android and web releases can start as soon as their own native parts are ready.
           host_matrix_entries=()
           android_matrix_entries=()
           wasm_matrix_entries=()
@@ -514,7 +522,12 @@ jobs:
               fi
             else
               parts=$(printf '%s\n' "$target_parts" | xargs)
-              t_entries+=("$(jq -cn --arg target "$target" --arg slot "default" --arg label "$target" --arg parts "$parts" '{target: $target, slot: $slot, label: $label, parts: $parts}')")
+              other=$({ printf '%s\n' "$target_parts" | grep -vE '^(pion-reader|station-pion):' || true; } | xargs)
+              if [ "$GITHUB_REF" != refs/heads/main ] && [ "$target" = linux-x64 ] && [ -z "$other" ]; then
+                t_readers+=("$(jq -cn --arg target "$target" --arg parts "$parts" '{target: $target, parts: $parts}')")
+              else
+                t_entries+=("$(jq -cn --arg target "$target" --arg slot "default" --arg label "$target" --arg parts "$parts" '{target: $target, slot: $slot, label: $label, parts: $parts}')")
+              fi
             fi
             case "$target" in
               linux-x64)
@@ -565,10 +578,6 @@ jobs:
             echo "missing ($kind): ${list:-none}"
             echo "natives_$kind=$([ -n "$list" ] && echo needed || echo ready)" >> "$GITHUB_OUTPUT"
           done
-          # Where natives-mac and natives-mac-reader build (their runs-on, as JSON): Mini1's quick runner for main, for a
-          # branch's reader, and for a branch missing mesh or shell-apple (cold builds of the first two there took 228 and
-          # 323 s before packing; Mini1's pionc CAS stays on its disk). The lighter parts use macos-26, and every run while
-          # vars.MINI1 is 'off'.
           if [ "${{ vars.MINI1 }}" != off ] && { [ "$GITHUB_REF" = refs/heads/main ] || needs_mini; }; then
             natives_mac_runner='["self-hosted","quick"]'
           else
@@ -1101,11 +1110,12 @@ jobs:
       STATION_PION_PATHS: *station-pion-native-paths
     steps: *hosted-build-steps
 
-  # Linux x64 readers deferred from natives-build-linux when shell-station:linux-x64 was rebuilt in the same run.
+  # Linux x64 readers deferred from natives-build-linux when shell-station:linux-x64 was rebuilt,
+  # or run alone on branches when only linux-x64 readers are missing.
   natives-readers-linux:
     name: natives-readers-linux (${{ matrix.target }})
     needs: [plan, natives-build-linux]
-    if: ${{ !cancelled() && needs.natives-build-linux.result == 'success' && needs.plan.outputs.linux_host_readers_matrix != '{"include":[]}' }}
+    if: ${{ !cancelled() && needs.plan.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.natives-build-linux.result) && needs.plan.outputs.linux_host_readers_matrix != '{"include":[]}' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
@@ -3554,7 +3564,7 @@ jobs:
             pion-station-toolchain-linux-x64-v1-${{ hashFiles('pion/station/TOOLCHAIN') }}
             pion-station-host-toolchain-${{ runner.os }}-
       - uses: ./.github/actions/natives
-        with: { targets: linux-x64, manifests: "${{ needs.plan.outputs.branch_manifests }}" }
+        with: { targets: linux-x64, exclude-parts: 'pion-reader,station-pion', manifests: "${{ needs.natives-build-linux.result == 'success' && needs.plan.outputs.branch_manifests || '' }}" }
       - name: Install native Linux station shell and runner
         env:
           GH_TOKEN: ${{ github.token }}
