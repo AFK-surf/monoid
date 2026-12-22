@@ -317,6 +317,7 @@ fn emit_topic_refresh_sliced(
       if sub.auth_gen == ag && sub.vault_gen == vg {
         sub.unseen_focus_val = None
         sub.unseen_change = true
+        drop_chat_stamp(sess, sub.id)
         continue
       }
     }
@@ -369,6 +370,7 @@ fn emit_topic_refresh_sliced(
       // (a refusal said once as it comes, the value let go of so the next is said whole: `routing.ts`' `err`, an
       // account signed out among them)
       Some(protocol::CoreEvent::Err(eid, err)) => {
+        drop_chat_stamp(sess, sub.id)
         let said = err.code + "\n" + err.message
         if sub.last_err != Some(said) {
           sub.last_err = Some(said)
@@ -381,6 +383,7 @@ fn emit_topic_refresh_sliced(
         }
       }
       Some(protocol::CoreEvent::Value(_, new_val, _)) => {
+        let fresh_stamp = if topic_name == "chat" { sess.refreshes.chat_stamps.get(sub.id) } else { None }
         sub.last_err = None
         // (what went last went under other generations: this one goes whole, `store.ts` `#flush`)
         let (ag, vg) = runtime_gens(sess, sub.topic)
@@ -393,8 +396,15 @@ fn emit_topic_refresh_sliced(
         }
         let last = if same_gen { sub.last_val } else { None }
         match last {
-          Some(prev_val) => emit_runtime_chat_patched(sess, sub, prev_val, new_val)
+          Some(prev_val) => {
+            let tracked_ok = emit_runtime_chat_patched_tracked(sess, sub, prev_val, new_val)
+            if tracked_ok && fresh_stamp is Some(e) && sub.last_val is Some(lv) &&
+            (!e.stamp.raw_md_bus || (typed_sub(sub) && core_bus::active_gen() > 0)) {
+              put_chat_stamp(sess, sub.id, ChatStampEntry::{ ..e, bound_sub: Some(sub), rendered: lv })
+            }
+          }
           None => {
+            drop_chat_stamp(sess, sub.id)
             note_runtime_sent(sess, sub, Some(new_val))
             // its first value after `Waiting`: what it was asked with taken now (`store.ts` `#flush`'s `#first`)
             let asked = sub.asked
@@ -411,11 +421,15 @@ fn emit_topic_refresh_sliced(
             let emit_from = if timed_emit { sess.core.spent_from() } else { 0L }
             emit_runtime(sess, sub, fev, whole=Some(new_val))
             if timed_emit { sess.core.spent_to("chat.emit", emit_from) }
+            if fresh_stamp is Some(e) && sub.last_val is Some(lv) &&
+            (!e.stamp.raw_md_bus || (typed_sub(sub) && core_bus::active_gen() > 0)) {
+              put_chat_stamp(sess, sub.id, ChatStampEntry::{ ..e, bound_sub: Some(sub), rendered: lv })
+            }
             pool_chats_sent(sess, sub.topic)
           }
         }
       }
-      _ => ()
+      _ => drop_chat_stamp(sess, sub.id)
     }
     finish_runtime_chat_opening(sess, opening, sess.sh.rt.now(), began, mark, got is Some(protocol::CoreEvent::Err(_, _)))
   }
@@ -451,12 +465,38 @@ fn evaluate_runtime_topic(
 ) -> Option[protocol::CoreEvent] {
   // (a value put together now: the minute the views are made for moves to its own, `cc_minute_clock.pion`)
   sess.core.minute_clock_made(topic.name)
+  drop_chat_stamp(sess, id)
   match topic.name {
     "chats" => sess.core.answer_chats_topic(id, topic, runtime_topic_host(sess), changed_keys=changed_keys, header_only=header_only, work=chat_work, for_sub=true)
     // (to go typed on the bus on now, `typed_sub`: its agents' trees as their kept JSON, never read on the way)
     "chat" => {
       let raw_md_bus = bus_id(id) && core_bus::typed_enabled() && core_bus::active_gen() > 0
-      sess.core.answer_chat_topic(id, topic, runtime_topic_host(sess), read_parent=match opening { Some(t) => t.read_parent; None => None }, raw_md_bus~)
+      let host = runtime_topic_host(sess)
+      let res = sess.core.answer_chat_topic(id, topic, host, read_parent=match opening { Some(t) => t.read_parent; None => None }, raw_md_bus~)
+      if sess.refreshes.w196_fast_send_enabled {
+        match res {
+          Some(protocol::CoreEvent::Value(_, rendered, _)) => {
+            let resolved = sess.core.chat_sub_resolved_target(id)
+            match sess.core.make_chat_render_stamp(topic, rendered, host, raw_md_bus, sess.db.write_generation(), resolved) {
+              Some(stamp) => {
+                let (ag, vg) = runtime_gens(sess, topic)
+                put_chat_stamp(sess, id, ChatStampEntry::{
+                  bound_sub: None,
+                  rendered,
+                  epoch: sess.core.account_epoch,
+                  auth_gen: ag,
+                  vault_gen: vg,
+                  topic_key: protocol::topic_key(topic),
+                  stamp,
+                })
+              }
+              None => ()
+            }
+          }
+          _ => ()
+        }
+      }
+      res
     }
     "stations" => sess.core.answer_stations_topic(id, topic, runtime_topic_host(sess))
     "loginSessions" => Some(login_sessions_topic(sess, id, topic, shown=shown))
@@ -468,6 +508,14 @@ fn evaluate_runtime_topic(
 fn emit_runtime_chat_patched(
   sess : RuntimeSession, sub : RuntimeSub, prev_val : base_codec::Json, new_val : base_codec::Json,
 ) -> Unit {
+  let _ = emit_runtime_chat_patched_tracked(sess, sub, prev_val, new_val)
+}
+
+// Same as `emit_runtime_chat_patched`, returning `false` when `raw_md_bus` had to be materialized back to JSON.
+fn emit_runtime_chat_patched_tracked(
+  sess : RuntimeSession, sub : RuntimeSub, prev_val : base_codec::Json, new_val : base_codec::Json,
+) -> Bool {
+  drop_chat_stamp(sess, sub.id)
   let topic_name = sub.topic.name
   let spec = if sub.keyed { protocol::spec_for_topic(topic_name) } else { None }
   let prior = protocol::SharedValue::{ value: prev_val, source: sub.source.unwrap_or(prev_val) }
@@ -487,9 +535,10 @@ fn emit_runtime_chat_patched(
       let whole = materialize_raw_md(shared.value, sess.core.md_store.trees())
       sub.last_val = Some(whole)
       emit_sub(sess.core, sub.topic, protocol::CoreEvent::Value(sub.id, whole, None))
+      return false
     } else if chat_json_whole(sess, sub, shared.value) {
       // (typed views off since it was made, or since what went last went typed: whole, `chat_json_whole`)
-      ()
+      return false
     } else if sub.keyed {
       let ops = sub.walks.changes(prev_val, shared.value, spec)
       if ops.length() > 0 {
@@ -514,4 +563,5 @@ fn emit_runtime_chat_patched(
       emit_sub(sess.core, sub.topic, vev)
     }
   }
+  true
 }

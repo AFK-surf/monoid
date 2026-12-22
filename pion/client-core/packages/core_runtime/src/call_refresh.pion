@@ -26,6 +26,8 @@ struct CallRefresh {
   single : Bool
   mut events : Int
   mut target : Option[(String, Int)]
+  mut outbox_queued : Option[(String, Int, String)]
+  mut frame_clean_send : Bool
 }
 
 fn chat_call_refresh(sess : RuntimeSession, req : protocol::CoreRequest) -> Option[CallRefresh] {
@@ -45,7 +47,7 @@ fn chat_call_refresh(sess : RuntimeSession, req : protocol::CoreRequest) -> Opti
         empty: box.waiting() == 0 && sess.refreshes.left() == 0, chat: sess.db.table_generation("chat"), agent: sess.db.table_generation("chat_agent"),
         no_prior: sess.refreshes.left() == 0,
         single: box.waiting() == 0 && !sess.db.is_read_only() && !opt_str_param(p, "session").unwrap_or("").starts_with("new:"),
-        events: -1, target: None,
+        events: -1, target: None, outbox_queued: None, frame_clean_send: false,
       })
     }
     _ => None

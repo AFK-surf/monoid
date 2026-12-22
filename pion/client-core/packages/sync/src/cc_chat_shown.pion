@@ -78,9 +78,22 @@ fn ClientCore::chat_shown_out(self : ClientCore, v : base_codec::Json, station :
     }
     _ => ()
   }
+  let mut thread_created_at : Option[Int64] = None
+  let mut thread_last_msg_at : Option[Int64] = None
   match base_codec::json_get(v, "thread") {
     Some(base_codec::Json::Obj(_)) => {
       let thread = base_codec::json_get(v, "thread").unwrap_or(base_codec::Json::Null)
+      thread_created_at = match base_codec::json_get(thread, "createdAt") {
+        Some(base_codec::Json::Num(n, _)) if n >= 0.0 => Some(n.to_int64())
+        _ => None
+      }
+      thread_last_msg_at = match base_codec::json_get(thread, "lastMessage") {
+        Some(lm) => match base_codec::json_get(lm, "createdAt") {
+          Some(base_codec::Json::Num(n, _)) if n >= 0.0 => Some(n.to_int64())
+          _ => None
+        }
+        None => None
+      }
       let with_creator = match base_codec::json_get(thread, "creator") {
         Some(creator) => present::cj_with(thread, "creator", person(creator))
         None => thread
@@ -120,13 +133,13 @@ fn ClientCore::chat_shown_out(self : ClientCore, v : base_codec::Json, station :
     Some(t) => {
       let tk = protocol::topic_key(t)
       let shaped = match self.device_pages.chat_shaped.get(tk) {
-        Some((prev_raw, prev_shaped)) => present::as_shaped_struct_reuse("ChatView", out, prev_raw, prev_shaped, tolerant=true)
+        Some((prev_raw, prev_shaped, _, _)) => present::as_shaped_struct_reuse("ChatView", out, prev_raw, prev_shaped, tolerant=true)
         None => present::as_shaped("ChatView", out, tolerant=true)
       }
       match shaped {
         base_codec::Json::Null => out
         x => {
-          self.device_pages.put_chat_shaped(tk, out, x)
+          self.device_pages.put_chat_shaped(tk, out, x, thread_created_at, thread_last_msg_at)
           x
         }
       }
