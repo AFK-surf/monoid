@@ -283,7 +283,7 @@ fn build_overview_fields(
     ("slackUsers", {
       let su : Array[base_codec::Json] = []
       if by != "" {
-        match db.all("SELECT slack_user FROM identities WHERE viewer = ?1 ORDER BY at", [base_codec::json_str(by)]) {
+        match db.all("SELECT slack_user FROM identities WHERE lower(viewer) = lower(?1) ORDER BY at", [base_codec::json_str(by)]) {
           Ok(rows) => {
             for r in rows {
               let u = text_column(r, "slack_user")

@@ -818,6 +818,29 @@ fn handle_connect_inbound(w : Option[World], db : sql_db::Db, owner : TurnOwner,
       // (who said it, by the email their platform says of them, asked as it comes: starter_email.pion)
       let kind = { let k = ev.kind; let dash = k.index_of("-"); if dash > 0 { k.slice(0, dash) } else { k } }
       let _ = ask_starter_email(owner.stop, data, ws.unwrap_or(""), ev.connect_id, kind, ev.author, owner.box, now)
+      // If `userEmail` was already cached (e.g. resolved before the member joined or via another path),
+      // `ask_starter_email` skips the lookup; emit `PlatformIdentityResolved` once if still unbound.
+      if ev.author != "" {
+        match remote_meta_cache_get(ev.connect_id, "userEmail", ev.author) {
+          Some(cached_email) if cached_email.trim() != "" => {
+            let already_bound = match db.first("SELECT 1 FROM identities WHERE slack_user = ?1 LIMIT 1", [base_codec::json_str(ev.author)]) {
+              Ok(Some(_)) => true
+              _ => false
+            }
+            if !already_bound {
+              if owner.box.try_send(Request::PlatformIdentityResolved(PlatformIdentityResolved::{
+                ws: ws.unwrap_or(""),
+                connect: ev.connect_id,
+                user: ev.author,
+                email: cached_email,
+              })) {
+                wake()
+              }
+            }
+          }
+          _ => ()
+        }
+      }
       // (each new session asked of its first message: its tier, its listing: model_tiers.pion `ask_new`)
       let visibility = if ev.kind == "slack-edit" { "show" } else { connect_visibility(cfg, ev.connect_id, false) }
       // (a chat already there that a new session joined keeps its listing: only one this message began is asked of)

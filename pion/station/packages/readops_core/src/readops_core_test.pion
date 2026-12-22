@@ -177,6 +177,34 @@ test "readops_core: common helpers is_mine, said_before, ending_of, parsed_threa
   assert(is_mine("bob@example.com", ["U999"], p_slack))
   assert(!is_mine("bob@example.com", ["U888"], p_slack))
 
+  let p_feishu = base_codec::json_obj([
+    ("id", base_codec::json_str("slack:fs1:ou_test_alice")),
+    ("via", base_codec::json_str("feishu")),
+  ])
+  assert(is_mine("alice@example.com", ["ou_test_alice"], p_feishu))
+  assert(!is_mine("alice@example.com", ["ou_test_bob"], p_feishu))
+
+  let p_feishu_hub = base_codec::json_obj([
+    ("id", base_codec::json_str("slack:fs1@hub:ou_test_alice")),
+    ("via", base_codec::json_str("feishu")),
+  ])
+  assert(is_mine("alice@example.com", ["ou_test_alice"], p_feishu_hub))
+
+  let p_legacy_bare = base_codec::json_obj([
+    ("id", base_codec::json_str("ou_test_alice")),
+    ("email", base_codec::json_str("ou_test_alice")),
+    ("via", base_codec::json_str("cloud")),
+  ])
+  assert(is_mine("alice@example.com", ["ou_test_alice"], p_legacy_bare))
+  assert(!is_mine("alice@example.com", ["ou_test_bob"], p_legacy_bare))
+
+  let p_other_email = base_codec::json_obj([
+    ("id", base_codec::json_str("bob@example.com")),
+    ("email", base_codec::json_str("bob@example.com")),
+    ("via", base_codec::json_str("cloud")),
+  ])
+  assert(!is_mine("alice@example.com", ["bob@example.com"], p_other_email))
+
   match parsed_thread_links(base_codec::json_str("{\"web\":\"https://a\",\"extra\":1}")) {
     Some(l) => assert(base_codec::json_stringify(l) == "{\"web\":\"https://a\"}")
     None => panic("expected parsed links")

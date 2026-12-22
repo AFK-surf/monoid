@@ -405,7 +405,7 @@ fn list_threads(
     }
   }
   let slack : Array[base_codec::Json] = [base_codec::json_str(viewer)]
-  match db.each_row("SELECT slack_user FROM identities WHERE viewer = ? ORDER BY at", [base_codec::json_str(viewer)], fn(cur : sql_db::RowCursor) -> Unit {
+  match db.each_row("SELECT slack_user FROM identities WHERE lower(viewer) = lower(?) ORDER BY at", [base_codec::json_str(viewer)], fn(cur : sql_db::RowCursor) -> Unit {
     slack.push(cur.json(0))
   }) {
     Ok(_) => ()

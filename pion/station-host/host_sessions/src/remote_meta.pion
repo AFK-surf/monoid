@@ -459,8 +459,20 @@ fn run_remote_meta_lookup_job_with(
   }
   let got = remote_connect_meta_lookup_with(job.data, job.ws, job.connect, job.op, job.arg, wrapped_ask, expected_gen=Some(job.gen))
   // Short miss TTL for `userEmail` only when the peer answered Ok(null), never on PeerGone / transport error.
-  if job.op == "userEmail" && got.is_none() && rpc_ok {
-    remote_email_note_miss(job.connect, job.arg, job.gen, now_ms)
+  if job.op == "userEmail" {
+    match got {
+      Some(email) if email.trim() != "" => {
+        if job.box.try_send(Request::PlatformIdentityResolved(PlatformIdentityResolved::{
+          ws: job.ws,
+          connect: job.connect,
+          user: job.arg,
+          email: email,
+        })) {
+          wake()
+        }
+      }
+      _ => if rpc_ok { remote_email_note_miss(job.connect, job.arg, job.gen, now_ms) }
+    }
   }
   let is_user_name = job.op == "userName"
   let notify_box = if is_user_name { Some(job.box) } else { None }
