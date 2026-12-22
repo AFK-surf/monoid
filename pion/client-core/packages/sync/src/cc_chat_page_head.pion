@@ -7,16 +7,12 @@ import "views"
 
 fn ClientCore::page_needs_delivery(self : ClientCore, st : String, th : Int) -> Bool {
   match store::get_outbox(self.db, st, th) {
-    sql::SqlResult::Ok(None) => ()
-    _ => return true
-  }
-  match self.chat_pages.get(chat_page_key(st, th)) {
-    Some(page) => page.messages.has_delivered()
-    None => false
+    sql::SqlResult::Ok(None) => false
+    _ => true
   }
 }
 
-fn ClientCore::page_chat_head(self : ClientCore, id : Int64, station : String, th : Int, images : Bool) -> Option[base_codec::Json] {
+fn ClientCore::page_chat_head(self : ClientCore, id : Int64, station : String, th : Int, images : Bool, delivered_out~ : Option[Map[Int, String]] = None) -> Option[base_codec::Json] {
   let st = if station == "" { self.station } else { station }
   if retired_station_error(self.lang, st).is_some() { return None }
   let (target, thread, session) = match self.resolve_consistent_chat_target_with_miss(st, Some(th), None, None) {
@@ -64,6 +60,9 @@ fn ClientCore::page_chat_head(self : ClientCore, id : Int64, station : String, t
   if tracking && row is base_codec::Json::Obj(_) {
     self.page_read_target(target, None, cj_string(row, "id"))
     self.page_read_target(target, None, cj_string(row, "session"))
+  }
+  if images && delivered_out is Some(out) && self.chat_pages.get(chat_page_key(target, n)) is Some(page) {
+    page.messages.copy_delivered(out)
   }
   Some(present::chat_known_runtime_agents(head))
 }
