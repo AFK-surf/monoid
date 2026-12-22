@@ -1102,6 +1102,10 @@ fn receive_said_msg(text : String, msg : codec::Json, bytes : Option[Bytes], t0 
 }
 
 ///|
+pub fn set_restart_auth_scheduler(f : Option[(Int, () -> Unit) -> Unit]) -> Unit {
+  client.set_restart_auth_scheduler(f)
+}
+
 fn take(msg : codec::Json, bytes : Option[Bytes]) -> Unit {
   match msg {
     codec::Json::Object(m) if collections::ordered_map_contains_mapkey(m, "app_auth") => web_auth_done(m)
@@ -1110,7 +1114,7 @@ fn take(msg : codec::Json, bytes : Option[Bytes]) -> Unit {
     // again what this client had asked of the one before)
     // (the web's: the tab whose worker ran the core went, another tab's runs it now, web/src/core/worker.ts: asked
     // again what this client had asked of the one before)
-    codec::Json::Object(m) if collections::ordered_map_contains_mapkey(m, "rejoin") => client.restarted()
+    codec::Json::Object(m) if collections::ordered_map_contains_mapkey(m, "rejoin") => client.restarted(rejoin_id=auth_string_field(m, "rejoinId"))
     _ => {
       match receive_hook.v {
         Some(f) => f()

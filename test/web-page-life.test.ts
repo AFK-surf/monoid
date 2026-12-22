@@ -72,7 +72,9 @@ for (const order of ["freeze", "cache", "resume first", "pageshow first"]) {
     old.onmessage({ fatal: "late" });
     old.onmessage({ rejoin: true });
     assert.equal(p.workers.length, 2);
-    assert.deepEqual(p.events, ["stop", "terminate", "reset", { rejoin: true }, { join: true }]);
+    const { rejoinId } = (p.events as unknown[])[3] as { rejoinId: string };
+    assert.ok(typeof rejoinId === "string" && rejoinId.length > 0);
+    assert.deepEqual(p.events, ["stop", "terminate", "reset", { rejoin: true, rejoinId }, { join: true, rejoinId }]);
   });
 }
 

@@ -444,6 +444,7 @@ fn runtime_make_refresh_host(
       // (an account among several running in slots of their own: its slot alone let go of, the primary handed on where
       // it was the primary, the others running on as they were: `account_slots.pion`)
       if invalidated && remaining_count > 0 && sign_out_slot(sess, inv_sub) {
+        bump_and_emit_account_identity(sess)
         let d = slot_dev(sess)
         for s in all_slots(d) {
           persist_accounts_doc(s.db, s.core)
@@ -456,6 +457,8 @@ fn runtime_make_refresh_host(
       } else if invalidated {
         // (what this phone's adb kept of it let go of: `adb_account_left`)
         slot_dev(sess).core.adb_account_left(inv_sub)
+        // Queue the grant removal before the global boundary reloads the ADB cache.
+        invalidate_unmounted_account(sess)
         persist_accounts_doc(sess.db, sess.core)
         emit_topic_refresh(sess, "accounts")
         // (and the list of every account's workspaces, which names each account signed in here: `merge_workspaces`,

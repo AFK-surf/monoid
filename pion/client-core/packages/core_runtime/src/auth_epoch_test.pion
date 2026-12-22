@@ -1,0 +1,217 @@
+import "base_codec"
+import "effect"
+import "shell"
+import "sql"
+import "store"
+import "sync"
+
+test "auth epoch survives clean restart, repairs a missing floor and preserves device auth siblings" {
+  let saved = (g_last_device_conn_seq[0], g_last_device_auth_epoch[0], g_last_conn_seq_persist_err[0])
+  g_last_device_conn_seq[0] = 0L
+  g_last_device_auth_epoch[0] = 0L
+  let reads = BootReads::{ pending: 0, prefs: None, notice: None, personal: None, notify_late: None, device_docs: Map::new(), prefs_late: None }
+  let auth = "device/auth"
+  let floor = "device/conn_seq_floor"
+  reads.device_docs.set(auth, sync::HostStorageRead::Found(base_codec::json_obj([("capRev:a", base_codec::json_str("keep"))])))
+  reads.device_docs.set(floor, sync::HostStorageRead::Absent)
+  let h = Harness::new()
+  let s = signed_in_session(h)
+  let holder : Array[shell::Shell] = []
+  let rt = effect::Runtime::live(fn() -> Int64 { 1700000000000L })
+  let written : Map[String, String] = Map::new()
+  let sh = shell::Shell::stood_in(rt, fn(id, _, args, payload) {
+    match (base_codec::json_get(args, "key"), payload) {
+      (Some(base_codec::Json::Str(key)), Some(b)) => {
+        let raw = bytes_to_str(b)
+        written.set(key, raw)
+        match base_codec::json_parse(raw) {
+          base_codec::JsonParseResult::Ok(doc) => reads.device_docs.set(key, sync::HostStorageRead::Found(doc))
+          _ => panic("invalid write")
+        }
+      }
+      _ => panic("unexpected request")
+    }
+    holder[0].answer(id, base_codec::json_obj([]))
+  }, fn(_, _) { shell::AskResult::Ok(base_codec::Json::Null) }, fn(n) { Bytes::new(n) })
+  holder.push(sh)
+  let ok = [false]
+  let restart = fn() {
+    match startup_device_conn_seq(sh, s.db, reads, epoch_ok=ok) {
+      Ok(n) => (n, g_last_device_auth_epoch[0])
+      Err(e) => panic(e)
+    }
+  }
+  let first = restart()
+  let second = restart()
+  wr_must(ok[0] && second.0 > first.0 && second.1 == first.1 && first.1 > 0L, "stable epoch and newer connection")
+  wr_must(written.get(auth).unwrap_or("").contains("\"capRev:a\":\"keep\""), "capRev preserved")
+  reads.device_docs.set(floor, sync::HostStorageRead::Absent)
+  let cold = restart()
+  wr_must(cold.1 > first.1, "missing floor")
+  written.remove(auth)
+  reads.device_docs.set(auth, sync::HostStorageRead::ReadError("invalid"))
+  reads.device_docs.set(floor, sync::HostStorageRead::ReadError("invalid"))
+  let repaired = restart()
+  wr_must(repaired.1 > cold.1 && !written.contains(auth), "corrupt floor and auth")
+  s.db.set_read_only(true)
+  let readonly = restart()
+  wire_runtime_auth_epoch(s, readonly.1, ok[0])
+  wr_must(!ok[0] && !s.core.emit_auth_handshake().contains("authEpoch"), "readonly")
+  s.db.set_read_only(false)
+  holder.clear()
+  g_last_device_conn_seq[0] = saved.0
+  g_last_device_auth_epoch[0] = saved.1
+  g_last_conn_seq_persist_err[0] = saved.2
+}
+
+test "workspace revocation persists before host acknowledgement and failed writes disable retention" {
+  let saved = g_last_device_auth_epoch[0]
+  let h = Harness::new()
+  let s = signed_in_session(h)
+  let frames : Array[String] = []
+  s.core.set_wire_sink(fn(text, _) { if text.contains("\"auth\":") { frames.push(text) } })
+  wire_runtime_auth_epoch(s, 100L, true)
+  let _ = s.core.auth.bump_workspace("workspace")
+  let _ = h.rt.run_ready()
+  let target = s.device_auth_epoch
+  wr_must(target > 100L && s.core.auth.auth_epoch() == 0L && frames.length() > 0 && !frames[frames.length() - 1].contains("authEpoch"), "no provisional epoch")
+  let db = match store::get_account_doc(s.db, "auth_epoch") {
+    sql::SqlResult::Ok(Some(raw)) => store::parse_conn_seq_raw(raw)
+    _ => panic("missing SQLite epoch")
+  }
+  g_last_device_auth_epoch[0] = 0L
+  wr_must(db == target && startup_auth_epoch(100L, 100L, db) > target, "cold worker after interrupted write")
+  g_last_device_auth_epoch[0] = target
+  let floor = "device/conn_seq_floor"
+  wr_must(h.answer_storage("storage.set", floor), "floor pending")
+  wr_must(s.persisted_auth_epoch == target && frames[frames.length() - 1].contains("\"authEpoch\":" + target.to_string()), "confirmed epoch broadcast")
+  let _ = s.core.auth.bump_all()
+  let _ = h.rt.run_ready()
+  let c = match rdp_take_storage(h, "storage.set", floor) { Some(v) => v; None => panic("no floor") }
+  h.sh.refuse(c.id, "disk full")
+  let _ = h.rt.run_ready()
+  wr_must(s.auth_epoch_persist_failed && !s.core.emit_auth_handshake().contains("authEpoch"), "failed write")
+  let _ = s.core.auth.bump_workspace("workspace")
+  let _ = h.rt.run_ready()
+  wr_must(h.answer_storage("storage.set", floor) && s.core.auth.auth_epoch() == 0L, "terminal failure")
+  g_last_device_auth_epoch[0] = saved
+}
+
+test "switch, secondary logout and final logout change account identity and persist the epoch" {
+  let saved = g_last_device_auth_epoch[0]
+  let h = Harness::new()
+  let s = signed_in_session(h)
+  wire_runtime_auth_epoch(s, 100L, true)
+  let sids : Map[String, String] = Map::new()
+  sids.set("u-a", "s-a")
+  sids.set("u-b", "s-b")
+  let accounts = [so_stored("u-a", "ref-a"), so_stored("u-b", "ref-b")]
+  set_accounts_file(base_codec::json_stringify(sync::serialize_stored_accounts(accounts, sessions=Some(sids))))
+  sync_mem_accounts_from_list(s, accounts, sids)
+  wr_must(s.core.auth.account_key() == "u-a|u-a,u-b", "account set")
+  send(h, s, "{\"id\":81,\"call\":\"account.switch\",\"params\":{\"account\":\"u-b\"}}")
+  reply_storage(h, sync::host_pending_purges_key_for_sub("u-b"), None)
+  reply_storage(h, sync::HOST_PENDING_PURGES_KEY, None)
+  reply_storage(h, sync::person_lock_storage_key("u-b"), None)
+  let confirmed = fn(previous : Int64, key : String) -> Int64 {
+    let _ = h.rt.run_ready()
+    for _ in 0..<2 { let _ = h.answer_storage("storage.set", "device/conn_seq_floor") }
+    let epoch = s.core.auth.auth_epoch()
+    wr_must(epoch > previous && s.persisted_auth_epoch == epoch && s.core.auth.account_key() == key, "persisted account change " + key + ": " + s.core.auth.account_key())
+    epoch
+  }
+  let switched = confirmed(100L, "u-b|u-a,u-b")
+  send(h, s, "{\"id\":82,\"call\":\"auth.signOut\",\"params\":{\"account\":\"u-a\"}}")
+  h.reply(so_logout(h), 204, "")
+  let remaining = confirmed(switched, "u-b|u-b")
+  send(h, s, "{\"id\":83,\"call\":\"auth.signOut\",\"params\":{\"account\":\"u-b\"}}")
+  h.reply(so_logout(h), 204, "")
+  let _ = confirmed(remaining, "")
+  g_last_device_auth_epoch[0] = saved
+}
+
+test "retiring a mounted secondary slot changes epoch only on logout" {
+  let saved = g_last_device_auth_epoch[0]
+  let h = Harness::new()
+  let p = sl_account("personal")
+  let c = sl_account("company")
+  let s = sl_session(h, p, [p, c])
+  wire_runtime_auth_epoch(s, 100L, true)
+  let key = s.core.auth.account_key()
+  let slot = sl_open(h, s, c.sub)
+  wr_must(s.core.auth.auth_epoch() == 100L && s.core.auth.account_key() == key, "lazy mount")
+  send(h, s, "{\"id\":43,\"call\":\"auth.signOut\",\"params\":{\"account\":\"" + c.sub + "\"}}")
+  h.reply(so_logout(h), 204, "")
+  let _ = h.rt.run_ready()
+  wr_must(slot.stopped && h.answer_storage("storage.set", "device/conn_seq_floor"), "secondary slot removed")
+  wr_must(s.core.auth.auth_epoch() > 100L && s.core.auth.account_key() == p.sub + "|" + p.sub, "secondary removal confirmed")
+  g_last_device_auth_epoch[0] = saved
+}
+
+fn check_unmounted_removal(failed : Bool, rejected : Bool) -> Unit {
+  let saved = g_last_device_auth_epoch[0]
+  let h = Harness::new()
+  let p = sl_account("personal")
+  let c = sl_account("company")
+  let s = sl_session(h, p, [p, c])
+  if failed {
+    h.fail_open.push(encode_account_db_name(c.sub))
+    open_account_slot_k(s, c.sub, fn(slot) { wr_must(slot.is_none(), "unexpected mount") })
+    let _ = h.rt.run_ready()
+    wr_must(s.slots.failed.contains(c.sub), "mount failure")
+  }
+  wire_runtime_auth_epoch(s, 100L, true)
+  let frames : Array[String] = []
+  s.core.set_wire_sink(fn(text, _) { if text.contains("\"auth\":") { frames.push(text) } })
+  let before = s.core.auth.global_gen()
+  if rejected {
+    let host = runtime_make_refresh_host(s, c.sub, 1L, false, IT_ORIGIN)
+    let sessions : Map[String, String] = Map::new()
+    sessions.set(p.sub, p.session)
+    (host.on_invalidated)(c.sub, c.session, c.refresh, Some(([stored_of(p)], sessions)))
+  } else {
+    send(h, s, "{\"id\":43,\"call\":\"auth.signOut\",\"params\":{\"account\":\"" + c.sub + "\"}}")
+    h.reply(so_logout(h), 204, "")
+  }
+  let _ = h.rt.run_ready()
+  wr_must(h.answer_storage("storage.set", "device/conn_seq_floor"), "floor pending")
+  let last = frames[frames.length() - 1]
+  let epoch = s.core.auth.auth_epoch()
+  wr_must(epoch > 100L && last.contains("\"authEpoch\":" + epoch.to_string()) && last.contains("\"accountKey\":\"" + p.sub + "|" + p.sub + "\""), "new identity")
+  let after = s.core.auth.global_gen()
+  g_last_device_auth_epoch[0] = saved
+  wr_must(after > before && last.contains("\"global\":" + after.to_string()), "no global boundary for unmounted account")
+}
+
+test "deferred secondary logout invalidates all subscriptions" { check_unmounted_removal(false, false) }
+test "failed secondary logout invalidates all subscriptions" { check_unmounted_removal(true, false) }
+test "deferred secondary 401 invalidates all subscriptions" { check_unmounted_removal(false, true) }
+test "failed secondary 401 invalidates all subscriptions" { check_unmounted_removal(true, true) }
+
+test "startup replays pending workspace removal before publishing an epoch" {
+  let saved = g_last_device_auth_epoch[0]
+  let h = Harness::new()
+  let a = sl_account("personal")
+  let original = sl_session(h, a, [a])
+  sl_me_came(h, original, a, [SL_WP], [SL_STP])
+  let db = original.db
+  let core = sync::ClientCore::new("", "", h.rt, db, offline_transport(), fn() -> Unit {}, conn_seq=Some(2L))
+  core.set_device_choice(comma_test_json("{\"pendingMe\":{\"" + a.sub + "\":" + sl_me(a, []) + "},\"pendingMeSessions\":{\"" + a.sub + "\":\"" + a.session + "\"}}"))
+  let reads = BootReads::{ pending: 0, prefs: None, notice: None, personal: None, notify_late: None, device_docs: Map::new(), prefs_late: None }
+  reads.device_docs.set(sync::host_pending_purges_key_for_sub(a.sub), sync::HostStorageRead::Absent)
+  reads.device_docs.set(sync::HOST_PENDING_PURGES_KEY, sync::HostStorageRead::Absent)
+  let before = core.auth.workspace_auth_gen(SL_WP)
+  start_primary_account(core, Map::new(), [a], reads, 0)
+  wr_must(core.auth.workspace_auth_gen(SL_WP) > before, "workspace not revoked")
+  let s = new_runtime_session("/it", 1L, h.sh, db, core, [a], Map::new(), None, "", 2L, false)
+  wire_core_session_hooks(s)
+  let frames : Array[String] = []
+  core.set_wire_sink(fn(text, _) { if text.contains("\"auth\":") { frames.push(text) } })
+  wire_runtime_auth_epoch(s, 100L, true)
+  wr_must(!core.emit_auth_handshake().contains("authEpoch"), "startup reused revoked epoch")
+  let _ = h.rt.run_ready()
+  wr_must(h.answer_storage("storage.set", "device/conn_seq_floor"), "startup floor pending")
+  let epoch = core.auth.auth_epoch()
+  wr_must(epoch > 100L && frames[frames.length() - 1].contains("\"authEpoch\":" + epoch.to_string()), "no fresh startup epoch")
+  g_last_device_auth_epoch[0] = saved
+}

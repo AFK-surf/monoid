@@ -191,7 +191,9 @@ test("a suspended worker keeps the same handover and ignores old replies across 
   assert.ok(cores.heard({ id: HANDOVER }, first));
   put([lin, alice]);
   const order: string[] = [];
-  cores.resume(() => {
+  let rejoinId = "";
+  cores.resume((id) => {
+    rejoinId = id;
     order.push("rejoin");
     assert.deepEqual(made[1]!.posted, []);
   });
@@ -200,7 +202,8 @@ test("a suspended worker keeps the same handover and ignores old replies across 
   assert.deepEqual(order, ["rejoin"]);
   assert.equal(made.length, 2);
   assert.equal(cores.handOver, wait);
-  assert.deepEqual(second.posted, [{ join: true }, { id: HANDOVER, call: "migrate", params: { accounts: [lin] } }]);
+  assert.ok(rejoinId);
+  assert.deepEqual(second.posted, [{ join: true, rejoinId }, { id: HANDOVER, call: "migrate", params: { accounts: [lin] } }]);
   for (const stale of [{ id: HANDOVER }, { fatal: "old" }, { rejoin: true }, { id: 4, ok: true }]) {
     assert.equal(cores.heard(stale, first), true);
   }
@@ -213,8 +216,10 @@ test("a suspended worker keeps the same handover and ignores old replies across 
   await wait;
   assert.deepEqual(handedOn(), [alice]);
   cores.suspend();
-  cores.resume(() => {});
-  assert.deepEqual(made[2]!.posted, [{ join: true }]);
+  let next = "";
+  cores.resume((id) => { next = id });
+  assert.ok(next && next !== rejoinId);
+  assert.deepEqual(made[2]!.posted, [{ join: true, rejoinId: next }]);
   assert.equal(cores.handOver, wait);
   cores.stop();
   put([]);

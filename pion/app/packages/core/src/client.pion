@@ -456,6 +456,12 @@ pub struct Client {
   priv vaults_all_gen : collections::OrderedMap[String, Int]
   priv mut vault_global_gen : Int
   priv mut awaiting_auth_sync : Bool
+  priv mut expected_rejoin_id : String
+  priv mut auth_account_key : String
+  priv mut auth_epoch : Int64
+  priv mut restart_retained : Bool
+  priv mut restart_auth_gen : Int
+  priv mut restart_auth_scheduler : Option[(Int, () -> Unit) -> Unit]
   priv mut masked_global_gen : Int
   priv masked_ws_gen : collections::OrderedMap[String, Int]
   priv mut masked_ws_agg_gen : Int
@@ -532,6 +538,12 @@ pub fn Client::new(send : (String) -> Unit, send_bytes? : (String, Bytes) -> Uni
     vaults_all_gen: collections::ordered_map_new(),
     vault_global_gen: 0,
     awaiting_auth_sync: false,
+    expected_rejoin_id: "",
+    auth_account_key: "",
+    auth_epoch: 0L,
+    restart_retained: false,
+    restart_auth_gen: 0,
+    restart_auth_scheduler: Option::None,
     masked_global_gen: 0,
     masked_ws_gen: collections::ordered_map_new(),
     masked_ws_agg_gen: 0,
@@ -2130,6 +2142,10 @@ pub fn Client::call(self : Client, name : String, params? : codec::Json, bytes? 
   }
   let eff_auth_gen = if call_auth is Some(_) && eff_ws != "" { call_auth_gen } else { self.auth_gen_of(workspace=eff_ws) }
   let eff_vault_gen = if call_auth is Some(_) { call_vault_gen } else if name.starts_with("vault.") { self.vault_gen_of(eff_ws, vault=eff_vault) } else { 0 }
+  if self.awaiting_auth_sync && !is_control_call(name) {
+    self.answer(id, Err(auth_stale_json()))
+    return id
+  }
   if self.is_call_masked(name, eff_ws, eff_vault, eff_auth_gen, eff_vault_gen) {
     self.answer(id, Err(auth_stale_json()))
     return id
@@ -2758,6 +2774,24 @@ fn Client::sensitive_let_go(self : Client) -> Unit {
 }
 
 ///|
+fn auth_string_field(auth : collections::OrderedMap[String, codec::Json], key : String) -> String {
+  match collections::ordered_map_get_mapkey(auth, key) {
+    Some(codec::Json::String(s)) => s
+    _ => ""
+  }
+}
+
+fn parse_auth_identity(auth : collections::OrderedMap[String, codec::Json]) -> (String, Int64) {
+  let epoch = match collections::ordered_map_get_mapkey(auth, "authEpoch") {
+    Some(codec::Json::Number(d, _)) if d > 0.0 && d <= 9007199253740991.0 => {
+      let e = d.to_int64()
+      if e.to_double() == d { e } else { 0L }
+    }
+    _ => 0L
+  }
+  (auth_string_field(auth, "accountKey"), epoch)
+}
+
 fn Client::take_auth(self : Client, auth : collections::OrderedMap[String, codec::Json]) -> Unit {
   let conn = match collections::ordered_map_get_mapkey(auth, "conn") {
     Some(codec::Json::Number(d, _)) => d.to_int64()
@@ -2765,10 +2799,12 @@ fn Client::take_auth(self : Client, auth : collections::OrderedMap[String, codec
   }
   let was_restarting = self.awaiting_auth_sync
   if was_restarting {
-    // During restart, ignore incremental boundary messages or stale/same-conn snapshots from the old Core;
-    // only accept a strictly newer Core's complete `{ auth }` snapshot (`conn > min_restart_conn`, with
-    // `scopes` and `vaults`) and replace all generation state wholesale.
-    guard collections::ordered_map_contains_mapkey(auth, "scopes") && collections::ordered_map_contains_mapkey(auth, "vaults") && conn > self.min_restart_conn else { return }
+    // A resumed follower can join the same running core. Only its own join reply proves freshness.
+    let same_join = conn == self.min_restart_conn && self.expected_rejoin_id != "" && auth_string_field(auth, "rejoinId") == self.expected_rejoin_id
+    guard conn > self.min_restart_conn || same_join else { return }
+    guard collections::ordered_map_get_mapkey(auth, "scopes") is Some(codec::Json::Object(_)) else { return }
+    guard collections::ordered_map_get_mapkey(auth, "vaults") is Some(codec::Json::Object(_)) else { return }
+    self.expected_rejoin_id = ""
     let global = match collections::ordered_map_get_mapkey(auth, "global") {
       Some(codec::Json::Number(d, _)) => d.to_int()
       _ => 1
@@ -2822,14 +2858,26 @@ fn Client::take_auth(self : Client, auth : collections::OrderedMap[String, codec
       }, None => break } } } }
       _ => ()
     }
+    let (key, epoch) = parse_auth_identity(auth)
+    let same = self.restart_retained && key != "" && epoch > 0L && key == self.auth_account_key && epoch == self.auth_epoch
+    self.restart_auth_gen += 1
+    self.restart_retained = false
+    self.auth_account_key = key
+    self.auth_epoch = epoch
     self.awaiting_auth_sync = false
-    self.invalidate_scope(.Global)
+    if same { self.sensitive_let_go() } else { self.invalidate_scope(.Global) }
     self.reask_after_restart()
     return
   }
   // Monotonic non-regression guard: ignore late/reordered auth messages from older connections.
   if conn < self.conn_id {
     return
+  }
+  if (collections::ordered_map_contains_mapkey(auth, "scopes") && collections::ordered_map_contains_mapkey(auth, "vaults")) ||
+  collections::ordered_map_contains_mapkey(auth, "accountKey") || collections::ordered_map_contains_mapkey(auth, "authEpoch") {
+    let (key, epoch) = parse_auth_identity(auth)
+    self.auth_account_key = key
+    self.auth_epoch = epoch
   }
   let first_handshake = self.conn_id == 0L
   if conn > self.conn_id {
@@ -3136,6 +3184,9 @@ fn Client::reask_after_restart(self : Client) -> Unit {
     s.sub_conn = self.conn_id
     s.sub_auth_gen = self.current_auth_gen(s.topic)
     s.sub_vault_gen = self.current_vault_gen(s.topic)
+    s.masked = false
+    s.masked_auth_gen = 0
+    s.masked_vault_gen = 0
     self.ask(s)
   }
 }
@@ -3348,8 +3399,21 @@ fn Client::take(self : Client, msg : codec::Json) -> Unit {
       }
       // (taken whole unless it is a delta to the value it holds: what its keyed lists take)
       s.told = Option::None
-      if collections::ordered_map_get_mapkey(m, "waiting") is Some(codec::Json::True) && s.value is Option::None && s.error is Option::None {
-        // (no value of it yet: what shows it shows what is to come, the core's wait for it going on)
+      if collections::ordered_map_get_mapkey(m, "waiting") is Some(codec::Json::True) &&
+      ((s.value is Option::None && s.error is Option::None) || s.value_generation != self.generation) {
+        // A new core cannot vouch for the previous core's retained rows while it waits.
+        if s.value_generation != self.generation {
+          s.value = Option::None
+          s.held = Option::None
+          s.error = Option::None
+          later_clear_opt(s.later)
+          s.later = Option::None
+          self.discard_drag_later(s)
+          s.from = Option::None
+          s.version = 0
+          s.value_generation = self.generation
+          s.changed()
+        }
         s.waiting = true
         self.version += 1
         s.changes.set(-2)
@@ -3734,9 +3798,25 @@ fn Client::answer(self : Client, id : Int, r : Result[codec::Json, codec::Json])
 }
 
 ///|
-/// After the core was started again (a fatal): every subscription asked of the new core, under its own id. Their
-/// values stay until the new core's first value replaces them.
-pub fn Client::restarted(self : Client) -> Unit {
+pub fn Client::set_restart_auth_scheduler(self : Client, f : Option[(Int, () -> Unit) -> Unit]) -> Unit {
+  self.restart_auth_scheduler = f
+}
+
+fn Client::expire_restart_auth_wait(self : Client, gen : Int) -> Unit {
+  if self.awaiting_auth_sync && self.restart_retained && self.restart_auth_gen == gen {
+    self.restart_retained = false
+    self.invalidate_scope(.Global)
+  }
+}
+
+/// Keep ordinary views read-only until a fresh handshake confirms their account and permissions.
+pub fn Client::restarted(self : Client, rejoin_id? : String) -> Unit {
+  self.expected_rejoin_id = if self.conn_id > 0L { rejoin_id.unwrap_or("") } else { "" }
+  self.restart_auth_gen += 1
+  let gen = self.restart_auth_gen
+  self.restart_retained = false
+  // Closing calls can invoke callbacks that themselves try to send.
+  self.awaiting_auth_sync = self.conn_id > 0L
   // A web worker can rejoin without a preceding fatal. Its former core cannot answer the calls it held.
   let calls = self.calls.to_array()
   collections::arr_sort_by_key(calls, fn(c) { c.0 })
@@ -3773,9 +3853,13 @@ pub fn Client::restarted(self : Client) -> Unit {
     self.kept.clear()
     self.mask_entries.clear()
     self.recompute_mask_watermarks()
-    self.awaiting_auth_sync = true
+    self.restart_retained = self.auth_account_key != "" && self.auth_epoch > 0L && self.restart_auth_scheduler is Some(_)
     for pair in self.auth_listeners.copy() {
-      (pair.1)(.Global)
+      (pair.1)(if self.restart_retained { AuthScope::VaultAll } else { AuthScope::Global })
+    }
+    match self.restart_auth_scheduler {
+      Some(schedule) if self.restart_retained => schedule(5000, fn() { self.expire_restart_auth_wait(gen) })
+      _ => ()
     }
   }
   let subs = collections::ordered_map_values_iter(self.subs).to_array()
@@ -3784,16 +3868,15 @@ pub fn Client::restarted(self : Client) -> Unit {
     s.from = Option::None
     s.held = Option::None
     let name = topic_name(s.topic)
-    // On an auth-synced restart, immediately clear ALL non-device-global active subs (not only sensitive/vault)
-    // so stale values never remain on screen while awaiting the new Core's full `{ auth }` snapshot.
-    if (self.awaiting_auth_sync && !(self.device_global_policy)(name)) ||
+    later_clear_opt(s.later)
+    s.later = Option::None
+    s.told = Option::None
+    s.waiting = false
+    if (self.awaiting_auth_sync && !self.restart_retained && !(self.device_global_policy)(name)) ||
     (self.sensitive_policy)(name, s.topic) ||
     topic_matches_scope_with(s.topic, .VaultAll, self.device_global_policy) {
       s.value = Option::None
       s.error = Option::None
-      later_clear_opt(s.later)
-      s.later = Option::None
-      s.told = Option::None
       s.version = 0
       s.changed()
     }
@@ -3880,6 +3963,12 @@ pub fn Client::reset(self : Client) -> Unit {
   self.reports = Option::None
   self.kept.clear()
   self.conn_id = 0L
+  self.expected_rejoin_id = ""
+  self.auth_account_key = ""
+  self.auth_epoch = 0L
+  self.restart_retained = false
+  // A timer scheduled before reset must never match the next restart.
+  self.restart_auth_gen += 1
   self.min_restart_conn = 0L
   self.global_auth_gen = 0
   self.aggregate_auth_gen = 1

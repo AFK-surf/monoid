@@ -157,7 +157,8 @@ fn start_runtime_on_shell(
   } else {
     None
   }
-  let device_conn_seq = match startup_device_conn_seq(sh, db, boot_reads) {
+  let epoch_ok = [false]
+  let device_conn_seq = match startup_device_conn_seq(sh, db, boot_reads, epoch_ok=epoch_ok) {
     Ok(v) => v
     Err(err_msg) => {
       db.close()
@@ -240,6 +241,7 @@ fn start_runtime_on_shell(
     cred_disk_delete_failed=Some(cred_disk_delete_failed),
     prefs_unread=prefs_unread,
   )
+  wire_runtime_auth_epoch(sess, g_last_device_auth_epoch[0], epoch_ok[0])
   match history { Some(job) => sess.pool.histories.set(primary_sub,job); None => () }
   sess.push_primary_known = known_primary
   sess.slots.beta = beta
@@ -739,7 +741,7 @@ fn device_prefs_map(doc : Option[base_codec::Json]) -> Map[String, base_codec::J
 // - `device/conn_seq_floor` corrupt / decimal / out-of-range: Pion-owned file, so warn and overwrite-repair
 //   from `max(other valid high-water marks + 1, g_last_device_conn_seq + 1, now_ms * 1000L)`.
 // - Storage write failures (disk full / read-only): warn and continue fail-open with in-memory floor + wall clock.
-fn startup_device_conn_seq(sh : shell::Shell, db : sql::Sql, reads : BootReads) -> Result[Int64, String] {
+fn startup_device_conn_seq(sh : shell::Shell, db : sql::Sql, reads : BootReads, epoch_ok : Array[Bool] = [false]) -> Result[Int64, String] {
   let parse_conn_read = fn(st : sync::HostStorageRead) -> Int64 {
     match st {
       sync::HostStorageRead::Found(j) => store::parse_conn_seq_raw(base_codec::json_stringify(j))
@@ -802,7 +804,19 @@ fn startup_device_conn_seq(sh : shell::Shell, db : sql::Sql, reads : BootReads) 
   }
 
   let mut persist_err : Option[String] = None
-  let floor_doc = base_codec::json_obj([("connSeq", base_codec::json_int64(device_conn_seq))])
+  let epoch_of = fn(read : sync::HostStorageRead) -> Int64 {
+    match read {
+      sync::HostStorageRead::Found(doc) => store::parse_auth_epoch_raw(base_codec::json_stringify(doc))
+      _ => 0L
+    }
+  }
+  let db_epoch = match store::get_account_doc(db, "auth_epoch") {
+    sql::SqlResult::Ok(Some(raw)) => store::parse_conn_seq_raw(raw)
+    _ => 0L
+  }
+  let epoch = startup_auth_epoch(epoch_of(floor_read), epoch_of(auth_read), db_epoch)
+  g_last_device_auth_epoch[0] = epoch
+  let floor_doc = auth_floor_doc(device_conn_seq, epoch)
   // Always persist (or overwrite-repair) `device/conn_seq_floor` FIRST on every startup;
   // on disk-full/read-only failure, log warning and proceed fail-open.
   match write_storage_json(sh, "device/conn_seq_floor", floor_doc) {
@@ -813,6 +827,9 @@ fn startup_device_conn_seq(sh : shell::Shell, db : sql::Sql, reads : BootReads) 
       log_runtime_warn(err_msg)
     }
   }
+  let floor_ok = persist_err.is_none()
+  let db_ok = db.temporary || (!db.is_read_only() && (db_epoch == epoch || write_auth_epoch(db, epoch)))
+  epoch_ok[0] = floor_ok && db_ok && epoch <= store::MAX_PERSISTED_CONN_SEQ
   // When `device/auth` is writable (`Absent` or `Found(Obj)`), merge-write `device/auth`
   // preserving all sibling fields (such as TS `capRev:*`); when `device/auth` is unreadable/corrupt
   // or non-object, preserve `device/auth` byte-for-byte untouched and continue using `device/conn_seq_floor`.
@@ -831,10 +848,11 @@ fn startup_device_conn_seq(sh : shell::Shell, db : sql::Sql, reads : BootReads) 
       let merged_auth_fields : Array[(String, base_codec::Json)] = []
       for i in 0..<pairs.length() {
         let (k, v) = pairs[i]
-        if k != "connSeq" {
+        if k != "connSeq" && k != "authEpoch" {
           merged_auth_fields.push((k, v))
         }
       }
+      merged_auth_fields.push(("authEpoch", base_codec::json_int64(epoch)))
       merged_auth_fields.push(("connSeq", base_codec::json_int64(device_conn_seq)))
       match write_storage_json(sh, "device/auth", base_codec::json_obj(merged_auth_fields)) {
         Ok(_) => ()
@@ -1448,5 +1466,26 @@ fn startup_own_app(prefs_map : Map[String, base_codec::Json], db : sql::Sql, cac
   match client {
     Some(c) => c.length() == 0
     None => from_db().length() == 0
+  }
+}
+
+fn startup_auth_epoch(floor : Int64, auth : Int64, db : Int64) -> Int64 {
+  let last = g_last_device_auth_epoch[0]
+  if floor > 0L && floor >= auth && floor >= db && floor >= last { return floor }
+  let mut high = last
+  for n in [floor, auth, db] {
+    if n > high { high = n }
+  }
+  store::next_monotonic_conn_seq(high, now_ms=pion_core_wall_now_ms(), floor=last)
+}
+
+fn auth_floor_doc(conn : Int64, epoch : Int64) -> base_codec::Json {
+  base_codec::json_obj([("connSeq", base_codec::json_int64(conn)), ("authEpoch", base_codec::json_int64(epoch))])
+}
+
+fn write_auth_epoch(db : sql::Sql, epoch : Int64) -> Bool {
+  match store::put_account_doc(db, "auth_epoch", epoch.to_string()) {
+    sql::SqlResult::Ok(_) => true
+    sql::SqlResult::Err(_) => false
   }
 }

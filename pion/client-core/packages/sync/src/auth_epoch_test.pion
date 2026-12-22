@@ -1,0 +1,29 @@
+import "base_codec"
+
+test "workspace and account boundaries advance epoch before notification" {
+  let t = AuthGenTracker::new()
+  let snapshot = fn() { base_codec::json_stringify(t.handshake_json()) }
+  if snapshot().contains("authEpoch") || snapshot().contains("accountKey") { panic("unexpected identity") }
+  t.set_account_key("b|a,b")
+  t.set_auth_epoch(10L)
+  if !snapshot().contains("\"authEpoch\":10") || !snapshot().contains("\"accountKey\":\"b|a,b\"") { panic(snapshot()) }
+  let epoch = [10L]
+  let observed : Array[Int64] = []
+  t.set_auth_epoch_bumper(Some(fn() { epoch[0] += 1L; epoch[0] }))
+  let listener = t.on_boundary(fn(_) { observed.push(t.auth_epoch()) })
+  let _ = t.bump_workspace("ws")
+  let _ = t.bump_workspace_and_vault("ws", emit=false)
+  let _ = t.bump_workspace_and_vault("ws")
+  let _ = t.bump_all()
+  t.off_boundary(listener)
+  if observed != [11L, 13L, 14L] { panic("stale notification") }
+  t.set_auth_epoch_bumper(Some(fn() { 0L }))
+  t.advance_auth_epoch()
+  if snapshot().contains("authEpoch") || snapshot().contains("accountKey") { panic("failed persistence") }
+}
+
+test "workspace changes before wiring are consumed once" {
+  let t = AuthGenTracker::new()
+  let _ = t.bump_workspace("ws")
+  if !t.take_epoch_advance_missed() || t.take_epoch_advance_missed() { panic("missed boundary not consumed once") }
+}
