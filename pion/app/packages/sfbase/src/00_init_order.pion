@@ -7554,6 +7554,9 @@ let words_keys : String =
 "web-pages.settings.serverless.deleteConfirm\u{1e}" +
 "web-pages.settings.serverless.deleted\u{1e}" +
 "web-pages.settings.serverless.failed\u{1e}" +
+"web-pages.settings.serverless.failedEnded\u{1e}" +
+"web-pages.settings.serverless.failedGone\u{1e}" +
+"web-pages.settings.serverless.failedLate\u{1e}" +
 "web-pages.settings.serverless.large\u{1e}" +
 "web-pages.settings.serverless.lead\u{1e}" +
 "web-pages.settings.serverless.leadMacos\u{1e}" +
@@ -12992,6 +12995,9 @@ let en_packed : String =
 "It leaves the workspace, and its L4ES sandbox and data volume are deleted. This cannot be undone.\u{1e}" +
 "Serverless station deleted\u{1e}" +
 "Failed to start, tap to delete\u{1e}" +
+"Its sandbox stopped before it joined the workspace\u{1e}" +
+"L4ES no longer has its sandbox\u{1e}" +
+"It did not join the workspace within 60 minutes\u{1e}" +
 "Large\u{1e}" +
 "Runs in the L4ES workspace “{org}”, sleeps when idle and wakes when needed. Its data stays on its own volume.\u{1e}" +
 "Runs macOS in the L4ES workspace “{org}”, sleeps when idle and wakes when needed. Its data stays on its own volume.\u{1e}" +
@@ -18418,6 +18424,9 @@ let ja_packed : String =
 "ワークスペースから外れ、L4ES のサンドボックスとデータボリュームも削除されます。元に戻せません。\u{1e}" +
 "サーバーレス Station を削除しました\u{1e}" +
 "起動に失敗しました。タップして削除\u{1e}" +
+"ワークスペースに参加する前にサンドボックスが停止しました\u{1e}" +
+"L4ES にサンドボックスがもうありません\u{1e}" +
+"60 分以内にワークスペースに参加しませんでした\u{1e}" +
 "大\u{1e}" +
 "L4ES ワークスペース「{org}」で動き、アイドル時は休止し、必要なときに起動します。データは専用のボリュームに保存されます。\u{1e}" +
 "L4ES ワークスペース「{org}」で macOS を動かし、アイドル時は休止し、必要なときに起動します。データは専用のボリュームに保存されます。\u{1e}" +
@@ -23844,6 +23853,9 @@ let ko_packed : String =
 "워크스페이스에서 제거되고 L4ES 샌드박스와 데이터 볼륨도 삭제됩니다. 되돌릴 수 없습니다.\u{1e}" +
 "서버리스 Station을 삭제했습니다\u{1e}" +
 "시작 실패, 탭하여 삭제\u{1e}" +
+"워크스페이스에 참여하기 전에 샌드박스가 중지되었습니다\u{1e}" +
+"L4ES에 샌드박스가 더 이상 없습니다\u{1e}" +
+"60분 안에 워크스페이스에 참여하지 않았습니다\u{1e}" +
 "대형\u{1e}" +
 "L4ES 워크스페이스 “{org}”에서 실행되며 유휴 시 절전하고 필요할 때 깨어납니다. 데이터는 전용 볼륨에 보관됩니다.\u{1e}" +
 "L4ES 워크스페이스 “{org}”에서 macOS를 실행하며 유휴 시 절전하고 필요할 때 깨어납니다. 데이터는 전용 볼륨에 보관됩니다.\u{1e}" +
@@ -29270,6 +29282,9 @@ let zh_packed : String =
 "它将移出工作区，L4ES 中的沙箱和数据卷一并删除，无法恢复。\u{1e}" +
 "已删除无服务器 Station\u{1e}" +
 "启动失败，点按删除\u{1e}" +
+"沙箱在加入工作区前停止了\u{1e}" +
+"L4ES 中已没有它的沙箱\u{1e}" +
+"超过 60 分钟仍未加入工作区\u{1e}" +
 "大\u{1e}" +
 "在 L4ES 工作区「{org}」中运行，空闲时休眠，需要时自动唤醒；数据保存在它自己的数据卷中。\u{1e}" +
 "在 L4ES 工作区「{org}」中运行 macOS，空闲时休眠，需要时自动唤醒；数据保存在它自己的数据卷中。\u{1e}" +
@@ -34696,6 +34711,9 @@ let zh_tw_packed : String =
 "它將移出工作區，L4ES 中的沙箱和資料卷一併刪除，無法復原。\u{1e}" +
 "已刪除無伺服器 Station\u{1e}" +
 "啟動失敗，點按刪除\u{1e}" +
+"沙箱在加入工作區前停止了\u{1e}" +
+"L4ES 中已沒有它的沙箱\u{1e}" +
+"超過 60 分鐘仍未加入工作區\u{1e}" +
 "大\u{1e}" +
 "在 L4ES 工作區「{org}」中執行，閒置時休眠，需要時自動喚醒；資料保存在它自己的資料卷中。\u{1e}" +
 "在 L4ES 工作區「{org}」中執行 macOS，閒置時休眠，需要時自動喚醒；資料保存在它自己的資料卷中。\u{1e}" +

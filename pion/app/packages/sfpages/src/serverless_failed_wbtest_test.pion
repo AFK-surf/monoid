@@ -1,0 +1,74 @@
+import "codec"
+import "collections"
+import "settings"
+import "sfbase"
+import "signals"
+import "ui"
+
+// A serverless station whose sandbox ended before it joined (workspace_l4es.pion serverless_state, serverless_why): its
+// row in the stations' list says 启动中, then, as the workspace's view says it failed, 启动失败 with the cloud's reason
+// under it, and its press still offers to delete it.
+
+///|
+/// `view` (the workspace's) with its serverless station still starting failed as `code` says, L4ES saying `why`.
+fn serverless_failed_view(view : codec::Json, code : String, why : String) -> codec::Json {
+  match view {
+    codec::Json::Object(fields) => {
+      let next = fields.copy()
+      let managed = collections::arr_map(settings::items(Some(view), "managed"), fn(m) {
+        match m {
+          codec::Json::Object(of_m) if settings::text(Some(m), "station") == "" => {
+            let failed = of_m.copy()
+            let _ = failed.set("failed", codec::Json::True)
+            let _ = failed.set("failed_code", codec::Json::String(code))
+            let _ = failed.set("failed_why", codec::Json::String(why))
+            codec::Json::Object(failed)
+          }
+          _ => m
+        }
+      })
+      let _ = next.set("managed", codec::Json::Array(managed))
+      codec::Json::Object(next)
+    }
+    _ => view
+  }
+}
+
+///|
+test "a serverless station that failed to start says why in its row, and its press offers to delete it" {
+  for w in [390.0, 1200.0] {
+    let code = signals::signal("")
+    let why = signals::signal("")
+    let t = setting_tester(.Stations, w, platform=2, mode="settings-stations-serverless", over=fn(base) {
+      sfbase::Source::{
+        ..base,
+        topic_read: fn(name, params) {
+          let tp = base.topic(name, params).get().snapshot()
+          match tp.value {
+            Some(v) if name == "workspace" && code.get() != "" => sfbase::Topic::{ ..tp, value: Some(serverless_failed_view(v, code.get(), why.get())) }
+            _ => tp
+          }
+        },
+      }
+    })
+    t.run_for(ui::move_most_ms)
+    if !(t.find("大 · 启动中") is Some(_)) { panic("not starting at first") }
+    let said = "L4ES sandbox state stopped (rev 1); failure: no capacity"
+    why.set(said)
+    code.set("ended")
+    t.run_for(ui::move_most_ms)
+    if !(t.find("启动失败，点按删除") is Some(_)) { panic("not said failed") }
+    if !(t.find("沙箱在加入工作区前停止了 · " + said) is Some(_)) { panic("no reason said") }
+    if t.find("大 · 启动中") is Some(_) { panic("still said to start") }
+    // (L4ES saying nothing of it: the cloud's reason alone)
+    why.set("")
+    for reason in [("gone", "L4ES 中已没有它的沙箱"), ("late", "超过 60 分钟仍未加入工作区")] {
+      code.set(reason.0)
+      t.run_for(ui::move_most_ms)
+      if !(t.find(reason.1) is Some(_)) { panic("not said why: " + reason.0) }
+    }
+    t.click(.Link, label="Serverless 9f8e")
+    t.run_for(ui::move_most_ms)
+    if !(t.find("它将移出工作区，L4ES 中的沙箱和数据卷一并删除，无法恢复。") is Some(_)) { panic("its delete not asked") }
+  }
+}

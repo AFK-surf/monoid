@@ -40,7 +40,7 @@ import { isMoveCall, moveApi, moving } from "./move";
 import { asProductOf } from "./here";
 import { strictTransport } from "./hsts";
 import type { Env } from "./env";
-import { revokeRetired } from "./l4es";
+import { revokeRetired, settleStarting } from "./l4es";
 import { adminApi, adminKeyApi, api, audited, blockAccount, directory, relayAdmin, FEEDBACK_REPLY_PATH, FEEDBACK_STATUS_PATH, feedbackList, liveOf, notBetaReply, onTestChannel, replyToFeedback, setFeedbackStatus } from "./api";
 import { cloudLogToTelemetry, errorMessage, noted, onceMore, parseTraceparent, recordCall, recordRootSpan, relayToTelemetry, route, takeNotes, unverifiedNotes, type SpanNotes, type TraceParent } from "./tracing";
 export { TelemetryLimiter } from "./tracing";
@@ -277,6 +277,8 @@ async function scheduled(controller: ScheduledController, env: Env, ctx: Executi
   );
   // (L4ES tokens no binding holds that L4ES did not answer for as their binding went: l4es.ts)
   ctx.waitUntil(runCron(env, ctx, "revokeRetired", undefined, () => revokeRetired(env)));
+  // (serverless stations not joined yet whose sandbox L4ES gave up on: L4ES tells nobody)
+  ctx.waitUntil(runCron(env, ctx, "settleStarting", undefined, () => settleStarting(env)));
   if (minute % 60 === MODELS_MINUTE && !env.FORWARD_TO) ctx.waitUntil(runCron(env, ctx, "checkModels", undefined, () => checkModels(env)));
   if (minute % 60 === CLASSIC_ADOPTION_MINUTE && env.GCP_TELEMETRY) {
     ctx.waitUntil(runCron(env, ctx, "reportClassicAdoption", undefined, () => reportClassicAdoption(env)));
