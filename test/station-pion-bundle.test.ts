@@ -1,11 +1,12 @@
 import assert from "node:assert/strict";
-import { execFileSync, spawnSync } from "node:child_process";
+import { promisify } from "node:util";
+import { execFile, execFileSync, spawnSync } from "node:child_process";
 import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { filesOf, key, readInputsOffListing } from "../scripts/native.ts";
+import { filesOf, inputsIn, key, readInputsOffListing, tree } from "../scripts/native.ts";
 
 const repoRoot = fileURLToPath(new URL("..", import.meta.url));
 
@@ -250,7 +251,9 @@ function keying(dir: string, name: string, script: string): string {
   writeFileSync(path, patched);
   return path;
 }
-const keyBy = (script: string, part: string, target: string) => execFileSync(process.execPath, [script, "key", part, target], { cwd: repoRoot, encoding: "utf8" }).trim();
+const exec = promisify(execFile);
+const keyBy = async (script: string, part: string, target: string) =>
+  (await exec(process.execPath, [script, "key", part, target], { cwd: repoRoot })).stdout.trim();
 
 // The station's parts, readers and shells of every target (Windows on ARM64's station parts are new targets beside
 // them, the keys of those before stay theirs). station-pion is the station host on every platform, its own inputs and
@@ -367,10 +370,10 @@ test("existing targets' cache keys remain byte-for-byte identical to those at th
   }
   // Keep one CLI subprocess smoke check so `native.ts key <part> <target>` stays verified end-to-end.
   const cliSample = KEYED.find(([part]) => part !== "pion-reader" && part !== "launcher" && part !== "runner")!;
-  assert.equal(key(cliSample[0], cliSample[1] as never), keyBy(baseScript, cliSample[0], cliSample[1]), `${cliSample[0]}:${cliSample[1]} CLI cache key changed from the merge base ${base.slice(0, 10)}`);
+  assert.equal(key(cliSample[0], cliSample[1] as never), await keyBy(baseScript, cliSample[0], cliSample[1]), `${cliSample[0]}:${cliSample[1]} CLI cache key changed from the merge base ${base.slice(0, 10)}`);
 });
 
-test("the keys are held to the merge base, not main's head: main keying anew fails no branch behind it; a branch keying anew fails", (t) => {
+test("the keys are held to the merge base, not main's head: main keying anew fails no branch behind it; a branch keying anew fails", async (t) => {
   const tmp = mkdtempSync(join(tmpdir(), "native-base-"));
   t.after(() => rmSync(tmp, { recursive: true, force: true }));
   // A repository whose main changed native.ts's keying after a branch left it, the branch touching other files alone.
@@ -396,11 +399,15 @@ test("the keys are held to the merge base, not main's head: main keying anew fai
   assert.equal(keyBase(repo), baseCommit);
   const branchScript = keying(tmp, "native-branch.ts", git("show", `${baseCommit}:scripts/native.ts`));
   const mainScript = keying(tmp, "native-main.ts", git("show", "origin/main:scripts/native.ts"));
-  assert.equal(keyBy(branchScript, "pion-reader", "linux-x64"), key("pion-reader", "linux-x64"));
-  // (held to main's head, as before, it would have failed for what main did)
-  assert.notEqual(keyBy(mainScript, "pion-reader", "linux-x64"), key("pion-reader", "linux-x64"));
-  // A branch that keys an existing part anew differs from its base, and fails.
-  assert.notEqual(keyBy(keying(tmp, "native-rekeyed.ts", rekeyed), "pion-reader", "linux-x64"), keyBy(branchScript, "pion-reader", "linux-x64"));
+  const rekeyedScript = keying(tmp, "native-rekeyed.ts", rekeyed);
+  const [branchKey, mainKey, rekeyedKey] = await Promise.all([branchScript, mainScript, rekeyedScript]
+    .map((script) => keyBy(script, "pion-reader", "linux-x64")));
+  const listed = tree(repoRoot);
+  const currentKey = key("pion-reader", "linux-x64", (paths) => inputsIn(listed, paths)!);
+  assert.equal(branchKey, currentKey);
+  // Holding the branch to main's head would fail for a change on main alone.
+  assert.notEqual(mainKey, currentKey);
+  assert.notEqual(rekeyedKey, branchKey);
   // On main (HEAD main's own), nothing is held.
   git("checkout", "-q", "main");
   assert.equal(keyBase(repo), null);
@@ -418,25 +425,25 @@ test("a change to scripts/native.ts alone runs the key check, the root's tests o
   assert.doesNotMatch("scripts/plan.sh", new RegExp(gate!));
 });
 
-test("files returns file's exact paths in order, or no paths on failure", t => {
+test("files returns file's exact paths in order, or no paths on failure", async t => {
   const cache = mkdtempSync(join(tmpdir(), "native files "));
   t.after(() => rmSync(cache, { recursive: true, force: true }));
   const target = "win32-arm64";
   const parts = ["launcher", "mesh", "runner", "rescue", "cli", "updater", "mar", "station-pion", "screen", "agent-desktop"];
-  const run = (...args: string[]) => spawnSync(process.execPath, ["scripts/native.ts", ...args], {
-    cwd: repoRoot, encoding: "utf8", env: { ...process.env, STILLFAIL_NATIVE: "offline", STILLFAIL_NATIVE_CACHE: cache },
-  });
-  let expected = "";
+  const options = {
+    cwd: repoRoot, encoding: "utf8" as const, env: { ...process.env, STILLFAIL_NATIVE: "offline", STILLFAIL_NATIVE_CACHE: cache },
+  };
+  const run = (...args: string[]) => spawnSync(process.execPath, ["scripts/native.ts", ...args], options);
+  const listed = tree(repoRoot);
   for (const part of parts) {
-    const dir = join(cache, part, target + "-" + key(part, target));
+    const dir = join(cache, part, target + "-" + key(part, target, (paths) => inputsIn(listed, paths)!));
     for (const name of ["manifest.json", ...filesOf(part, target)]) {
       mkdirSync(dirname(join(dir, name)), { recursive: true });
       writeFileSync(join(dir, name), "{}");
     }
-    const single = run("file", part, target);
-    assert.equal(single.status, 0, single.stderr);
-    expected += single.stdout;
   }
+  const singles = await Promise.all(parts.map((part) => exec(process.execPath, ["scripts/native.ts", "file", part, target], options)));
+  const expected = singles.map(({ stdout }) => stdout).join("");
   const batch = run("files", target, ...parts);
   assert.equal(batch.status, 0, batch.stderr);
   assert.equal(batch.stdout, expected);
