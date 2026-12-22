@@ -72,8 +72,9 @@ const DIALOGS = ["select", "confirm", "input", "editor"];
 /// The provider as Pi's `registerProvider` takes it, for a profile's route and the session's model: its window and most
 /// output as the model catalog says them (Pi knows nothing of a model on a provider of its own), images where the model
 /// reads them, and the profile's effort taken (a model Pi has no entry for is taken as one without reasoning). As
-/// DeepSeek Harness's (dsh.ts `dshSetup`), the instructions go as "system" on an OpenAI protocol anywhere but OpenAI's
-/// own API: a gateway refuses the "developer" role (FB-7).
+/// DeepSeek Harness's (dsh.ts `dshSetup`), the instructions go as "system" and `store` is omitted on an OpenAI
+/// protocol anywhere but OpenAI's own API: gateways refuse the "developer" role (FB-7), and endpoints such as Google
+/// Gemini's OpenAI-compatible API reject the `store` field with HTTP 400.
 export function piProvider(route: PiRoute, model: string, effort: string | undefined, sessionRoute: string): Json {
   const known = facts(model);
   const window = known?.context;
@@ -89,7 +90,7 @@ export function piProvider(route: PiRoute, model: string, effort: string | undef
   };
   const provider: Json = { name: route.name, baseUrl: route.baseURL, api: route.api, apiKey: `$${PI_KEY}`, models: [entry] };
   if (route.headers) provider.headers = expandRoute(route.headers, sessionRoute);
-  if (route.api !== "anthropic-messages" && !openaiOwn(route.baseURL)) provider.compat = { supportsDeveloperRole: false };
+  if (route.api !== "anthropic-messages" && !openaiOwn(route.baseURL)) provider.compat = { supportsDeveloperRole: false, supportsStore: false };
   return provider;
 }
 

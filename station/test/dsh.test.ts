@@ -129,7 +129,7 @@ describe("the DeepSeek Harness driver", { concurrency: true }, () => {
     assert.deepEqual(byId["llm-pi-ai"].config.providers.stillfail, {
       displayName: "OpenCode Go", api: "openai-completions", baseURL: "https://opencode.ai/zen/go/v1", apiKeyEnv: "STILLFAIL_DSH_KEY",
       models: [{ id: "m1", reasoningEfforts: { off: null, max: "max" } }], headers: { "x-opencode-session": `stillfail-${o.route}` }, reasoning: "max",
-      compat: { supportsDeveloperRole: false },
+      compat: { supportsDeveloperRole: false, supportsStore: false },
       retryPolicy: { mode: "normal", retryableCodes: ["EMPTY_RESPONSE", "MALFORMED_RESPONSE", "RATE_LIMIT", "SERVER", "STREAM_CLOSED", "TIMEOUT", "TRANSPORT"] },
     });
     assert.deepEqual(byId["agent-default-model"].config, { provider: "stillfail", model: "m1" });
@@ -433,11 +433,13 @@ describe("what a profile runs DeepSeek Harness on", () => {
     assert.deepEqual(profileRuntimes(profile({ kind: "anthropic-api", key: "k" }, { runtime: "claude" })), ["claude", "dsh", "pi", "mar"]);
   });
 
-  test("instructions go as system, not developer, on an OpenAI protocol anywhere but OpenAI's own API", () => {
+  test("instructions go as system and store is omitted on an OpenAI protocol anywhere but OpenAI's own API", () => {
     // FB-7: a gateway behind a custom provider refused the "developer" role pi-ai gives a reasoning model's instructions.
+    // Google Gemini's OpenAI-compatible endpoint also rejects `store: false` with HTTP 400.
     const compat = (access: Record<string, unknown>) =>
       dshSetup(dshRoute(profile(access)), "m", "high", "", "/h", "r", "http://127.0.0.1:1/mcp").patch.find((p) => p.id === "llm-pi-ai").config.providers.stillfail.compat;
-    assert.deepEqual(compat({ kind: "api-provider", provider: "custom", key: "k", endpoint: "https://gateway.example/v1", protocol: "chat_completions" }), { supportsDeveloperRole: false });
+    assert.deepEqual(compat({ kind: "api-provider", provider: "custom", key: "k", endpoint: "https://gateway.example/v1", protocol: "chat_completions" }), { supportsDeveloperRole: false, supportsStore: false });
+    assert.deepEqual(compat({ kind: "api-provider", provider: "google", key: "k" }), { supportsDeveloperRole: false, supportsStore: false });
     assert.equal(compat({ kind: "api-provider", provider: "openai", key: "k" }), undefined, "OpenAI's own takes it");
     assert.equal(compat({ kind: "api-provider", provider: "minimax", key: "k" }), undefined, "Anthropic's protocol has no such role");
   });

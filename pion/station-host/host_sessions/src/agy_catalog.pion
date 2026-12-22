@@ -100,6 +100,18 @@ fn agy_catalog(w : World, stop : host_runtime::CancelToken, data : String, profi
   let sep = if station_sys::os_name() == "win32" { "\\" } else { "/" }
   let cwd = station_drivers::agy_home(p.home, sep)
   let _ = station_sys::mkdir_p(cwd)
+  agy_prepare_vertex_key(p)?
+  let auth_method = if p.access_kind is station_drivers::AccessKind::ApiProvider {
+    if p.access_provider == Some("google") {
+      Some("gemini-api-key")
+    } else if p.access_provider == Some("google-vertex") {
+      Some("agent-platform")
+    } else {
+      None
+    }
+  } else {
+    None
+  }
   let base = station_drivers::OpenOptions::new("models-" + p.id, p, cwd, "", "", station_sys::env_homedir(), fn(path : String) -> Bool { fs_exists(w, path) }, fn() -> String { new_id(w) })
   let opts = station_drivers::OpenOptions::{ ..base, probe: true, route: "model-discovery", os_name: station_sys::os_name(), sep: sep, data_dir: data, station_env: station_environment() }
   let spec = station_drivers::build_agy_launch(opts)?
@@ -125,7 +137,7 @@ fn agy_catalog(w : World, stop : host_runtime::CancelToken, data : String, profi
               Whole(b) => b
               Skipped(_, head, _) => {
                 let id = extract_json_rpc_str_id(head)
-                if (id == Some("init") || id == Some("open")) && field(rpc_head(head), "method") == "" { read = Err("agy acp answered past its frame bound"); return Ok(()) }
+                if (id == Some("init") || id == Some("auth") || id == Some("open")) && field(rpc_head(head), "method") == "" { read = Err("agy acp answered past its frame bound"); return Ok(()) }
                 continue
               }
             }
@@ -135,6 +147,11 @@ fn agy_catalog(w : World, stop : host_runtime::CancelToken, data : String, profi
             if refused { return Ok(()) }
             let id = field(frame, "id")
             if id == "init" {
+              match auth_method {
+                Some(m) if acp_has_auth_method(prop(frame, "result"), m) => write_line(w, child, fx_walk_ask("auth", "authenticate", base_codec::json_obj([("methodId", base_codec::json_str(m))])))?
+                _ => write_line(w, child, fx_walk_ask("open", "session/new", base_codec::json_obj([("cwd", base_codec::json_str(cwd)), ("mcpServers", base_codec::json_arr([]))])))?
+              }
+            } else if id == "auth" {
               write_line(w, child, fx_walk_ask("open", "session/new", base_codec::json_obj([("cwd", base_codec::json_str(cwd)), ("mcpServers", base_codec::json_arr([]))])))?
             } else if id == "open" {
               read = match agy_catalog_from_open(prop(frame, "result")) { Some(c) => Ok(c); None => Err(AGY_NO_CATALOG_ERR) }
