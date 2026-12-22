@@ -101,10 +101,10 @@ pub fn is_run_attempt_key(key : String) -> Bool {
 pub fn kind_of(key : String) -> Option[String] {
   let parts = key.split("-")
   let n = parts.length()
-  if key.starts_with("pion-ui-cas-") || key.starts_with("pion-ui-reach-") {
-    // pion-ui-{cas,reach}-<slot>-<os>-v<N>-<40/64-hex pion_sha>-<rolling suffix>:
-    // strip trailing lockfile/content/pionc/commit hashes and date/run buckets after `v<N>-<pion_sha>` so rolling
-    // snapshots supersede on the same ref and `family_of` can retire older `v<N>` / `pion_sha` variants.
+  if key.starts_with("pion-ui-cas-") || key.starts_with("pion-ui-reach-") || key.starts_with("pion-station-reach-") {
+    // pion-{ui,station}-{cas,reach}-<slot>-<os>-v<N>-<40/64-hex pin_sha>-<rolling suffix>:
+    // strip trailing lockfile/content/pionc/commit hashes and date/run buckets after `v<N>-<pin_sha>` so rolling
+    // snapshots supersede on the same ref and `family_of` can retire older `v<N>` / `pin_sha` variants.
     let mut i = n - 3
     while i >= 3 {
       if is_version_tag(parts[i]) && is_long_hex(parts[i + 1]) {
@@ -482,7 +482,8 @@ fn is_native_zig_cache(parts : Array[String]) -> Bool {
 }
 
 /// Whether a kind is a variant of a family only ever moved forward on main, one slot read at a time: a pinned
-/// toolchain's Pion CAS (`pion-cas-v<N>-<slot>-<sha>`, `pion-ui-cas-<rest>-v<N>-<sha>`) and the natives' Cargo and
+/// toolchain's Pion CAS (`pion-cas-v<N>-<slot>-<sha>`, `pion-ui-cas-<rest>-v<N>-<sha>`,
+/// `pion-{ui,station}-reach-<rest>-v<N>-<sha>`) and the natives' Cargo and
 /// Zig caches (a schema's `v<N>`, a Rust version). Once a newer one is read the older is read no more, so it need
 /// not wait the 12 hours two images in turn take. Not the toolchains' or checkouts' caches (`pion-*-toolchain-*`,
 /// `pion-*-git-*`: one family holds several pins at once), apt's, an image's or compiler's store, or a cut build's.
@@ -490,7 +491,8 @@ pub fn is_monotonic_variant(kind : String) -> Bool {
   let parts = kind.split("-")
   let n = parts.length()
   (kind.starts_with("pion-cas-") && n >= 5 && is_version_tag(parts[2]) && is_long_hex(parts[n - 1])) ||
-  ((kind.starts_with("pion-ui-cas-") || kind.starts_with("pion-ui-reach-")) && n >= 6 && is_long_hex(parts[n - 1]) &&
+  ((kind.starts_with("pion-ui-cas-") || kind.starts_with("pion-ui-reach-") || kind.starts_with("pion-station-reach-")) &&
+    n >= 6 && is_long_hex(parts[n - 1]) &&
     is_version_tag(parts[n - 2])) ||
   is_native_cargo(parts) ||
   is_native_cargo_reg(parts) ||
@@ -502,7 +504,8 @@ pub fn is_monotonic_variant(kind : String) -> Bool {
 /// compiler's tag less it (mbui-linux-moon-x64-20261111.127.1: mbui-linux-moon-x64; mbui-linux-store-app-pkgs-m-
 /// cc0123456789ab and the -m-20261116.133.1 it replaced: mbui-linux-store-app-pkgs-m, so the images' stores go 12 hours
 /// after the compiler's was first read, and a clang's once another's took its place), or versioned/toolchain-keyed
-/// Pion caches (`pion-cas-v<N>-<slot>-<toolchain>`, `pion-ui-cas-<rest>-v<N>-<sha>`, `pion-*-toolchain-<rest>-v<N>`,
+/// Pion caches (`pion-cas-v<N>-<slot>-<toolchain>`, `pion-ui-cas-<rest>-v<N>-<sha>`,
+/// `pion-{ui,station}-reach-<rest>-v<N>-<sha>`, `pion-*-toolchain-<rest>-v<N>`,
 /// `pion-*-git-v<N>`), or the natives' Cargo and Zig caches less their `v<N>` and Rust version
 /// (`native-shell-cargo-v2-win32-x64-1.95.0`: native-shell-cargo-win32-x64, `native-cargo-reg-v2-client`:
 /// native-cargo-reg-client, `native-zig-cache-v1-linux-x64-shell`: native-zig-cache-linux-x64-shell); any other kind
@@ -523,7 +526,8 @@ pub fn family_of(key : String) -> Option[(String, Bool)] {
   if k.starts_with("pion-cas-") && n >= 5 && is_version_tag(parts[2]) && is_long_hex(parts[n - 1]) {
     return Some(("pion-cas-" + joined(parts, 3, n - 1), true))
   }
-  if (k.starts_with("pion-ui-cas-") || k.starts_with("pion-ui-reach-")) && n >= 6 && is_long_hex(parts[n - 1]) &&
+  if (k.starts_with("pion-ui-cas-") || k.starts_with("pion-ui-reach-") || k.starts_with("pion-station-reach-")) &&
+  n >= 6 && is_long_hex(parts[n - 1]) &&
   is_version_tag(parts[n - 2]) {
     return Some((joined(parts, 0, n - 2), true))
   }

@@ -3465,9 +3465,10 @@ jobs:
 
   # Linux x64 host_sessions unit test shard (1,150+ tests), wired directly into gate.needs so failure,
   # cancellation, or unexpected skip blocks branch merges while keeping Linux station-host under 3m.
+  # push: main also runs when planned to publish main's exact CAS and reach snapshot; done does not wait on it.
   station-host-sessions:
     needs: [plan, natives-build-linux]
-    if: ${{ !cancelled() && needs.plan.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.natives-build-linux.result) && needs.plan.outputs.station_host_sessions == 'true' && (github.ref != 'refs/heads/main' || github.event_name == 'workflow_dispatch') }}
+    if: ${{ !cancelled() && needs.plan.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.natives-build-linux.result) && needs.plan.outputs.station_host_sessions == 'true' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
@@ -3576,14 +3577,41 @@ jobs:
           echo "LIBRARY_PATH=$SHELL_DIR" >> "$GITHUB_ENV"
           echo "STILLFAIL_RUNNER=$RUNNER_DIR/stillfail-runner" >> "$GITHUB_ENV"
           echo "STILLFAIL_CLI=$(node scripts/native.ts file cli linux-x64)" >> "$GITHUB_ENV"
-      - name: Run Linux host_sessions unit tests
+      - name: Resolve host compiler and reach key
+        id: reach-key
         env:
           PION_TOKEN: ${{ secrets.PION_TOKEN }}
         run: |
           set -euo pipefail
-          export PION_TOOLCHAIN_FILE="$RUNNER_TEMP/host-toolchain"
-          python3 -c 'import tomllib; print(next(p["rev"] for p in tomllib.load(open("pion/station-host/pion.lock","rb"))["package"] if p["name"] == "net"))' > "$PION_TOOLCHAIN_FILE"
+          toolchain_file="$RUNNER_TEMP/host-toolchain"
+          toolchain_rev=$(python3 -c 'import tomllib; print(next(p["rev"] for p in tomllib.load(open("pion/station-host/pion.lock","rb"))["package"] if p["name"] == "net"))')
+          printf '%s\n' "$toolchain_rev" > "$toolchain_file"
+          export PION_TOOLCHAIN_FILE="$toolchain_file"
           compiler=$(sh pion/station/scripts/ensure-pionc.sh --print-path)
+          pionc_sha=$(sha256sum "$compiler" | awk '{print $1}')
+          [ "${#toolchain_rev}" -eq 40 ] || { echo "::error::invalid host toolchain rev '$toolchain_rev'"; exit 1; }
+          [ "${#pionc_sha}" -eq 64 ] || { echo "::error::no pionc at '$compiler' to key reach cache by"; exit 1; }
+          echo "PION_TOOLCHAIN_FILE=$toolchain_file" >> "$GITHUB_ENV"
+          echo "PION_HOST_PIONC=$compiler" >> "$GITHUB_ENV"
+          # Decoupled from source hashes so PR / merge_group runs can restore the latest main reach snapshot for the
+          # same `(toolchain_rev, pionc_sha)` pair; `cache_prune.pion` collapses `<pionc_sha>-<run_id>-<attempt>`.
+          echo "prefix=pion-station-reach-host-sessions-linux-x64-v1-${toolchain_rev}-${pionc_sha}" >> "$GITHUB_OUTPUT"
+      - name: Restore host_sessions reach snapshot (PR / merge_group)
+        id: reach-cache
+        if: github.event_name == 'pull_request' || github.event_name == 'merge_group'
+        uses: actions/cache/restore@v6
+        with:
+          path: ~/.cache/pion-reach/host-sessions-linux-x64
+          key: ${{ steps.reach-key.outputs.prefix }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            ${{ steps.reach-key.outputs.prefix }}-
+      - name: Run Linux host_sessions unit tests
+        id: test
+        env:
+          PION_TOKEN: ${{ secrets.PION_TOKEN }}
+        run: |
+          set -euo pipefail
+          compiler="$PION_HOST_PIONC"
           if [ -n "${PION_TOKEN:-}" ]; then
             export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.https://github.com/.extraheader
             GIT_CONFIG_VALUE_0="Authorization: Basic $(printf 'x-access-token:%s' "$PION_TOKEN" | base64 -w0)"
@@ -3593,17 +3621,72 @@ jobs:
           if [ "$GITHUB_REF" = refs/heads/main ] && [ "${PION_CAS_GIT_HIT:-}" != true ]; then
             bash scripts/pion-fetch-retry.sh pionc --locked pion/station-host >/dev/null || echo "pion-cas: fetch failed, git save will be skipped"
           fi
+          reach_in="$HOME/.cache/pion-reach/host-sessions-linux-x64/reach.json"
+          reach_out="$RUNNER_TEMP/station-host-sessions-reach.json"
+          reach_args=()
+          if [ "${GITHUB_EVENT_NAME:-}" = pull_request ] || [ "${GITHUB_EVENT_NAME:-}" = merge_group ]; then
+            if [ -s "$reach_in" ]; then
+              echo "Using host_sessions reach baseline: $reach_in"
+              reach_args+=(--affected-from "$reach_in")
+            else
+              echo "No host_sessions reach baseline restored; running full suite"
+            fi
+          elif [ "${GITHUB_REF:-}" = refs/heads/main ] && { [ "${GITHUB_EVENT_NAME:-}" = push ] || [ "${GITHUB_EVENT_NAME:-}" = workflow_dispatch ]; }; then
+            rm -f "$reach_out"
+            reach_args+=(--write-reach "$reach_out")
+          fi
           # Keep SQLite test files on a private tmpfs when it has space and permits execution.
           unit_tmp=""
           trap 'bash pion/client-core/test/ci-node-tmp.sh --leave "$unit_tmp"' EXIT
           unit_tmp="$(bash pion/client-core/test/ci-node-tmp.sh)"
           unit_env=()
           [ -z "$unit_tmp" ] || unit_env=("TMPDIR=$unit_tmp")
-          env ${unit_env[@]+"${unit_env[@]}"} pionc test --json --timings --package host_sessions pion/station-host --jobs 8
+          env ${unit_env[@]+"${unit_env[@]}"} pionc test --json --timings --package host_sessions pion/station-host --jobs 8 ${reach_args[@]+"${reach_args[@]}"}
       - if: always() && !cancelled()
         uses: ./.github/actions/pion-cas
         timeout-minutes: 1
         with: { mode: save, slot: pipeline-station-host-sessions, key: "${{ steps.pion-cas.outputs.key }}", hit: "${{ steps.pion-cas.outputs.hit }}" }
+      - name: Check host_sessions reach save budget (main / workflow_dispatch)
+        id: reach-budget
+        if: always() && !cancelled() && github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && steps.test.outcome == 'success'
+        run: |
+          left=$(( JOB_END - $(date +%s) ))
+          if [ "$left" -lt 4 ]; then
+            echo "Skipping host_sessions reach save (${left}s left, 4 s reserve required)"
+            echo "ok=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          reach_out="$RUNNER_TEMP/station-host-sessions-reach.json"
+          if [ ! -s "$reach_out" ]; then
+            echo "::warning title=host_sessions reach snapshot missing::skipping reach cache save"
+            echo "ok=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          python3 - "$reach_out" <<'PY' || { echo "::warning title=host_sessions reach snapshot invalid::skipping reach cache save"; echo "ok=false" >> "$GITHUB_OUTPUT"; exit 0; }
+          import json, sys
+          d = json.load(open(sys.argv[1]))
+          assert isinstance(d, dict), "not object"
+          assert d.get("format") == "reach-snap-v1", f"bad format: {d.get('format')!r}"
+          assert d.get("verified") is True, f"not verified: {d.get('verified')!r}"
+          pkgs = d.get("packages")
+          assert isinstance(pkgs, list) and len(pkgs) > 0, "empty packages"
+          for p in pkgs:
+              efp = p.get("env_fp") if isinstance(p, dict) else None
+              assert isinstance(efp, str) and len(efp) == 64, f"bad env_fp: {efp!r}"
+          PY
+          reach_dir="$HOME/.cache/pion-reach/host-sessions-linux-x64"
+          rm -rf "$reach_dir" && mkdir -p "$reach_dir"
+          mv "$reach_out" "$reach_dir/reach.json"
+          echo "Reach snapshot: $(du -h "$reach_dir/reach.json" | cut -f1) to save as ${{ steps.reach-key.outputs.prefix }}-${{ github.run_id }}-${{ github.run_attempt }} (${left}s left)"
+          echo "ok=true" >> "$GITHUB_OUTPUT"
+      - name: Save host_sessions reach cache (main / workflow_dispatch)
+        if: always() && !cancelled() && github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && steps.reach-budget.outputs.ok == 'true'
+        uses: actions/cache/save@v6
+        timeout-minutes: 1
+        continue-on-error: true
+        with:
+          path: ~/.cache/pion-reach/host-sessions-linux-x64
+          key: ${{ steps.reach-key.outputs.prefix }}-${{ github.run_id }}-${{ github.run_attempt }}
 
   # macOS arm64 station-host gate: blocks branch merges via gate.needs when pion/station-host or its inputs break macOS.
   # A manual run on main uses Mini1 (`macos-ci`, matching `check-mac`) so main's own 3 shards do not take hosted `macos-26` slots
