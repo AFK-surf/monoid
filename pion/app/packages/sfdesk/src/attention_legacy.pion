@@ -23,7 +23,7 @@ fn att_head_legacy() -> ui::Style {
 }
 
 fn att_title_legacy() -> ui::TextStyle {
-  ui::text_style(size=.Ui, weight=.Medium, color=.Fg, leading=.L6, wrap=false)
+  ui::text_style(size=.Ui, weight=.Medium, color=.Fg, leading=.L6, w=.Cut, wrap=false)
 }
 
 fn att_line_legacy() -> ui::TextStyle {
@@ -273,7 +273,7 @@ fn attention_rows_node(v : view::View, src : sfbase::Source, w : sfbase::Workspa
 ///|
 /// A row of 待处理's panel in node `row`, of the core's item `i` as it is now: its dot (amber
 /// waiting on the viewer, red gone wrong, blue ring unread (chat_mark_node's), said as an image of its kind), its title (500) and its line; 忽略
-/// at its end where it can be let go, while the hand is on the row (always to a finger, which hovers over nothing),
+/// at its end where it can be let go, always shown so clearable rows stay reachable without hovering,
 /// its note its tip. Pressed, `go`.
 fn attention_item_legacy_node(row : view::View, src : sfbase::Source, i : () -> codec::Json, top_gap? : () -> Option[ui::Space], quick? : Bool, go : () -> Unit) -> Unit {
   let top_gap = match top_gap { Some(v2) => v2, None => fn() { Option::None } }
@@ -344,21 +344,22 @@ fn attention_item_legacy_node(row : view::View, src : sfbase::Source, i : () -> 
       .basis(.Is(Some(0.0)), loc="src/sfdesk/attention_legacy.pion@stillfail")
       .min_width(.Is(Some(0.0)), loc="src/sfdesk/attention_legacy.pion@stillfail")
       |> ignore
-      head.show(at_once=true, fn() { attention_dismiss(src, i()) is Some(_) && (!sf::pointer_rests() || sf::lit_in_node(r)) }, fn(d) {
+      head.show(at_once=true, fn() { attention_dismiss(src, i()) is Some(_) }, fn(d) {
+        d.shrink(.Is(0.0), loc="src/sfdesk/attention_legacy.pion@stillfail") |> ignore
         sf::action_box_node(d, fn() { sf::t("web-main.attention.dismiss") }, fn(_) {
           match attention_dismiss(src, signals::untracked(i)) {
             Some(f) => view::transition(within=d.transitions_root(), f)
             Option::None => ()
           }
-        }, fn(x) {
+        }, in_node=true, fn(x) {
           sf::style_node(x, fn() { if sf::lit_node(x) { att_dismiss_on() } else { att_dismiss() } }, loc="src/sfdesk/attention_legacy.pion@stillfail")
-          sf::words_node(x, fn() { sf::t("web-main.attention.dismiss") }, fn() {
+          sf::styled_words(x, fn() { sf::t("web-main.attention.dismiss") }, fn() {
             if sf::lit_node(x) {
               att_dismiss_on_words
             } else {
               att_dismiss_words
             }
-          }, loc="src/sfdesk/attention_legacy.pion@stillfail")
+          })
           |> ignore
           match tips {
             Some(layer) => sf::tip_node(layer, x, fn() { attention_note(v()) }) |> ignore

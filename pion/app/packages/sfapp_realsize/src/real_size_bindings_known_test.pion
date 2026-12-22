@@ -92,5 +92,8 @@
 // Raised once, 2026-12-22: a station's software row places a `common.cancel` `software_action_node` beside its
 // progress bar while `updating` on non-station items (sfpages station_node.pion software_end_node), adding 9 reactive
 // bindings on `station/updating` for the 12 `settings-station-*` screens that hold it (wide 14 to 23, phone 13 to 22).
+// Raised once, 2026-12-22: legacy desktop 待处理 rows keep 忽略 visible at rest on clearable items and the legacy rail
+// bell dot computes `bell_tone`, so `wide home-shared-bell workspaceMarks/card` mounts the dismiss button bindings and
+// refreshes the bell tone when a new card arrives (41 to 51).
 ///|
 // moved to 00_init_order_test.pion: real_size_bindings_known

@@ -157,5 +157,8 @@
 // builds; the new chat's own changes given on its modes alone, an outline's on the chat's (real_size_wbtest.mbt).
 // Written again 2026-11-22: a station's 资源 says what the machine is over its dials (station_node.mbt): the screens
 // that draw that page measure its line as they open (Budget-raise: the line is newly shown).
+// Raised once, 2026-12-22: legacy desktop 待处理 rows keep 忽略 visible at rest on clearable items (`attention_legacy.pion`
+// with `in_node=true` + `sf::styled_words` to avoid wrapper boxes), so `wide home-shared-bell` measures the resting word
+// on each visible clearable row (1432, 949, 117 -> 1440, 932, 141; laid down 17).
 ///|
 // moved to 00_init_order_test.pion: real_size_known

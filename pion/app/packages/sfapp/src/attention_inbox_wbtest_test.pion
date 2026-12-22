@@ -439,7 +439,7 @@ test "attention_inbox: turning inbox OFF at runtime while in dual-pane inbox exi
 }
 
 ///|
-test "attention_inbox: done-only rail bell switches red <-> blue dot reactively on runtime inbox OFF -> ON -> OFF" {
+test "attention_inbox: done-only rail bell stays blue dot with no stale red dot on runtime inbox OFF -> ON -> OFF" {
   new_run()
   let base = sffixture::fixture("triage-place")
   let n = fn(x : Double) { codec::Json::Number(x, Option::None) }
@@ -507,28 +507,28 @@ test "attention_inbox: done-only rail bell switches red <-> blue dot reactively 
     }
     hit
   }
-  if !has_bell_dot_color(red_color) {
+  if !has_bell_dot_color(blue_color) {
     let seen : Array[String] = []
     for b in collections::opt_unwrap(ui::view_tree()).drawn() {
       if b.x < 80.0 && b.y < 120.0 && b.w < 24.0 && b.ground != 0L {
         seen.push("(\{b.x},\{b.y},\{b.w}x\{b.h},g=\{b.ground})")
       }
     }
-    panic("expected red dot (\{red_color}) near bell (\{bx},\{by},\{bw}x\{bh}); seen=" + seen.join(";"))
+    panic("expected blue dot (\{blue_color}) near bell (\{bx},\{by},\{bw}x\{bh}) when inbox=OFF; seen=" + seen.join(";"))
   }
-  if has_bell_dot_color(blue_color) { panic("unexpected blue dot on rail bell when inbox=OFF") }
-  // Toggle inbox ON at runtime: dot must switch reactively from red to blue.
+  if has_bell_dot_color(red_color) { panic("unexpected red dot on done-only rail bell when inbox=OFF") }
+  // Toggle inbox ON at runtime: done-only dot remains blue without turning red.
   inbox_flag.set(true)
   prefs_ver.set(2)
   t.run_for(ui::move_most_ms)
   if !has_bell_dot_color(blue_color) { panic("expected blue dot on rail bell after runtime inbox OFF -> ON") }
   if has_bell_dot_color(red_color) { panic("stale red dot remained after runtime inbox OFF -> ON") }
-  // Toggle inbox OFF at runtime: dot must switch back to red.
+  // Toggle inbox OFF at runtime: done-only dot remains blue (matches bell_tone parity).
   inbox_flag.set(false)
   prefs_ver.set(3)
   t.run_for(ui::move_most_ms)
-  if !has_bell_dot_color(red_color) { panic("expected red dot on rail bell after runtime inbox ON -> OFF") }
-  if has_bell_dot_color(blue_color) { panic("stale blue dot remained after runtime inbox ON -> OFF") }
+  if !has_bell_dot_color(blue_color) { panic("expected blue dot on rail bell after runtime inbox ON -> OFF") }
+  if has_bell_dot_color(red_color) { panic("unexpected red dot on done-only rail bell after runtime inbox ON -> OFF") }
 }
 
 ///|
