@@ -407,6 +407,14 @@ pub fn session_listed_owners_cached(db : sql::Sql, cur_gen : Int64, st : String)
   Some((rev_tag, owners))
 }
 
+fn session_listed_owners_cached_at(db : sql::Sql, before_session_gen : Int64, st : String) -> Bool {
+  if db.is_closed() || !row_cache_trusted(db) { return false }
+  match db.row_caches.get(CACHE_SESSION_LISTED_OWNERS) {
+    Some((gen, rows)) if gen == before_session_gen => rows.contains(st)
+    _ => false
+  }
+}
+
 // (`session`'s generation where one write moved it from `before` on a trusted handle, else none)
 fn session_moved_once(db : sql::Sql, before : Int64) -> Option[Int64] {
   if db.is_closed() || !row_cache_trusted(db) { return None }
