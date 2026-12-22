@@ -1258,16 +1258,16 @@ fn space_mark_node(parent : view::View, side : Double, emoji : () -> String, ico
 }
 
 ///|
-/// The badge in the corner of a face or a mark `side` across that is pressed to change it: `icon`, or what turns while
-/// a change of it goes.
-fn identity_badge_node(f : view::View, side : Double, busy : () -> Bool, icon : String) -> Unit {
+/// The badge in the corner of a face or a mark `side` across that is pressed to change it: `icon`, or `turning`
+/// while a change of it goes (`busy`), drawn by what holds the badge: its own control shows its write.
+fn identity_badge_node(f : view::View, side : Double, icon : String, busy~ : () -> Bool, turning~ : (view::View) -> Unit) -> Unit {
   f.box(fn(badge) {
     sf::style_node(badge, fn() { own_face_badge() }, loc="src/sfpages/settings_list.pion@stillfail")
     let at = side - own_face_badge_side - own_face_badge_out
     badge.over(.Is(true), loc="src/sfpages/settings_list.pion@stillfail").offset(.Is((at, at)), loc="src/sfpages/settings_list.pion@stillfail") |> ignore
-    badge.pick(busy, fn(m, turning) {
-      if turning {
-        sf::spinner_node(m, size=own_face_mark, loc="src/sfpages/settings_list.pion@stillfail") |> ignore
+    badge.pick(busy, fn(m, going) {
+      if going {
+        turning(m)
       } else {
         sf::icon_node(m, icon, own_face_mark, .By(fn() { sf::theme().p.text }), loc="src/sfpages/settings_list.pion@stillfail") |> ignore
       }

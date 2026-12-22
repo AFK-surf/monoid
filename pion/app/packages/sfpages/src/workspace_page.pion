@@ -119,7 +119,7 @@ fn workspace_block_node(b : view::View, core : settings::Core, here : () -> sett
           sf::action_box_node(m, fn() { sf::t("android-settings.workspace.icon") }, fn(_) { pick_mark() }, fn(f) {
             f.radius(.Is(space_mark_corner(sf::identity_head_mark))) |> ignore
             mark(f)
-            identity_badge_node(f, sf::identity_head_mark, busy, "edit")
+            identity_badge_node(f, sf::identity_head_mark, "edit", busy=busy, turning=fn(m) { sf::spinner_node(m, size=own_face_mark, loc="src/sfpages/workspace_page.pion@stillfail") |> ignore })
           }, loc="src/sfpages/workspace_page.pion@stillfail")
           |> ignore
         }, name, line, ends=fn(e) {

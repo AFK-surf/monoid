@@ -34,9 +34,9 @@ let glass_window_h : Double = 700.0
 
 // origin: host_image_bytes_known_test.mbt:7:1:9:59
 let init_host_image_bytes_known_test : Unit = {
-  // (notify_off_test.mbt has none since it was recorded again: Home draws vector icons now, each handed over at the size
-  // it has as it comes, 20 to 16,400 B, over the one picture of 10,862 B its bar was of. Invar's own ceiling holds it.)
-  ui::host_image_bytes_known([("src/sfreplay/flows/share_files_test.mbt", 27630), ("src/sfreplay/flows/share_new_chat_test.mbt", 27630), ("src/sfreplay/flows/video_frames_test.mbt", 26649), ("src/sfreplay/flows/viewer_test.mbt", 130305)])
+  // (notify_off_test.mbt recorded again: 10,862 to 43,662 B, the most held at once over every pace and order. Beside the
+  // preview's gradient, 10,862 B as before, the host holds two vector icons main's Home draws now, 16,400 B each at 64 px)
+  ui::host_image_bytes_known([("src/sfreplay/flows/notify_off_test.mbt", 43662), ("src/sfreplay/flows/share_files_test.mbt", 27630), ("src/sfreplay/flows/share_new_chat_test.mbt", 27630), ("src/sfreplay/flows/video_frames_test.mbt", 26649), ("src/sfreplay/flows/viewer_test.mbt", 130305)])
 }
 
 // origin: motion_counted_test.mbt:6:1:9:51

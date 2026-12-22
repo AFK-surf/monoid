@@ -229,7 +229,7 @@ fn own_face_node(parent : view::View, core : settings::Core, sub : () -> String,
       if p == "" { "" } else { (core.picture)(p, stint()) }
     }, side, loc="src/sfpages/account.pion@stillfail")
     // the camera in its corner (or what turns while a change of it goes), standing off the face
-    identity_badge_node(f, side, busy, "camera")
+    identity_badge_node(f, side, "camera", busy=busy, turning=fn(m) { sf::spinner_node(m, size=own_face_mark, loc="src/sfpages/account.pion@stillfail") |> ignore })
   }, loc="src/sfpages/account.pion@stillfail")
   |> ignore
 }
