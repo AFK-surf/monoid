@@ -11,7 +11,7 @@ Given newline-separated (or `--nul`) changed repo-relative paths on stdin, emits
   host_upkeep         station-host-upkeep (host_mesh/host_upkeep/host_connects unit tests + host_upkeep/connects/devices/mesh/vault/plugins/runtime/streams/hub_rig contracts)
   host_portable_x64   station-host-portable (linux-x64, incl. real-binary E2E gate)
   host_portable_arm64 station-host-portable (linux-arm64)
-  host_e2e            station-host-e2e shards (faults, moves-0, moves-1, blackbox-0, blackbox-1, blackbox-2)
+  host_e2e            station-host-e2e shards (faults, moves, blackbox-0, blackbox-1, blackbox-2)
   host_token          station-host-token (claude-token-e2e + 12 workspace member suites + rows_parity's comparer + the
                       real client core against the host, tests/e2e/core-station.test.ts)
   host_engines        station-host-engines (cross-engine handover/move/stall suites)
@@ -906,8 +906,7 @@ GROUP_RUNS: dict[str, dict[str, tuple[str, ...]]] = {
     "host_portable_arm64": {"station-host-portable (linux-arm64)": ()},
     "host_e2e": {
         "station-host-e2e (faults)": (),
-        "station-host-e2e (moves-0)": (),
-        "station-host-e2e (moves-1)": (),
+        "station-host-e2e (moves)": (),
         "station-host-e2e (blackbox-0)": (),
         "station-host-e2e (blackbox-1)": (),
         "station-host-e2e (blackbox-2)": (),

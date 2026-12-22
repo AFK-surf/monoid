@@ -1533,11 +1533,9 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          # Share setup. Each checked-out suite keeps its own runner and TAP checks.
+          # Balanced two-shard layout (24 files each, heaviest first; single node --test --test-concurrency=4 per shard).
           - shard: faults
-            suites: faults-0 faults-1
-          - shard: moves-0
-          - shard: moves-1
+          - shard: moves
           # Black-box HTTP shards: weight-balanced LPT across shards and descending execution order inside each shard
           # (`selectBlackboxShard` in `pion/station-host/tests/run-node-http-blackbox.mjs`).
           # (what each shard must pass is the black-box manifest's, `--gate` below: never a count of cases written here,
