@@ -397,14 +397,15 @@ fn side_panel_node(v : view::View, src : sfbase::Source, serial : Int, tips : sf
         !side_own_bar_node(p, tabs, front, false)
       }, fn(b) {
         side_bar_clip_node(b, p_src, at, fn(inner) {
-          side_bar_node(inner, p_src, r, fn() { side_shown(p_src, r) }, false, tips)
+          side_bar_node(inner, p_src, r, fn() { side_shown(p_src, r) }, false, tips, action_src=src)
         })
       }, loc="src/sfdesk/panel_node.pion@stillfail")
       let prev_front : signals::Ref[Option[(String, Int)]] = signals::ref_new(Option::None)
       p.on_rest(fn() { prev_front.v = Option::None }) |> ignore
       panel_on_take.v = fn() {
-        let (tabs, front) = signals::untracked(fn() { side_shown(p_src, r) })
-        let agent = signals::untracked(fn() { history_in_front(p_src, r) })
+        // pick_kept invokes on_take before wake(), so read outer src to avoid parked-source-raw-read on p_src.
+        let (tabs, front) = signals::untracked(fn() { side_shown(src, r) })
+        let agent = signals::untracked(fn() { history_in_front(src, r) })
         if prev_front.v is Option::None && agent != "" && agent != tab_full_mark {
           let cur_idx = collections::arr_search(tabs, front).unwrap_or(0)
           prev_front.v = Some((agent, cur_idx))
@@ -442,7 +443,8 @@ fn side_panel_node(v : view::View, src : sfbase::Source, serial : Int, tips : sf
         }
       })
       let tab_enter = fn(q : view::View, agent : String, way : motion::NodeWay, dir : signals::Ref[Double]) {
-        let (tabs, front) = signals::untracked(fn() { side_shown(p_src, r) })
+        // pick_kept invokes on_take before wake(), so read outer src rather than p_src.
+        let (tabs, front) = signals::untracked(fn() { side_shown(src, r) })
         let cur_idx = collections::arr_search(tabs, front).unwrap_or(0)
         match prev_front.v {
           Some((old_agent, old_idx)) if old_agent != agent && agent != "" && agent != tab_full_mark && !ui::reduced_motion() => {
