@@ -213,6 +213,8 @@ test "a spent model's note stays inside its virtualized row after searching and 
     } }
   }), loc="src/sfapp_pages_test/model_pop_test.mbt:179:11-179:102@stillfail")
   t.run_for(sfapptest::squeeze_opening)
+  t.click(.Button, label="全部模型")
+  t.run_for(sfapptest::squeeze_opening)
   t.click(.TextField, label="搜索模型")
   t.type_text(marker)
   t.run_for(sfapptest::squeeze_opening)
@@ -232,7 +234,7 @@ test "a spent model's note stays inside its virtualized row after searching and 
 test "choosing a frequent model fades the model words with the panel" {
   let t = model_pop("newchat-crowded-model")
   let (x, y, w, h) = t.get(view::Role::Dialog).rect
-  let heading = collections::opt_unwrap(collections::arr_last(collections::arr_filter(t.words(), fn(item) { item.0 == "常用搭配" })))
+  let heading = collections::opt_unwrap(collections::arr_last(collections::arr_filter(t.words(), fn(item) { item.0 == "常用" })))
   let alpha_of = fn(a : Array[Double]) { if a[5] == 6.0 { a[15] } else { a[11] } }
   let is_panel_surface = fn(a : Array[Double]) {
     a.length() > 15 && (a[5] == 6.0 || a[5] == 0.0) && alpha_of(a) > 0.0
@@ -298,19 +300,19 @@ test "a frequent model with a different runtime is applied as its panel leaves w
   t.click(.Button, label="GPT-6 Astra · Medium")
   t.run_for(ui::move_most_ms)
   if t.find("DeepSeek Harness").is_some() || t.find("确认").is_none() { panic("the Codex draft replaces the DeepSeek runtime and offers confirmation") }
-  let before = collections::opt_unwrap(t.find("常用搭配"))
+  let before = collections::opt_unwrap(t.find("常用"))
   let words = fn(name : String) { collections::opt_unwrap(collections::arr_last(collections::arr_filter(t.words(), fn(w) { w.0 == name }))) }
-  let heading = words("常用搭配")
+  let heading = words("常用")
   let row = words("SWE-2")
   let other = words("DeepSeek V4.1 Flash")
   t.click(.Button, label="确认")
   if !(sffixture::new_fix.model == "gpt-6-astra") { panic("assert_eq failed at model_pop_test.mbt:223") }
-  if !(t.find("常用搭配") == Some(before)) { panic("assert_eq failed at model_pop_test.mbt:224: the model rows stay where they were as the panel starts to close") }
+  if !(t.find("常用") == Some(before)) { panic("assert_eq failed at model_pop_test.mbt:224: the model rows stay where they were as the panel starts to close") }
   if t.find("确认").is_none() { panic("the leaving panel keeps its confirmation button") }
   t.run_for(motion::pop_out_ms / 2.0)
   // The rows' layout stays fixed while the panel fades and shrinks: drawn smaller with it, all alike (as much smaller
   // as its words are), never laid out anew.
-  let heading_out = words("常用搭配")
+  let heading_out = words("常用")
   let row_out = words("SWE-2")
   let other_out = words("DeepSeek V4.1 Flash")
   let k = heading_out.4 / heading.4
@@ -447,7 +449,7 @@ test "a long frequent configuration gives the model name room first" {
     (390.0, 844.0, 1.3, "Example Model 7", true),
     (320.0, 700.0, 1.0, "Example Model With A Very Long Name", false),
   ] { let (w, h, scale, name, one_line) = pair;
-    let label = name + " · " + how
+    let label = name + " · " + (if w < 600.0 { how.replace(" · ", "  ") } else { how })
     let base = sfapp::fixture_app("newchat-model")
     let src : sfbase::Source = sfbase::Source::{ ..base, topic_read: fn(topic, params) {
       settings::fixture_followed()
@@ -471,7 +473,6 @@ test "a long frequent configuration gives the model name room first" {
     if one_line {
       if !(t.lines_of(name) == [name]) { panic("assert_eq failed at model_pop_test.mbt:396: \{dmath::format_double_shortest(w)} at \{dmath::format_double_shortest(scale)}: the configuration must give the model name room first") }
     }
-    if !(t.query(.Button, label="从常用搭配移除 " + label) is Some(_)) { panic("assertion failed at model_pop_test.mbt:398: expected true") }
     t.click(.Button, label=label)
     t.run_for(motion::presence_in_ms)
     if !(sffixture::new_fix.d_model == "gpt-6") { panic("assert_eq failed at model_pop_test.mbt:401") }
@@ -484,7 +485,7 @@ test "wide, few models: the configurations used most under 常用搭配, one mod
   // 「常用包括了思考深度和速度还有上下文长度」「是一种配置」)
   let calls = []
   let t = model_pop_calls("newchat-model", calls, liked=["claude-sonnet-5"])
-  let head = collections::opt_unwrap(t.find("常用搭配"))
+  let head = collections::opt_unwrap(t.find("常用"))
   let combos = collections::arr_map(["Opus 5.5 · High", "GPT-6 · Medium", "Opus 5.5 · High · 300K", "Sonnet 5 · Low"], fn(l) { (l, t.get(.Button, label=l).rect) })
   let models = collections::arr_map(["Opus 5.5", "GPT-6", "Sonnet 5"], fn(l) { (l, t.get(.Button, label=l).rect) })
   let effort = t.get(.Radio, label="High").rect
@@ -493,13 +494,18 @@ test "wide, few models: the configurations used most under 常用搭配, one mod
   for c in combos {
     // under their name, nearest what opened the panel (its foot: it opens up from the composer); no star
     if !(c.1 .1 > head.1) { panic("assertion failed at model_pop_test.mbt:420: \{repr_tuple([utf16::debug_quote(c.0), { let tup = c.1; repr_tuple([dmath::format_double_shortest(tup.0), dmath::format_double_shortest(tup.1), dmath::format_double_shortest(tup.2), dmath::format_double_shortest(tup.3)]) }])} under 常用搭配 at \{repr_tuple([dmath::format_double_shortest(head.0), dmath::format_double_shortest(head.1)])}") }
-    if !(!starred_beside(t, c.1)) { panic("assertion failed at model_pop_test.mbt:421: \{c.0} has a star") }
+    if c.0 != "Opus 5.5 · High" && !(!starred_beside(t, c.1)) { panic("assertion failed at model_pop_test.mbt:421: \{c.0} has a star") }
   }
   // (the most used nearest what opened it)
   if !(combos[0].1 .1 > combos[1].1 .1 && combos[1].1 .1 > combos[2].1 .1) { panic("assertion failed at model_pop_test.mbt:424: \{repr_array(collections::arr_map(combos, fn(x) { repr_tuple([utf16::debug_quote(x.0), { let pair = x.1; repr_tuple([dmath::format_double_shortest(pair.0), dmath::format_double_shortest(pair.1), dmath::format_double_shortest(pair.2), dmath::format_double_shortest(pair.3)]) }]) }))}") }
   for m in models {
+    if m.0 == "Sonnet 5" {
+      // (starred: with those used most, under the same name, over them)
+      if !(m.1 .1 > head.1 && m.1 .1 < combos[3].1 .1) { panic("the starred model stands over the configurations") }
+      if !(starred_beside(t, m.1)) { panic("the starred model has no star") }
+      continue
+    }
     if !(m.1 .1 < head.1) { panic("assertion failed at model_pop_test.mbt:426: \{repr_tuple([utf16::debug_quote(m.0), { let tup = m.1; repr_tuple([dmath::format_double_shortest(tup.0), dmath::format_double_shortest(tup.1), dmath::format_double_shortest(tup.2), dmath::format_double_shortest(tup.3)]) }])} over 常用搭配 at \{repr_tuple([dmath::format_double_shortest(head.0), dmath::format_double_shortest(head.1)])}") }
-    if !(starred_beside(t, m.1)) { panic("assertion failed at model_pop_test.mbt:427: \{m.0} has no star") }
     if !(effort.0 >= m.1 .0 + m.1 .2) { panic("assertion failed at model_pop_test.mbt:428: \{repr_tuple([utf16::debug_quote(m.0), { let tup = m.1; repr_tuple([dmath::format_double_shortest(tup.0), dmath::format_double_shortest(tup.1), dmath::format_double_shortest(tup.2), dmath::format_double_shortest(tup.3)]) }])} \{repr_tuple([dmath::format_double_shortest(effort.0), dmath::format_double_shortest(effort.1), dmath::format_double_shortest(effort.2), dmath::format_double_shortest(effort.3)])}") }
   }
   // the starred one both among the starred and under 常用搭配, its star lit
@@ -533,21 +539,23 @@ test "wide, few models: the configurations used most under 常用搭配, one mod
 }
 
 ///|
-test "wide, few models: each configuration used most has what takes it out where a star would be; pressed, that one is taken out and leaves the panel, the next used most in its place, the panel open, the rest there; all taken out, 常用搭配 gone with them" {
+test "wide, few models: a configuration used most taken out from its row's menu leaves the panel, the next used most in its place, the panel open, the rest there; put back at 撤销; all taken out, the starred still there" {
   // (the user, 2026-11-10: 「常用模型应该是一种特定配置，并且可以删掉，跟模型没有关系」; 2026-11-13: 「删掉常用模型，只有 x
   // 会消失，然后关掉重新打开才能刷新」)
   let calls = []
   let t = model_pop_calls("newchat-model", calls, liked=["claude-sonnet-5"])
   let combos = ["Opus 5.5 · High", "GPT-6 · Medium", "Opus 5.5 · High · 300K", "Sonnet 5 · Low"]
-  let rects = collections::arr_map(combos, fn(l) { t.get(.Button, label=l).rect })
-  for i, l in combos {
-    let forget = t.get(.Button, label="从常用搭配移除 " + l).rect
-    if !(!starred_beside(t, rects[i])) { panic("assertion failed at model_pop_test.mbt:463: \{l} has a star") }
-    if !(forget.1 >= rects[i].1 - 1.0 && forget.1 + forget.3 <= rects[i].1 + rects[i].3 + 1.0 && forget.0 >= rects[i].0 + rects[i].2) { panic("assertion failed at model_pop_test.mbt:464: \{l}: \{repr_tuple([dmath::format_double_shortest(forget.0), dmath::format_double_shortest(forget.1), dmath::format_double_shortest(forget.2), dmath::format_double_shortest(forget.3)])} beside \{{ let tup = rects[i]; repr_tuple([dmath::format_double_shortest(tup.0), dmath::format_double_shortest(tup.1), dmath::format_double_shortest(tup.2), dmath::format_double_shortest(tup.3)]) }}") }
+  // (taken out from its row's menu: no key that does stands beside it)
+  let forget = fn(l : String) {
+    let (x, y, w, h) = t.get(.Button, label=l).rect
+    t.right_click(x + w / 2.0, y + h / 2.0)
+    t.run_for(ui::move_most_ms)
+    t.click(.MenuItem, label="移除")
+    t.run_for(ui::move_most_ms)
   }
   let audit_before = t.audit()
-  t.click(.Button, label="从常用搭配移除 GPT-6 · Medium")
-  t.run_for(ui::move_most_ms)
+  let undone_at = t.get(.Button, label="GPT-6 · Medium").rect
+  forget("GPT-6 · Medium")
   let forgets = collections::arr_filter(calls, fn(c) { c.0 == "pick.forget" })
   if !(forgets.length() == 1) { panic("assert_eq failed at model_pop_test.mbt:473: \{repr_array(collections::arr_map(forgets, fn(x) { repr_tuple([utf16::debug_quote(x.0), x.1.stringify()]) }))}") }
   let p = Some(forgets[0].1)
@@ -555,7 +563,7 @@ test "wide, few models: each configuration used most has what takes it out where
   if !((settings::field(p, "fast"), settings::field(p, "context")) == (Some(codec::Json::Null), Some(codec::Json::Null))) { panic("assert_eq failed at model_pop_test.mbt:476") }
   if !(t.query(view::Role::Dialog) is Some(_)) { panic("assertion failed at model_pop_test.mbt:477: the panel closed") }
   // (taken out: gone from the panel, its words too, the next used most come in its place, the rest there)
-  if !(t.query(.Button, label="从常用搭配移除 GPT-6 · Medium") is Option::None && t.query(.Button, label="GPT-6 · Medium") is Option::None) { panic("assertion failed at model_pop_test.mbt:479: expected true") }
+  if !(t.query(.Button, label="GPT-6 · Medium") is Option::None) { panic("assertion failed at model_pop_test.mbt:479: expected true") }
   if !(t.query(.Button, label="GPT-6 · High") is Some(_)) { panic("assertion failed at model_pop_test.mbt:480: none in its place") }
   for i, l in combos {
     if i != 1 {
@@ -563,14 +571,18 @@ test "wide, few models: each configuration used most has what takes it out where
     }
   }
   if !(t.query(.Button, label="喜欢 Sonnet 5") is Some(_)) { panic("assertion failed at model_pop_test.mbt:486: expected true") }
+  // (put back at 撤销, where it was)
+  t.click(.Button, label="撤销")
+  t.run_for(ui::move_most_ms)
+  if !(t.query(.Button, label="GPT-6 · Medium") is Some(_) && t.query(.Button, label="GPT-6 · High") is None) { panic("the one taken out was not put back") }
+  if !(t.get(.Button, label="GPT-6 · Medium").rect == undone_at) { panic("the one put back is not where it was") }
+  forget("GPT-6 · Medium")
   let audit_after = t.audit()
   // the rest taken out: no configuration, nor their name, the panel still open; the starred and the rest there
   for l in ["Opus 5.5 · High", "Opus 5.5 · High · 300K", "Sonnet 5 · Low", "GPT-6 · High"] {
-    t.click(.Button, label="从常用搭配移除 " + l)
-    t.run_for(ui::move_most_ms)
+    forget(l)
   }
   if !(t.query(view::Role::Dialog) is Some(_)) { panic("assertion failed at model_pop_test.mbt:493: the panel closed") }
-  if !(t.find("常用搭配") is Option::None) { panic("assertion failed at model_pop_test.mbt:494: 常用搭配 with none under it") }
   for l in ({ let at = []; for x in combos { at.push(x) }; at.push("GPT-6 · High"); at }) {
     if !(t.query(.Button, label=l) is Option::None) { panic("assertion failed at model_pop_test.mbt:496: \{l} still there") }
   }
@@ -579,6 +591,46 @@ test "wide, few models: each configuration used most has what takes it out where
     let held = page_faults("newchat")
     if !(collections::arr_filter(audit_before, fn(f) { !held.contains(f) }) == []) { panic("assert_eq failed at model_pop_test.mbt:469") }
     if !(collections::arr_filter(audit_after, fn(f) { !held.contains(f) }) == []) { panic("assert_eq failed at model_pop_test.mbt:487") }
+  }
+}
+
+///|
+test "a configuration starred is its own star, not its model's: kept in the list however used, unstarred back among those used most, in a window and in a sheet" {
+  for win in [(1280.0, 800.0, 0), (390.0, 844.0, 2)] {
+    let calls : Array[(String, codec::Json)] = []
+    let base = sfapp::fixture_app("newchat-model")
+    let src : sfbase::Source = sfbase::Source::{ ..base, call: fn(name, params, done) {
+      calls.push((name, params))
+      (base.call)(name, params, done)
+    } }
+    let t = ui::Tester::new(fn(c) { sfapp::view(c, src) }, tree=sfapp::app_tree(src), w=win.0, h=win.1, platform=win.2)
+    t.run_for(sfapptest::squeeze_opening)
+    let item : view::Role = if win.2 == 0 { .MenuItem } else { .Button }
+    // (every row as wide as the next, a model's as a configuration's: what ends them on one edge)
+    let (model, combo) = (t.get(.Button, label="GPT-6").rect, t.get(.Button, label="GPT-6 · Medium").rect)
+    if !(model.0 == combo.0 && model.2 == combo.2) { panic("a model's row and a configuration's end apart: \{model.0} \{model.2}, \{combo.0} \{combo.2} at \{win.0}") }
+    let menu = fn(l : String, act : String) {
+      let (x, y, w, h) = t.get(.Button, label=l).rect
+      t.right_click(x + w / 2.0, y + h / 2.0)
+      t.run_for(ui::move_most_ms)
+      t.click(item, label=act)
+      t.run_for(ui::move_most_ms)
+    }
+    menu("GPT-6 · Medium", "收藏")
+    let said = collections::arr_filter(calls, fn(c) { c.0 == "pick.like" })
+    if said.length() != 1 { panic("starred once") }
+    let p = Some(said[0].1)
+    if !(settings::flag(p, "combo") && settings::flag(p, "liked") && settings::text(p, "model") == "gpt-6" && settings::text(p, "runtime") == "codex" && settings::text(p, "effort") == "medium") { panic("the whole configuration is starred: " + said[0].1.stringify()) }
+    if !sffixture::new_fix.liked.is_empty() { panic("its model's star is left as it was") }
+    // (starred, the next used most comes too: it is one of the four no more)
+    if t.query(.Button, label="GPT-6 · Medium") is None || t.query(.Button, label="GPT-6 · High") is None { panic("starred, it stays, and the next used most comes") }
+    // (a row more: the foot of the list still in sight, not cut by what stands under it)
+    let last = t.get(.Button, label="Opus 5.5 · High").rect
+    let list = t.scroll_faults()
+    if !list.is_empty() { panic("the list: " + list.join("; ")) }
+    if win.2 != 0 && !(last.1 + last.3 <= t.get(.Slider, label="思考深度").rect.1) { panic("the last row is under what follows the list") }
+    menu("GPT-6 · Medium", "取消收藏")
+    if t.query(.Button, label="GPT-6 · Medium") is None || t.query(.Button, label="GPT-6 · High") is Some(_) { panic("unstarred, it is one of those used most again") }
   }
 }
 
@@ -625,8 +677,8 @@ test "wide, many models: those used most, the way to all of them; there, a maker
   // back: Sonnet among the starred, over the configurations used most (none of them starred: a configuration is not)
   t.click(.Button, label="全部模型")
   t.run_for(ui::move_most_ms)
-  let (sonnet, used) = (t.get(.Button, label="Sonnet 5").rect.1, collections::opt_unwrap(t.find("常用搭配")).1)
-  if !(sonnet < used) { panic("assertion failed at model_pop_test.mbt:540: \{dmath::format_double_shortest(sonnet)} \{dmath::format_double_shortest(used)}") }
+  let (sonnet, used) = (t.get(.Button, label="Sonnet 5").rect.1, collections::opt_unwrap(t.find("常用")).1)
+  if !(sonnet > used && sonnet < t.get(.Button, label="GPT-6 Astra · Medium").rect.1) { panic("assertion failed at model_pop_test.mbt:540: \{dmath::format_double_shortest(sonnet)} \{dmath::format_double_shortest(used)}") }
   // its star pressed there: starred no more, its row where it was while the panel is open
   t.click(.Button, label="喜欢 Sonnet 5")
   t.run_for(motion::presence_in_ms)
@@ -823,18 +875,21 @@ test "Ultrafast can be selected and cleared on small and large screens with larg
       let held = collections::arr_map(t.audit(), bare)
       let phone = win.0 == "phone"
       if phone {
-        t.click(.Button, label="标准")
+        t.click(.Button, label=sf::t("web-main.model.runSettings"))
         t.run_for(sfapptest::squeeze_opening)
-        if !(collections::arr_iter(t.words()).any(fn(w) { w.0 == "Ultrafast" })) { panic("assertion failed at model_pop_test.mbt:730: expected true") }
-        if !(collections::arr_filter(collections::arr_map(t.audit(), bare), fn(f) { !held.contains(f) }) == []) { panic("assert_eq failed at model_pop_test.mbt:731") }
+        let speed = sf::t("web-main.model.speed")
+        t.click(.Button, label=speed + " 标准")
+        t.run_for(sfapptest::squeeze_opening)
+        if !(collections::arr_iter(t.words()).any(fn(w) { w.0 == "Ultrafast" })) { panic("Ultrafast is offered") }
+        if !(collections::arr_filter(collections::arr_map(t.audit(), bare), fn(f) { !held.contains(f) }) == []) { panic("the speeds audit") }
         t.click(.Button, label="Ultrafast " + sf::t("web-main.model.ultrafastNote"))
         t.run_for(sfapptest::squeeze_opening)
-        if !(sffixture::new_fix.d_speed == "ultrafast") { panic("assert_eq failed at model_pop_test.mbt:734") }
-        t.click(.Button, label="Ultrafast")
+        if !(sffixture::new_fix.d_speed == "ultrafast") { panic("Ultrafast is drafted") }
+        t.click(.Button, label=speed + " Ultrafast")
         t.run_for(sfapptest::squeeze_opening)
         t.click(.Button, label="标准")
         t.run_for(sfapptest::squeeze_opening)
-        if !(sffixture::new_fix.d_speed == "standard") { panic("assert_eq failed at model_pop_test.mbt:739") }
+        if !(sffixture::new_fix.d_speed == "standard") { panic("the standard speed is drafted") }
       } else {
         if !(t.get(.Radio, label="标准").check == Some(.On)) { panic("assert_eq failed at model_pop_test.mbt:741") }
         if !(t.get(.Radio, label="Ultrafast").check == Some(.Off)) { panic("assert_eq failed at model_pop_test.mbt:742") }
@@ -856,9 +911,15 @@ test "Ultrafast can be selected and cleared on small and large screens with larg
 test "Claude run mode can be changed in the model settings on small and large screens" {
   for win in [sfapptest::corner_windows[0], sfapptest::corner_windows[5]] {
     let t = sfapptest::screen_in("newchat-tui-model", win, "zh", loc="src/sfapp_pages_test/model_pop_test.mbt:760:13-760:54@stillfail")
+    let phone = win.0 == "phone"
+    if phone {
+      t.click(.Button, label=sf::t("web-main.model.runSettings"))
+      t.run_for(sfapptest::squeeze_opening)
+    }
+    let says = fn(mode : String) { if phone { "运行模式 " + mode } else { mode } }
     let item : view::Role = if win.0 == "phone" { .Button } else { .MenuItemRadio }
     for mode in ["TUI", "Print"] {
-      t.click(.Button, label=if mode == "TUI" { "Print" } else { "TUI" })
+      t.click(.Button, label=says(if mode == "TUI" { "Print" } else { "TUI" }))
       t.run_for(sfapptest::squeeze_opening)
       t.click(item, label=mode)
       t.run_for(sfapptest::squeeze_opening)
@@ -866,7 +927,7 @@ test "Claude run mode can be changed in the model settings on small and large sc
     }
     let checkbox : view::Role = if win.0 == "phone" { .Button } else { .MenuItemCheckbox }
     for enabled in [true, false] {
-      t.click(.Button, label="Print")
+      t.click(.Button, label=says("Print"))
       t.run_for(sfapptest::squeeze_opening)
       if win.0 != "phone" {
         if !(t.get(checkbox, label="新对话默认使用 TUI").check == Some(if enabled { .Off } else { .On })) { panic("assert_eq failed at model_pop_test.mbt:774") }
@@ -1106,7 +1167,7 @@ test "wide: the model panel's lines meet each other and its edges, at its first 
 }
 
 ///|
-test "small: in the model sheet the line over 全部模型 runs as far as the sheet foot's line, side to side" {
+test "small: in the model sheet the line under its models runs as far as the sheet foot's line, side to side" {
   for lang in ["zh", "en"] {
     for scale in [1.0, 1.3] {
       let t = sfapptest::screen_in("newchat-providers-model", sfapptest::corner_windows[0], lang, font_scale=scale, loc="src/sfapp_pages_test/model_pop_test.mbt:1014:15-1014:94@stillfail")
@@ -1114,11 +1175,11 @@ test "small: in the model sheet the line over 全部模型 runs as far as the sh
       let (h, _, _) = panel_lines(t)
       let to_all = t.get(.Button, label=sf::t("web-main.model.allModels")).rect
       let foot = collections::arr_fold(h, h[0], fn(a, r) { if r.1 > a.1 { r } else { a } })
-      let over = collections::arr_filter(h, fn(r) { r.1 + r.3 <= to_all.1 + 0.5 })
+      let over = collections::arr_filter(h, fn(r) { r.1 > to_all.1 + to_all.3 && r.1 < foot.1 })
       let msg = "\{lang} \{dmath::format_double_shortest(scale)}: across \{repr_array(collections::arr_map(h, fn(x) { repr_tuple([dmath::format_double_shortest(x.0), dmath::format_double_shortest(x.1), dmath::format_double_shortest(x.2), dmath::format_double_shortest(x.3)]) }))}, 全部模型 \{repr_tuple([dmath::format_double_shortest(to_all.0), dmath::format_double_shortest(to_all.1), dmath::format_double_shortest(to_all.2), dmath::format_double_shortest(to_all.3)])}"
       if !(!over.is_empty() && foot.1 > to_all.1) { panic("assertion failed at model_pop_test.mbt:1021: " + msg) }
       let line = collections::arr_fold(over, over[0], fn(a, r) { if r.1 > a.1 { r } else { a } })
-      if !(near(line.0, foot.0) && near(line.0 + line.2, foot.0 + foot.2)) { panic("assertion failed at model_pop_test.mbt:1023: the line over 全部模型 and the foot's: \{msg}") }
+      if !(near(line.0, foot.0) && near(line.0 + line.2, foot.0 + foot.2)) { panic("assertion failed at model_pop_test.mbt:1023: the line under the models and the foot's: \{msg}") }
     }
   }
 }
@@ -1682,7 +1743,12 @@ test "model picker rows and combo rows keep a unified full-row hover and keyboar
       })
     }
     let m_rect = t.get(.Button, label="GPT-6").rect
+    t.move_to(m_rect.0 + m_rect.2 / 2.0, m_rect.1 + m_rect.3 / 2.0)
+    t.run_for(ui::move_most_ms)
     let star_rect = t.get(.Button, label="喜欢 GPT-6").rect
+    t.leave()
+    t.run_for(ui::move_most_ms)
+    if t.query(.Button, label="喜欢 GPT-6") is Some(_) { fails.push("\{at}: a star not lit stays with no hand on its row") }
     if has_full_row_hover(m_rect, star_rect) {
       fails.push("\{at}: model row GPT-6 had hover pill at rest")
     }
@@ -1703,23 +1769,27 @@ test "model picker rows and combo rows keep a unified full-row hover and keyboar
     }
 
     let c_rect = t.get(.Button, label="GPT-6 · Medium").rect
-    let forget_rect = t.get(.Button, label="从常用搭配移除 GPT-6 · Medium").rect
-    if has_full_row_hover(c_rect, forget_rect) {
+    t.move_to(c_rect.0 + c_rect.2 / 2.0, c_rect.1 + c_rect.3 / 2.0)
+    t.run_for(ui::move_most_ms)
+    let combo_star = t.get(.Button, label="喜欢 GPT-6 · Medium").rect
+    t.leave()
+    t.run_for(ui::move_most_ms)
+    if has_full_row_hover(c_rect, combo_star) {
       fails.push("\{at}: combo row GPT-6 · Medium had hover pill at rest")
     }
     t.move_to(c_rect.0 + c_rect.2 / 2.0, c_rect.1 + c_rect.3 / 2.0)
     t.run_for(ui::move_most_ms)
-    if !has_full_row_hover(c_rect, forget_rect) {
+    if !has_full_row_hover(c_rect, combo_star) {
       fails.push("\{at}: combo row GPT-6 · Medium missing unified hover pill over button")
     }
-    t.move_to(forget_rect.0 + forget_rect.2 / 2.0, forget_rect.1 + forget_rect.3 / 2.0)
+    t.move_to(combo_star.0 + combo_star.2 / 2.0, combo_star.1 + combo_star.3 / 2.0)
     t.run_for(ui::move_most_ms)
-    if !has_full_row_hover(c_rect, forget_rect) {
-      fails.push("\{at}: combo row GPT-6 · Medium lost unified hover pill over forget button")
+    if !has_full_row_hover(c_rect, combo_star) {
+      fails.push("\{at}: combo row GPT-6 · Medium lost unified hover pill over its star")
     }
     t.leave()
     t.run_for(ui::move_most_ms)
-    if has_full_row_hover(c_rect, forget_rect) {
+    if has_full_row_hover(c_rect, combo_star) {
       fails.push("\{at}: combo row GPT-6 · Medium kept hover pill after leave")
     }
 
@@ -1741,6 +1811,12 @@ test "model picker rows and combo rows keep a unified full-row hover and keyboar
     }
     if !focused_model {
       fails.push("\{at}: Tab never reached model row GPT-6")
+    }
+    // (its star comes with the focus and takes it next, staying while it holds it)
+    t.tab()
+    t.run_for(ui::move_most_ms)
+    if !(t.focused() is Some(f) && f.label == "喜欢 GPT-6") {
+      fails.push("\{at}: Tab never reached model row GPT-6's star")
     }
 
     let audit = t.audit()
@@ -2127,9 +2203,13 @@ test "instant picker collapses the entire empty Hub footer and restores it when 
     let h = t.get(.Dialog).rect.3
     cl_set(t, src, ["modelInstant"], true)
     cl_must(t.query(.Button, label="确认").is_none(), "hub confirm hidden")
-    cl_must(t.get(.Dialog).rect.3 < h, "no empty footer")
+    if win.2 == 0 {
+      cl_must(t.get(.Dialog).rect.3 < h, "no empty footer")
+    } else {
+      cl_must(t.query(.Button, label="完成").is_some(), "a sheet keeps its key")
+    }
     cl_set(t, src, ["modelInstant"], false)
-    cl_must(t.query(.Button, label="确认").is_some(), "hub confirm restored")
+    cl_must(t.query(.Button, label=if win.2 == 0 { "确认" } else { "完成" }).is_some(), "hub confirm restored")
   }
 }
 
@@ -2146,7 +2226,9 @@ test "instant picker applies runtime, ACP default and phone speed" {
       }
       "newchat-model-acp" => t.click(.Button, label="Staging ACP")
       _ => {
-        t.click(.Button, label="标准")
+        t.click(.Button, label=sf::t("web-main.model.runSettings"))
+        t.run_for(sfapptest::squeeze_opening)
+        t.click(.Button, label=sf::t("web-main.model.speed") + " 标准")
         t.run_for(sfapptest::squeeze_opening)
         t.click(.Button, label="Ultrafast " + sf::t("web-main.model.ultrafastNote"))
       }

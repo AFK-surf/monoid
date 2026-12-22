@@ -133,14 +133,10 @@ test "pick effort note opens from the footer only when there are no levels" {
               let r = t.get(.Button, label=label).rect
               if r.0 < chip.0 + chip.2 && chip.0 < r.0 + r.2 && r.1 < chip.1 + chip.3 && chip.1 < r.1 + r.3 { panic("chip overlaps " + label) }
             }
-            separate("Example")
+            separate(if phone { sf::t("web-main.model.runSettings") } else { "Example" })
             if mode == "coexist" {
               visible(sf::t("web-main.model.speed")) |> ignore
               visible(sf::t("web-main.model.context")) |> ignore
-              if phone {
-                separate(sf::t("web-main.model.standard"))
-                separate("128K")
-              }
             } else if !phone && t.get(.Dialog).rect.2 >= 2.0 * triple_models_least {
               panic("note opened an extra column")
             }

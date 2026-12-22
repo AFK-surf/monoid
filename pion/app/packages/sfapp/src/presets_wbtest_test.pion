@@ -445,7 +445,7 @@ test "editing a preset made on a station no longer up picks its model of the com
   t.run_for(ui::move_most_ms)
   (match press(t, "不限模型") { Ok(x) => x, Err(e) => panic((e).to_string()) })
   t.run_for(ui::move_most_ms)
-  if !(shows(t, "常用搭配") && shows(t, "思考深度")) { panic("assertion failed at presets_wbtest.mbt:427: " + runs(t)) }
+  if !(shows(t, "常用") && shows(t, "思考深度")) { panic("assertion failed at presets_wbtest.mbt:427: " + runs(t)) }
   (match press(t, "Opus 5.5") { Ok(x) => x, Err(e) => panic((e).to_string()) })
   t.draw()
   t.click(.Button, label="确认")
@@ -722,7 +722,7 @@ test "a preset can leave directories, station, and model unrestricted, or bind a
   // Pick Model via the real triple model picker, clear it with ×, then pick Opus 5.5
   (match press(t, "不限模型") { Ok(v) => v, Err(e) => panic((e).to_string()) })
   t.run_for(ui::move_most_ms)
-  if !(shows(t, "常用搭配") && shows(t, "思考深度") && shows(t, "Low") && shows(t, "Medium") && shows(t, "High") && shows(t, "自动分配")) { panic("assertion failed at presets_wbtest.mbt:709: " + runs(t)) }
+  if !(shows(t, "常用") && shows(t, "思考深度") && shows(t, "Low") && shows(t, "Medium") && shows(t, "High") && shows(t, "自动分配")) { panic("assertion failed at presets_wbtest.mbt:709: " + runs(t)) }
   (match press(t, "Opus 5.5") { Ok(v) => v, Err(e) => panic((e).to_string()) })
   t.draw()
   t.click(.Button, label="确认")
