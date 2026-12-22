@@ -534,8 +534,8 @@ fn ClientCore::choose_ws_held(self : ClientCore, ws : String) -> Bool {
   if self.membership.role_of(ws).is_some() {
     return true
   }
-  match store::get_workspace(self.db, ws) {
-    sql::SqlResult::Ok(Some(_)) => true
+  match self.workspace_kept(ws) {
+    sql::SqlResult::Ok(k) => k.text.is_some()
     _ => false
   }
 }

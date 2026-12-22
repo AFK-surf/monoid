@@ -10,7 +10,6 @@ import "i18n"
 import "present"
 import "protocol"
 import "sql"
-import "store"
 
 /// `ownRecord`: the device's live record of `id`.
 fn ClientCore::preset_own_record(self : ClientCore, ws : String, id : String) -> Option[base_codec::Json] {
@@ -22,12 +21,8 @@ fn ClientCore::preset_own_record(self : ClientCore, ws : String, id : String) ->
 
 /// The members of `ws` as its view lists them (`whoseOf`'s).
 fn ClientCore::preset_members(self : ClientCore, ws : String) -> Array[base_codec::Json] {
-  match store::get_workspace(self.db, ws) {
-    sql::SqlResult::Ok(Some(row)) =>
-    match base_codec::json_parse(row.json) {
-      base_codec::JsonParseResult::Ok(j) => present::cj_arr(j, "members")
-      base_codec::JsonParseResult::Err(_) => []
-    }
+  match self.workspace_doc(ws) {
+    sql::SqlResult::Ok(Some(j)) => present::cj_arr(j, "members")
     _ => []
   }
 }
