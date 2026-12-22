@@ -356,7 +356,132 @@ test "desk 2560x1392: history.older reply arriving while parked produces 0 parke
   if !(t.find("看看 CI 为什么慢") is Some(_)) {
     panic("expected history content visible after reopening panel")
   }
+  // `history` stays at constant `version: 1`; reopening must still consume the pending reply and arm retry.
+  t.run_for(600.0)
+  for _ in 0..<80 {
+    if older_calls.v >= 2 {
+      break
+    }
+    t.wheel(2300.0, 700.0, -80.0)
+    t.run_for(step)
+  }
+  if !(older_calls.v >= 2) {
+    panic("reopening panel after parked history.older reply must retry with constant topic version (older_calls=\{older_calls.v})")
+  }
   if !(t.corner_faults() == []) {
     panic("unexpected corner faults after parked history.older reply")
+  }
+}
+
+///|
+test "desk 2560x1392: opening non-preview file from parked files tab menu produces 0 parked-source-raw-read faults" {
+  sfapp::new_run()
+  let base = sffixture::fixture("chat")
+  let tabs_sig : signals::Signal[(Array[String], String, Int)] = signals::signal(([], "", 1))
+  let download_calls = signals::ref_new(0)
+  let src : sfbase::Source = sfbase::Source::{ ..base, topic_read: fn(name, params) {
+    if name == "drive" {
+      let got = base.topic(name, params).get().snapshot()
+      let p = Some(codec::Json::Object(params))
+      if settings::text(p, "root") == sffixture::fix_docs && settings::text(p, "path") == "" {
+        guard got.value is Some(codec::Json::Object(fm)) else { return got }
+        let fo = fm.copy()
+        let entries = settings::items(got.value, "entries").copy()
+        entries.push(sffixture::fix_entry("archive.zip", false, 2048, "10/19"))
+        fo.set("entries", codec::Json::Array(entries))
+        sfbase::Topic::{ ..got, value: Some(codec::Json::Object(fo)) }
+      } else {
+        got
+      }
+    } else if name == "driveBrowse" {
+      let got = base.topic(name, params).get().snapshot()
+      let p = Some(codec::Json::Object(params))
+      if settings::text(p, "root") == sffixture::fix_docs && settings::text(p, "path") == "" {
+        guard got.value is Some(codec::Json::Object(bm)) else { return got }
+        let bo = bm.copy()
+        guard settings::field(got.value, "folders") is Some(codec::Json::Object(folders_m)) else { return got }
+        let folders_o = folders_m.copy()
+        let names = settings::items(Some(codec::Json::Object(folders_m)), "").copy()
+        names.push(codec::Json::String("archive.zip"))
+        folders_o.set("", codec::Json::Array(names))
+        bo.set("folders", codec::Json::Object(folders_o))
+        sfbase::Topic::{ ..got, value: Some(codec::Json::Object(bo)) }
+      } else {
+        got
+      }
+    } else if name == "chat" {
+      let got = base.topic(name, params).get().snapshot()
+      guard got.value is Some(codec::Json::Object(cm)) else { return got }
+      let co = cm.copy()
+      let (tabs, front, ver) = tabs_sig.get()
+      let kept = collections::ordered_map_from_array([
+        ("open", codec::Json::Array(collections::arr_map(tabs, fn(s) { codec::Json::String(s) }))),
+        ("shown", codec::Json::String(front)),
+      ])
+      co.set("tabs", codec::Json::Object(kept))
+      sfbase::Topic::{ ..got, value: Some(codec::Json::Object(co)), version: got.version + ver }
+    } else {
+      base.topic(name, params).get().snapshot()
+    }
+  }, call: fn(name, params, reply) {
+    if name == "download.start" {
+      download_calls.v = download_calls.v + 1
+      reply(Ok(codec::Json::Object(collections::ordered_map_new())))
+    } else if name == "chat.tabs.open" {
+      let tab = settings::text(Some(params), "tab")
+      if tab != "" {
+        let (_, _, v) = tabs_sig.untracked()
+        tabs_sig.set(([tab], tab, v + 1))
+      }
+      reply(Ok(codec::Json::Object(collections::ordered_map_new())))
+    } else if name == "chat.tabs.close" || name == "chat.tabs.clear" {
+      let (_, _, v) = tabs_sig.untracked()
+      tabs_sig.set(([], "", v + 1))
+      reply(Ok(codec::Json::Object(collections::ordered_map_new())))
+    } else {
+      (base.call)(name, params, reply)
+    }
+  } }
+  let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" }
+  sfbase::open_chat(r)
+  let t = ui::Tester::new(fn(c) { sfapp::view(c, src) }, tree=sfapp::app_tree(src), w=2560.0, h=1392.0, platform=0, loc="src/sfapp_pages_test/history_park_test.pion@stillfail")
+  t.run_for(ui::move_most_ms)
+  let tree = collections::opt_unwrap(ui::view_tree())
+
+  // Open the side panel files tab at docs and open the overlay menu on the non-preview `.zip` row.
+  sfdesk::tab_place_set("ws1", Some(sfbase::DriveAt::{ station: "ws1/st1", root: Some(sffixture::fix_docs), path: "" }))
+  sfdesk::side_change(src, r, "open", Some("files"))
+  t.run_for(ui::move_most_ms)
+  guard t.find("archive.zip") is Some((fx, fy)) else {
+    panic("expected archive.zip visible in side panel files tab")
+  }
+  t.right_click(fx, fy)
+  t.run_for(ui::move_most_ms)
+  let open_label = sf::t("web-pages.drive.open")
+  if !(t.query(.MenuItem, label=open_label) is Some(_)) {
+    panic("expected open menu item visible before closing files panel")
+  }
+
+  // Close the files panel while the row menu stays open so `q_src` parks rather than destroys.
+  let w_close_0 = tree.work()
+  sfdesk::side_change(src, r, "close", Some("files"))
+  t.run_for(ui::move_most_ms)
+  let w_close_1 = tree.work()
+  let close_let_go = w_close_1.let_go - w_close_0.let_go
+  if !(close_let_go <= 60) {
+    panic("closing files panel while row menu is open must park rather than destroy subtree (let_go=\{close_let_go})")
+  }
+  if !(t.query(.MenuItem, label=open_label) is Some(_)) {
+    panic("expected open menu item still visible after parking files panel")
+  }
+
+  // Clicking Open on `.zip` routes through save_entry -> dl_start; unpatched code raw-reads parked `downloads`.
+  t.click(.MenuItem, label=open_label)
+  t.run_for(ui::move_most_ms)
+  if !(download_calls.v >= 1) {
+    panic("expected opening archive.zip from parked menu to trigger download.start (calls=\{download_calls.v})")
+  }
+  if !(t.corner_faults() == []) {
+    panic("unexpected corner faults after opening non-preview file from parked menu")
   }
 }

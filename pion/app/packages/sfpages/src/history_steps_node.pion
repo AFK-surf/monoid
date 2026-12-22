@@ -268,7 +268,6 @@ fn steps_list_node(v : view::View, src : sfbase::Source, station : String, key :
   let older_answered : signals::Ref[Option[(String, Int)]] = signals::ref_new(Option::None)
   let version_seen = signals::ref_new(0)
   let parked = signals::ref_new(false)
-  v.on_rest(fn() { parked.v = true }, wake=fn() { parked.v = false }) |> ignore
   v.reacts(fn() { steps_head_of(src, params, lkey).older }, fn(older) {
     if older != "" {
       asked_over.v = Option::None
@@ -301,6 +300,17 @@ fn steps_list_node(v : view::View, src : sfbase::Source, station : String, key :
       older_held.set(false)
     }, loc="src/sfpages/history_steps_node.pion@stillfail")
   }
+  v.on_rest(fn() { parked.v = true }, wake=fn() {
+    parked.v = false
+    match older_answered.v {
+      Some((first, _)) => {
+        older_answered.v = Option::None
+        older_hold(first, true)
+      }
+      Option::None => ()
+    }
+  })
+  |> ignore
   v.reacts(fn() { topic_version() }, fn(now) {
     version_seen.v = now
     match older_answered.v {
