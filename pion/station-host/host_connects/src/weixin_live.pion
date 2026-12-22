@@ -190,6 +190,9 @@ pub fn weixin_process_poll_batch_checked(
       None => continue
     }
     if weixin_state_has_seen(cur_st, parsed.ts) { continue }
+    if data != "" && parsed.user != "" {
+      weixin_learn_person(data, cfg.id, parsed.user, host_shim::wall_ms())
+    }
     let deferred_json : Array[base_codec::Json] = []
     for att in parsed.files {
       let desc_url = match att.url {

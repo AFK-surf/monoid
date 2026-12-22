@@ -68,6 +68,7 @@ struct GroupAsked {
 let GROUP_CLOSED_MOST : Int = 256
 
 struct GroupWorkerState {
+  data_dir : String
   connect_id : String
   server : String
   key_hex : String
@@ -101,6 +102,7 @@ struct GroupWorkerState {
 
 fn GroupWorkerState::new(data : String, cfg : LiveConnectConfig, eff_ws : String, seed : Bytes, device_id : String, threads_lock : Mutex[Int]) -> GroupWorkerState {
   GroupWorkerState::{
+    data_dir: data,
     connect_id: cfg.id,
     server: cfg.group_server,
     key_hex: cfg.group_key,
@@ -159,7 +161,10 @@ fn GroupWorkerState::close_decision(self : GroupWorkerState, id : String) -> Uni
 fn GroupWorkerState::heard_member(self : GroupWorkerState, m : base_codec::Json) -> Unit {
   let id = j_str(m, "id")
   let name = j_str(m, "name")
-  if id != "" && name != "" { self.members.set(id, name) }
+  if id != "" && name != "" {
+    self.members.set(id, name)
+    if self.data_dir != "" { group_learn_person(self.data_dir, self.connect_id, id, name, host_shim::wall_ms()) }
+  }
 }
 
 fn GroupWorkerState::heard_space(self : GroupWorkerState, j : base_codec::Json) -> Option[GroupSpace] {
@@ -174,6 +179,9 @@ fn GroupWorkerState::heard_space(self : GroupWorkerState, j : base_codec::Json) 
   }
   let sp = GroupSpace::{ id: id, kind: kind, name: name, members: members }
   self.space_rows.set(id, sp)
+  if self.data_dir != "" && kind == "space" && name != "" {
+    group_learn_channel(self.data_dir, self.connect_id, id, name, host_shim::wall_ms())
+  }
   self.sync_spaces_snapshot()
   Some(sp)
 }

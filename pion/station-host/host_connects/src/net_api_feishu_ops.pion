@@ -307,6 +307,29 @@ fn build_feishu_card_json(text : String, card : base_codec::Json, thread_ts : St
       }
       _ => ()
     }
+  } else if ctype == "text" {
+    let w_i18n = match words {
+      Some(wd) => wd
+      None => host_upkeep::Words::{ lang: station_ops::lang_of(Some("en")), product: station_ops::stillfail_product() }
+    }
+    let ph = j_str(card, "placeholder").trim()
+    let hint = if ph != "" { " \u{00B7} " + ph } else { "" }
+    elems.push(base_codec::json_obj([
+      ("tag", base_codec::json_str("markdown")),
+      ("content", base_codec::json_str("<font color='grey'>" + w_i18n.tr("station.feishu.replyHint", []) + hint + "</font>")),
+    ]))
+    return base_codec::json_stringify(base_codec::json_obj([
+      ("schema", base_codec::json_str("2.0")),
+      ("config", base_codec::json_obj([
+        ("update_multi", base_codec::json_bool(true)),
+        ("enable_forward", base_codec::json_bool(true)),
+      ])),
+      ("header", base_codec::json_obj([
+        ("title", base_codec::json_obj([("tag", base_codec::json_str("plain_text")), ("content", base_codec::json_str(w_i18n.tr("station.card.asking", [])))])),
+        ("template", base_codec::json_str("orange")),
+      ])),
+      ("body", base_codec::json_obj([("elements", base_codec::json_arr(elems))])),
+    ]))
   }
   base_codec::json_stringify(base_codec::json_obj([
     ("schema", base_codec::json_str("2.0")),
@@ -400,9 +423,9 @@ pub fn feishu_post_message(
     if msg_id == "" { msg_id = id }
     if card.is_some() { feishu_remember_asked_card(id, resolved_text, effective_card_thread) }
   }
-  // 3. If starting a new Feishu chat with a card (no established card_thread_ts), PATCH so button behaviors carry `t = msg_id`.
+  // 3. If starting a new Feishu chat with an options card (no established card_thread_ts), PATCH so button behaviors carry `t = msg_id`.
   match (card, reply_to_ts) {
-    (Some(c), None) if msg_id != "" && card_thread_ts == "" => {
+    (Some(c), None) if msg_id != "" && card_thread_ts == "" && j_str(c, "type") != "text" => {
       let updated_card = build_feishu_card_json(resolved_text, c, msg_id, multi_hint=multi_hint, rec_tag=rec_tag, words=Some(words))
       let patch_body = base_codec::json_stringify(base_codec::json_obj([
         ("content", base_codec::json_str(updated_card)),

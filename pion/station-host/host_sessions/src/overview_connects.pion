@@ -184,9 +184,30 @@ fn connect_shown_more(db : sql_db::Db, fs : Array[(String, base_codec::Json)], e
       }
       _ => ()
     }
+  } else if kind == "feishu" {
+    let feishu = prop(entry, "feishu")
+    let tenant = prop(feishu, "tenant")
+    let existing_team = {
+      let mut found = ""
+      for kv in fs { if kv.0 == "team" { match kv.1 { Str(s) if s.trim() != "" => found = s.trim(); _ => () } } }
+      found
+    }
+    let f_team = {
+      let t0 = field(tenant, "name").trim()
+      if t0 != "" { t0 } else { existing_team }
+    }
+    let f_img = field(feishu, "botImage").trim()
+    base_codec::json_obj_set(fs, "team", if f_team != "" { base_codec::json_str(f_team) } else { base_codec::json_null() })
+    base_codec::json_obj_set(fs, "botImage", if f_img != "" { base_codec::json_str(f_img) } else { base_codec::json_null() })
   } else {
     if !has("team") { base_codec::json_obj_set(fs, "team", base_codec::json_null()) }
     if !has("botImage") { base_codec::json_obj_set(fs, "botImage", base_codec::json_null()) }
+  }
+  if kind == "comma" && !has("workerBind") {
+    match prop(entry, "workerBind") {
+      Obj(wfs) => base_codec::json_obj_set(fs, "workerBind", host_connects::normalize_shown_bind(base_codec::json_obj(wfs)))
+      _ => base_codec::json_obj_set(fs, "workerBind", base_codec::json_null())
+    }
   }
   let by = prop(entry, "createdBy")
   base_codec::json_obj_set(fs, "createdBy", if field(by, "id") != "" { by } else { base_codec::json_null() })

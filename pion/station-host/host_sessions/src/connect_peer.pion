@@ -503,7 +503,8 @@ fn execute_connect_call(
           Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([("result", base_codec::json_null())]), None))
         }
         (Some(w), "feishu") => {
-          host_connects::feishu_card_ended(w, data, local, workspace, home_str, ts, said, card, end_why, end_by_ts=end_by_ts)?
+          let end_by = if args.length() > 4 { field(args[4], "by") } else { "" }
+          host_connects::feishu_card_ended(w, data, local, workspace, home_str, ts, said, card, end_why, end_by_ts=end_by_ts, end_by=end_by)?
           Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([("result", base_codec::json_null())]), None))
         }
         (Some(_), "group") => {
