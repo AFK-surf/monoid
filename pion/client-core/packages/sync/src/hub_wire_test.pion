@@ -333,7 +333,7 @@ test "hub wire signed handshake and streamed batch response with WIN" {
   hub_must(h.signed == [base_codec::hex_encode("monoid-hub:v1:nonce:test-client:0:a,b".to_bytes())], "canonical signature input")
   let hello = h.text[0]
   hub_must(j_str(hello, "publicKey").length() == 3456 && j_str(hello, "signature").length() == 6170, "base64url key and signature")
-  hub_must(j_str(hello, "token") == "test-grant" && json_strs(hello, "caps") == ["streams-v1", "duplex-v1", "connectors"], "hello authenticates and advertises capabilities")
+  hub_must(j_str(hello, "token") == "test-grant" && json_strs(hello, "caps") == ["streams-v1", "duplex-v1", "org-exp-v1", "connectors"], "hello authenticates and advertises capabilities")
   h.control("{\"type\":\"ping\",\"id\":\"p1\"}")
   hub_must(j_str(h.text[3], "type") == "pong" && j_str(h.text[3], "id") == "p1", "pong echoes ping id")
   hub_must(h.sent.length() == 1 && h.sent[0].kind == HUB_OPEN && h.sent[0].flags == HUB_FIN, "batch OPEN with body and FIN")

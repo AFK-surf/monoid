@@ -288,6 +288,7 @@ fn SharedHubLink::open_duplex_k(
   }
   let st = HubStream::{
     sid: 0L,
+    workspace: workspace,
     lane: 0,
     inbox: effect::Queue::bounded(1024),
     remote_ended: false,

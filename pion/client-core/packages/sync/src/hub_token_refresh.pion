@@ -117,7 +117,14 @@ fn SharedHubLink::has_inflight_work(self : SharedHubLink) -> Bool {
   || self.wakes.length() > 0 || self.connector_calls.length() > 0
 }
 
+fn SharedHubLink::clear_token_refresh_if(self : SharedHubLink, gen : Int64) -> Unit {
+  if self.token_refresh_gen == gen {
+    self.token_refresh = None
+  }
+}
+
 fn SharedHubLink::cancel_token_refresh(self : SharedHubLink) -> Unit {
+  self.token_refresh_gen += 1L
   match self.token_refresh {
     Some(f) => {
       self.token_refresh = None
@@ -150,12 +157,16 @@ fn SharedHubLink::schedule_token_refresh(
   grant : base_codec::Json,
 ) -> Unit {
   self.cancel_token_refresh()
+  self.token_refresh_attempt = 0
+  self.token_retry_after_ms = 0L
+  self.token_pending_forbidden = false
   if self.closed || self.superseded {
     return
   }
   let org_exp = hub_grant_opt_secs(grant, "org_exp")
   let expires_at = hub_grant_opt_secs(grant, "expires_at").unwrap_or(0L)
-  let now_secs = self.sh.rt.now() / 1000L
+  let now_ms = self.sh.rt.now()
+  let now_secs = now_ms / 1000L
   let plan = match hub_token_refresh_plan(expires_at, org_exp, now_secs) {
     Some(p) => p
     None => {
@@ -165,8 +176,69 @@ fn SharedHubLink::schedule_token_refresh(
   }
   self.token_eff_secs = plan.eff_secs
   let initial_attempt = if plan.needs_refresh { 1 } else { 0 }
+  self.token_refresh_attempt = initial_attempt
+  if plan.needs_refresh {
+    self.token_retry_after_ms = now_ms + plan.wait_ms.to_int64()
+  }
+  let gen = self.token_refresh_gen
   self.token_refresh = Some(self.sh.rt.fork_quiet_named("hub-token-refresh", fn(done : (effect::Exit[Unit]) -> Unit) -> Unit {
-    self.token_refresh_loop_k(public_hash, plan.wait_ms, initial_attempt, done)
+    self.token_refresh_loop_k(public_hash, plan.wait_ms, initial_attempt, gen, done)
+  }))
+}
+
+/// Recover when the Hub (or a station) rejects an active stream for `workspace` with `HUB_RST(HUB_FORBIDDEN)`.
+/// Keeps the existing WebSocket open (preserving personal workspace continuity) and wakes token refresh
+/// within the cooldown/backoff bounds instead of staying stuck on an org-stripped link.
+fn SharedHubLink::note_workspace_forbidden(self : SharedHubLink, workspace : String) -> Unit {
+  if !self.workspaces.contains(workspace) {
+    return
+  }
+  self.request_token_refresh(from_forbidden=true)
+}
+
+/// Monotonic `sleep_k` timers pause during OS sleep while `org_exp` advances on wall-clock time;
+/// on device wake, immediately trigger refresh when wall-clock time has entered the refresh margin.
+fn SharedHubLink::check_token_refresh_on_wake(self : SharedHubLink) -> Unit {
+  if self.token_eff_secs <= 0L || !self.welcomed {
+    return
+  }
+  let now_secs = self.sh.rt.now() / 1000L
+  if now_secs >= self.token_eff_secs - HUB_TOKEN_REFRESH_MARGIN_SECS {
+    self.request_token_refresh(from_forbidden=false)
+  }
+}
+
+fn SharedHubLink::request_token_refresh(self : SharedHubLink, from_forbidden : Bool = false) -> Unit {
+  if self.closed || self.superseded || self.public_hash == "" || self.token_rotating {
+    return
+  }
+  if self.token_cancel.is_some() {
+    if from_forbidden {
+      self.token_pending_forbidden = true
+    }
+    return
+  }
+  let now_ms = self.sh.rt.now()
+  let now_secs = now_ms / 1000L
+  if self.last_rotate_at_secs >= 0L && now_secs - self.last_rotate_at_secs < HUB_TOKEN_MIN_ROTATE_SECS {
+    return
+  }
+  if self.token_retry_after_ms > 0L && now_ms < self.token_retry_after_ms {
+    if from_forbidden {
+      self.token_pending_forbidden = true
+    }
+    return
+  }
+  self.cancel_token_refresh()
+  if from_forbidden {
+    self.token_pending_forbidden = true
+  }
+  self.token_retry_after_ms = 0L
+  let gen = self.token_refresh_gen
+  let public_hash = self.public_hash
+  let attempt = self.token_refresh_attempt
+  self.token_refresh = Some(self.sh.rt.fork_quiet_named("hub-token-refresh", fn(done : (effect::Exit[Unit]) -> Unit) -> Unit {
+    self.token_refresh_loop_k(public_hash, 0, attempt, gen, done)
   }))
 }
 
@@ -175,18 +247,19 @@ fn SharedHubLink::token_refresh_loop_k(
   public_hash : String,
   wait_ms : Int,
   attempt : Int,
+  gen : Int64,
   done : (effect::Exit[Unit]) -> Unit,
 ) -> Unit {
-  // timer: proactive org_exp Hub token refresh before enterprise grant expires (zero wall-clock sleeps).
-  effect::sleep_k(wait_ms, fn(ex : effect::Exit[Unit]) -> Unit {
+  let run_fetch = fn(ex : effect::Exit[Unit]) -> Unit {
     match ex {
-      effect::Exit::Succeeded(_) if !self.closed && !self.superseded => ()
+      effect::Exit::Succeeded(_) if !self.closed && !self.superseded && self.token_refresh_gen == gen => ()
       _ => {
-        self.token_refresh = None
+        self.clear_token_refresh_if(gen)
         done(ex)
         return
       }
     }
+    self.token_retry_after_ms = 0L
     let aborts : Array[() -> Unit] = []
     let mut aborted = false
     let cancel = fn() -> Unit {
@@ -196,11 +269,11 @@ fn SharedHubLink::token_refresh_loop_k(
       for f in pending { f() }
     }
     let register_abort = fn(f : () -> Unit) -> Unit {
-      if self.closed || self.superseded || aborted { f() } else { aborts.push(f) }
+      if self.closed || self.superseded || self.token_refresh_gen != gen || aborted { f() } else { aborts.push(f) }
     }
     self.token_cancel = Some(cancel)
     let granted : effect::Deferred[base_codec::Json] = effect::Deferred::new()
-    let still_live = fn() -> Bool { !self.closed && !self.superseded && !aborted }
+    let still_live = fn() -> Bool { !self.closed && !self.superseded && self.token_refresh_gen == gen && !aborted }
     (self.refresh_fetch_k)(public_hash, still_live, register_abort, fn(gex : effect::Exit[base_codec::Json]) -> Unit {
       match gex {
         effect::Exit::Succeeded(grant) => { let _ = granted.succeed(grant) }
@@ -211,43 +284,62 @@ fn SharedHubLink::token_refresh_loop_k(
     effect::timeout_k(HUB_TOKEN_MS, fn(waited : (effect::Exit[base_codec::Json]) -> Unit) -> Unit {
       granted.wait_k(waited)
     }, fn(tex : effect::Exit[Option[base_codec::Json]]) -> Unit {
-      self.token_cancel = None
-      if self.closed || self.superseded {
+      if self.token_refresh_gen == gen {
+        self.token_cancel = None
+      }
+      if self.closed || self.superseded || self.token_refresh_gen != gen {
         cancel()
-        self.token_refresh = None
+        self.clear_token_refresh_if(gen)
         done(effect::Exit::Interrupted)
         return
       }
       match tex {
         effect::Exit::Failed(effect::EffectError::Custom(why)) if why == HUB_TOKEN_REFUSED => {
           cancel()
-          self.token_refresh = None
+          self.clear_token_refresh_if(gen)
           self.token_refused = true
           self.close(HUB_TOKEN_REFUSED)
           done(effect::Exit::Succeeded(()))
         }
         effect::Exit::Succeeded(Some(grant)) if hub_grant_valid_for(grant, self.url, self.workspaces) => {
+          let from_forbidden = self.token_pending_forbidden
+          self.token_pending_forbidden = false
           let new_eff = hub_token_eff_secs(
             hub_grant_opt_secs(grant, "expires_at").unwrap_or(0L),
             hub_grant_opt_secs(grant, "org_exp"),
           )
-          let now_secs = self.sh.rt.now() / 1000L
+          let now_ms = self.sh.rt.now()
+          let now_secs = now_ms / 1000L
           // P1-1 / R2-P1: never rotate into a grant whose effective expiry did not advance meaningfully
-          // (`>= 300s`), and enforce a 300s minimum interval between consecutive rotations (prevents
-          // 5s rotation loops on clock-skewed devices).
+          // (`>= 300s` proactively; strictly newer on `HUB_RST(HUB_FORBIDDEN)` so early revoke+re-add recovers),
+          // and enforce a 300s minimum interval between consecutive rotations (prevents 5s rotation loops).
           let not_newer = match new_eff {
-            Some(ne) => self.token_eff_secs > 0L && ne - self.token_eff_secs < HUB_TOKEN_MIN_GAIN_SECS
+            Some(ne) => if from_forbidden {
+              self.token_eff_secs > 0L && ne <= self.token_eff_secs
+            } else {
+              self.token_eff_secs > 0L && ne - self.token_eff_secs < HUB_TOKEN_MIN_GAIN_SECS
+            }
             None => false
           }
-          let too_soon = self.last_rotate_at_secs > 0L && now_secs - self.last_rotate_at_secs < HUB_TOKEN_MIN_ROTATE_SECS
+          let too_soon = self.last_rotate_at_secs >= 0L && now_secs - self.last_rotate_at_secs < HUB_TOKEN_MIN_ROTATE_SECS
           if not_newer || too_soon {
-            self.token_refresh_retry_k(public_hash, attempt, done)
+            if from_forbidden && not_newer && !too_soon && self.token_eff_secs > 0L
+            && now_secs < self.token_eff_secs - HUB_TOKEN_REFRESH_MARGIN_SECS {
+              // Cloud still authorizes every workspace on the link with the same expiry before the
+              // proactive refresh window (e.g. station-side HUB_FORBIDDEN): apply the backoff floor
+              // against repeated RST(5) frames, then return to the proactive sleep instead of polling.
+              self.token_sleep_until_proactive_k(public_hash, attempt, now_ms, gen, done)
+              return
+            }
+            self.token_refresh_retry_k(public_hash, attempt, gen, done)
             return
           }
-          self.token_refresh = None
+          self.clear_token_refresh_if(gen)
+          self.token_rotating = true
           (self.rotate_granted)(self, grant, fn(ok : Bool) -> Unit {
-            if !ok && !self.closed && !self.superseded {
-              self.token_refresh_retry_k(public_hash, attempt, done)
+            self.token_rotating = false
+            if !ok && !self.closed && !self.superseded && self.token_refresh_gen == gen {
+              self.token_refresh_retry_k(public_hash, attempt, gen, done)
             } else {
               done(effect::Exit::Succeeded(()))
             }
@@ -255,17 +347,23 @@ fn SharedHubLink::token_refresh_loop_k(
         }
         effect::Exit::Interrupted => {
           cancel()
-          self.token_refresh = None
+          self.clear_token_refresh_if(gen)
           done(effect::Exit::Interrupted)
         }
         _ => {
           // Transient Cloud failure / timeout / invalid grant: keep existing WS open and retry with backoff.
           cancel()
-          self.token_refresh_retry_k(public_hash, attempt, done)
+          self.token_refresh_retry_k(public_hash, attempt, gen, done)
         }
       }
     })
-  })
+  }
+  if wait_ms <= 0 {
+    run_fetch(effect::Exit::Succeeded(()))
+  } else {
+    // timer: proactive org_exp Hub token refresh before enterprise grant expires (zero wall-clock sleeps).
+    effect::sleep_k(wait_ms, run_fetch)
+  }
 }
 
 /// Bounded backoff retry (5s -> 15s -> 30s -> 60s, capped at 60s).
@@ -274,18 +372,50 @@ fn SharedHubLink::token_refresh_retry_k(
   self : SharedHubLink,
   public_hash : String,
   attempt : Int,
+  gen : Int64,
   done : (effect::Exit[Unit]) -> Unit,
 ) -> Unit {
-  if self.closed || self.superseded {
-    self.token_refresh = None
+  if self.closed || self.superseded || self.token_refresh_gen != gen {
+    self.clear_token_refresh_if(gen)
     done(effect::Exit::Succeeded(()))
     return
   }
   let idx = if attempt < HUB_TOKEN_REFRESH_RETRY_MS.length() { attempt } else { HUB_TOKEN_REFRESH_RETRY_MS.length() - 1 }
   let delay_ms = HUB_TOKEN_REFRESH_RETRY_MS[idx]
   let next_attempt = if attempt + 1 < HUB_TOKEN_REFRESH_RETRY_MS.length() { attempt + 1 } else { HUB_TOKEN_REFRESH_RETRY_MS.length() - 1 }
+  self.token_refresh_attempt = next_attempt
+  self.token_retry_after_ms = self.sh.rt.now() + delay_ms.to_int64()
   self.token_refresh = Some(self.sh.rt.fork_quiet_named("hub-token-refresh", fn(rdone : (effect::Exit[Unit]) -> Unit) -> Unit {
-    self.token_refresh_loop_k(public_hash, delay_ms, next_attempt, rdone)
+    self.token_refresh_loop_k(public_hash, delay_ms, next_attempt, gen, rdone)
+  }))
+  done(effect::Exit::Succeeded(()))
+}
+
+fn SharedHubLink::token_sleep_until_proactive_k(
+  self : SharedHubLink,
+  public_hash : String,
+  attempt : Int,
+  now_ms : Int64,
+  gen : Int64,
+  done : (effect::Exit[Unit]) -> Unit,
+) -> Unit {
+  if self.closed || self.superseded || self.token_refresh_gen != gen {
+    self.clear_token_refresh_if(gen)
+    done(effect::Exit::Succeeded(()))
+    return
+  }
+  let idx = if attempt < HUB_TOKEN_REFRESH_RETRY_MS.length() { attempt } else { HUB_TOKEN_REFRESH_RETRY_MS.length() - 1 }
+  let delay_ms = HUB_TOKEN_REFRESH_RETRY_MS[idx]
+  let next_attempt = if attempt + 1 < HUB_TOKEN_REFRESH_RETRY_MS.length() { attempt + 1 } else { HUB_TOKEN_REFRESH_RETRY_MS.length() - 1 }
+  self.token_refresh_attempt = next_attempt
+  self.token_retry_after_ms = now_ms + delay_ms.to_int64()
+  let wait_secs = self.token_eff_secs - HUB_TOKEN_REFRESH_MARGIN_SECS - (now_ms / 1000L)
+  let max_secs = 2147000L
+  let safe_secs = if wait_secs > max_secs { max_secs } else if wait_secs < 0L { 0L } else { wait_secs }
+  let proactive_ms = (safe_secs * 1000L).to_int()
+  let sleep_ms = if proactive_ms > delay_ms { proactive_ms } else { delay_ms }
+  self.token_refresh = Some(self.sh.rt.fork_quiet_named("hub-token-refresh", fn(rdone : (effect::Exit[Unit]) -> Unit) -> Unit {
+    self.token_refresh_loop_k(public_hash, sleep_ms, 0, gen, rdone)
   }))
   done(effect::Exit::Succeeded(()))
 }
