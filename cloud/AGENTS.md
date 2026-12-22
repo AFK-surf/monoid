@@ -15,7 +15,8 @@
   browser or a device that reaches no station yet (its relays only `/v1/me` names), told to stations once as their
   first. The stations say theirs on their presence sockets (`ways.put`), the newest record kept (`#waysPut`). A
   station's chats, sessions, runtime accounts and usage are the station's; the cloud never holds them nor passes a
-  request on to a station (the root AGENTS.md, No way into a station from outside).
+  request on to a station (the root AGENTS.md, No way into a station from outside), except for the narrow zero-persistence
+  `org_rpc` (`accounts.*`) pass-through on organization-managed `agent` stations (`src/station.ts`).
 - The API Worker supplies the compiled rules module at startup. Keep Wasm instantiation and RNG calls out of module evaluation.
 - Workers, each deployed on its own (`deploy.py` lists them, `wrangler*.jsonc` route them): the API
   (`src/index.ts`), the relay (`src/relay-worker.ts`: deploying it drops every relay connection, so it is deployed

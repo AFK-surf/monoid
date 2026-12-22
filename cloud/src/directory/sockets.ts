@@ -1,4 +1,4 @@
-import { requiresOneway } from "../station-caps";
+import { CAP_ORG_ONEWAY, hasCap, requiresOneway } from "../station-caps";
 import type { Env } from "../env";
 import { clock, denied, nowSeconds } from "../auth";
 import { header } from "../compat";
@@ -649,7 +649,7 @@ export class DirectorySockets {
       return;
     }
     for (const ws of open) {
-      if (requiresOneway(frame) && (ws.deserializeAttachment() as { caps?: string }).caps !== "org-oneway") this.drop(ws, CLOSE.replaced, "station capabilities changed");
+      if (requiresOneway(frame) && !hasCap((ws.deserializeAttachment() as { caps?: string }).caps, CAP_ORG_ONEWAY)) this.drop(ws, CLOSE.replaced, "station capabilities changed");
       else ws.send(frame);
     }
     for (const ws of open) void this.#member(ws, station, frame);

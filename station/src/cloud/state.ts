@@ -57,6 +57,31 @@ export function cloudHubOf(raw: unknown): CloudHub | null {
   return { url, workspaces };
 }
 
+/// Organization policy summary announced by still.fail cloud in the station's `state` frame.
+export type CloudOrg = {
+  id: string;
+  name: string;
+  managed: true;
+  mode: "agent" | "compute" | "";
+  allow_external_xshare?: boolean;
+  workspaces?: string[];
+};
+
+export function cloudOrgOf(raw: unknown): CloudOrg | null {
+  if (raw === null || typeof raw !== "object" || Array.isArray(raw)) return null;
+  const obj = raw as Record<string, unknown>;
+  if (obj.managed !== true) return null;
+  const id = typeof obj.id === "string" ? obj.id : "";
+  const name = typeof obj.name === "string" ? obj.name : "";
+  const mode = obj.mode === "agent" || obj.mode === "compute" ? obj.mode : "";
+  const out: CloudOrg = { id, name, managed: true, mode };
+  if (typeof obj.allow_external_xshare === "boolean") out.allow_external_xshare = obj.allow_external_xshare;
+  if (Array.isArray(obj.workspaces)) {
+    out.workspaces = obj.workspaces.filter((w): w is string => typeof w === "string" && w.length > 0);
+  }
+  return out;
+}
+
 /// A rig of a workspace (a station that only runs tasks): a machine that only runs what the workspace's stations send it, its person's
 /// (`owner`, who added it), as the control plane names it. In security mode that is not taken on the plane's word:
 /// `Cloud.rigVouched` says which of them its person signed for (rigs/adds.ts).
@@ -126,6 +151,8 @@ export type CloudState = {
   hub?: CloudHub;
   /// Home workspace's Monoid Garden binding (full stations only; absent on rigs or when disconnected).
   garden?: CloudGarden;
+  /// Organization ownership & mode pushed by still.fail cloud (absent on standalone/personal stations).
+  org?: CloudOrg;
 };
 
 /// How long a change of a station's mode asked of the machine waits for the control plane to list it so.
@@ -504,6 +531,9 @@ export function readState(data: string): CloudState | null {
   const hub = cloudHubOf(raw.hub);
   if (hub !== null) state.hub = hub;
   else delete state.hub;
+  const org = cloudOrgOf(raw.org);
+  if (org !== null) state.org = org;
+  else delete state.org;
   if (typeof raw.workspace_emoji === "string" && raw.workspace_emoji !== "") state.workspace_emoji = raw.workspace_emoji;
   else delete state.workspace_emoji;
   if (typeof raw.workspace_icon === "string" && raw.workspace_icon !== "") state.workspace_icon = raw.workspace_icon;
@@ -615,6 +645,7 @@ function stateText(s: CloudState): string {
   if (s.full_pending !== undefined && Object.keys(s.full_pending).length > 0) out.full_pending = s.full_pending;
   if (s.hub !== undefined && cloudHubOf(s.hub) !== null) out.hub = s.hub;
   if (s.garden !== undefined && s.rig === undefined && cloudGardenOf(s.garden) !== null) out.garden = s.garden;
+  if (s.org !== undefined && cloudOrgOf(s.org) !== null) out.org = s.org;
   return JSON.stringify(out, null, 2);
 }
 
@@ -683,6 +714,8 @@ export class Cloud {
   /// Runs a device tool request that came over the presence socket (mesh/tools.ts `presenceTools`), while the mesh
   /// is up; null before it.
   toolCalls: ((request: unknown) => Promise<unknown>) | null = null;
+  /// Runs an allowlisted org_rpc request that came over the presence socket (accounts/org-rpc.ts), while the mesh is up.
+  orgRpcCalls: ((frame: { method: string; params?: unknown; actor?: unknown }) => Promise<{ status: number; body: unknown }>) | null = null;
   /// The workspace's lock, once pinned (null: none, the control plane is trusted as before). Its state null: lock.json
   /// is broken, nobody is admitted.
   lock: KeptLock | null;

@@ -4201,7 +4201,7 @@ export class Accounts {
         machine: p.machine === true,
         enabled: p.enabled !== false,
         backgroundOnMessage: p.backgroundOnMessage,
-        ...(p.runtimes.includes("claude") ? { claudeArtifacts: p.claudeArtifacts !== false } : {}),
+        ...(p.runtimes.includes("claude") ? { claudeArtifacts: !(borrowed(p) && isObject(p.share) && p.share.origin === "pool") && p.claudeArtifacts !== false } : {}),
         // Whether its quota is asked of Google's API beside the CLI: an Antigravity CLI subscription's alone.
         ...(kind === "subscription" && p.runtime === "agy" ? { directQuota: p.directQuota === true } : {}),
         ...(p.maxConcurrentSessions !== undefined ? { maxConcurrentSessions: p.maxConcurrentSessions } : {}),

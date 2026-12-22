@@ -1,3 +1,4 @@
+import { CAP_ORG_ONEWAY, hasCap } from "../station-caps";
 import { ulid } from "ulid";
 import { b64url, digest, nowSeconds, pastedSecret } from "../auth";
 import { publicOrigins } from "../compat";
@@ -321,7 +322,7 @@ export class DirectoryStations {
     }
     return {
       workspace, workspace_name: w.name as string, name: row!.name as string, home,
-      ...(byOrg && caps === "org-oneway" ? { org: { id: byOrg } } : {}),
+      ...(byOrg && hasCap(caps, CAP_ORG_ONEWAY) ? { org: { id: byOrg } } : {}),
       ...(rig ? { rig: { owner: row!.created_by as string, owner_email: (owner?.email as string | undefined) ?? "", owner_name: (owner?.name as string | undefined) ?? "" } } : {}),
     };
   }

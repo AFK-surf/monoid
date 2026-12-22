@@ -17,6 +17,7 @@ import { AdminApi, ControlPlane, DarkWake, Events, Key, MeshNative, MeshSide, Ow
 import { readerBinary } from "../read/mb-reader.ts";
 import { DeviceTools, accessOf } from "../device/tools.ts";
 import { TOOLS_ALPN, adminSessions, presenceTools, serveTools } from "./tools.ts";
+import { orgAccountsRpcHandler } from "../accounts/org-rpc.ts";
 import { PEER_ALPN, PEER_BYTES_ALPN, STOPPING, peerCall, servePeer } from "./peer.ts";
 import { DeviceRefused, PEER_HTTP_ALPN, PeerHttp, rigAllowed, serveHttp } from "./peer-http.ts";
 import { followLock } from "./lock-sync.ts";
@@ -367,6 +368,9 @@ export const MeshLive = Layer.effectDiscard(
       // The same tools for requests Comma pushes on the presence socket.
       cloud.state.toolCalls = presenceTools(gateways);
       yield* Effect.addFinalizer(() => Effect.sync(() => (cloud.state.toolCalls = null)));
+      // Allowlisted organization RPCs for agent-station account and subscription management.
+      cloud.state.orgRpcCalls = orgAccountsRpcHandler(() => admin, cloud.state);
+      yield* Effect.addFinalizer(() => Effect.sync(() => (cloud.state.orgRpcCalls = null)));
       // A member's device connecting again: its connections left by a process that died are found and closed.
       const superseded = new Superseded();
       // Connections trading only packets that carry nothing, thousands a second: said, and closed (storms.ts).

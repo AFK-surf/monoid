@@ -1,0 +1,72 @@
+import "base_codec"
+import "station_common"
+
+test "org_rpc_plan enforces allowlist, safe ids, and patch field filtering" {
+  // Unknown method rejected
+  match org_rpc_plan("GET /secrets", None) {
+    Refuse(st, err) => debug_assert(st == 400 && err == "unknown_rpc_method", "unknown rejected")
+    _ => debug_assert(false, "expected refuse")
+  }
+  // Path traversal rejected
+  match org_rpc_plan("accounts.delete", Some(base_codec::json_obj([("profile", base_codec::json_str("../config"))]))) {
+    Refuse(st, err) => debug_assert(st == 400 && err == "invalid_profile_id", "bad id rejected")
+    _ => debug_assert(false, "expected refuse")
+  }
+  // Patch strips env/access/withheld
+  let patch = base_codec::json_obj([
+    ("claudeArtifacts", base_codec::json_bool(false)),
+    ("enabled", base_codec::json_bool(true)),
+    ("env", base_codec::json_obj([("ANTHROPIC_API_KEY", base_codec::json_str("secret"))])),
+    ("withheld", base_codec::json_arr([])),
+  ])
+  match org_rpc_plan("accounts.update", Some(base_codec::json_obj([("profile", base_codec::json_str("cc-1")), ("body", patch)]))) {
+    Call(m, p, b, k) => {
+      debug_assert(m == "PUT" && p == "/profiles/cc-1" && k == "put:cc-1", "route matches")
+      debug_assert(base_codec::json_get(b, "env").is_none(), "env stripped")
+      debug_assert(base_codec::json_get(b, "withheld").is_none(), "withheld stripped")
+      debug_assert(station_common::json_bool_field(b, "claudeArtifacts") == Some(false), "claudeArtifacts kept")
+      debug_assert(station_common::json_bool_field(b, "enabled") == Some(true), "enabled kept")
+    }
+    _ => debug_assert(false, "expected call")
+  }
+  // Only disallowed keys -> 400
+  let bad = base_codec::json_obj([("env", base_codec::json_obj([("A", base_codec::json_str("1"))]))])
+  match org_rpc_plan("accounts.update", Some(base_codec::json_obj([("profile", base_codec::json_str("cc-1")), ("body", bad)]))) {
+    Refuse(st, err) => debug_assert(st == 400 && err == "invalid_request", "disallowed only rejected")
+    _ => debug_assert(false, "expected refuse")
+  }
+  // accounts.create requires nested access object
+  match org_rpc_plan("accounts.create", Some(base_codec::json_obj([("body", base_codec::json_obj([("runtime", base_codec::json_str("claude")), ("apiKey", base_codec::json_str("flat"))]))]))) {
+    Refuse(st, err) => debug_assert(st == 400 && err == "access_required", "flat apiKey rejected")
+    _ => debug_assert(false, "expected access_required")
+  }
+  // Overview projection drops chats/sessions/env/home/loginCommand/usedBy and converts profileMode -> consoleOnly
+  let raw = base_codec::json_obj([
+    ("profileMode", base_codec::json_str("console_only")),
+    ("profiles", base_codec::json_arr([base_codec::json_obj([("id", base_codec::json_str("p1")), ("env", base_codec::json_arr([])), ("home", base_codec::json_str("homes/p1")), ("loginCommand", base_codec::json_str("claude")), ("usedBy", base_codec::json_arr([]))])])),
+    ("logins", base_codec::json_arr([base_codec::json_obj([("id", base_codec::json_str("lg1"))])])),
+    ("chats", base_codec::json_arr([base_codec::json_obj([("id", base_codec::json_str("secret"))])])),
+  ])
+  let proj = org_rpc_project_overview(raw, "list")
+  debug_assert(base_codec::json_get(proj, "chats").is_none(), "chats stripped")
+  match base_codec::json_get(proj, "profiles") {
+    Some(base_codec::Json::Arr(xs)) => {
+      debug_assert(base_codec::json_get(xs[0], "env").is_none(), "env stripped")
+      debug_assert(base_codec::json_get(xs[0], "home").is_none(), "home stripped")
+      debug_assert(base_codec::json_get(xs[0], "loginCommand").is_none(), "loginCommand stripped")
+      debug_assert(base_codec::json_get(xs[0], "usedBy").is_none(), "usedBy stripped")
+    }
+    _ => debug_assert(false, "expected profiles")
+  }
+  debug_assert(station_common::json_bool_field(proj, "consoleOnly") == Some(true), "consoleOnly true")
+  let proj_ro = org_rpc_project_overview(raw, "list", read_only=true)
+  match base_codec::json_get(proj_ro, "logins") {
+    Some(base_codec::Json::Arr(xs)) => debug_assert(xs.length() == 0, "logins hidden for readOnly")
+    _ => debug_assert(false, "expected empty logins")
+  }
+  // Viewer marked org-managed agent owner with home=true, or read-only viewer when readOnly=true
+  let v = org_rpc_viewer(Some(base_codec::json_obj([("email", base_codec::json_str("lin@example.com")), ("sub", base_codec::json_str("lin"))])), "ws1")
+  debug_assert(v.managed_by_org && v.org_mode == "agent" && v.role == "owner" && v.home && v.email == "lin@example.com", "viewer ok")
+  let ro = org_rpc_viewer(Some(base_codec::json_obj([("email", base_codec::json_str("aud@example.com")), ("sub", base_codec::json_str("aud")), ("readOnly", base_codec::json_bool(true))])), "ws1")
+  debug_assert(ro.read_only() && ro.role == "viewer", "read-only viewer ok")
+}

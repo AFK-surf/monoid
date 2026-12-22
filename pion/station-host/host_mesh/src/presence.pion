@@ -94,9 +94,10 @@ pub enum PlaneMessage {
   // station_rescue's asks (rescue_dial.pion): a workspace's station's rescue; a frame sent to one (addr, frame, ms).
   RescueTarget(String,String,Reply)
   RescueDial(String,String,Int64,Reply)
-  // Off-actor presence-socket device tool result, off-actor `process.start` completion, and internal admin-API session ask.
+  // Off-actor presence-socket device tool result, off-actor `process.start` completion, org RPC reply, and internal admin-API session ask.
   ToolResult(String,Int64,String)
   ToolProcessStarted(String,Int64,Int64,String)
+  OrgRpcResult(String,Int64,Int,String)
   ToolMemberAsk(Viewer,String,String,String,Channel[(Int,String)])
   ProbeWake
 }
@@ -784,6 +785,20 @@ fn Plane::completed(self : Plane,w : Option[World],d : host_shim::ShellDone,now 
           }
           _ => ()
         }
+        match applied.org_rpc_call {
+          Some((call_id, frame_j)) => {
+            match self.handle_org_rpc_async(call_id, frame_j) {
+              Some((status, body_j)) => self.queued.push(base_codec::json_stringify(base_codec::json_obj([
+                ("type", base_codec::json_str("org_rpc_reply")),
+                ("id", base_codec::json_str(call_id)),
+                ("status", base_codec::json_int(status)),
+                ("body", body_j),
+              ])))
+              None => ()
+            }
+          }
+          None => ()
+        }
         for f in applied.outbound { self.queued.push(base_codec::json_stringify(f)) }
         if self.queued.length()>256 { self.disconnect(None,"presence send queue full",now,secs); return }
         self.send_next(id)
@@ -791,6 +806,29 @@ fn Plane::completed(self : Plane,w : Option[World],d : host_shim::ShellDone,now 
       _ => ()
     }
     self.reading=self.call("ws.next",socket_arg(id))
+  }
+}
+
+fn Plane::take_org_rpc_result(self : Plane, call_id : String, req_ws_gen : Int64, status : Int, resp_json : String, now : Int64, secs : Int64) -> Bool {
+  if req_ws_gen != self.tools.ws_gen {
+    return false
+  }
+  match self.client.ws_handle {
+    Some(ws_id) => {
+      self.queued.push(base_codec::json_stringify(base_codec::json_obj([
+        ("type", base_codec::json_str("org_rpc_reply")),
+        ("id", base_codec::json_str(call_id)),
+        ("status", base_codec::json_int(status)),
+        ("body", decoded(resp_json)),
+      ])))
+      if self.queued.length() > 256 {
+        self.disconnect(None, "presence send queue full", now, secs)
+      } else {
+        self.send_next(ws_id)
+      }
+      true
+    }
+    None => false
   }
 }
 
