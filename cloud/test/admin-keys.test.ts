@@ -442,6 +442,17 @@ test("GET /v1/admin/workspaces/:id/devices returns flushed devices and active me
 
     // Console admin session also works.
     assert.equal((await aliceAdmin("GET", `/v1/admin/workspaces/${ws}/devices`)).status, 200);
+
+    // Optional `days` query parameter (1..365); invalid values are rejected with 400.
+    for (const bad of ["0", "366", "-1", "abc", "1.5"]) {
+      const res = await callWith(readKey.key, `/v1/admin/workspaces/${ws}/devices?days=${bad}`);
+      assert.equal(res.status, 400, bad);
+      assert.deepEqual(await res.json(), { error: "invalid_days" }, bad);
+    }
+    const sixtyRes = await callWith(readKey.key, `/v1/admin/workspaces/${ws}/devices?days=60`);
+    assert.equal(sixtyRes.status, 200);
+    const sixtyBody = (await sixtyRes.json()) as { devices: { email: string; device: string }[] };
+    assert.equal(sixtyBody.devices.length, 2);
   } finally {
     await h.close();
   }
