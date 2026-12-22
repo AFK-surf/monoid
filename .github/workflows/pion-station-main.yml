@@ -511,6 +511,13 @@ jobs:
             reader_bin="$RUNNER_TEMP/stillfail-pion"
             ln -sf "$binary" "$reader_bin"
             source /dev/stdin <<< "$TAP_SUITES"
+            rm -f "$RUNNER_TEMP/.dumped-live-peers" "$RUNNER_TEMP/.dumped-peers" "$RUNNER_TEMP/.dumped-rig-tunnel"
+            suite_timeout() {
+              local cap=$1 rem=$(( JOB_END - $(date +%s) - 10 ))
+              [ "$rem" -lt "$cap" ] || rem=$cap
+              [ "$rem" -ge 1 ] || rem=1
+              echo "$rem"
+            }
             load_suite station-host:host
             (
               set -o pipefail
@@ -527,13 +534,25 @@ jobs:
               exit "$rc_cli"
             ) & p_cli=$!
             load_suite station-host:live-peers
-            env -u GIT_CONFIG_COUNT -u GIT_CONFIG_KEY_0 -u GIT_CONFIG_VALUE_0 \
-              ${unit_env[@]+"${unit_env[@]}"} STILLFAIL_MB_STATION_BIN="$binary" STILLFAIL_MESH_NATIVE="$MESH_NATIVE" \
-              node --import ./station/test/setup-env.mjs --test --test-reporter=tap --test-concurrency=2 \
-              "${suite_args[@]}" > "$RUNNER_TEMP/live-peers.tap" 2>&1 & p_live=$!
-            env -u GIT_CONFIG_COUNT -u GIT_CONFIG_KEY_0 -u GIT_CONFIG_VALUE_0 \
-              ${unit_env[@]+"${unit_env[@]}"} STILLFAIL_MESH_NATIVE="$MESH_NATIVE" \
-              node pion/station-host/tests/rig_tunnel.mjs "$binary" > "$RUNNER_TEMP/rig_tunnel.log" 2>&1 & p_rig=$!
+            (
+              s_rc=0
+              lim=$(suite_timeout 95)
+              env -u GIT_CONFIG_COUNT -u GIT_CONFIG_KEY_0 -u GIT_CONFIG_VALUE_0 \
+                ${unit_env[@]+"${unit_env[@]}"} STILLFAIL_MB_STATION_BIN="$binary" STILLFAIL_MESH_NATIVE="$MESH_NATIVE" \
+                timeout -k 5 "$lim" node --import ./station/test/setup-env.mjs --test --test-reporter=tap --test-concurrency=2 \
+                "${suite_args[@]}" > "$RUNNER_TEMP/live-peers.tap" 2>&1 || s_rc=$?
+              at "live-peers ended (rc=$s_rc, timeout=${lim}s)"
+              exit "$s_rc"
+            ) & p_live=$!
+            (
+              s_rc=0
+              lim=$(suite_timeout 90)
+              env -u GIT_CONFIG_COUNT -u GIT_CONFIG_KEY_0 -u GIT_CONFIG_VALUE_0 \
+                ${unit_env[@]+"${unit_env[@]}"} STILLFAIL_MESH_NATIVE="$MESH_NATIVE" \
+                timeout -k 5 "$lim" node pion/station-host/tests/rig_tunnel.mjs "$binary" > "$RUNNER_TEMP/rig_tunnel.log" 2>&1 || s_rc=$?
+              at "rig_tunnel ended (rc=$s_rc, timeout=${lim}s)"
+              exit "$s_rc"
+            ) & p_rig=$!
           fi
           wait "$p_codec" || { echo "FAILED: codecgen check rc=$?"; rc=1; }
           p_codec=""
@@ -544,9 +563,15 @@ jobs:
           at "phase 1 done"
           if [ "$bin_ok" -eq 1 ]; then
             # Start peers after pionc test so its MCP requests avoid the unit-test CPU peak.
-            env -u GIT_CONFIG_COUNT -u GIT_CONFIG_KEY_0 -u GIT_CONFIG_VALUE_0 \
-              ${unit_env[@]+"${unit_env[@]}"} STILLFAIL_MB_READER="$exporter" \
-              node pion/station-host/tests/peers.mjs "$binary" > "$RUNNER_TEMP/peers.log" 2>&1 & p_peers=$!
+            (
+              s_rc=0
+              lim=$(suite_timeout 65)
+              env -u GIT_CONFIG_COUNT -u GIT_CONFIG_KEY_0 -u GIT_CONFIG_VALUE_0 \
+                ${unit_env[@]+"${unit_env[@]}"} STILLFAIL_MB_READER="$exporter" \
+                timeout -k 5 "$lim" node pion/station-host/tests/peers.mjs "$binary" > "$RUNNER_TEMP/peers.log" 2>&1 || s_rc=$?
+              at "peers ended (rc=$s_rc, timeout=${lim}s)"
+              exit "$s_rc"
+            ) & p_peers=$!
             # Keep cards' 5s startup window clear of pionc test and the other smoke scripts.
             # Each script creates its own station directory and binds ephemeral ports.
             (
@@ -577,23 +602,50 @@ jobs:
             at "smoke ended"
             wait "$p_cli" || { echo "FAILED: host.tap/admin-cli rc=$?"; rc=1; }
             cat "$RUNNER_TEMP/host.tap"
-            wait "$p_live" || { echo "FAILED: live-peers.tap rc=$?"; cat "$RUNNER_TEMP/live-peers.tap"; rc=1; }
+            wait "$p_live" || { echo "FAILED: live-peers.tap rc=$?"; [ ! -f "$RUNNER_TEMP/live-peers.tap" ] || { cat "$RUNNER_TEMP/live-peers.tap" && touch "$RUNNER_TEMP/.dumped-live-peers"; }; rc=1; }
             wait "$p_peers" || { echo "FAILED: peers.mjs rc=$?"; rc=1; }
             wait "$p_rig" || { echo "FAILED: rig_tunnel.mjs rc=$?"; rc=1; }
             # lifecycle.mjs starts and stops stations in two lanes under a deadline of its own. Beside the suites above it
             # took 6 to 20 s, by how much of them ran with it, so it starts once they have all ended.
             at "other suites ended"
-            env ${unit_env[@]+"${unit_env[@]}"} timeout 20 node pion/station-host/tests/lifecycle.mjs "$binary" & p_life=$!
-            wait "$p_life" || { echo "FAILED: lifecycle.mjs rc=$?"; rc=1; }
-            p_life=""
-            at "lifecycle ended"
-            cat "$RUNNER_TEMP/peers.log"
-            cat "$RUNNER_TEMP/rig_tunnel.log"
+            if [ "$rc" -eq 0 ] || [ $(( JOB_END - $(date +%s) )) -ge 25 ]; then
+              env ${unit_env[@]+"${unit_env[@]}"} timeout 20 node pion/station-host/tests/lifecycle.mjs "$binary" & p_life=$!
+              wait "$p_life" || { echo "FAILED: lifecycle.mjs rc=$?"; rc=1; }
+              p_life=""
+              at "lifecycle ended"
+            else
+              at "lifecycle skipped (rc=$rc, <25s left)"
+            fi
+            [ ! -f "$RUNNER_TEMP/peers.log" ] || { cat "$RUNNER_TEMP/peers.log" && touch "$RUNNER_TEMP/.dumped-peers"; }
+            [ ! -f "$RUNNER_TEMP/rig_tunnel.log" ] || { cat "$RUNNER_TEMP/rig_tunnel.log" && touch "$RUNNER_TEMP/.dumped-rig-tunnel"; }
           fi
           if [ "$rc" -ne 0 ]; then exit "$rc"; fi
           verify_suite station-host:host "$RUNNER_TEMP/host.tap"
           verify_suite station-host:live-peers "$RUNNER_TEMP/live-peers.tap"
           echo "STILLFAIL_MB_STATION_BIN=$binary" >> "$GITHUB_ENV"
+      - name: Dump unprinted station-host suite log tails on failure or cancellation
+        if: always() && (steps.host.outcome == 'failure' || steps.host.outcome == 'cancelled')
+        timeout-minutes: 1
+        run: |
+          for entry in \
+            "live-peers.tap:.dumped-live-peers" \
+            "peers.log:.dumped-peers" \
+            "rig_tunnel.log:.dumped-rig-tunnel"; do
+            name="${entry%%:*}"
+            marker="${entry#*:}"
+            path="$RUNNER_TEMP/$name"
+            if [ -e "$RUNNER_TEMP/$marker" ]; then
+              continue
+            fi
+            if [ -s "$path" ]; then
+              echo "=== tail -n 120 $name ==="
+              tail -n 120 "$path"
+            elif [ -f "$path" ]; then
+              echo "=== $name (empty) ==="
+            else
+              echo "=== $name (missing) ==="
+            fi
+          done
       - if: always() && !cancelled()
         uses: ./.github/actions/pion-cas
         timeout-minutes: 1
