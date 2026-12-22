@@ -2,6 +2,8 @@ import "base_codec"
 import "effect"
 import "shell"
 import "sql"
+import "sqlite_shell"
+import "store"
 import "wire"
 
 fn held_must(cond : Bool, what : String) -> Unit {
@@ -795,6 +797,65 @@ test "core.held omits stillfail.overview.write_top when empty, reports it after 
   h.rt.advance(HELD_TOLD_EVERY_MS.to_int())
   let w3 = run_held()
   held_must(w3.length() > 0 && !w3.contains("stillfail.overview.write_top") && !w3.contains("stillfail.overview.write_builds"), "window 3 should omit write_top after clear: " + w3)
+}
+
+test "core.held omits stillfail.overview.profile_diff when empty, reports it on profile writes, and clears next window" {
+  let base = Harness::new()
+  let sqlite = sqlite_shell::SqliteShell::new(base.rt)
+  let h = Harness::{ ..base, sh: sqlite.sh }
+  sqlite.seed_empty_account("account-u-a")
+  let db = match store::open_account_db(h.sh, "account-u-a") {
+    sql::SqlResult::Ok(opened) => opened.db
+    sql::SqlResult::Err(e) => panic("open_account_db failed: " + e.message)
+  }
+  let sess = signed_in_db(h, db, false)
+  sess.core.client_reports.enabled = true
+  sess.core.client_reports.on = Some(true)
+  let mk_prof = fn(used : Int) -> base_codec::Json {
+    base_codec::json_obj([
+      ("id", base_codec::json_str("p1")),
+      ("name", base_codec::json_str("Claude 1")),
+      ("share", base_codec::json_obj([("role", base_codec::json_str("user")), ("host", base_codec::json_str("host-1"))])),
+      ("quota", base_codec::json_obj([
+        ("state", base_codec::json_str("ok")),
+        ("windows", base_codec::json_arr([base_codec::json_obj([("label", base_codec::json_str("5h")), ("usedPercent", base_codec::json_int(used))])])),
+      ])),
+    ])
+  }
+  let ov = base_codec::json_obj([("id", base_codec::json_str("st1")), ("name", base_codec::json_str("Station 1")), ("profiles", base_codec::json_arr([mk_prof(10)]))])
+  match sess.core.events.apply_sse_batch([wire::Event::{ id: None, name: "overview", data: base_codec::json_stringify(ov) }]) {
+    sql::SqlResult::Err(e) => panic("held profile_diff seed: " + e.to_string())
+    _ => ()
+  }
+  let _ = sess.core.take_client_spans()
+  let _ = sess.core.take_overview_profile_diffs()
+  let run_held = fn() -> String {
+    pion_rt_test_set_mono_us(1000000L)
+    held_begin(sess)
+    pion_rt_test_set_mono_us(1150000L)
+    held_turn(sess, None, 1000000L, wake=true)
+    pion_rt_test_set_mono_us(0L)
+    let mut told = ""
+    for sp in sess.core.take_client_spans() {
+      let text = base_codec::json_stringify(sp)
+      if text.contains("\"core.held\"") { told = text }
+    }
+    told
+  }
+  let w1 = run_held()
+  held_must(w1.length() > 0 && !w1.contains("stillfail.overview.profile_diff"), "window 1 should omit profile_diff: " + w1)
+  h.rt.advance(HELD_TOLD_EVERY_MS.to_int())
+  let patch = base_codec::json_obj([("profilesPatch", base_codec::json_obj([("set", base_codec::json_arr([mk_prof(25)]))]))])
+  match sess.core.events.apply_sse_batch([wire::Event::{ id: None, name: "overview-patch", data: base_codec::json_stringify(patch) }]) {
+    sql::SqlResult::Err(e) => panic("held profile_diff patch: " + e.to_string())
+    _ => ()
+  }
+  let w2 = run_held()
+  held_must(w2.contains("\"stillfail.overview.profile_diff\":\"b:q.win=1\""), "window 2 should report profile_diff: " + w2)
+  h.rt.advance(HELD_TOLD_EVERY_MS.to_int())
+  let w3 = run_held()
+  held_must(w3.length() > 0 && !w3.contains("stillfail.overview.profile_diff"), "window 3 should clear profile_diff: " + w3)
+  sqlite.dispose()
 }
 
 test "core.fg counts fast turns by name and starts fresh at each window" {
