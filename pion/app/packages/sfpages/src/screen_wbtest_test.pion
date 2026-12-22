@@ -2659,10 +2659,22 @@ test "remote-screen floating notice cards keep full text, first-line alignment, 
   {
     let r = screen_rig(w=360.0, h=740.0, platform=2)
     r.t.set_font_scale(1.6)
-    r.state("live", control=false, may=false, others=[], message="当前屏幕处于受限状态，请先在目标机器的「系统设置 › 隐私与安全性 › 辅助功能」里勾选允许控制后再试")
+    r.state(
+      "live",
+      control=false,
+      may=true,
+      others=[],
+      access=codec::Json::Object(collections::ordered_map_from_array([
+        ("capture", codec::Json::True),
+        ("control", codec::Json::False),
+        ("message", codec::Json::String("当前屏幕处于受限状态，请先在目标机器的「系统设置 › 隐私与安全性 › 辅助功能」里勾选允许控制后再试")),
+        ("app", codec::Json::String("stillfail-station")),
+      ])),
+    )
     r.config()
     r.frame(1000.0)
     if !(r.t.find("辅助功能") is Some(_)) { panic("the permission instructions are missing") }
+    if !(r.sess().undriven() is Some(_)) { panic("undriven_box should be mounted") }
     if !(r.t.audit() == []) { panic("undriven_box 1.6x audit failed: " + r.t.audit().join(" | ")) }
     if !(r.t.corner_faults() == []) { panic("undriven_box 1.6x corner faults: " + r.t.corner_faults().join(" | ")) }
     if !(r.t.first_line_faults() == []) { panic("undriven_box 1.6x first-line faults: " + r.t.first_line_faults().join(" | ")) }
