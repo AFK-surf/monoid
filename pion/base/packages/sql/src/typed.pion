@@ -278,15 +278,25 @@ pub fn Sql::query_each(self : Sql, sql : String, params : Array[SqlParam], on_ro
 }
 
 /// `run` with typed parameters.
-pub fn Sql::run_typed(self : Sql, sql : String, params : Array[SqlParam] = []) -> SqlResult[Int] {
+/// `on_run`, when given, fires immediately after the statement itself returns `Ok(n)` — before any automatic
+/// `flush_soon()` commit — so statement-level accounting matches `sql_native` even if the outer commit fails.
+pub fn Sql::run_typed(self : Sql, sql : String, params : Array[SqlParam] = [], on_run : Option[(Int) -> Unit] = None) -> SqlResult[Int] {
   if self.savepoint_depth > 0 || self.in_soon_depth > 0 {
-    return self.run_typed_now(sql, params)
+    return match self.run_typed_now(sql, params) {
+      SqlResult::Ok(n) => {
+        if let Some(cb) = on_run { cb(n) }
+        SqlResult::Ok(n)
+      }
+      SqlResult::Err(e) => SqlResult::Err(e)
+    }
   }
   match self.run_typed_now(sql, params) {
-    SqlResult::Ok(n) =>
-    match self.flush_soon() {
-      SqlResult::Ok(_) => SqlResult::Ok(n)
-      SqlResult::Err(e) => SqlResult::Err(e)
+    SqlResult::Ok(n) => {
+      if let Some(cb) = on_run { cb(n) }
+      match self.flush_soon() {
+        SqlResult::Ok(_) => SqlResult::Ok(n)
+        SqlResult::Err(e) => SqlResult::Err(e)
+      }
     }
     SqlResult::Err(e) => {
       if self.soon_open { self.rollback_soon() }

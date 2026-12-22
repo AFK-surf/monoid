@@ -1,6 +1,7 @@
 import "base_codec"
 import "effect"
 import "present"
+import "sql"
 import "store"
 
 fn review_search_row(
@@ -482,13 +483,16 @@ test "search frecency persists deduplicated opens and reads each workspace once"
   let key = st + "\u{1}room"
   core.refs_opened(st, "room")
   let first = rt.now()
+  ss_must(core.db.flush_soon() is sql::SqlResult::Ok(_), "flush first open")
   let gen = core.db.write_generation()
   rt.advance(59999)
   core.refs_opened(st, "room")
+  ss_must(core.db.flush_soon() is sql::SqlResult::Ok(_), "flush dedup open")
   ss_must(core.db.write_generation() == gen && core.refs_frecency_in(OPS_WS).get(key) == Some((1, first)), "deduplicated within a minute")
   rt.advance(2)
   core.refs_opened(st, "room")
   let second = rt.now()
+  ss_must(core.db.flush_soon() is sql::SqlResult::Ok(_), "flush second open")
   core.station_searches.clear()
   ss_must(core.refs_frecency_in(OPS_WS).get(key) == Some((2, second)), "same chat counted after a minute and reloaded")
   let before = db.ran.length()
@@ -496,7 +500,14 @@ test "search frecency persists deduplicated opens and reads each workspace once"
   ss_must(core.refs_frecency_in("elsewhere").length() == 0, "workspace isolation")
   db.fail_pref_key = "frecency"
   rt.advance(61000)
+  let losses_before = core.db.soon_rollback_count()
   core.refs_opened(st, "room")
+  if store::row_cache_trusted(core.db) {
+    ss_must(core.db.flush_soon() is sql::SqlResult::Err(_), "failed pref flush returns err")
+  } else {
+    ss_must(core.db.flush_soon() is sql::SqlResult::Ok(_), "unstaged failed open already rolled back")
+  }
+  ss_must(core.db.soon_rollback_count() == losses_before + 1L, "failed SQLITE_FULL write rolls back")
   ss_must(core.refs_frecency_in(OPS_WS).get(key) == Some((2, second)), "failed write leaves no cached increment")
   core.stop()
 }

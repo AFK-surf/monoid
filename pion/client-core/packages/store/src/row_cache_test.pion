@@ -242,7 +242,7 @@ fn RowCacheMockDb::answer(self : RowCacheMockDb, op : String, args : base_codec:
     } else if stmt == "UPDATE workspace_pref SET json = ? WHERE workspace = ? AND key = ?" {
       self.prefs.set(row_cache_pref_key(rc_pstr(ps, 1), rc_pstr(ps, 2)), rc_pstr(ps, 0))
     }
-    return shell::AskResult::Ok(base_codec::json_obj([("changes", base_codec::json_int(1))]))
+    return shell::AskResult::Ok(base_codec::json_int(1))
   }
   shell::AskResult::Ok(base_codec::json_obj([]))
 }

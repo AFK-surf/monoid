@@ -437,10 +437,12 @@ let FRECENCY_MAX_COUNT : Int = 10000
 fn ClientCore::refs_frecency_in(self : ClientCore, ws : String) -> Map[String, (Int, Int64)] {
   if ws.length() == 0 || !self.can_read_workspace(ws) { return Map::new() }
   let cache = self.station_searches
+  let losses = self.db.soon_rollback_count()
   match cache.frecency_db {
-    Some(db) if physical_equal(db, self.db) => ()
+    Some(db) if physical_equal(db, self.db) && cache.frecency_soon_losses == losses => ()
     _ => {
       cache.frecency_db = Some(self.db)
+      cache.frecency_soon_losses = losses
       cache.frecency_gen += 1L
       cache.frecency_loaded.clear()
       cache.frecency.clear()
@@ -532,19 +534,16 @@ pub fn ClientCore::refs_opened(self : ClientCore, station : String, key : String
     next.set(id, (if count < FRECENCY_MAX_COUNT { count + 1 } else { count }, now))
     if next.length() > FRECENCY_KEPT { next.remove(oldest) }
   }
+  let pairs : Array[(String, String)] = []
+  if opened_changed { pairs.push(("opened", opened_json(all, station, key))) }
+  if frecency_changed { pairs.push(("frecency", frecency_json(next))) }
   let before_write = self.db.write_generation()
-  let saved = self.cache_step_in_soon_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
-    if opened_changed {
-      match store::put_workspace_pref_in_burst(b, ws, "opened", opened_json(all, station, key)) {
-        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-        _ => ()
-      }
-    }
-    if frecency_changed { store::put_workspace_pref_in_burst(b, ws, "frecency", frecency_json(next)) } else { sql::SqlResult::Ok(()) }
-  })
+  let saved = self.put_workspace_prefs_soon_staged(ws, pairs)
   if saved is sql::SqlResult::Ok(_) {
     self.advance_group_write(before_write)
     if frecency_changed {
+      self.station_searches.frecency_db = Some(self.db)
+      self.station_searches.frecency_soon_losses = self.db.soon_rollback_count()
       self.station_searches.frecency.set(ws, next)
       self.station_searches.frecency_gen += 1L
     }
@@ -580,10 +579,12 @@ fn ClientCore::refs_search_history_in(self : ClientCore, ws : String) -> Array[S
 
 fn ClientCore::refs_search_history_read(self : ClientCore, ws : String) -> sql::SqlResult[Array[String]] {
   let c = self.station_searches
+  let losses = self.db.soon_rollback_count()
   match c.search_history_db {
-    Some(db) if physical_equal(db, self.db) => ()
+    Some(db) if physical_equal(db, self.db) && c.search_history_soon_losses == losses => ()
     _ => {
       c.search_history_db = Some(self.db)
+      c.search_history_soon_losses = losses
       c.search_history_loaded.clear()
       c.search_history.clear()
     }
