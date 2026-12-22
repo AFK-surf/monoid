@@ -652,3 +652,53 @@ test "parsed_fast caches parsed hits and core_blocks results without polluting p
     if !physical_equal(blocks1[i], blocks0[i]) { panic("blocks_kept_of missed reused node " + i.to_string()) }
   }
 }
+
+///|
+test "parsed_fast refreshes LRU order on hit so a hot message survives past parsed_fast_most insertions" {
+  pr_clear()
+  let a = pr_stream(4, 1, "lru_a", 100, 1)[0]
+  let a_blocks = blocks_of(a.0, Some(codec::Json::Array(a.1)))
+  if !physical_equal(blocks_of(a.0, Some(codec::Json::Array(a.1))), a_blocks) {
+    panic("initial parsed_fast hit returned different blocks")
+  }
+  // Insert 12 distinct messages: a is evicted from parsed_prefix (cap 8) but remains at parsed_fast[0]
+  for i in 0..<12 {
+    let m = pr_stream(3, 1, "lru_mid_" + i.to_string(), 100, 1)[0]
+    blocks_of(m.0, Some(codec::Json::Array(m.1))) |> ignore
+  }
+  if !(parsed_fast.length() == 13 && physical_equal(parsed_fast[0].0, a.0)) {
+    panic("a should still sit at parsed_fast[0] before refresh")
+  }
+  // Query a again: must hit parsed_fast and promote a to the MRU tail (index 12)
+  if !physical_equal(blocks_of(a.0, Some(codec::Json::Array(a.1))), a_blocks) {
+    panic("refresh parsed_fast hit returned different blocks")
+  }
+  // Insert 8 more distinct messages (total 20 > parsed_fast_most = 16)
+  for i in 0..<8 {
+    let m = pr_stream(3, 1, "lru_tail_" + i.to_string(), 100, 1)[0]
+    blocks_of(m.0, Some(codec::Json::Array(m.1))) |> ignore
+  }
+  if !(parsed_fast.length() <= parsed_fast_most) {
+    panic("parsed_fast exceeded cap: " + parsed_fast.length().to_string())
+  }
+  let mut found = -1
+  for k, f in parsed_fast {
+    if physical_equal(f.0, a.0) && physical_equal(f.1, a.1) {
+      found = k
+    }
+  }
+  if found < 0 {
+    panic("hot message a was evicted from parsed_fast despite LRU refresh")
+  }
+  if !(found == parsed_fast.length() - 9) {
+    panic("hot message a at unexpected LRU index " + found.to_string() + " of " + parsed_fast.length().to_string())
+  }
+  if !physical_equal(blocks_of(a.0, Some(codec::Json::Array(a.1))), a_blocks) {
+    panic("final parsed_fast hit returned different blocks")
+  }
+  let last = parsed_fast[parsed_fast.length() - 1]
+  if !(physical_equal(last.0, a.0) && physical_equal(last.1, a.1) && physical_equal(last.2, a_blocks)) {
+    panic("parsed_fast hit did not move a to the tail")
+  }
+  pr_clear()
+}

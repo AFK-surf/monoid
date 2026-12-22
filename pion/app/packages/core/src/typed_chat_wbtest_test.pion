@@ -293,7 +293,7 @@ test "bus_json_to_codec_prev handles RawJson edge cases and invalid JSON identic
   // Invalid trailing commas and trailing garbage must return Null
   let base_r = core_bus::BusJson::RawJson("[1,2]", 5)
   let base_c = bus_json_to_codec(base_r)
-  let bad_cases = ["[1,]", "[1, ]", "[1,2,]", "[1,2] trailing", "[1,,2]", "[1,2]x"]
+  let bad_cases = ["[1,]", "[1, ]", "[1,2,]", "[1,2] trailing", "[1,,2]", "[1,2]x", "[1,2", "[1,\"a", "[{\"a\":1", "[\"x\\\\"]
   for bad in bad_cases {
     let br = core_bus::BusJson::RawJson(bad, bad.length())
     let got = bus_json_to_codec_prev(base_r, base_c, br)
@@ -403,5 +403,39 @@ test "bus_json_to_codec_prev handles duplicate-key Obj, reordered Obj, and Arr p
     let got = bus_json_to_codec_prev(pair.0, pc, pair.1)
     let want = bus_json_to_codec(pair.1)
     if !tcw_json_same(got, want) { panic("num boundary mismatch") }
+  }
+}
+
+///|
+test "bus_json_to_codec_prev matches bus_json_to_codec on every valid UTF-8 prefix of a rich JSON array" {
+  let prev_s = "[1,\"ok\",{\"k\":\"v\"}]"
+  let prev_raw = core_bus::BusJson::RawJson(prev_s, prev_s.length())
+  let prev_c = bus_json_to_codec(prev_raw)
+  let full_json = "[1,\"ok\",{\"k\":\"v\"},{\"nested\":{\"arr\":[1,-2.5,0,true,false,null],\"esc\":\"q\\\" b\\\\ 中文 😀\"}},\"tail\"]"
+  let full_raw = core_bus::BusJson::RawJson(full_json, full_json.length())
+  if bus_json_to_codec(full_raw) is codec::Json::Null {
+    panic("full_json must be valid JSON")
+  }
+  let n = full_json.length()
+  let mut checked = 0
+  for len in 0..=n {
+    // Skip UTF-8 continuation bytes (0b10xxxxxx) so every slice stays valid UTF-8.
+    if len < n {
+      let b = full_json.code_unit_at(len)
+      if b >= 128 && b < 192 {
+        continue
+      }
+    }
+    let prefix = full_json.slice(0, len)
+    let next_raw = core_bus::BusJson::RawJson(prefix, prefix.length())
+    let got = bus_json_to_codec_prev(prev_raw, prev_c, next_raw)
+    let want = bus_json_to_codec(next_raw)
+    if got.stringify() != want.stringify() {
+      panic("prefix len " + len.to_string() + " mismatch: " + got.stringify() + " vs " + want.stringify())
+    }
+    checked += 1
+  }
+  if checked < 50 {
+    panic("unexpectedly few UTF-8 prefixes checked: " + checked.to_string())
   }
 }
