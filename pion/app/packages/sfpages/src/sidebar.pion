@@ -339,19 +339,7 @@ fn active_filter_bar_row_h() -> Double {
 
 ///|
 // kept across runs: a value (no field of it changes)
-// moved to 00_init_order.pion: cvp_sub_head_look
-
-///|
-// kept across runs: a value (no field of it changes)
-// moved to 00_init_order.pion: cvp_hint_look
-
-///|
-// kept across runs: a value (no field of it changes)
 // moved to 00_init_order.pion: radio_chip_grid_words
-
-///|
-// kept across runs: a value (no field of it changes)
-// moved to 00_init_order.pion: radio_chip_grid_words_on
 
 ///|
 // kept across runs: a value (no field of it changes)
@@ -426,9 +414,7 @@ fn radio_chip_node(row : view::View, rg : headless::RadioGroup[String], key : St
     round(chip)
     motion::press_feel(chip, hovers=false, loc="src/sfpages/sidebar.pion@stillfail") |> ignore
     sf::hover_ground_node(chip, on=fn() { !item.chosen() }, lit=Some(fn() { item.hovered() || item.pressed() || item.focus_shown() }))
-    let words = sf::words_node(chip, label, fn() {
-      if item.chosen() { radio_chip_grid_words_on } else { radio_chip_grid_words }
-    }, loc="src/sfpages/sidebar.pion@stillfail")
+    let words = sf::words_node(chip, label, fn() { radio_chip_grid_words }, loc="src/sfpages/sidebar.pion@stillfail")
     .ink(view::Live::By(fn() {
       let p = sf::theme().p
       if sf::comma_look() {
@@ -495,7 +481,9 @@ pub fn filter_panel_w() -> Double {
 }
 
 ///|
-/// A filter panel's section head (`范围`, the inbox's `状态`) and a value said at a row's end.
+/// A filter panel's section head (`范围`, `标签`, the inbox's `状态`) and a value said at a row's end. A filter panel says
+/// everything in two sizes: its rows and their controls at `.Ui` (`filter_panel_nav_words`), what heads, narrows or
+/// leads on from them (this, its chips of tags, its link buttons) at `.Meta`.
 pub fn filter_panel_head_look() -> ui::TextStyle {
   cvp_head_look
 }
@@ -664,7 +652,7 @@ fn cvp_comma_scope_row_node(parent : view::View, scope_now : () -> String, in_po
             close()
           }
         }
-      }, label=fn() { sf::t("web-main.projects.scope") }, whole=true, search=false, loc="src/sfpages/sidebar.pion@stillfail")
+      }, label=fn() { sf::t("web-main.projects.scope") }, whole=true, search=false, row_end=true, loc="src/sfpages/sidebar.pion@stillfail")
     }, loc="src/sfpages/sidebar.pion@stillfail")
     |> ignore
   } else {
@@ -831,7 +819,7 @@ fn chats_view_panel(src : sfbase::Source, ws : String, from : sf::Anchor, shown 
                 tsec.row(.Is(false), loc="src/sfpages/sidebar.pion@stillfail").gap(.Is(0.0), loc="src/sfpages/sidebar.pion@stillfail").width_share(.Is(1.0), loc="src/sfpages/sidebar.pion@stillfail") |> ignore
                 tsec.box(fn(sh) {
                   sh.row(.Is(true), loc="src/sfpages/sidebar.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/sidebar.pion@stillfail").min_height(.Is(Some(28.0)), loc="src/sfpages/sidebar.pion@stillfail").padding(.Is((sec_in, 6.0, 0.0, 2.0)), loc="src/sfpages/sidebar.pion@stillfail").width_share(.Is(1.0), loc="src/sfpages/sidebar.pion@stillfail") |> ignore
-                  sf::words_node(sh, fn() { sf::t("web-main.projects.filter_tag") }, fn() { cvp_sub_head_look }, loc="src/sfpages/sidebar.pion@stillfail")
+                  sf::words_node(sh, fn() { sf::t("web-main.projects.filter_tag") }, fn() { cvp_head_look }, loc="src/sfpages/sidebar.pion@stillfail")
                   .grow(.Is(1.0), loc="src/sfpages/sidebar.pion@stillfail")
                   .shrink(.Is(1.0), loc="src/sfpages/sidebar.pion@stillfail")
                   .basis(.Is(Some(0.0)), loc="src/sfpages/sidebar.pion@stillfail")
@@ -1068,7 +1056,7 @@ fn chats_view_panel(src : sfbase::Source, ws : String, from : sf::Anchor, shown 
           tsec.row(.Is(false), loc="src/sfpages/sidebar.pion@stillfail").gap(.Is(0.0), loc="src/sfpages/sidebar.pion@stillfail").width_share(.Is(1.0), loc="src/sfpages/sidebar.pion@stillfail") |> ignore
           tsec.box(fn(sh) {
             sh.row(.Is(true), loc="src/sfpages/sidebar.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/sidebar.pion@stillfail").padding(.Is((sec_in, 0.0, 0.0, 0.0)), loc="src/sfpages/sidebar.pion@stillfail").width_share(.Is(1.0), loc="src/sfpages/sidebar.pion@stillfail") |> ignore
-            sf::words_node(sh, fn() { sf::t("web-main.projects.filter_tag") }, fn() { cvp_sub_head_look }, loc="src/sfpages/sidebar.pion@stillfail")
+            sf::words_node(sh, fn() { sf::t("web-main.projects.filter_tag") }, fn() { cvp_head_look }, loc="src/sfpages/sidebar.pion@stillfail")
             .grow(.Is(1.0), loc="src/sfpages/sidebar.pion@stillfail")
             .shrink(.Is(1.0), loc="src/sfpages/sidebar.pion@stillfail")
             .basis(.Is(Some(0.0)), loc="src/sfpages/sidebar.pion@stillfail")

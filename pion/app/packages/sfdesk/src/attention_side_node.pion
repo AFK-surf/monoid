@@ -233,7 +233,7 @@ fn attention_space_row_node(parent : view::View, src : sfbase::Source, w : sfbas
       .width_share(.Is(1.0), loc="src/sfdesk/attention_side_node.pion@stillfail")
       |> ignore
       lead(row)
-      sf::select_node(row, now, spaces, pick, label=label, whole=false, search=false, loc="src/sfdesk/attention_side_node.pion@stillfail")
+      sf::select_node(row, now, spaces, pick, label=label, whole=false, search=false, row_end=true, loc="src/sfdesk/attention_side_node.pion@stillfail")
     }, loc="src/sfdesk/attention_side_node.pion@stillfail")
     |> ignore
   } else {

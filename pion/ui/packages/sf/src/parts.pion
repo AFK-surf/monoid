@@ -111,9 +111,14 @@ pub fn segmented_height() -> Double {
   if look() is .Narrow {
     segmented_narrow_h
   } else {
-    // (its pad round its options as seg_node lays it: Comma's 2)
-    segmented_h + 2.0 * (if comma_look_set.untracked() { 2.0 } else { segmented_pad })
+    segmented_track_h()
   }
+}
+
+///|
+/// How high a wide page's segmented control is: its options and its pad round them as seg_node lays it (Comma's 2).
+fn segmented_track_h() -> Double {
+  segmented_h + 2.0 * (if comma_look_set.untracked() { 2.0 } else { segmented_pad })
 }
 
 // ---------------------------------------------------------------------------

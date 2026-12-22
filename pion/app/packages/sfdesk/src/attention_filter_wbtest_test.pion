@@ -261,6 +261,25 @@ fn aft_spaces_offered(t : ui::Tester, at : String) -> Unit {
 }
 
 ///|
+/// The open filter panel says everything in two sizes (its rows' and what heads them) and two weights, as the chats'
+/// does, its space chosen no larger than the row's words.
+fn aft_two_sizes(t : ui::Tester, at : String) -> Unit {
+  let (x, y, w, h) = collections::opt_unwrap(t.query(.Dialog, label=sf::t("web-main.attention.filter"))).rect
+  let ty = sf::theme().t
+  let mut said = 0
+  for d in collections::opt_unwrap(ui::view_tree()).drawn() {
+    if d.words == "" || d.x < x || d.x >= x + w || d.y < y || d.y >= y + h { continue }
+    said += 1
+    let look = d.words_look
+    if (look.size != ty.ui && look.size != ty.meta) || (look.weight != 400 && look.weight != 500) {
+      panic(at + ": " + d.words + " at " + look.size.to_string() + ", weight " + look.weight.to_string())
+    }
+    if d.words == "全部空间" && look.size != ty.ui { panic(at + ": the space chosen is not its row's size") }
+  }
+  if said < 5 { panic(at + ": the panel says too little") }
+}
+
+///|
 test "收件箱's filter panel on desktop, both looks: state and space set in one opening, 清除筛选 only while filtered, 最近通知记录 checked with no state chosen" {
   for comma in [false, true] {
     sf::set_comma_look(comma)
@@ -277,6 +296,7 @@ test "收件箱's filter panel on desktop, both looks: state and space set in on
     if collections::arr_iter(t.words()).any(fn(w) { w.0 == "状态" }) == comma { panic(look + ": 状态's head shown " + (!comma).to_string()) }
     aft_faults(t, look + " opened")
     if !(t.corner_faults() == []) { panic(look + ": corner faults " + t.corner_faults().join("; ")) }
+    aft_two_sizes(t, look)
     // (its state chosen: the panel stays, its chips where they were as 清除筛选 comes)
     let chip_y = t.get(.Radio, label="仅未读").rect.1
     t.click(.Radio, label="仅未读")

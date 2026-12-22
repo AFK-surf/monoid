@@ -752,7 +752,7 @@ pub fn panel_select_row_node(parent : view::View, title : () -> String, value : 
   let note = match note { Some(v) => v, None => fn() { "" } }
   let disabled = match disabled { Some(v) => v, None => fn() { false } }
   panel_control_row_node(parent, title, note, fn(r) {
-    select_node(r, value, options, choose, label=title, disabled=disabled, whole=true, search=false, loc="src/controls/panel_parts_node.pion@ui")
+    select_node(r, value, options, choose, label=title, disabled=disabled, whole=true, search=false, row_end=true, loc="src/controls/panel_parts_node.pion@ui")
   }, loc=loc)
 }
 
