@@ -17,8 +17,8 @@ struct AcpOpening {
   mut prompt_id : String
 }
 
-fn acp_ask(id : String, method : String, params : base_codec::Json, optional~ : Bool = false) -> AcpAsk {
-  AcpAsk::{id:id,method:method,params:params,optional:optional}
+fn acp_ask(id : String, method : String, params : base_codec::Json, optional~ : Bool = false, sets_model~ : Bool = false) -> AcpAsk {
+  AcpAsk::{id:id,method:method,params:params,optional:optional,sets_model:sets_model}
 }
 
 // `session/new` or (`load`) `session/load`'s params: the working directory, the station's tools, what the runtime takes

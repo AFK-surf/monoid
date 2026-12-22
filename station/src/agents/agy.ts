@@ -921,6 +921,7 @@ export function noticeFailure(said: string): FailureReason | null {
   if (lower.startsWith(AGY_VERIFICATION_REQUIRED)) return "auth";
   if (AGY_QUOTA_REACHED.some((prefix) => lower.startsWith(prefix))) return classifyFailure(last);
   if (lower.startsWith("⚠") && lower.includes(AGY_LOCATION_REFUSED)) return "refused";
+  if (lower === AGY_NETWORK_ISSUE || lower === AGY_NETWORK_ISSUE_VS16) return "network";
   if (serviceDisabled(text) !== null) return "auth";
   if (!text.startsWith("⚠") || text.includes("\n")) return null;
   if (lower.startsWith(AGY_PERMISSION_DENIED) && lower.includes("denied")) return "auth";
@@ -942,6 +943,8 @@ const AGY_QUOTA_REACHED = ["⚠ individual quota reached", "⚠ third-party quot
 /// FAILED_PRECONDITION (code 400): User location is not supported for the API use." read as a process missing the
 /// station's tools, every agy account passed over).
 const AGY_LOCATION_REFUSED = "user location is not supported";
+const AGY_NETWORK_ISSUE = "⚠ there was a network issue connecting to the server, please try again.";
+const AGY_NETWORK_ISSUE_VS16 = "⚠\ufe0f there was a network issue connecting to the server, please try again.";
 /// Google closing the account itself, its notice followed only by the appeal's link (2026-12-20: "⚠ This service has
 /// been disabled in this account for violation of Terms of Service. Please submit an appeal to continue using this
 /// product.\n\nSubmit Appeal: https://antigravity.google.com/appeal" every turn, on an account the station had moved

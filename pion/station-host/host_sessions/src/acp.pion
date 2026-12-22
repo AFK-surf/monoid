@@ -204,7 +204,14 @@ fn acp_exchange(w : Option[World], p : AcpProcess, spec : station_drivers::Drive
     o.stage = 3
     o.session = p.session
     // (another model or thinking level asked since: set in the running process first, agy.ts/devin.ts/grok.ts `retune`)
-    for ask in acp_retune(run,p)? { o.asks.push(ask) }
+    let retune_asks = match acp_retune(run,p) {
+      Ok(asks) => asks
+      Err(e) => {
+        if e == "model_unsupported" && fail_kind.length() > 0 { fail_kind[0] = TurnFailKind::ModelUnsupported }
+        return Err(e)
+      }
+    }
+    for ask in retune_asks { o.asks.push(ask) }
     o.next(w,p,spec,run,input,said,skills_dir=eff_skills)?
   } else {
     // (followed: the answer of the request the turn under way is owned by, acp.ts `handed`, else of whichever prompt)
@@ -514,7 +521,8 @@ fn acp_exchange(w : Option[World], p : AcpProcess, spec : station_drivers::Drive
           continue
         }
         let refused = acp_refusal(run,o.waiting.method,prop(frame,"error"))
-        if o.waiting.method == "session/set_model" && acp_is_model_unsupported(refused) {
+        if o.waiting.sets_model && acp_is_model_unsupported(refused) {
+          if fail_kind.length() > 0 { fail_kind[0] = TurnFailKind::ModelUnsupported }
           finish_chunk(idx,acked)
           return Err("model_unsupported")
         }
@@ -552,6 +560,7 @@ fn acp_exchange(w : Option[World], p : AcpProcess, spec : station_drivers::Drive
                 None => ()
               }
             }
+            if e == "model_unsupported" && fail_kind.length() > 0 { fail_kind[0] = TurnFailKind::ModelUnsupported }
             finish_chunk(idx,acked)
             return Err(e)
           }
@@ -741,6 +750,16 @@ fn acp_agy_terminal_error(w : Option[World], p : AcpProcess, fail_kind : Array[T
         if fail_kind.length() > 0 { fail_kind[0] = TurnFailKind::RateLimit }
       } else if reason == "overloaded" {
         if fail_kind.length() > 0 { fail_kind[0] = TurnFailKind::Overloaded }
+      } else if reason == "network" {
+        if fail_kind.length() > 0 { fail_kind[0] = TurnFailKind::Network }
+      } else if reason == "refused" {
+        if fail_kind.length() > 0 { fail_kind[0] = TurnFailKind::Refused }
+      } else if reason == "blocked" {
+        if fail_kind.length() > 0 { fail_kind[0] = TurnFailKind::Blocked }
+      } else if reason == "denied" {
+        if fail_kind.length() > 0 { fail_kind[0] = TurnFailKind::Denied }
+      } else if reason == "context" {
+        if fail_kind.length() > 0 { fail_kind[0] = TurnFailKind::Context }
       }
       return Some(last_line)
     }
@@ -764,10 +783,16 @@ fn acp_permit(id : base_codec::Json, options : base_codec::Json, strict~ : Bool 
   base_codec::json_obj([("jsonrpc",base_codec::json_str("2.0")),("id",id),("result",base_codec::json_obj([("outcome",outcome)]))])
 }
 
-// Whether a `session/set_model` refusal indicates the account does not offer the requested model.
+// Whether a model-selection (`session/set_model` or model `session/set_config_option`) refusal indicates the account
+// does not offer the requested model.
 fn acp_is_model_unsupported(msg : String) -> Bool {
   let lower = station_common::ascii_lower(msg)
-  lower.contains("unknown model id") || lower.contains("model not supported") || lower.contains("unsupported model") || lower.contains("model_not_found")
+  lower.contains("unknown model") ||
+  lower.contains("no such model") ||
+  lower.contains("model not supported") ||
+  lower.contains("model is not supported") ||
+  lower.contains("unsupported model") ||
+  lower.contains("model_not_found")
 }
 
 // The ACP `modelId` for the chat's model at its thinking level among the ones offered (agy.ts `agyVariant`, the models

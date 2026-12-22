@@ -1128,6 +1128,14 @@ test("cancel, a signed-out account, an expired sign-in and a spent quota", async
   assert.deepEqual(serviceDisabled(closed), ["⚠ This service has been disabled in this account for violation of Terms of Service. Please submit an appeal to continue using this product.", "Submit Appeal: https://antigravity.google.com/appeal"]);
   assert.equal(noticeFailure("⚠ Third-party quota reached. Please switch to Gemini models or upgrade your subscription to increase your limits. Resets in 51h30m25s."), "rate_limit");
   assert.equal(noticeFailure("Checked the build log.\n⚠ Third-party quota reached. Please switch to Gemini models or upgrade your subscription to increase your limits. Resets in 51h30m25s.\n"), "rate_limit");
+  assert.equal(noticeFailure("\n⚠ There was a network issue connecting to the server, please try again.\n"), "network");
+  assert.equal(noticeFailure("Checked the build log.\n⚠ There was a network issue connecting to the server, please try again.\n"), "network");
+  assert.equal(noticeFailure("Checked the build log.\n⚠\ufe0f There was a network issue connecting to the server, please try again.\n"), "network");
+  assert.equal(noticeFailure("⚠ No network issues found."), null);
+  assert.equal(noticeFailure("Checked the logs.\n⚠ There was a network issue yesterday, now resolved."), null);
+  assert.equal(noticeFailure("⚠ There was a network issue connecting to the server, but it is fixed now."), null);
+  assert.equal(noticeFailure("⚠ There was a network issue connecting to the server, please try again. Fixed."), null);
+  assert.equal(noticeFailure("⚠ There was a network issue: 401 unauthorized"), "auth");
 });
 
 // FB-80: `agy acp` stuck in a request upstream (46 minutes on streamGenerateContent at 0% CPU) never read 停止, and its
