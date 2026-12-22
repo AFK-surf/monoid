@@ -176,8 +176,11 @@ test "whose the chats are is never guessed: with nobody kept who gave them, none
   let ws = lg_must(db.all("SELECT coalesce(ws,'') AS v FROM sessions", []))
   if text_column(ws[0], "v") != "" { panic("taken with nobody known") }
   // and they are given only where the station came by itself: not said, or of another workspace, it was put there by hand
-  if local_came_alone(dir, "w1") { panic("put there by hand") }
+  if local_came_alone(dir, "w1") != Some(false) { panic("put there by hand") }
+  // (not readable now, a directory in its place, is neither)
+  if !station_sys::mkdir_p(dir + "/mesh/came-alone") || local_came_alone(dir, "w1") is Some(_) { panic("taken for one put there by hand") }
+  let _ = station_sys::rmdir(dir + "/mesh/came-alone")
   put("/mesh/came-alone", "w2")
-  if local_came_alone(dir, "w1") || !local_came_alone(dir, "w2") { panic("which it came into") }
+  if local_came_alone(dir, "w1") != Some(false) || local_came_alone(dir, "w2") != Some(true) { panic("which it came into") }
   aas_rm(dir)
 }

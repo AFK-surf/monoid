@@ -50,6 +50,12 @@ test("a computer added by itself: refused once anyone was let in, or a station i
     const view = ((await (await bob("GET", `/v1/workspaces/${w}`)).json()) as any);
     assert.deepEqual([view.members.length, view.added, view.invitations], [1, [], []]);
     assert.equal(await invite({ stations: [mac.id] }), 200);
+    // Someone is let in already, so they were asked; that invitation taken back, they are again.
+    assert.equal(await add({ stations: [] }), 200);
+    assert.equal((await bob("DELETE", `/v1/workspaces/${w}/added/carol@example.test`)).status, 200);
+    for (const i of ((await (await bob("GET", `/v1/workspaces/${w}`)).json()) as any).invitations) assert.equal((await bob("DELETE", `/v1/workspaces/${w}/invitations/${i.id}`)).status, 200);
+    assert.deepEqual(await add({ stations: [] }), [409, "stations_changed"]);
+    assert.deepEqual(await invite({ stations: [] }), [409, "stations_changed"]);
     assert.equal(await add({ stations: ["another", mac.id] }), 200);
 
     // One a person adds by hand is held to neither: nobody else need be out, nor its adding said.

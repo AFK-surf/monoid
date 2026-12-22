@@ -57,11 +57,8 @@ export class DirectoryStations {
 
   /** Whether `workspace` is one person's, nobody else added or invited, with no whole station but `station`. */
   #alone(workspace: string, station: string | null = null): boolean {
-    const n = (sql: string, ...args: (string | number | null)[]) => this.#db.one(sql, ...args)!.n as number;
-    return n("SELECT COUNT(*) AS n FROM members WHERE workspace = ?", workspace) === 1
-      && n("SELECT COUNT(*) AS n FROM added WHERE workspace = ?", workspace) === 0
-      && n("SELECT COUNT(*) AS n FROM invitations WHERE workspace = ? AND expires_at > ?", workspace, nowSeconds()) === 0
-      && n("SELECT COUNT(*) AS n FROM station_members WHERE workspace = ? AND rig IS NULL AND station IS NOT ?", workspace, station) === 0;
+    return this.#db.onePersons(workspace)
+      && this.#db.one("SELECT COUNT(*) AS n FROM station_members WHERE workspace = ? AND rig IS NULL AND station IS NOT ?", workspace, station)!.n === 0;
   }
 
   /**

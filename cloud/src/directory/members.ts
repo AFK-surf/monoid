@@ -29,12 +29,13 @@ export class DirectoryMembers {
   }
 
   /**
-   * `seen`: the stations its person was shown as they let the first other one in, and asked about where a desktop app
-   * added one by itself. One that came in so since (stations.ts `#alone`) is not among them: they are asked first. Not
-   * given, nothing is asked of them (an app from before, or others are in already).
+   * `seen`: the stations its person was asked about, or shown and need not be, as they let someone in. While they are
+   * alone here, one a desktop app added by itself (stations.ts `#alone`) that is not among them is asked about first:
+   * whether they are is looked at now, as the app may have read it long before. Not given by an app from before, which
+   * cannot ask.
    */
   #stationsSeen(workspace: string, seen: unknown): void {
-    if (!Array.isArray(seen)) return;
+    if (!Array.isArray(seen) || !this.#db.onePersons(workspace)) return;
     const came = this.#db.rows("SELECT station FROM station_members WHERE workspace = ? AND alone = 1", workspace);
     if (came.some((r) => !seen.includes(r.station))) fail(409, "stations_changed");
   }

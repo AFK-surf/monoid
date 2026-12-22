@@ -129,9 +129,14 @@ fn local_chats_given(db : sql_db::Db, to : LocalTo) -> Result[Int, String] {
   match done { Ok(n) => Ok(n); Err(e) => Err(e.message) }
 }
 
-/// Whether this station came into `ws` by itself, with nobody but its person there.
-fn local_came_alone(data : String, ws : String) -> Bool {
-  match station_sys::read_file_strict(station_cloud::came_alone_path(data)) { Ok(b) => b.to_string().trim().to_string() == ws; Err(_) => false }
+/// Whether this station came into `ws` by itself, with nobody but its person there. None where it cannot be read now:
+/// looked at again as something is asked next.
+fn local_came_alone(data : String, ws : String) -> Option[Bool] {
+  match station_sys::read_file_strict(station_cloud::came_alone_path(data)) {
+    Ok(b) => Some(b.to_string().trim().to_string() == ws)
+    Err(station_sys::StrictReadErr::NotFound) => Some(false)
+    Err(_) => None
+  }
 }
 
 /// Done now: the chats, then the profiles that were these chats' alone; whether anything of it is left to do.

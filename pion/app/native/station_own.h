@@ -125,6 +125,8 @@ static const char *const station_own_unpack_sh =
     // (with others maybe at it, one put there meanwhile is used, never taken away)
     "  if [ \"$4\" = alone ]; then rm -rf \"$to\"; fi\n"
     "  if [ ! -e \"$to\" ]; then mv \"$part\" \"$to\"; fi\n"
+    // (one put there just then took this one inside it)
+    "  rm -rf \"$to/${part##*/}\"\n"
     "  [ -x \"$to/stillfail/mesh/target/release/stillfail-station\" ]\n"
     "fi\n"
     // (a station running here may be of one of them: let be till none runs)

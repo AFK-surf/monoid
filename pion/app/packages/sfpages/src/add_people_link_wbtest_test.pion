@@ -216,7 +216,7 @@ test "people added to an org's workspace: the sheet says it invites guests alone
 ///|
 /// Adding people as the only one in a workspace whose first station the desktop app carries; every call that lets someone
 /// in or takes a station out kept in `calls`, a taking out answered by `out`.
-fn add_people_carried_tester(w : Double, platform : Int, calls : Array[(String, codec::Json)], out : () -> Result[codec::Json, codec::Json], members? : Int, two? : Bool, unread? : Bool, build? : String) -> ui::Tester {
+fn add_people_carried_tester(w : Double, platform : Int, calls : Array[(String, codec::Json)], out : () -> Result[codec::Json, codec::Json], members? : Int, two? : Bool, unread? : Bool, build? : String, changed? : signals::Ref[Bool]) -> ui::Tester {
   let made : signals::Ref[Option[sfbase::Source]] = signals::ref_new(Option::None)
   let t = setting_tester(.Workspace, w, platform=platform, over=fn(base) {
     let src : sfbase::Source = sfbase::Source::{ ..base, topic_read: fn(name, params) {
@@ -244,6 +244,10 @@ fn add_people_carried_tester(w : Double, platform : Int, calls : Array[(String, 
     }, call: fn(name, params, done) {
       match name {
         "workspace.removeStation" => { calls.push((name, params)); done(out()) }
+        "workspace.invite" | "workspace.addMembers" if (match changed { Some(c) => c.v; None => false }) => {
+          calls.push((name, params))
+          done(Err(settings::obj([("code", settings::str("stations_changed")), ("message", settings::str("a computer came"))])))
+        }
         "workspace.invite" => { calls.push((name, params)); done(add_people_link_made(1)) }
         "workspace.addMembers" => { calls.push((name, params)); done(Ok(settings::obj([("joined", codec::Json::Array([settings::str("alice@example.com")]))]))) }
         _ => (base.call)(name, params, done)
@@ -311,7 +315,7 @@ test "a station that could not be taken out lets nobody in; one kept is asked ab
   let theirs : Array[(String, codec::Json)] = []
   let others = add_people_carried_tester(w, platform, theirs, fn() { Ok(settings::obj([])) }, members=2)
   add_people_carried_link(others, w)
-  if theirs.length() != 1 || theirs[0].0 != "workspace.invite" || !(settings::field(Some(theirs[0].1), "stations") is Some(codec::Json::Null)) { panic("asked with others in") }
+  if theirs.length() != 1 || theirs[0].0 != "workspace.invite" || !(settings::field(Some(theirs[0].1), "stations") is Some(codec::Json::Array(xs)) && xs.length() == 0) { panic("asked with others in") }
 }
 
 ///|
@@ -344,6 +348,22 @@ test "several stations the app carries: which go said one by one, all at first, 
     let asked = collections::arr_map(calls, fn(c) { c.0 + " " + settings::text(Some(c.1), "station") })
     if asked != ["workspace.removeStation st1", "workspace.removeStation st2", "workspace.removeStation st2", "workspace.invite "] { panic(asked.join(",") + ": " + at) }
   }
+}
+
+///|
+test "others were in as the form opened and are out since: the cloud refuses, and pressed again its person is asked" {
+  let (w, platform) = page_cases[0]
+  let calls : Array[(String, codec::Json)] = []
+  let changed = signals::ref_new(true)
+  let t = add_people_carried_tester(w, platform, calls, fn() { Ok(settings::obj([])) }, members=2, changed=changed)
+  add_people_carried_link(t, w)
+  if calls.length() != 1 || !(t.find("a computer came") is Some(_)) || t.find("要先移除这台电脑吗？") is Some(_) { panic("why not said") }
+  changed.v = false
+  add_people_carried_link(t, w)
+  if calls.length() != 1 || !(t.find("要先移除这台电脑吗？") is Some(_)) { panic("let in unasked") }
+  t.click(.Button, label="保留并复制链接")
+  t.run_for(ui::move_most_ms)
+  if calls.length() != 2 || !(settings::field(Some(calls[1].1), "stations") is Some(codec::Json::Array(xs)) && xs == [settings::str("st1")]) { panic("not let in beside it") }
 }
 
 ///|
