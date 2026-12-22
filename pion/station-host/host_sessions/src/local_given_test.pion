@@ -80,3 +80,42 @@ test "a workspace left gives its chats back to this machine, with a colleague's 
     }
   }
 }
+
+test "with who gave them known, a workspace left gives back chat by chat: theirs, and none a colleague wrote in or began" {
+  let db = lg_db()
+  let local = host_mesh::LOCAL_WORKSPACE
+  lg_must(db.exec(
+    "INSERT INTO sessions VALUES ('a',NULL),('b',NULL),('c',NULL),('d','w1'),('e','w2');" +
+    "INSERT INTO threads VALUES (1,'lin@example.com'),(2,'alice@example.com'),(3,'lin@example.com'),(4,'lin@example.com'),(5,'lin@example.com');" +
+    "INSERT INTO thread_sessions VALUES (1,'a'),(2,'b'),(3,'c'),(4,'d'),(5,'e');" +
+    // (a: Lin's alone; b: Alice's alone; c: both; d: no person's words; e: another workspace's)
+    "INSERT INTO entries VALUES (1,1,'person','lin@example.com'),(2,1,'person','alice@example.com'),(3,1,'person','lin@example.com'),(3,2,'person','alice@example.com'),(4,1,'agent','bot'),(5,1,'person','lin@example.com');" +
+    "INSERT INTO session_creators VALUES ('a','lin@example.com','u1'),('b','alice@example.com','u2');",
+  ))
+  let ws = fn() -> String {
+    let out : Array[String] = []
+    for r in lg_must(db.all("SELECT key || '=' || coalesce(ws,'') AS v FROM sessions ORDER BY key", [])) { out.push(text_column(r, "v")) }
+    out.join(" ")
+  }
+  // (nobody known: two wrote there, so none is taken for anyone's)
+  if local_chats_back(db, "w1") != Ok(0) { panic("guessed whose") }
+  if local_chats_back(db, "w1", owner="Lin@example.com") != Ok(2) { panic("how many: " + ws()) }
+  if ws() != "a=" + local + " b= c= d=" + local + " e=w2" { panic(ws()) }
+  // left beside its home one: only what says it, never the home one's
+  if local_chats_back(db, "w2", home=false, owner="lin@example.com") != Ok(1) { panic("w2: " + ws()) }
+  if ws() != "a=" + local + " b= c= d=" + local + " e=" + local { panic(ws()) }
+}
+
+test "which workspace was left: the one the chats were given to, home or beside, and none while it is in it" {
+  let of = fn(text : String, owner : String) -> Option[(String, Bool)] {
+    let cloud = match base_codec::json_parse(text) { Ok(j) => j; Err(e) => panic(e) }
+    left_workspace(cloud, if owner == "" { None } else { Some(lg_to(owner)) })
+  }
+  let both = "{\"workspace\":\"w1\",\"joined\":[{\"workspace\":\"w2\"}]}"
+  let home_out = "{\"workspace\":\"w1\",\"removed_at\":1,\"joined\":[{\"workspace\":\"w2\"}]}"
+  if of(both, "w1").is_some() || of(both, "w2").is_some() || of(both, "").is_some() { panic("in both") }
+  if of(home_out, "w1") != Some(("w1", true)) || of(home_out, "w2").is_some() || of(home_out, "").is_some() { panic("out of its home one") }
+  if of("{\"workspace\":\"w1\",\"joined\":[]}", "w2") != Some(("w2", false)) { panic("out of one beside") }
+  if of("{\"workspace\":\"w1\",\"removed_at\":1}", "") != Some(("w1", true)) { panic("out of the only one") }
+  if of("{}", "w1").is_some() { panic("nothing said") }
+}

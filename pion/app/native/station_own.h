@@ -21,6 +21,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/file.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
 #include <time.h>
@@ -123,6 +124,9 @@ static const char *const station_own_unpack_sh =
     "  rm -rf \"$to\"\n"
     "  mv \"$part\" \"$to\"\n"
     "fi\n"
+    // (a station running here may be of one of them: let be till none runs)
+    "pid=$(sed -n 's/.*\"pid\":[ ]*\\([0-9][0-9]*\\).*/\\1/p' \"$1/run/station.json\" 2>/dev/null || true)\n"
+    "if [ -n \"$pid\" ] && kill -0 \"$pid\" 2>/dev/null; then exit 0; fi\n"
     "for d in \"$dir\"/* \"$dir\"/.part.*; do\n"
     // (another app's, unpacking just now: let be)
     "  case $d in */.part.*) if kill -0 \"${d##*.}\" 2>/dev/null; then continue; fi ;; esac\n"
@@ -179,7 +183,15 @@ static inline char *station_own_release(const char *data, const char *carried, c
     return NULL;
   }
   char *argv[] = {"/bin/sh", "-c", (char *)station_own_unpack_sh, "sh", (char *)data, archive, build, NULL};
+  // (one app at a time over this data: another's, unpacking now, is waited for, then found there)
+  mkdir(data, 0700);
+  char *held = station_own_join(data, ".unpack.lock");
+  int lock = held ? open(held, O_RDWR | O_CREAT | O_CLOEXEC, 0600) : -1;
+  while (lock >= 0 && flock(lock, LOCK_EX) != 0 && errno == EINTR) {
+  }
   int code = station_own_run(argv, NULL);
+  if (lock >= 0) close(lock);
+  free(held);
   free(archive);
   if (code != 0) {
     *why = "unpack";

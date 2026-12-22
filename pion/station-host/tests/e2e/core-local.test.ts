@@ -151,7 +151,7 @@ test("the app's own station taken out of a workspace brings its chats back to th
   fs.mkdirSync(path.join(s.data, "mesh"), { recursive: true });
   fs.writeFileSync(path.join(s.data, "mesh", "cloud.json"), JSON.stringify({ workspace: W, workspace_name: "Lin", station: s.id, name: "mac", origin: "https://cloud.invalid", peers: [], grant_keys: [], relay_url: "", relay_urls: [], revocations: [], removed_at: 1700000000 }));
   const config = () => readJson(path.join(s.data, "config.json"));
-  fs.writeFileSync(path.join(s.data, "config.json"), JSON.stringify({ ...config(), profiles: config().profiles.map((p: object) => ({ ...p, workspaces: undefined })) }));
+  fs.writeFileSync(path.join(s.data, "config.json"), JSON.stringify({ ...config(), localOwner: { workspace: W, email: "lin@example.com", sub: "u1" }, profiles: config().profiles.map((p: object) => ({ ...p, workspaces: undefined })) }));
   const app = path.join(s.data, "bundled", "99999", "stillfail");
   fs.mkdirSync(path.dirname(app), { recursive: true });
   fs.cpSync(s.app, app, { recursive: true });
@@ -164,6 +164,7 @@ test("the app's own station taken out of a workspace brings its chats back to th
   assert.deepEqual(rows<{ ws: string }>(s.data, "SELECT DISTINCT ws FROM sessions").map((r) => r.ws), [LOCAL]);
   assert.deepEqual(rows<{ author: string }>(s.data, "SELECT DISTINCT author FROM entries WHERE author_kind = 'person'").map((r) => r.author), ["local"]);
   assert.deepEqual(config().profiles.map((p: any) => p.localOnly), [true]);
+  assert.equal(config().localOwner ?? null, null, "settled once");
   next.send({ id: 14, subscribe: { topic: "stations", scope: LOCAL } });
   await next.shown(14, (v) => v?.[0]?.overview?.features?.includes("appCarried"));
   await again.stop();

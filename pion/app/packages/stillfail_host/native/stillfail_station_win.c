@@ -757,7 +757,11 @@ static WCHAR *own_release(const WCHAR *data, WCHAR *out, size_t cap) {
              L"Get-ChildItem -LiteralPath $dir -Force | Where-Object { $_.FullName -ne $to -and -not ($_.Name -match '^\\.part\\.(\\d+)$' -and (Get-Process -Id $Matches[1] -ErrorAction SilentlyContinue)) } | Remove-Item -Recurse -Force -ErrorAction SilentlyContinue\"",
              has);
   command[1535] = 0;
-  WCHAR *failed = local_run(command, NULL, data);
+  // (one app at a time: another's, unpacking now, is waited for, then found there)
+  HANDLE one = CreateMutexW(NULL, FALSE, L"Local\\stillfail-station-unpack");
+  if (one) WaitForSingleObject(one, 120000);
+  WCHAR *failed = local_file_exists(bin) ? NULL : local_run(command, NULL, data);
+  if (one) ReleaseMutex(one), CloseHandle(one);
   if (!failed && local_file_exists(bin)) return NULL;
   free(failed);
   return _wcsdup(L"unpack");

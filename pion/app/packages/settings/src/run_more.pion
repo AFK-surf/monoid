@@ -674,7 +674,7 @@ pub fn open_add_people(core : Core, here : Here, view : Option[codec::Json], fro
     linking: signals::signal(false, same=fn(a, b) { a == b }),
     link: signals::signal(("", "", "", Option::None), same=fn(a, b) { a == b }),
     there: signals::signal(Option::None),
-    settled: signals::signal(false, same=fn(a, b) { a == b }),
+    settled: signals::signal([], same=fn(a, b) { a == b }),
     removing: signals::signal(false, same=fn(a, b) { a == b }),
     refused: signals::signal("", same=fn(a, b) { a == b }),
     going: signals::signal([], same=fn(a, b) { a == b }),
@@ -720,9 +720,9 @@ struct AddPeople {
   linking : signals::Signal[Bool]
   link : signals::Signal[(String, String, String, Option[Double])]
   /// The stations the desktop app carries that are to be asked about (add_people_carried), none known until the
-  /// workspace's are read; and whether their person said what is to be done with them.
+  /// workspace's are read; and the ids of those their person said what is to be done with.
   there : signals::Signal[Option[Array[codec::Json]]]
-  settled : signals::Signal[Bool]
+  settled : signals::Signal[Array[String]]
   /// Of several, the ids of those to be taken out (all at first), and of those already out: one after them may fail.
   going : signals::Signal[Array[String]]
   out : signals::Signal[Array[String]]
@@ -734,14 +734,19 @@ struct AddPeople {
 ///|
 /// The stations the desktop app carries that are in the workspace, asked about as its person lets the first other one in:
 /// they came in by themselves while nobody else could read them (sfbase's local_join_due). None of them once anyone else
-/// is in, added or invited: they were asked then. Not known (`None`) until the stations are read.
+/// is in, added or invited: they were asked then. One nothing was read of yet (away, on a device new to it) may be one, so
+/// it is asked about too (add_people_unread). Not known (`None`) until the stations are read.
 fn add_people_carried(core : Core, here : Here, st : AddPeople) -> Option[Array[codec::Json]] {
   if items(st.view, "members").length() != 1 || items(st.view, "added").length() > 0 || items(st.view, "invitations").length() > 0 { return Some([]) }
   match stations_of(core, here).value {
-    Some(codec::Json::Array(a)) => Some(collections::arr_filter(a, fn(s) { station_capability(Some(s), "appCarried") }))
+    Some(codec::Json::Array(a)) => Some(collections::arr_filter(a, fn(s) { station_capability(Some(s), "appCarried") || add_people_unread(s) }))
     _ => None
   }
 }
+
+///|
+/// Whether nothing was read of station `s` yet: whose it is is not known.
+fn add_people_unread(s : codec::Json) -> Bool { !(field(Some(s), "overview") is Some(codec::Json::Object(_))) }
 
 ///|
 /// `go` (someone let in, by email or by `link`) at once where there is nothing to ask; else after a step of the panel's
@@ -749,15 +754,19 @@ fn add_people_carried(core : Core, here : Here, st : AddPeople) -> Option[Array[
 /// form is left as it was, under it. Of what the form followed (`st.there`), never read anew here: a topic read outside
 /// what shows it may say nothing yet.
 fn add_people_after_carried(core : Core, here : Here, st : AddPeople, link : Bool, go : () -> Unit) -> Unit {
-  let there = match st.there.untracked() { Some(xs) => xs; None => return }
-  if there.length() == 0 || st.settled.untracked() { go(); return }
-  st.refused.set("")
-  let on = fn() {
-    st.settled.set(true)
-    sf::panel_back() |> ignore
-    go()
+  let there = match st.there.untracked() {
+    Some(xs) => collections::arr_filter(xs, fn(x) { !st.settled.untracked().contains(text(Some(x), "id")) })
+    None => return
   }
+  if there.length() == 0 { go(); return }
+  st.refused.set("")
   let ids = fn(xs : Array[codec::Json]) { collections::arr_map(xs, fn(x) { text(Some(x), "id") }) }
+  // (of these alone: one come in meanwhile is asked about before anyone is let in)
+  let on = fn() {
+    st.settled.set(collections::arr_concat(st.settled.untracked(), ids(there)))
+    sf::panel_back() |> ignore
+    add_people_after_carried(core, here, st, link, go)
+  }
   // (what is left of them, where some went and one could not)
   let left = fn() { collections::arr_filter(there, fn(x) { !st.out.get().contains(text(Some(x), "id")) }) }
   let take = fn(which : Array[codec::Json]) {
@@ -766,7 +775,7 @@ fn add_people_after_carried(core : Core, here : Here, st : AddPeople, link : Boo
     st.removing.set(true)
     add_people_take_out(core, here, st, which, 0, on)
   }
-  if there.length() == 1 {
+  if there.length() == 1 && !add_people_unread(there[0]) {
     sf::panel_go_nodes(tr("android-settings.add.carried.title"), fn(v, _) { add_people_carried_body(v, st, there) }, foot=fn(v, _) {
       sf::button_node(v, fn() { tr(if link { "android-settings.add.carried.keepLink" } else { "android-settings.add.carried.keepAdd" }) }, fn() { if !st.removing.untracked() { on() } }, loc="src/sfapp/settings/run_more.pion@stillfail") |> ignore
       sf::button_node(v, fn() { tr(if link { "android-settings.add.carried.removeLink" } else { "android-settings.add.carried.removeAdd" }) }, fn() { take(signals::untracked(left)) }, tone=.Primary, busy=fn() { st.removing.get() }, loc="src/sfapp/settings/run_more.pion@stillfail")
@@ -774,8 +783,9 @@ fn add_people_after_carried(core : Core, here : Here, st : AddPeople, link : Boo
     })
     return
   }
-  // several: which of them go, all until said otherwise; the one button says how many
-  st.going.set(ids(signals::untracked(left)))
+  // several, or one not known: which of them go, all known to be the app's until said otherwise; the one button says how
+  // many
+  st.going.set(ids(collections::arr_filter(signals::untracked(left), fn(x) { !add_people_unread(x) })))
   let going = fn() { collections::arr_filter(left(), fn(x) { st.going.get().contains(text(Some(x), "id")) }) }
   sf::panel_go_nodes(tr("android-settings.add.carried.titleMany"), fn(v, _) { add_people_carried_many(v, st, left) }, foot=fn(v, _) {
     sf::button_node(v, fn() {
