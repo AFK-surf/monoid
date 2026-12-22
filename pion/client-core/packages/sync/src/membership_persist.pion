@@ -153,6 +153,7 @@ pub fn MembershipAuthority::restore_from_snapshot(
   for i in 0..<snap.quarantined_bare_stations.length() {
     self.quarantined_bare_stations.set(snap.quarantined_bare_stations[i].0, snap.quarantined_bare_stations[i].1)
   }
+  self.bindings_encoded_cache = None
 }
 
 /// Persist `revoked` workspace set into SQLite `meta` (requires bound `account_sub`).
@@ -327,6 +328,7 @@ pub fn MembershipAuthority::load_from_db(self : MembershipAuthority, db : sql::S
                 base_codec::Json::Str(b) => if b.length() > 0 {
                   self.quarantined_bare_stations.set(b, true)
                   self.station_ws.remove(b)
+                  self.bindings_encoded_cache = None
                 }
                 _ => ()
               }

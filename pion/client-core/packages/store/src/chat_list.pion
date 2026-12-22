@@ -587,15 +587,39 @@ pub fn get_thread(db : sql::Sql, station : String, thread : Int) -> sql::SqlResu
   })
 }
 
-/// Read an `account_doc` row by `name` (e.g. `"me"`, `"login_sessions"`).
-pub fn get_account_doc(db : sql::Sql, name : String) -> sql::SqlResult[Option[String]] {
-  if row_cache_get_account_doc(db, name) is Some(hit) { return sql::SqlResult::Ok(hit) }
+fn get_account_doc_with_gen(db : sql::Sql, name : String) -> sql::SqlResult[(Option[String], Int64)] {
+  if row_cache_get_account_doc_with_gen(db, name) is Some((gen, hit)) { return sql::SqlResult::Ok((hit, gen)) }
   let read_gen = db.table_generation("account_doc")
   match row_typed(db, sql_account_doc_one(), [sql::SqlParam::Text(name)], fn(r : sql::SqlRow) -> String { r.col_text(0) }) {
     sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
     sql::SqlResult::Ok(out) => {
       row_cache_put_account_doc_read(db, read_gen, name, out)
-      sql::SqlResult::Ok(out)
+      sql::SqlResult::Ok((out, read_gen))
+    }
+  }
+}
+
+/// Read an `account_doc` row by `name` (e.g. `"me"`, `"login_sessions"`).
+pub fn get_account_doc(db : sql::Sql, name : String) -> sql::SqlResult[Option[String]] {
+  match get_account_doc_with_gen(db, name) {
+    sql::SqlResult::Ok((out, _)) => sql::SqlResult::Ok(out)
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+  }
+}
+
+/// Read and parse a non-prefs `account_doc` row via `db.json_caches` (`prefs*` bypasses to avoid overlay collision).
+pub fn get_account_doc_json(db : sql::Sql, name : String) -> sql::SqlResult[Option[Result[base_codec::Json, String]]] {
+  let is_prefs = name == PREFS_DOC_NAME || name == PREFS_BASE_CACHE_NAME || name == PREFS_OVERLAY_DOC_NAME
+  if !is_prefs && row_cache_get_account_doc_json(db, name) is Some(j) { return sql::SqlResult::Ok(Some(Ok(j))) }
+  match get_account_doc_with_gen(db, name) {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Ok((None, _)) => sql::SqlResult::Ok(None)
+    sql::SqlResult::Ok((Some(raw), read_gen)) => match base_codec::json_parse(raw) {
+      base_codec::JsonParseResult::Ok(j) => {
+        if !is_prefs { row_cache_put_account_doc_json(db, read_gen, name, j) }
+        sql::SqlResult::Ok(Some(Ok(j)))
+      }
+      base_codec::JsonParseResult::Err(err) => sql::SqlResult::Ok(Some(Err(err)))
     }
   }
 }

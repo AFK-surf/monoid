@@ -479,16 +479,14 @@ fn listed_rig_counts(sess : RuntimeSession) -> Map[String, Int] {
 
 /// A summary holds a number. Only a workspace view holds the station IDs.
 fn cached_station_count(sess : RuntimeSession, ws : String) -> Option[Int] {
-  guard store::get_workspace(sess.db, ws) is sql::SqlResult::Ok(Some(row)) else { return None }
-  guard base_codec::json_parse(row.json) is base_codec::JsonParseResult::Ok(view) else { return None }
+  guard sess.core.workspace_doc(ws) is sql::SqlResult::Ok(Some(view)) else { return None }
   guard base_codec::json_get(view, "stations") is Some(base_codec::Json::Arr(stations)) else { return None }
   Some(stations.length())
 }
 
 /// Only a fetched workspace view (one holding a `stations` array) has an authoritative rig count (0 when `rigs` is omitted).
 fn cached_rig_count(sess : RuntimeSession, ws : String) -> Option[Int] {
-  guard store::get_workspace(sess.db, ws) is sql::SqlResult::Ok(Some(row)) else { return None }
-  guard base_codec::json_parse(row.json) is base_codec::JsonParseResult::Ok(view) else { return None }
+  guard sess.core.workspace_doc(ws) is sql::SqlResult::Ok(Some(view)) else { return None }
   guard base_codec::json_get(view, "stations") is Some(base_codec::Json::Arr(_)) else { return None }
   match base_codec::json_get(view, "rigs") {
     Some(base_codec::Json::Arr(rigs)) => Some(rigs.length())
@@ -578,8 +576,7 @@ let HUB_MISSING_STATION_COOLDOWN_MS : Int64 = 15000L
 
 /// Whether `station` is present in the cached workspace view's `stations` or `rigs` list.
 fn cached_workspace_has_station(sess : RuntimeSession, ws : String, station : String) -> Bool {
-  guard store::get_workspace(sess.db, ws) is sql::SqlResult::Ok(Some(row)) else { return false }
-  guard base_codec::json_parse(row.json) is base_codec::JsonParseResult::Ok(view) else { return false }
+  guard sess.core.workspace_doc(ws) is sql::SqlResult::Ok(Some(view)) else { return false }
   let has_in = fn(field : String) -> Bool {
     guard base_codec::json_get(view, field) is Some(base_codec::Json::Arr(items)) else { return false }
     for item in items {
@@ -768,12 +765,8 @@ fn workspace_ways(sess : RuntimeSession, ws : String) -> (Array[String], Array[S
     }
     out
   }
-  match store::get_workspace(sess.db, ws) {
-    sql::SqlResult::Ok(Some(row)) =>
-    match base_codec::json_parse(row.json) {
-      base_codec::JsonParseResult::Ok(j) => (strs(j, "relays"), strs(j, "ways_off"))
-      base_codec::JsonParseResult::Err(_) => ([], [])
-    }
+  match sess.core.workspace_doc(ws) {
+    sql::SqlResult::Ok(Some(j)) => (strs(j, "relays"), strs(j, "ways_off"))
     _ => ([], [])
   }
 }
