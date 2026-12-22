@@ -2304,6 +2304,7 @@ fn subchats_sheet_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef
       m
     }, same=fn(a, b) { physical_equal(a, b) }, loc="src/sfapp/sheets.pion@stillfail"),
     here: r.station,
+    now: src.now,
     close,
   }
   sf::panel_list_node(v, fn() { rows.get() }, fn(b, row) { subchats_sheet_row_node(b, row, sheet) }, est=subchats_row_est, loc="src/sfapp/sheets.pion@stillfail")
@@ -2339,6 +2340,7 @@ struct SubchatsSheet {
   shared : () -> Bool
   hit_map : signals::Computed[collections::OrderedMap[String, (sfbase::SubchatHit, Int, Int)]]
   here : String
+  now : () -> Double
   close : () -> Unit
 }
 
@@ -2476,7 +2478,7 @@ fn subchats_sheet_row_node(b : view::View, row : SubchatSheetRow, sheet : Subcha
             Option::Some((h, _, _)) => h.found_text
             Option::None => ""
           }
-        }, here=sheet.here)
+        }, here=sheet.here, now=sheet.now)
       }, loc="src/sfapp/sheets.pion@stillfail")
     }
     .SubchatsMore => subchats_sheet_more_node(b, sheet)
@@ -2549,7 +2551,7 @@ fn subchats_sheet_row_node(b : view::View, row : SubchatSheetRow, sheet : Subcha
         sf::CardWhole
       }, loc="src/sfapp/sheets.pion@stillfail")
       sf::card_piece_node(b, fn() { piece_now.get() }, fn(k) {
-        subchat_sheet_item_node(k, fn() { item_now.get() }, sheet.close, here=sheet.here)
+        subchat_sheet_item_node(k, fn() { item_now.get() }, sheet.close, here=sheet.here, now=sheet.now)
       }, loc="src/sfapp/sheets.pion@stillfail")
     }
   }
@@ -2558,7 +2560,7 @@ fn subchats_sheet_row_node(b : view::View, row : SubchatSheetRow, sheet : Subcha
 ///|
 /// A sub-chat's row on the sheet's card (`k`, a piece of it): pressed, its chat (the sheet closed first); what it says a
 /// chat list's row's (@sfpages.subchat_row_body_node), as far in from the card's sides as the card's other rows' words.
-fn subchat_sheet_item_node(k : view::View, item : () -> Option[sfbase::OpenedChat], close : () -> Unit, found_text? : () -> String, here? : String) -> Unit {
+fn subchat_sheet_item_node(k : view::View, item : () -> Option[sfbase::OpenedChat], close : () -> Unit, found_text? : () -> String, here? : String, now? : () -> Double) -> Unit {
   let found_text = match found_text { Some(v) => v, None => fn() { "" } }
 
   let title = fn() {
@@ -2576,7 +2578,7 @@ fn subchat_sheet_item_node(k : view::View, item : () -> Option[sfbase::OpenedCha
       Option::None => ()
     }
   }, fn(row) {
-    row.box(fn(inner) { sfpages::subchat_row_body_node(inner, item, .Side, found=found_text, here?=here, pressed=fn() { row.pressed() }) }, loc="src/sfapp/sheets.pion@stillfail") |> ignore
+    row.box(fn(inner) { sfpages::subchat_row_body_node(inner, item, .Side, found=found_text, here?=here, now?=now, pressed=fn() { row.pressed() }) }, loc="src/sfapp/sheets.pion@stillfail") |> ignore
   }, loc="src/sfapp/sheets.pion@stillfail")
   |> ignore
 }

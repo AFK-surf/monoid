@@ -1740,10 +1740,12 @@ fn sheet_node(parent : view::View, open : () -> Bool, pages : () -> Array[SheetP
                       // (laid out as the host's sheet lays out a capped panel's body: narrow, its words a sheet's own in,
                       // sheet_step's; a ruled-foot capped sheet keeps row sides with no extra bottom padding over the rule,
                       // while plain capped sheets use sheet_capped_room with sides=0.0)
+                      // (once the sheet is dragged or sized by the user, capped lists fill it rather than leaving blank space below)
+                      let sheet_sized = fn() { shows() && (tall_held.get() is Some(_) || sized.get()) }
                       if ruled_foot {
-                        panel_in_lend(col, .Narrow, sheet_panel_sides - sheet_row_sides, sides=sheet_row_sides, rows_out=dmax(0.0, sheet_row_sides - panel_card_in), round_foot=fn() { sheet_float_t(col) }, round_across=page_across)
+                        panel_in_lend(col, .Narrow, sheet_panel_sides - sheet_row_sides, sides=sheet_row_sides, rows_out=dmax(0.0, sheet_row_sides - panel_card_in), round_foot=fn() { sheet_float_t(col) }, round_across=page_across, sheet_sized=sheet_sized)
                       } else {
-                        panel_in_lend(col, .Narrow, sheet_panel_sides, sides=0.0, round_foot=fn() { sheet_float_t(col) }, round_across=page_across)
+                        panel_in_lend(col, .Narrow, sheet_panel_sides, sides=0.0, round_foot=fn() { sheet_float_t(col) }, round_across=page_across, sheet_sized=sheet_sized)
                       }
                       col.lends(sheet_win_lent, body_win_h) |> ignore
                       // (what it holds come to another height for a cause of its own: the sheet from as tall as it is
