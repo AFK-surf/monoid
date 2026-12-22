@@ -2747,12 +2747,6 @@ pub let svc_viewports : collections::OrderedMap[String, Option[Viewport]] = coll
 // origin: service_page.mbt:98:5:42:69
 pub let svc_keep : signals::Ref[(codec::Json) -> Unit] = signals::ref_new(fn(_) { })
 
-// origin: service_page.mbt:224:1:39:58
-let service_held : collections::OrderedMap[String, Int] = collections::ordered_map_new()
-
-// origin: service_page.mbt:229:1:48:67
-let service_left_waiting : collections::OrderedMap[String, Bool] = collections::ordered_map_new()
-
 // origin: service_page.mbt:773:5:36:36
 pub let stage_min_scale : Double = 0.05
 
@@ -7437,6 +7431,15 @@ let words_keys : String =
 "web-pages.security.waitingReadyDone\u{1e}" +
 "web-pages.security.waitingReadyNone\u{1e}" +
 "web-pages.security.waitingReadyOff\u{1e}" +
+"web-pages.service.again\u{1e}" +
+"web-pages.service.askStart\u{1e}" +
+"web-pages.service.askStartWords\u{1e}" +
+"web-pages.service.connecting\u{1e}" +
+"web-pages.service.loading\u{1e}" +
+"web-pages.service.notOpened\u{1e}" +
+"web-pages.service.nothingThere\u{1e}" +
+"web-pages.service.startsAgain\u{1e}" +
+"web-pages.service.unanswered\u{1e}" +
 "web-pages.settings.account.sso\u{1e}" +
 "web-pages.settings.garden.cancel\u{1e}" +
 "web-pages.settings.garden.codeLabel\u{1e}" +
@@ -12839,6 +12842,15 @@ let en_packed : String =
 "Sent. Their security code shows up here once they ask\u{1e}" +
 "Their waiting page is updated, but their devices can't get notifications. Tell them directly to tap Ask an admin to approve\u{1e}" +
 "Safe mode is off for this workspace, so no approval is needed\u{1e}" +
+"Reload\u{1e}" +
+"Ask the agent to restart it\u{1e}" +
+"Please restart the web service “{name}”\u{1e}" +
+"Connecting to {station}\u{1e}" +
+"Loaded {finished} of {total}\u{1e}" +
+"Can’t open this service\u{1e}" +
+"Port {port} of {station} didn’t respond\u{1e}" +
+"The page opens here once it’s running again\u{1e}" +
+"“{name}” isn’t responding\u{1e}" +
 "Single sign-on account\u{1e}" +
 "Cancel\u{1e}" +
 "Verification code\u{1e}" +
@@ -18229,6 +18241,15 @@ let ja_packed : String =
 "通知しました。相手がリクエストするとここにセキュリティコードが表示されます\u{1e}" +
 "相手の待機画面は更新しましたが、相手のデバイスは通知を受け取れません。「管理者に承認を依頼」をタップするよう直接伝えてください\u{1e}" +
 "このワークスペースはセーフモードがオフなので、承認は不要です\u{1e}" +
+"再読み込み\u{1e}" +
+"agent に再起動を依頼\u{1e}" +
+"Web サービス「{name}」を再起動してください\u{1e}" +
+"{station} に接続中\u{1e}" +
+"{total} 件中 {finished} 件を読み込み済み\u{1e}" +
+"このサービスを開けません\u{1e}" +
+"{station} のポート {port} が応答しませんでした\u{1e}" +
+"再び起動すると、ここにページが開きます\u{1e}" +
+"「{name}」が応答しません\u{1e}" +
 "シングルサインオンのアカウント\u{1e}" +
 "キャンセル\u{1e}" +
 "確認コード\u{1e}" +
@@ -23619,6 +23640,15 @@ let ko_packed : String =
 "알렸습니다. 상대가 요청하면 여기에 보안 코드가 표시됩니다\u{1e}" +
 "상대의 대기 화면은 업데이트했지만 상대 기기가 알림을 받을 수 없습니다. '관리자에게 승인 요청'을 누르라고 직접 알려 주세요\u{1e}" +
 "이 워크스페이스는 안전 모드가 꺼져 있어 승인이 필요하지 않습니다\u{1e}" +
+"다시 불러오기\u{1e}" +
+"agent에게 다시 시작 요청\u{1e}" +
+"웹 서비스 ‘{name}’을(를) 다시 시작해 주세요\u{1e}" +
+"{station}에 연결 중\u{1e}" +
+"{total}개 중 {finished}개 불러옴\u{1e}" +
+"이 서비스를 열 수 없습니다\u{1e}" +
+"{station}의 포트 {port}이(가) 응답하지 않습니다\u{1e}" +
+"다시 실행되면 여기에 페이지가 열립니다\u{1e}" +
+"‘{name}’이(가) 응답하지 않습니다\u{1e}" +
 "SSO 계정\u{1e}" +
 "취소\u{1e}" +
 "확인 코드\u{1e}" +
@@ -29009,6 +29039,15 @@ let zh_packed : String =
 "已通知，TA 发起后安全码会显示在这里\u{1e}" +
 "已更新 TA 的等待页，但 TA 的设备收不到系统通知：请直接告诉 TA 点「请管理员批准」\u{1e}" +
 "此 workspace 已关闭安全模式，无需再批准\u{1e}" +
+"重新加载\u{1e}" +
+"让 agent 重新启动\u{1e}" +
+"请重新启动网页服务「{name}」\u{1e}" +
+"正在连接 {station}\u{1e}" +
+"已加载 {finished}/{total}\u{1e}" +
+"无法打开此服务\u{1e}" +
+"{station} 的 {port} 端口没有响应\u{1e}" +
+"恢复运行后，页面会在这里自动打开\u{1e}" +
+"「{name}」没有响应\u{1e}" +
 "单点登录账号\u{1e}" +
 "取消\u{1e}" +
 "核对码\u{1e}" +
@@ -34399,6 +34438,15 @@ let zh_tw_packed : String =
 "已通知，對方發起後安全碼會顯示在這裡\u{1e}" +
 "已更新對方的等待頁，但對方的裝置收不到系統通知：請直接告訴對方點「請管理員核准」\u{1e}" +
 "此 workspace 已關閉安全模式，無需再核准\u{1e}" +
+"重新載入\u{1e}" +
+"讓 agent 重新啟動\u{1e}" +
+"請重新啟動網頁服務「{name}」\u{1e}" +
+"正在連線至 {station}\u{1e}" +
+"已載入 {finished}/{total}\u{1e}" +
+"無法開啟此服務\u{1e}" +
+"{station} 的 {port} 連接埠沒有回應\u{1e}" +
+"恢復執行後，頁面會在這裡自動開啟\u{1e}" +
+"「{name}」沒有回應\u{1e}" +
 "單一登入帳號\u{1e}" +
 "取消\u{1e}" +
 "核對碼\u{1e}" +
@@ -35996,6 +36044,22 @@ let init_viewer_tab : Unit = {
   })
   // (an account's pages of the open web let go of as it leaves: web_page.pion)
   on_account_revoked(web_sessions_owner_left)
+  // (and what is kept of its services' pages: an account left, or a workspace is another account's now while both stay
+  // signed in, or its access was taken back)
+  on_account_revoked(fn(sub) {
+    // (its workspaces are no one's by now, accounts_subs_sync: one whose owner is not known is closed, never guessed at)
+    service_windows_close(fn(station) {
+      match workspace_explicit_owner_of(settings::workspace_of(station)) {
+        Some(owner) => owner == sub
+        None => true
+      }
+    })
+    service_pages_revoke(fn(p) { p.owner == sub || p.owner == "" })
+  })
+  on_workspace_owner_change(fn(ws, _, _) {
+    service_windows_close(fn(station) { settings::workspace_of(station) == ws })
+    service_pages_revoke(fn(p) { settings::workspace_of(p.station) == ws })
+  })
   on_account_revoked(fn(sub) { forget_security_return(sub, "") })
   on_workspace_owner_change(fn(ws, old, _) { forget_security_return(old, ws) })
   on_workspace_owner_change(fn(ws, old_owner, _new_owner) {

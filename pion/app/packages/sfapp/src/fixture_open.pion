@@ -1097,8 +1097,13 @@ fn open_play_fixture(mode : String) -> Unit {
 ///|
 /// STILLFAIL_FIXTURE=service…: the first row's chat, its service's page over it.
 fn open_service_fixture(mode : String) -> Unit {
+  // (its page not come yet; asked for, nothing there to answer it: over the phone's page, and beside a chat)
+  sfbase::service_undrawn.v = mode.ends_with("service-loading") || mode == "chat-service-side-loading"
+  if mode == "service-unanswered" || mode == "chat-service-side-unanswered" {
+    sfbase::service_page_for("ws1/st1", "j-web").unanswered.set(Some(("/", "")))
+  }
   match mode {
-    "service" | "service-sized" | "service-restart" | "service-stopped" | "service-marks" | "service-marks-dark" => {
+    "service" | "service-sized" | "service-restart" | "service-stopped" | "service-loading" | "service-unanswered" | "service-marks" | "service-marks-dark" => {
       sfbase::app.nav.push(sfbase::Page::Chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" }))
       sfbase::app.nav.push(sfbase::Page::Service("ws1/st1", "j-web"))
       if mode == "service-sized" {

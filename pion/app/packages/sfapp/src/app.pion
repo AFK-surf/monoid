@@ -594,6 +594,7 @@ pub fn view(c : ui::Ctx, src : sfbase::Source) -> Unit {
   // (downloads.mbt)
   if host {
     sfbase::downloads_frame(c, src)
+    sfbase::service_kept_wake(c)
   }
   let t = sf::begin(c)
   // under it all, the app's ground (what shows under the keyboard as it moves, the frame before the page follows it)

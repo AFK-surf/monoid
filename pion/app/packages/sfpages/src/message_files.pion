@@ -53,11 +53,11 @@ fn beside_option(here : MessageHere, a : sfbase::Attachment, at : String) -> Opt
 
 ///|
 /// A link in what agent `agent` wrote, pressed: a file it names opens from that agent's machine, any other link as
-/// links do.
-fn open_agent_link(src : sfbase::Source, station : String, agent : String, href : String) -> Unit {
+/// links do. `chat`: the chat it is in, where known.
+fn open_agent_link(src : sfbase::Source, station : String, agent : String, href : String, chat? : sfbase::ChatRef) -> Unit {
   match sf::local_path_of_link(href) {
     Some(path) if agent != "" => open_named(src, station, agent, path)
-    _ => sfbase::open_link(href)
+    _ => sfbase::open_link(href, chat?=chat)
   }
 }
 

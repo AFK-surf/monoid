@@ -339,7 +339,7 @@ fn agent_prose_node(v : view::View, src : sfbase::Source, here : MessageNodeHere
       Some(a) if is_viz(a.name) => open_file(old_here, a, at=origin(now, a.name))
       Some(a) => open_file(old_here, a, at=signals::untracked(at))
       Option::None =>
-      open_agent_link(src, here.station, now.by.agent, h)
+      open_agent_link(src, here.station, now.by.agent, h, chat=sfbase::chat_ref(here.station, here.session))
     }
   }
   let on_hold = fn(href : String, rect : (Double, Double, Double, Double)) {
@@ -348,7 +348,7 @@ fn agent_prose_node(v : view::View, src : sfbase::Source, here : MessageNodeHere
       (None, Some((path, _))) => message_path_held(src, here.station, signals::untracked(m).by.agent, path, rect)
       (None, None) => {
         let now = signals::untracked(m)
-        message_link_held_for(href, rect, link_to_in(now)(href), src=src, chat_title=chat_link_title_of(now, href))
+        message_link_held_for(href, rect, link_to_in(now)(href), src=src, chat_title=chat_link_title_of(now, href), chat=sfbase::chat_ref(here.station, here.session))
       }
     }
   }
