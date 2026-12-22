@@ -11,12 +11,30 @@ import "ui"
 // The notification center's window (sfdesk's window_center.pion) as a person goes through it, on `triage-phase2`: s-c1,
 // s-c5, s-w1 waiting and s-c4 done, three of the system's rows between them.
 
-/// The app with the notice of s-c1 pressed, its window `w` by `h`: the tester, its source, the window.
-fn wn_open(w? : Double, h? : Double) -> (ui::Tester, sfbase::Source, Int) {
+/// The app with the notice of s-c1 pressed, its window `w` by `h`: the tester, its source, the window. `asks`: the
+/// approval the inbox lists (pa-1) still open to an answer.
+fn wn_open(w? : Double, h? : Double, asks? : Bool) -> (ui::Tester, sfbase::Source, Int) {
   new_run()
-  let src = sffixture::fixture("triage-phase2")
+  let base = sffixture::fixture("triage-phase2")
+  let src = if asks == Some(true) {
+    sfbase::Source::{
+      ..base,
+      topic_read: fn(name, params) {
+        if name != "lockPrompts" { return (base.topic_read)(name, params) }
+        let text = fn(x : String) { codec::Json::String(x) }
+        let m : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([
+          ("id", text("pa-1")), ("device", text("d-new")), ("name", text("林")), ("email", text("lin@example.com")), ("kind", text("app")),
+          ("label", text("iPad")), ("deviceText", text("iPad")), ("deviceCode", text("K7M-4PX")), ("ownRequest", codec::Json::True),
+          ("willSign", codec::Json::True), ("workspaces", codec::Json::Array([])),
+        ])
+        sfbase::Topic::{ value: Some(codec::Json::Object(collections::ordered_map_from_array([("pendingApprovals", codec::Json::Array([codec::Json::Object(m)]))]))), error: None, version: 1 }
+      },
+    }
+  } else {
+    base
+  }
   let t = wsw_tester(src, 60.0)
-  t.set_window_beside_size(1, w.unwrap_or(980.0), h.unwrap_or(700.0))
+  t.set_window_beside_size(1, w.unwrap_or(560.0), h.unwrap_or(640.0))
   let wid = wn_notice(t, src, "s-c1")
   (t, src, wid)
 }
@@ -48,14 +66,25 @@ fn wn_ended(t : ui::Tester, wid : Int) -> Bool {
 }
 
 ///|
-test "notification center: a notice pressed opens it with its list beside the chat, the next notice in the same window" {
+test "notification center: a notice pressed opens its chat alone in one small window, the next notice in the same one, the next in turn" {
   let (t, src, wid) = wn_open()
-  if t.window_role(wid) != "notice-center" { panic("opened as " + t.window_role(wid)) }
-  for title in ["新设备配对", "PR #12088 审核", "给设置页加一个深色模式开关"] {
-    if !cw_finds(t, wid, title) { panic("not listed: " + title) }
-  }
+  if t.window_role(wid) != "chat-notice" { panic("opened as " + t.window_role(wid)) }
+  if cw_finds(t, wid, "PR #12088 审核") || cw_finds(t, wid, "新设备配对") { panic("a list beside the chat") }
+  if !cw_finds(t, wid, "1 / 4") { panic("not said where it stands: " + cw_listed(cw_words(t, wid))) }
   if wn_notice(t, src, "s-c4") != wid || t.windows_beside().length() != 1 { panic("a second window") }
-  if !cw_finds(t, wid, "PR #12088 审核") { panic("the list gone") }
+  if !cw_finds(t, wid, "2 / 4") { panic("not the next in turn: " + cw_listed(cw_words(t, wid))) }
+}
+
+///|
+test "notification center: its last chat put off, back from the end is the one before it, on from there the end again" {
+  let (t, _, wid) = wn_open()
+  for _ in 0..<3 { wn_press(t, wid, wn_next()) }
+  wn_press(t, wid, sf::t("web-main.attention.snoozeNow.1h"))
+  if !wn_ended(t, wid) { panic("not ended") }
+  wn_press(t, wid, wn_prev())
+  if wn_ended(t, wid) || wn_chat(wid) != "s-w1" { panic("back to " + wn_chat(wid)) }
+  wn_press(t, wid, wn_next())
+  if !wn_ended(t, wid) { panic("round again, at " + wn_chat(wid)) }
 }
 
 ///|
@@ -80,11 +109,35 @@ test "notification center: gone through once from the top, never round, its last
 }
 
 ///|
-test "notification center: its last page leads to what still waits" {
+test "notification center: its last page leads to what is left, each in turn, none begun again" {
   let (t, _, wid) = wn_open()
   for _ in 0..<4 { wn_press(t, wid, wn_next()) }
   wn_press(t, wid, sf::t("web-main.attention.center.goWaits"))
-  if wn_ended(t, wid) || wn_chat(wid) != "s-c1" { panic("led to " + wn_chat(wid)) }
+  // (s-c4, done and read, is not stopped at again)
+  let went = [wn_chat(wid)]
+  while !wn_ended(t, wid) && went.length() < 6 {
+    wn_press(t, wid, wn_next())
+    if !wn_ended(t, wid) { went.push(wn_chat(wid)) }
+  }
+  if went != ["s-c1", "s-c5", "s-w1"] { panic("led to " + went.join(", ")) }
+}
+
+///|
+test "notification center: an approval still open is answered over its last page, left open the next press goes on to the chats" {
+  let (t, _, wid) = wn_open(asks=true)
+  let open = fn() {
+    let on = signals::ref_new(false)
+    t.in_window(wid, fn() { on.v = sf::presenting() })
+    on.v
+  }
+  for _ in 0..<4 { wn_press(t, wid, wn_next()) }
+  wn_press(t, wid, sf::t("web-main.attention.center.goWaits"))
+  if !open() || !wn_ended(t, wid) { panic("its sheet not over the page") }
+  t.in_window(wid, fn() { t.key(ui::key_escape) |> ignore })
+  t.run_for(ui::move_most_ms)
+  if open() { panic("its sheet stays") }
+  wn_press(t, wid, sf::t("web-main.attention.center.goWaits"))
+  if wn_ended(t, wid) || wn_chat(wid) != "s-c1" { panic("then led to " + wn_chat(wid)) }
 }
 
 ///|
@@ -92,9 +145,8 @@ test "notification center: 延后 at one press goes on to the next, its 撤销 b
   let (t, src, wid) = wn_open()
   wn_press(t, wid, sf::t("web-main.attention.snoozeNow.1h"))
   if wn_chat(wid) != "s-c5" { panic("on to " + wn_chat(wid)) }
-  if cw_finds(t, wid, "整理发布清单") { panic("still listed though put off") }
   wn_press(t, wid, sf::t("android-chat.archived.undo"))
-  if wn_chat(wid) != "s-c1" || !cw_finds(t, wid, "整理发布清单") { panic("undone: shows " + wn_chat(wid)) }
+  if wn_chat(wid) != "s-c1" || !cw_finds(t, wid, "1 / 4") { panic("undone: shows " + wn_chat(wid)) }
   wn_press(t, wid, wn_next())
   if wn_chat(wid) != "s-c5" { panic("not at its place: on to " + wn_chat(wid)) }
   wn_press(t, wid, sf::t("web-main.attention.snoozeOther"))
@@ -115,18 +167,6 @@ test "notification center: ⌘⇧S puts the chat off, its composer focused" {
   })
   t.run_for(ui::move_most_ms)
   if wn_chat(wid) != "s-c5" { panic("shows " + wn_chat(wid)) }
-}
-
-///|
-test "notification center, narrow: the chat alone, its list one press back, a row pressed back to a chat" {
-  let (t, _, wid) = wn_open(w=480.0, h=640.0)
-  if cw_finds(t, wid, "PR #12088 审核") { panic("the list beside the chat") }
-  wn_press(t, wid, sf::t("web-main.attention.center.list"))
-  if !cw_finds(t, wid, "PR #12088 审核") { panic("no list") }
-  if cw_composers(t, wid) != 0 { panic("the chat under the list") }
-  t.in_window(wid, fn() { t.tap_text("PR #12088 审核") })
-  t.run_for(ui::move_most_ms)
-  if wn_chat(wid) != "s-w1" || cw_composers(t, wid) != 1 { panic("a row pressed shows " + wn_chat(wid)) }
 }
 
 ///|

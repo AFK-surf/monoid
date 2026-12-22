@@ -3781,7 +3781,6 @@ let words_keys : String =
 "web-main.attention.ago.now\u{1e}" +
 "web-main.attention.alertOne\u{1e}" +
 "web-main.attention.archive\u{1e}" +
-"web-main.attention.center.earlier\u{1e}" +
 "web-main.attention.center.end\u{1e}" +
 "web-main.attention.center.endLeft\u{1e}" +
 "web-main.attention.center.fresh\u{1e}" +
@@ -3789,7 +3788,6 @@ let words_keys : String =
 "web-main.attention.center.goWaits\u{1e}" +
 "web-main.attention.center.handled\u{1e}" +
 "web-main.attention.center.later\u{1e}" +
-"web-main.attention.center.list\u{1e}" +
 "web-main.attention.center.waits\u{1e}" +
 "web-main.attention.clear\u{1e}" +
 "web-main.attention.clearNote\u{1e}" +
@@ -9209,16 +9207,14 @@ let en_packed : String =
 "now\u{1e}" +
 "Went wrong\u{1e}" +
 "Archive\u{1e}" +
-"Read earlier\u{1e}" +
 "All caught up\u{1e}" +
 "That’s the end of the list\u{1e}" +
-"New since you started: {n}\u{1e}" +
-"Go to the new ones\u{1e}" +
-"Go to those waiting\u{1e}" +
+"Not looked at yet: {n}\u{1e}" +
+"Go to the unread ones\u{1e}" +
+"Go to those left\u{1e}" +
 "Handled this round: {n}\u{1e}" +
 "Snoozed: {n}\u{1e}" +
-"Back to the list\u{1e}" +
-"Still waiting for your decision: {n}\u{1e}" +
+"Still to handle: {n}\u{1e}" +
 "All caught up\u{1e}" +
 "New items will show up here\u{1e}" +
 "Clear read\u{1e}" +
@@ -14625,16 +14621,14 @@ let ja_packed : String =
 "たった今\u{1e}" +
 "エラー\u{1e}" +
 "アーカイブ\u{1e}" +
-"以前に確認済み\u{1e}" +
 "すべて確認しました\u{1e}" +
 "最後まで見ました\u{1e}" +
-"新着：{n}\u{1e}" +
-"新着を見る\u{1e}" +
-"決定待ちを見る\u{1e}" +
+"未確認が {n} 件\u{1e}" +
+"未確認を見る\u{1e}" +
+"対応する\u{1e}" +
 "今回対応した件数：{n}\u{1e}" +
 "スヌーズ：{n}\u{1e}" +
-"リストに戻る\u{1e}" +
-"決定待ち：{n}\u{1e}" +
+"対応待ちが {n} 件\u{1e}" +
 "すべて対応済みです\u{1e}" +
 "新しい項目はここに表示されます\u{1e}" +
 "既読を消去\u{1e}" +
@@ -20041,16 +20035,14 @@ let ko_packed : String =
 "방금\u{1e}" +
 "오류 발생\u{1e}" +
 "보관\u{1e}" +
-"이전에 확인함\u{1e}" +
 "모두 확인했습니다\u{1e}" +
 "끝까지 확인했습니다\u{1e}" +
-"새로 도착함: {n}\u{1e}" +
-"새 항목 보기\u{1e}" +
-"결정 대기 항목 보기\u{1e}" +
+"확인하지 않은 항목 {n}개\u{1e}" +
+"확인하지 않은 항목 보기\u{1e}" +
+"처리하러 가기\u{1e}" +
 "이번에 처리함: {n}\u{1e}" +
 "미룸: {n}\u{1e}" +
-"목록으로 돌아가기\u{1e}" +
-"결정 대기 중: {n}\u{1e}" +
+"처리할 항목 {n}개\u{1e}" +
 "모두 처리했습니다\u{1e}" +
 "새 항목이 여기에 표시됩니다\u{1e}" +
 "읽은 항목 지우기\u{1e}" +
@@ -25457,16 +25449,14 @@ let zh_packed : String =
 "刚刚\u{1e}" +
 "出错\u{1e}" +
 "归档\u{1e}" +
-"之前看过的\u{1e}" +
 "都看完了\u{1e}" +
 "这一轮看完了\u{1e}" +
-"又来了 {n} 条新的\u{1e}" +
-"去看新来的\u{1e}" +
-"去看等你决定的\u{1e}" +
+"还有 {n} 条没看\u{1e}" +
+"去看没看的\u{1e}" +
+"去处理\u{1e}" +
 "这一轮处理了 {n} 条\u{1e}" +
 "延后了 {n} 条\u{1e}" +
-"返回列表\u{1e}" +
-"还有 {n} 条在等你决定\u{1e}" +
+"还有 {n} 条等你处理\u{1e}" +
 "全部处理完毕\u{1e}" +
 "新的待处理会出现在这里\u{1e}" +
 "清除已读\u{1e}" +
@@ -30873,16 +30863,14 @@ let zh_tw_packed : String =
 "剛剛\u{1e}" +
 "發生錯誤\u{1e}" +
 "封存\u{1e}" +
-"之前看過的\u{1e}" +
 "都看完了\u{1e}" +
 "這一輪看完了\u{1e}" +
-"又來了 {n} 則新的\u{1e}" +
-"去看新來的\u{1e}" +
-"去看等你決定的\u{1e}" +
+"還有 {n} 則沒看\u{1e}" +
+"去看沒看的\u{1e}" +
+"去處理\u{1e}" +
 "這一輪處理了 {n} 則\u{1e}" +
 "延後了 {n} 則\u{1e}" +
-"返回清單\u{1e}" +
-"還有 {n} 則在等你決定\u{1e}" +
+"還有 {n} 則等你處理\u{1e}" +
 "全部處理完畢\u{1e}" +
 "新的待處理會出現在這裡\u{1e}" +
 "清除已讀\u{1e}" +

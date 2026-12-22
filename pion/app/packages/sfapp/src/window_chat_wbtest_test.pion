@@ -904,7 +904,7 @@ test "大屏, 待处理 on: the notification center's bar [上一条 | 下一条
     let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1440.0, h=900.0, platform=0, window_inset=true, windows_beside=true, corners_held=!comma, loc="src/sfapp/window_chat_wbtest_test.pion:inbox@stillfail")
     t.host_says_finger(Some(false))
     t.set_window_level_supported(true)
-    t.set_window_beside_size(1, 980.0, 700.0)
+    t.set_window_beside_size(1, 960.0, 780.0)
     t.run_for(ui::move_most_ms)
     if !sfbase::chat_window_open(src, cw_chat, notice=true) { panic("comma=\{comma}: no chat window") }
     t.run_for(ui::move_most_ms)
@@ -934,13 +934,14 @@ test "大屏, 待处理 on: the notification center's bar [上一条 | 下一条
       if !(h == side) { panic("\{at}: \{keys[i].0} \{h} high, not \{side}") }
       if !((y + h / 2.0 - mid).abs() < 0.01) { panic("\{at}: \{keys[i].0}'s middle at \{y + h / 2.0}, not \{mid}") }
     }
-    // (each group's ground: from its first key's start, its keys' pad in, the bar's group high)
+    // (each group's ground: from its first key's start (the first's: from where it says it stands), its keys' pad in, the
+    // bar's group high)
     let grounds : signals::Ref[Array[Array[Double]]] = signals::ref_new([])
     t.in_window(wid, fn() { grounds.v = t.drawn_instances() })
     for first in [rects[0], rects[2]] {
       let (fx, fy, _, _) = first
       let g = collections::arr_filter(grounds.v, fn(a) {
-        a.length() > 4 && (a[0] - (fx - sf::bar_group_pad)).abs() < 0.5 && (a[1] - (fy - sf::bar_group_pad)).abs() < 0.5 && (a[3] - group_h).abs() < 0.01
+        a.length() > 4 && (if first == rects[0] { a[0] < fx - 20.0 && a[0] + a[2] > fx + side } else { (a[0] - (fx - sf::bar_group_pad)).abs() < 0.5 }) && a[2] < 200.0 && (a[1] - (fy - sf::bar_group_pad)).abs() < 0.5 && (a[3] - group_h).abs() < 0.01
       })
       if g.length() == 0 { panic("\{at}: no group \{group_h} high round the key at \{fx},\{fy}") }
     }

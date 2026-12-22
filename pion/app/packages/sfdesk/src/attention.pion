@@ -934,7 +934,7 @@ fn attention_acts(src : sfbase::Source, i : codec::Json) -> Array[(String, Strin
 /// (always to a finger, which hovers over nothing) what it offers (attention_acts: shown only while it can be pressed,
 /// never a clear one under the hand), `done` only when a row leaves; `lit`: the one open beside the list. A plain card's answers
 /// under its line where `quick`: each's detail its tip (a finger's: under them). Pressed, `go`.
-fn attention_item_node(row : view::View, src : sfbase::Source, i : () -> codec::Json, top_gap? : () -> Option[ui::Space], quick? : Bool, ws_name? : () -> String, mobile? : Bool, now_at? : () -> Double, lit? : () -> Bool, snoozed? : Bool, history? : () -> core_bus::TypedNotice, done? : (codec::Json) -> Unit, tips? : sf::TipLayer, at? : sf::ListAt, more? : () -> Bool, offers? : () -> Bool, snooze? : (codec::Json, String) -> Unit, go : () -> Unit) -> Unit {
+fn attention_item_node(row : view::View, src : sfbase::Source, i : () -> codec::Json, top_gap? : () -> Option[ui::Space], quick? : Bool, ws_name? : () -> String, mobile? : Bool, now_at? : () -> Double, lit? : () -> Bool, snoozed? : Bool, history? : () -> core_bus::TypedNotice, done? : (codec::Json) -> Unit, tips? : sf::TipLayer, at? : sf::ListAt, more? : () -> Bool, go : () -> Unit) -> Unit {
   let top_gap = match top_gap { Some(v2) => v2, None => fn() { Option::None } }
   let _ = quick
   let ws_name = match ws_name { Some(v2) => v2, None => fn() { "" } }
@@ -988,14 +988,9 @@ fn attention_item_node(row : view::View, src : sfbase::Source, i : () -> codec::
     Some(t) => Some(t)
     Option::None => sf::panel_tips_of(row)
   }
-  // (`offers`: false for a row nothing can be done of any more; `snooze`: a list's own way to put one off)
-  let offers = match offers { Some(f) => f, None => fn() { true } }
-  let snooze = match snooze {
-    Some(f) => f
-    None => fn(it, span) {
-      attention_snooze_for(src, it, span)
-      done(it)
-    }
+  let snooze = fn(it : codec::Json, span : String) {
+    attention_snooze_for(src, it, span)
+    done(it)
   }
   let menu_open = signals::signal(false, same=fn(a, b) { a == b })
   // (its menu, put over all of the window only as it is first opened on the row, never before: a row of a list of
@@ -1004,7 +999,7 @@ fn attention_item_node(row : view::View, src : sfbase::Source, i : () -> codec::
   let menu_made = signals::ref_new(false)
   let menu_in = signals::signal(false, same=fn(a, b) { a == b })
   let menu_mount = fn() {
-    guard !is_history && offers() && card_at.v is Some(card) && card.alive() else { return }
+    guard !is_history && card_at.v is Some(card) && card.alive() else { return }
     if !menu_made.v {
       menu_made.v = true
       attention_row_menu_node(row, card, src, i, menu_in, menu_open, is_snoozed, done, snooze, go)
@@ -1019,7 +1014,7 @@ fn attention_item_node(row : view::View, src : sfbase::Source, i : () -> codec::
   })
   // Hover quick actions on desktop (at most 3 icons): Snooze (`wait`) + `done`/`alert` primary + `archive`.
   let hover_acts = fn(it : codec::Json) -> Array[(String, String, String, () -> Unit)] {
-    if is_history || !offers() {
+    if is_history {
       return []
     }
     if is_snoozed {
@@ -1068,7 +1063,7 @@ fn attention_item_node(row : view::View, src : sfbase::Source, i : () -> codec::
     }, loc="src/sfdesk/attention.pion@stillfail")
     // (held or right clicked, a notice of 记录 offers nothing, but the press is still taken as that, never a tap)
     r.on_menu(fn(_) {
-      if !is_history && signals::untracked(offers) {
+      if !is_history {
         menu_mount()
         menu_open.set(true)
       }

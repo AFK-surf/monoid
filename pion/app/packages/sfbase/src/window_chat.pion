@@ -130,20 +130,17 @@ fn notice_window_free() -> Option[Int] {
 }
 
 ///|
-/// The notification center in a window of its own (the inbox on; sfdesk's window_center.pion draws it): what it shows
-/// beside its list. `ended`: the page after its last row, in the chat's place. `listing`: in a window too narrow for
-/// both, its list, in the chat's place.
+/// The notification center in a window of its own (the inbox on; sfdesk's window_center.pion draws it). `ended`: the
+/// page after its last chat, in the chat's place.
 pub struct ChatCenter {
   pub ended : signals::Signal[Bool]
-  pub listing : signals::Signal[Bool]
 }
 
 // monoid-process-global: Keyed by the window's own id, each let go of as its window closes (windows_here_remove).
 let chat_centers : collections::OrderedMap[Int, ChatCenter] = collections::ordered_map_new()
 
 fn chat_center_begin(wid : Int) -> Unit {
-  let off = fn() { signals::signal(false, same=fn(a, b) { a == b }) }
-  chat_centers.set(wid, ChatCenter::{ ended: off(), listing: off() })
+  chat_centers.set(wid, ChatCenter::{ ended: signals::signal(false, same=fn(a, b) { a == b }) })
 }
 
 ///|
@@ -158,7 +155,6 @@ pub fn chat_center_of(wid : Int) -> Option[ChatCenter] {
 fn chat_center_shows(r : ChatRef) -> Unit {
   guard signals_untracked_window(r) is Some(wid) && chat_center_of(wid) is Some(at) else { return }
   at.ended.set(false)
-  at.listing.set(false)
 }
 
 ///|
@@ -181,7 +177,7 @@ pub fn chat_window_open(src : Source, r : ChatRef, notice? : Bool, at_cursor? : 
     return true
   }
   let from_notice = notice.unwrap_or(false)
-  let center = from_notice && signals::untracked(fn() { inbox_on(src) })
+  let center = from_notice && signals::untracked(fn() { inbox_on(src) && attention_allowed(src) })
   // (the notification center is one window whatever is written in it: a chat's draft and a card's answer stay theirs)
   let taken = if center { collections::arr_last(chat_centers.keys()) } else { notice_window_free() }
   if from_notice && taken is Some(wid) {

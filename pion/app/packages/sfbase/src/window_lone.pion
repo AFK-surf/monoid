@@ -94,7 +94,7 @@ pub fn lone_windows_restore(src : Source) -> Bool {
     guard settings::field(Some(entry), "owner") is Some(.String(owner)) else { continue }
     guard owner != "" && workspace_explicit_owner_of(ws) == Some(owner) && account_in_view(owner) else { continue }
     guard codec::parse_json(settings::text(Some(entry), "what")) is Ok(v) else { continue }
-    guard settings::text(Some(v), "role") != "chat-notice" && settings::text(Some(v), "role") != "notice-center" && !settings::flag(Some(v), "notice") else { continue }
+    guard settings::text(Some(v), "role") != "chat-notice" && !settings::flag(Some(v), "notice") else { continue }
     guard window_page_read(v, false) is Some(p) && lone_station(p) is Some(station) else { continue }
     if station.contains("/") && lone_workspace(station, 0) != ws { continue }
     guard window_key_for_owner(p, owner) is Some(key) && !keys.contains(key) && !signals::untracked(fn() { window_shows(p) }) else { continue }

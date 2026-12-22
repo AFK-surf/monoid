@@ -1702,7 +1702,7 @@ test "desktop notice window made short: a decision that just fits opens with its
   let t = wsw_tester(notice_window_on(sffixture::fixture("triage-phase2")), 60.0)
   tap_chat_notice(t, "/o/ws1/st1/s-c2\n2")
   t.run_for(ui::move_most_ms)
-  let wid = check_chat_spec(t, "notice-center", 980.0, 700.0)
+  let wid = check_chat_spec(t, "chat-notice", 560.0, 640.0)
   t.set_window_beside_size(wid, 420.0, 360.0)
   t.run_for(ui::move_most_ms)
   tap_chat_notice(t, "/o/ws1/st1/s-c1\n12")

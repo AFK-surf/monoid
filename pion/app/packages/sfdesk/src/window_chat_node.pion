@@ -14,18 +14,13 @@ import "view"
 ///|
 /// Where a chat's bar in a window of its own keeps clear at its ends (chat_bar_wide_node's): past the window's buttons
 /// where they stand at its left (a Mac's), else past its corner; at its end, before the window's buttons where they are
-/// the app's, else past its corner. In the notification center's window (window_center.pion) its list stands at the
-/// window's start, or, narrow, the key back to it.
-fn chat_window_bar_ends(v : view::View, wid : Int) -> ChatBarEnds {
+/// the app's, else past its corner.
+fn chat_window_bar_ends() -> ChatBarEnds {
   ChatBarEnds::{
     over: fn() { sf::window_keys_bar_over_now() },
     margins: fn() { (0.0, 0.0) },
     start: fn(_) {
-      if window_center_wide(v, wid) {
-        bar_in
-      } else if window_center_narrow(v, wid) {
-        center_keys_clear() + 6.0 + sf::icon_button_side + 2.0
-      } else if ui::window_keys_left_now() {
+      if ui::window_keys_left_now() {
         // (past a Mac's three buttons and the room before them)
         72.0 + bar_in
       } else {
@@ -87,7 +82,7 @@ pub fn chat_window_node(p : view::View, src : sfbase::Source, r : sfbase::ChatRe
     |> ignore
     chat_col.box(fn(o) {
       o.over(.Is(true)) |> ignore
-      chat_bar_wide_node(o, own, fn() { Some(sfbase::Page::Chat(r)) }, chat_window_bar_ends(o, wid), tips, fn() { 0 })
+      chat_bar_wide_node(o, own, fn() { Some(sfbase::Page::Chat(r)) }, chat_window_bar_ends(), tips, fn() { 0 })
     })
     |> ignore
   })
