@@ -53,8 +53,7 @@ test "shared slim demand joins both chat modes and subchats without rolling back
     ac_settle(c)
     ch_must(remote.count("GET", CARD_READ) == 1, "one read " + first)
     if first == "true" {
-      let page = match c.chat_pages.get(chat_page_key(ch_st("st1"), 7)) { Some(p) => p; None => panic("missing page") }
-      ch_must(page.draw.opened_summary_held.is_none(), "no empty summary cached")
+      ch_must(c.opened_kept.summaries.length() == 0, "no empty summary cached")
     }
     if first == "sub" { ch_must(j_bool(initial, "reading"), "loading") }
     let _ = slim_sub(c, 2, if first == "sub" { "true" } else { "sub" })
