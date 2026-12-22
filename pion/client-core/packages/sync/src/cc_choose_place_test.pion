@@ -527,3 +527,24 @@ test "a station from before that says the policy is in force since, its stream n
   ch_must(cp_at(cp_place(rt, core, oak, 2, "st3", "new:k1", 200, cp_enforce("{\"action\":\"admit_now\",\"selected\":{\"targetId\":\"st2\"}}"))) == ch_st("st2"), "the send asked it")
   ch_must(oak.count("POST", "/scheduling/place") == 2, "asked: " + oak.count("POST", "/scheduling/place").to_string())
 }
+
+test "Auto placement sends the explicit speed and carries Ultrafast to the station that offers it" {
+  for choice in [(",\"speed\":\"ultrafast\"", "ultrafast"), (",\"speed\":\"fast\"", "fast"), (",\"speed\":\"standard\"", "standard"), ("", "absent"), (",\"fast\":true", "absent")] {
+    let rt = effect::Runtime::new()
+    let (core, _, oak) = cp_core(rt, ChStation::new())
+    ch_overview(core, "st3", union_overview("gpt-6-astra", "codex", 0, profile=",\"fast\":false,\"check\":{\"codexUltrafastModels\":[]}"))
+    ch_overview(core, "st2", union_overview("gpt-6-astra", "codex", 4, profile=",\"fast\":true,\"check\":{\"codexUltrafastModels\":[\"gpt-6-astra\"]}"))
+    union_choose(core, "{\"runtime\":\"codex\",\"model\":\"gpt-6-astra\"" + choice.0 + "}")
+    let placed = cp_place(rt, core, oak, 1, "st3", "new:speed", 200, cp_enforce("{\"action\":\"admit_now\",\"selected\":{\"targetId\":\"st2\"}}"))
+    let body = cp_last_body(oak, "POST", "/scheduling/place")
+    ch_must(ch_text(cp_j(body), ["request", "speed"]) == choice.1, "speed for " + choice.0 + ": " + body)
+    ch_must(cp_at(placed) == ch_st("st2"), "placed on Elm")
+    if choice.1 == "ultrafast" {
+      let p = match core.choose_placed_taken("new:speed", ch_st("st2"), cp_gen(core)) { Some(p) => p; None => panic("missing placement") }
+      match core.choose_create(ch_st("st2"), "new", p.carry) {
+        Ok(ask) => ch_must(ch_s(ask, "speed") == "ultrafast" && ch_s(ask, "model") == "gpt-6-astra", "target receives Ultrafast")
+        Err(e) => panic(e.message)
+      }
+    }
+  }
+}

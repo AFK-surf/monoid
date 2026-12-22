@@ -60,3 +60,27 @@ test "a stationOnly rule admits this station with its own pick of account, and s
   }
   db.close()
 }
+
+test "a speed rule admits only profiles serving Ultrafast for the requested model" (w : World) {
+  station_sys::set_world(w)
+  let cfg = speed_cfg()
+  let (db, owner) = summary_station("admit-speed", cfg)
+  speed_checks(db)
+  sched_must(db.run("INSERT INTO profile_status(profile,check_json,checked_at) VALUES('plain','{\"state\":\"ok\",\"codexUltrafastModels\":[]}',1)", []) is Ok(_), "plain subscription")
+  let policy = sched_kept("{\"version\":1,\"mode\":\"enforce\",\"pools\":[],\"rules\":[{\"id\":\"quick\",\"match\":{\"speed\":[\"ultrafast\"]},\"tiers\":[{\"name\":\"quick\"}]}]}")
+  sched_must(sched_policy_merge(db, "w1", policy) is Ok(_), "speed policy")
+  let model = Some("gpt-6-astra")
+  let admit = match session_admit(w, db, owner, None, Some("w1"), "lin@example.com", "codex", model, sched_j("{\"speed\":\" ultrafast \"}")) {
+    Ok(Some(a)) => Some(a)
+    _ => panic("speed rule did not match")
+  }
+  let pick = fn(ids : Array[String]) -> Result[String, String] {
+    match select_profile_with_config(Some(w), db, owner, cfg, Some("w1"), SCHED_PLACE_T_NOW, "codex", model, Some("w1"), ids, [], false, admit~, speed="ultrafast", serving_first=true) {
+      Ok(p) => Ok(p.id)
+      Err(e) => Err(e)
+    }
+  }
+  sched_must(pick(["plain", "quick"]) == Ok("quick"), "select the compatible subscription")
+  sched_must(pick(["plain"]) is Err(_), "no compatible subscription")
+  db.close()
+}

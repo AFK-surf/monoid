@@ -205,6 +205,8 @@ test "shadow: a chat placed in shadow is kept beside where the core makes it, th
     job.run_with(sched_j(job.request), None)
     field(prop(prop(sched_j(sched_place_answer(kept, sched_projected(input, runtime="claude"), sched_j(job.request), TASK_T_NOW).body), "decision"), "selected"), "targetId")
   }
+  let sample = book.sample_request(sched_j("{\"kind\":\"chat_placement\",\"speed\":\"ultrafast\"}"))
+  sched_must(field(sample, "speed") == "ultrafast", "replay keeps the requested speed")
   let would = place("node-z", sched_kept(SCHED_T_SHADOW))
   sched_must(would == "node-a", "the policy's own station: " + would)
   let _ = place("node-a", sched_kept(SCHED_T_SHADOW))

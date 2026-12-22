@@ -5,7 +5,7 @@ import "base_codec"
 
 fn summary_account(runtime : String, egress : String, billing : String, cap : Option[Int], active : Int, labels : String = "", taints : String = "", models : Array[String] = [], disabled : Array[String] = []) -> SummaryAccount {
   SummaryAccount::{
-    runtime:runtime,egress:egress,billing:billing,cap:cap,active:active,priority:base_codec::json_null(),models:models,disabled:disabled,circuit:CIRCUIT_CLOSED,
+    runtime:runtime,egress:egress,billing:billing,cap:cap,active:active,priority:base_codec::json_null(),models:models,disabled:disabled,ultrafast:[],circuit:CIRCUIT_CLOSED,
     labels:if labels == "" { base_codec::json_null() } else { sched_j(labels) },
     taints:if taints == "" { base_codec::json_null() } else { sched_j(taints) },
   }
@@ -571,4 +571,42 @@ test "model allowlists preserve approved discovery IDs in the world without a li
   let accounts = values(prop(input, "accounts"))
   sched_must(accounts.length() == 1 && field(accounts[0], "id") == "on", "only the non-empty allowlist is projected")
   sched_must(string_items(prop(accounts[0], "models")) == ["openai/gpt-oss-120b"], "only the approved concrete ID is projected")
+}
+
+fn speed_cfg() -> base_codec::Json {
+  sched_j("{\"profiles\":[" +
+    "{\"id\":\"quick\",\"runtime\":\"codex\",\"home\":\"homes/quick\",\"access\":{\"kind\":\"subscription\"},\"model\":\"gpt-6-astra\",\"disabledModels\":[\"off\"]}," +
+    "{\"id\":\"plain\",\"runtime\":\"codex\",\"home\":\"homes/plain\",\"access\":{\"kind\":\"subscription\"},\"model\":\"gpt-6-astra\",\"disabledModels\":[\"off\"]}," +
+    "{\"id\":\"key\",\"runtime\":\"codex\",\"home\":\"homes/key\",\"access\":{\"kind\":\"openai-api\",\"key\":\"sk-test\"}}]}")
+}
+
+fn speed_checks(db : sql_db::Db) -> Unit {
+  for id in ["quick", "key"] {
+    sched_must(db.run("INSERT INTO profile_status(profile,check_json,checked_at) VALUES(?, '{\"state\":\"ok\",\"codexUltrafastModels\":[\"gpt-6-astra\",\"off\"]}',1)", [base_codec::json_str(id)]) is Ok(_), "report Ultrafast")
+  }
+}
+
+test "only checked Codex subscriptions advertise Ultrafast, in a separate bucket" (w : World) {
+  station_sys::set_world(w)
+  let cfg = speed_cfg()
+  let (db, owner) = summary_station("summary-speed", cfg)
+  speed_checks(db)
+  let buckets = summary_in(db, owner, cfg, "w1", "w1", Map::new())
+  let mut quick = 0
+  let mut plain = 0
+  for b in values(buckets) {
+    if field(b, "runtime") == "codex" && field(b, "billing") == "prepaid" {
+      sched_must(sched_num(prop(b, "usableCount")) == 1.0, "separate buckets")
+      if prop(b, "ultrafastModels") is Null { plain += 1 } else {
+        sched_must(string_items(prop(b, "ultrafastModels")) == ["gpt-6-astra"], "disabled model omitted")
+        quick += 1
+      }
+    } else { sched_must(prop(b, "ultrafastModels") is Null, "no API or mar capability") }
+  }
+  sched_must(quick == 1 && plain == 1, base_codec::json_stringify(buckets))
+  let prof = match parse_profile_config(cfg, owner.data, "quick", "codex") { Ok(p) => p; Err(e) => panic(e) }
+  let reported = Some([" gpt-6-astra ", "off", "spent", "gpt-6-astra"])
+  sched_must(profile_ultrafast_models(prof, "codex", reported, None, ["spent"]) == ["gpt-6-astra"], "trimmed, usable models only")
+  sched_must(profile_ultrafast_models(prof, "codex", reported, Some(["gpt-6-astra"]), ["spent"]) == ["gpt-6-astra"], "intersect the remaining catalog")
+  db.close()
 }
