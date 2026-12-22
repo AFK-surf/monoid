@@ -726,6 +726,12 @@ fi
 # and STILLFAIL_RELEASE_SHA256 then that tar's. Only an installer from this one on is handed one: the station that made
 # it runs the installer it carries, which hands it on to the new release's own, with the same hash.
 tar -xf "$tmp/stillfail.tar.gz" -C "$tmp"
+# Refuse to replace an existing station runtime with an incomplete archive (for example, a test stub missing
+# station/, NODE_VERSION, and node/bin/node) before handing off or swapping out the live app/.
+if [ -d "$app/station" ] && [ ! -d "$tmp/stillfail/station" ] && [ ! -f "$tmp/stillfail/NODE_VERSION" ] && [ ! -x "$tmp/stillfail/node/bin/node" ]; then
+  echo "Refusing to replace $app with an incomplete release (missing station/, NODE_VERSION, and node/bin/node)." >&2
+  exit 1
+fi
 # The release checked so is installed by its own installer (bin/install.<lang>.sh in it, scripts/installers.ts): what
 # it does from here (its service, its handover) is the new release's, as the cloud's newest installer did it before.
 lang="\${STILLFAIL_INSTALL_LANG:-__LANG__}"
