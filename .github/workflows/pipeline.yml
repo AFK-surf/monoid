@@ -372,9 +372,6 @@ jobs:
             if grep -qE '^station_host_macos=true$' "$RUNNER_TEMP/plan"; then
               want="$want $BRANCH_MAC_SHELL_STATION"
             fi
-            if grep -qE '^station_host_macos_sessions=true$' "$RUNNER_TEMP/plan"; then
-              want="$want cli:darwin-arm64"
-            fi
             if grep -qE '^check_base_g3=true$' "$RUNNER_TEMP/plan"; then
               case " $want " in *" station-pion:linux-x64 "*) ;; *) want="$want station-pion:linux-x64" ;; esac
             fi
@@ -439,8 +436,6 @@ jobs:
             if grep -qE '^(check_mac|station|mac_build_macos|release_smoke)=true$' "$RUNNER_TEMP/plan"; then
               missing_mac=$(pick $BRANCH_MAC_NATIVES)
               missing_mac_reader=$(pick $BRANCH_MAC_READER)
-            elif grep -qE '^station_host_macos_sessions=true$' "$RUNNER_TEMP/plan"; then
-              missing_mac_reader=$(pick cli:darwin-arm64)
             fi
             # Only plan natives-mac-main when a branch Mac native job ran AND extra --mac parts (or lightweight
             # natives-mac parts built on GitHub macos-26 instead of Mini1) remain missing from Mini1's cache.
@@ -1524,8 +1519,8 @@ jobs:
         uses: actions/upload-artifact@v7
         with: { name: "${{ env.MANIFEST }}-${{ github.sha }}", path: "${{ runner.temp }}/${{ env.MANIFEST }}.r2.json", if-no-files-found: ignore, retention-days: 7 }
 
-  # Build the Mac reader and CLI separately so desktop-build never waits for them.
-  # The station-host-macos-sessions job needs only the CLI from this job.
+  # Build the Mac reader, CLI and updater separately so desktop-build never waits for them.
+  # station-host-macos-sessions fetches cli:darwin-arm64 or builds it in place rather than waiting here.
   natives-mac-reader:
     needs: plan
     if: needs.plan.outputs.natives_mac_reader == 'needed'
@@ -3735,8 +3730,8 @@ jobs:
 
   # macOS arm64 host_sessions unit test shard (parallel with station-host-macos and station-host-macos-build).
   station-host-macos-sessions:
-    needs: [plan, natives-mac-shell-station, natives-mac-reader]
-    if: ${{ !cancelled() && needs.plan.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.natives-mac-shell-station.result) && contains(fromJSON('["success","skipped"]'), needs.natives-mac-reader.result) && needs.plan.outputs.station_host_macos_sessions == 'true' && (github.ref != 'refs/heads/main' || github.event_name == 'workflow_dispatch') }}
+    needs: [plan, natives-mac-shell-station]
+    if: ${{ !cancelled() && needs.plan.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.natives-mac-shell-station.result) && needs.plan.outputs.station_host_macos_sessions == 'true' && (github.ref != 'refs/heads/main' || github.event_name == 'workflow_dispatch') }}
     runs-on: ${{ fromJSON(github.ref == 'refs/heads/main' && vars.MINI1 != 'off' && '["self-hosted", "macos-ci"]' || '"macos-26"') }}
     timeout-minutes: 5
     steps:
@@ -3787,26 +3782,41 @@ jobs:
           key: pion-station-host-toolchain-${{ runner.os }}-${{ hashFiles('pion/station-host/pion.lock') }}
           restore-keys: pion-station-host-toolchain-${{ runner.os }}-
       - uses: ./.github/actions/natives
-        with: { targets: darwin-arm64, exclude-parts: pion-reader, manifests: "${{ format('{0} {1}', needs.natives-mac-shell-station.result == 'success' && 'natives-mac-shell-station' || '', needs.natives-mac-reader.result == 'success' && 'natives-mac-reader' || '') }}" }
+        with:
+          targets: darwin-arm64
+          exclude-parts: pion-reader
+          pattern: natives-mac-shell-station-${{ github.sha }}
+          manifests: ${{ needs.natives-mac-shell-station.result == 'success' && 'natives-mac-shell-station' || '' }}
       - name: Install native Apple station shell and host tools
         env:
           GH_TOKEN: ${{ github.token }}
+          PION_TOKEN: ${{ secrets.PION_TOKEN }}
         run: |
           set -euo pipefail
           shell_dir_file="$RUNNER_TEMP/shell-apple-station-dir"
+          cli_dir_file="$RUNNER_TEMP/cli-darwin-arm64-dir"
+          rm -f "$cli_dir_file"
           node scripts/native.ts fetch shell-apple-station darwin-arm64 > "$shell_dir_file" & p_shell=$!
-          node scripts/native.ts ensure runner:darwin-arm64 cli:darwin-arm64 & p_tools=$!
+          node scripts/native.ts ensure runner:darwin-arm64 & p_runner=$!
+          node scripts/native.ts fetch cli darwin-arm64 > "$cli_dir_file" & p_cli=$!
           rc=0
+          cli_rc=0
           wait "$p_shell" || rc=1
-          wait "$p_tools" || rc=1
+          wait "$p_runner" || rc=1
+          wait "$p_cli" || cli_rc=$?
           if [ "$rc" -ne 0 ]; then exit "$rc"; fi
           SHELL_DIR="$(cat "$shell_dir_file")"
           echo "LIBRARY_PATH=${SHELL_DIR}${LIBRARY_PATH:+:$LIBRARY_PATH}" >> "$GITHUB_ENV"
           echo "SHELL_LIB=$SHELL_DIR/libstillfail_shell.a" >> "$GITHUB_ENV"
           echo "STILLFAIL_RUNNER=$(node scripts/native.ts path runner darwin-arm64)/stillfail-runner" >> "$GITHUB_ENV"
-          echo "STILLFAIL_CLI=$(node scripts/native.ts file cli darwin-arm64)" >> "$GITHUB_ENV"
+          if [ "$cli_rc" -eq 0 ] && [ -s "$cli_dir_file" ] && [ -x "$(cat "$cli_dir_file")/stillfail-cli" ]; then
+            echo "STILLFAIL_CLI=$(cat "$cli_dir_file")/stillfail-cli" >> "$GITHUB_ENV"
+          else
+            echo "cli:darwin-arm64 is not prebuilt; will ensure it in the test step after pionc setup"
+          fi
       - name: Run macOS host_sessions unit tests
         env:
+          GH_TOKEN: ${{ github.token }}
           PION_TOKEN: ${{ secrets.PION_TOKEN }}
         run: |
           set -euo pipefail
@@ -3823,6 +3833,11 @@ jobs:
             export GIT_CONFIG_VALUE_0
           fi
           export PATH="$(dirname "$compiler"):$PATH"
+          if [ -z "${STILLFAIL_CLI:-}" ] || [ ! -x "$STILLFAIL_CLI" ]; then
+            node scripts/native.ts ensure cli:darwin-arm64
+            STILLFAIL_CLI="$(node scripts/native.ts file cli darwin-arm64)"
+            export STILLFAIL_CLI
+          fi
           source scripts/station-host-macos-cleanup.sh
           job_tmp=$(mktemp -d /private/tmp/sf-ci-XXXXXX)
           test_pid=
