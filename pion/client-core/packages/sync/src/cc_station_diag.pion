@@ -61,23 +61,8 @@ fn ClientCore::station_cloud_says_offline(self : ClientCore, st : String) -> Boo
   if ws.length() == 0 || sid.length() == 0 {
     return false
   }
-  match store::get_workspace(self.db, ws) {
-    sql::SqlResult::Ok(Some(row)) =>
-    match base_codec::json_parse(row.json) {
-      base_codec::JsonParseResult::Ok(v) =>
-      match base_codec::json_get(v, "stations") {
-        Some(base_codec::Json::Arr(xs)) => {
-          for i in 0..<xs.length() {
-            if cj_string(xs[i], "id") == Some(sid) {
-              return base_codec::json_get(xs[i], "online") is Some(base_codec::Json::Bool(false))
-            }
-          }
-          false
-        }
-        _ => false
-      }
-      base_codec::JsonParseResult::Err(_) => false
-    }
+  match self.workspace_kept(ws) {
+    sql::SqlResult::Ok(k) => k.station_cloud_offline(sid)
     _ => false
   }
 }
@@ -585,22 +570,18 @@ fn ClientCore::evaluate_station_diag_topic(self : ClientCore, id : Int64, topic 
   }
   // (the station as its workspace's view lists it)
   let mut listed = base_codec::json_null()
-  match store::get_workspace(self.db, ws) {
-    sql::SqlResult::Ok(Some(row)) =>
-    match base_codec::json_parse(row.json) {
-      base_codec::JsonParseResult::Ok(v) =>
-      match base_codec::json_get(v, "stations") {
-        Some(base_codec::Json::Arr(xs)) => {
-          for i in 0..<xs.length() {
-            if cj_string(xs[i], "id") == Some(sid) {
-              listed = xs[i]
-              break
-            }
+  match self.workspace_doc(ws) {
+    sql::SqlResult::Ok(Some(v)) =>
+    match base_codec::json_get(v, "stations") {
+      Some(base_codec::Json::Arr(xs)) => {
+        for i in 0..<xs.length() {
+          if cj_string(xs[i], "id") == Some(sid) {
+            listed = xs[i]
+            break
           }
         }
-        _ => ()
       }
-      base_codec::JsonParseResult::Err(_) => ()
+      _ => ()
     }
     _ => ()
   }

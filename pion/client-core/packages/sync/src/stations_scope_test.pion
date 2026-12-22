@@ -79,7 +79,7 @@ test "stations scope shares the relay account document for direct runtime answer
   // On a read-only handle the raw row cache cannot hide repeated calls to account_doc_json.
   for ro in [false, true] {
     core.db.set_read_only(ro)
-    core.db.row_caches.remove("account_doc_row")
+    core.db.invalidate_caches()
     let at = s.ran.length()
     let answer = stations_scope_value(core.answer_stations_topic(1L, topic, core.own_topic_host()))
     sci_must(answer == expected, "same station bytes")
