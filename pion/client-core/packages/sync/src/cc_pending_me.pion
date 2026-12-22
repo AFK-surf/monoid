@@ -63,6 +63,7 @@ pub fn ClientCore::accept_account_me(
   beta_refused : Bool = false,
   record_local_replay : Bool = false,
   cached_station_counts : Option[Map[String, Int]] = None,
+  cached_rig_counts : Option[Map[String, Int]] = None,
 ) -> Result[Bool, String] {
   if req_seq <= self.choose.me_seq && req_seq > 0L {
     if network_read && !record_local_replay && req_seq <= self.choose.local_replay_me_seq {
@@ -84,6 +85,7 @@ pub fn ClientCore::accept_account_me(
     patch_workspace=patch_workspace,
     effective_me_out=Some(effective_out),
     cached_station_counts=cached_station_counts,
+    cached_rig_counts=cached_rig_counts,
   )
   let permanent = match result {
     Ok(true) => !self.db.temporary && !self.db.is_read_only()

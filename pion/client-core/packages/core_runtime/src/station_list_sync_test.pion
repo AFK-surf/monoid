@@ -197,3 +197,127 @@ test "FB-225 Hub WS client.stations.ok roster self-heals uncached online station
   sls_must(rct_held(sess).contains("st-roster-new"), "workspace view converged from initial Hub roster")
   clear_hub_pool(sess)
 }
+
+fn sls_answer_rig_counts(h : Harness, r1 : Int, r2 : Int) -> Unit {
+  let me = "{\"user\":{\"sub\":\"u-a\",\"email\":\"a@example.com\",\"name\":\"A\"},\"workspaces\":[" +
+  "{\"id\":\"" + IT_WS1 + "\",\"name\":\"W1\",\"role\":\"owner\",\"created_at\":123,\"stations\":1,\"rigs\":" + r1.to_string() + ",\"members\":1}," +
+  "{\"id\":\"" + IT_WS2 + "\",\"name\":\"W2\",\"role\":\"owner\",\"created_at\":124,\"stations\":1,\"rigs\":" + r2.to_string() + ",\"members\":1}" +
+  "],\"relays\":[],\"invitations\":[]}"
+  rct_reply(h, IT_ORIGIN + "/v1/me", 200, me)
+}
+
+fn sls_answer_ws_rigs(h : Harness, ws : String, stations : Array[String], rigs : Array[String]) -> Unit {
+  let mut ws_body = workspace_json(ws, stations)
+  if rigs.length() > 0 {
+    let rig_items : Array[String] = []
+    for r in rigs {
+      rig_items.push("{\"id\":\"" + r + "\",\"name\":\"" + r + "\",\"enrolled_at\":1,\"owner\":\"u-a\",\"owner_email\":\"a@example.com\",\"owner_name\":\"A\",\"last_seen\":null,\"version\":\"0.2.0\"}")
+    }
+    ws_body = ws_body.slice(0, ws_body.length() - 1) + ",\"rigs\":[" + rig_items.join(",") + "]}"
+  }
+  rct_reply(h, sls_ws_url(ws), 200, ws_body)
+}
+
+test "rig count drift: list-only refresh rereads only the workspace whose rig count changed" {
+  let h = Harness::new()
+  let sess = signed_in_session(h)
+  b6c2e_events_connect(h, sess)
+  sls_answer_rig_counts(h, 0, 0)
+  sls_answer_ws_rigs(h, IT_WS1, [IT_ST1], [])
+  sls_answer_ws_rigs(h, IT_WS2, [IT_ST2], [])
+  send(h, sess, "{\"id\":501,\"subscribe\":{\"topic\":\"stations\",\"scope\":\"" + IT_WS1 + "\"}}")
+
+  // Adding a rig (0 -> 1) while full station count stays 1 refreshes only IT_WS1.
+  b6c2e_cloud_event(h, "{\"type\":\"workspaces\"}")
+  sls_answer_rig_counts(h, 1, 0)
+  sls_must(h.fetches_of(sls_ws_url(IT_WS1)) == 1, "added rig count (0 != 1) must trigger workspace reread")
+  sls_must(h.fetches_of(sls_ws_url(IT_WS2)) == 0, "unchanged workspace must not reread")
+  sls_answer_ws_rigs(h, IT_WS1, [IT_ST1], ["rig-1"])
+  sls_must(rct_held(sess).contains("rig-1"), "added rig cached in workspace view")
+
+  // Removing the last rig (1 -> 0) while full station count stays 1 refreshes IT_WS1 again.
+  b6c2e_cloud_event(h, "{\"type\":\"workspaces\"}")
+  sls_answer_rig_counts(h, 0, 0)
+  sls_must(h.fetches_of(sls_ws_url(IT_WS1)) == 1, "removed last rig (1 != 0) must trigger workspace reread")
+  sls_must(h.fetches_of(sls_ws_url(IT_WS2)) == 0, "unchanged workspace must not reread")
+  sls_answer_ws_rigs(h, IT_WS1, [IT_ST1], [])
+  sls_must(!rct_held(sess).contains("rig-1"), "removed rig cleared from workspace view")
+}
+
+test "rig count drift: old cloud omitting rigs does not spuriously refresh cached rigs" {
+  let h = Harness::new()
+  let sess = signed_in_session(h)
+  b6c2e_events_connect(h, sess)
+  sls_answer_counts(h, 1, 1)
+  sls_answer_ws_rigs(h, IT_WS1, [IT_ST1], ["rig-1"])
+  sls_answer_ws_rigs(h, IT_WS2, [IT_ST2], [])
+
+  b6c2e_cloud_event(h, "{\"type\":\"workspaces\"}")
+  sls_answer_counts(h, 1, 1)
+  sls_must(h.fetches_of(sls_ws_url(IT_WS1)) == 0, "absent rigs from older cloud must not refetch")
+  sls_must(h.fetches_of(sls_ws_url(IT_WS2)) == 0, "unchanged workspace must not refetch")
+}
+
+test "rig count drift: switching focus back and transient 503 event recover for rigs" {
+  let h = Harness::new()
+  let sess = signed_in_session(h)
+  b6c2e_events_connect(h, sess)
+  sls_answer_rig_counts(h, 1, 0)
+  sls_answer_ws_rigs(h, IT_WS1, [IT_ST1], ["rig-1"])
+  sls_answer_ws_rigs(h, IT_WS2, [IT_ST2], [])
+  send(h, sess, "{\"id\":502,\"call\":\"prefs.set\",\"params\":{\"otherWorkspaces\":\"off\"}}")
+  send(h, sess, "{\"id\":503,\"call\":\"client.focus\",\"params\":{\"workspace\":\"" + IT_WS2 + "\",\"visible\":true}}")
+
+  // While unfocused, IT_WS1 drops its rig (1 -> 0) and is skipped until focus returns.
+  b6c2e_cloud_event(h, "{\"type\":\"workspaces\",\"entry\":{\"id\":\"" + IT_WS1 +
+    "\",\"name\":\"W1\",\"role\":\"owner\",\"created_at\":123,\"stations\":1,\"rigs\":0,\"members\":1}}")
+  sls_must(h.fetches_of(sls_ws_url(IT_WS1)) == 0, "unfocused unwatched workspace waits for focus")
+  send(h, sess, "{\"id\":504,\"call\":\"client.focus\",\"params\":{\"workspace\":\"" + IT_WS1 + "\",\"visible\":true}}")
+  sls_must(h.fetches_of(sls_ws_url(IT_WS1)) == 1, "focus return refreshes workspace whose rig count drifted")
+  sls_answer_ws_rigs(h, IT_WS1, [IT_ST1], [])
+  sls_must(!rct_held(sess).contains("rig-1"), "focused workspace dropped removed rig")
+
+  // Transient 503 on WorkspaceChanged recovers once when rig count increased (0 -> 1).
+  b6c2e_cloud_event(h, "{\"type\":\"workspaces\",\"entry\":{\"id\":\"" + IT_WS1 +
+    "\",\"name\":\"W1\",\"role\":\"owner\",\"created_at\":123,\"stations\":1,\"rigs\":1,\"members\":1}}")
+  b6c2e_cloud_event(h, "{\"type\":\"workspace\",\"id\":\"" + IT_WS1 + "\"}")
+  sls_must(h.fetches_of(sls_ws_url(IT_WS1)) == 1, "initial event GET for added rig")
+  rct_reply(h, sls_ws_url(IT_WS1), 503, "{\"error\":\"unavailable\"}")
+  sls_must(h.fetches_of(sls_ws_url(IT_WS1)) == 1, "transient 503 retries once when rig count drifted")
+  sls_answer_ws_rigs(h, IT_WS1, [IT_ST1], ["rig-2"])
+  sls_must(rct_held(sess).contains("rig-2"), "recovered view includes added rig")
+}
+
+test "post-write reread: removeStation retries once on transient 503 and stays bounded" {
+  let h = Harness::new()
+  let sess = signed_in_session(h)
+  b6c2e_events_connect(h, sess)
+  sls_answer_rig_counts(h, 0, 0)
+  sls_answer_ws_rigs(h, IT_WS1, [IT_ST1, IT_ST2], [])
+  sls_answer_ws_rigs(h, IT_WS2, [IT_ST2], [])
+
+  // First removeStation: post-write GET fails with 503, retries once, and converges.
+  send(h, sess, "{\"id\":510,\"call\":\"workspace.removeStation\",\"params\":{\"account\":\"u-a\",\"workspace\":\"" + IT_WS1 + "\",\"station\":\"" + IT_ST1 + "\"}}")
+  rgn_settle(h, sess)
+  rct_reply(h, IT_ORIGIN + "/v1/workspaces/" + IT_WS1 + "/stations/" + IT_ST1, 200, "{\"ok\":true}")
+  rgn_settle(h, sess)
+  sls_must(h.fetches_of(sls_ws_url(IT_WS1)) == 1, "post-write reread sent")
+  rct_reply(h, sls_ws_url(IT_WS1), 503, "{\"error\":\"unavailable\"}")
+  rgn_settle(h, sess)
+  sls_must(h.fetches_of(sls_ws_url(IT_WS1)) == 1, "post-write 503 schedules exactly one retry")
+  sls_answer_ws_rigs(h, IT_WS1, [IT_ST2], [])
+  rgn_settle(h, sess)
+  sls_must(!rct_held(sess).contains(IT_ST1), "retried post-write reread dropped removed station")
+
+  // Second removeStation: both initial GET and single retry return 503; stops without looping.
+  send(h, sess, "{\"id\":511,\"call\":\"workspace.removeStation\",\"params\":{\"account\":\"u-a\",\"workspace\":\"" + IT_WS1 + "\",\"station\":\"" + IT_ST2 + "\"}}")
+  rgn_settle(h, sess)
+  rct_reply(h, IT_ORIGIN + "/v1/workspaces/" + IT_WS1 + "/stations/" + IT_ST2, 200, "{\"ok\":true}")
+  rgn_settle(h, sess)
+  rct_reply(h, sls_ws_url(IT_WS1), 503, "{\"error\":\"unavailable\"}")
+  rgn_settle(h, sess)
+  sls_must(h.fetches_of(sls_ws_url(IT_WS1)) == 1, "one retry issued on second write 503")
+  rct_reply(h, sls_ws_url(IT_WS1), 503, "{\"error\":\"unavailable\"}")
+  rgn_settle(h, sess)
+  sls_must(h.fetches_of(sls_ws_url(IT_WS1)) == 0, "retry failure does not loop")
+}

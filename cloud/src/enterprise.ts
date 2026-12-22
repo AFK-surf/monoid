@@ -44,6 +44,7 @@ export interface DirectoryEnterprise {
   managedStation(station: string): boolean;
   onStationCapsChanged(station: string): void;
   orgOnewayRigViews(workspace: string): RigView[];
+  orgOnewayRigCounts?(workspaces: readonly string[]): Map<string, number>;
   checkStationJoin(station: string): void;
   redeemOrgEnrollment(hash: string, station: string, version: string | null, join: boolean): Enrollment | { into: "inventory"; org: string; name: string } | null;
   checkStationEnrollBoundary(station: string, workspace: string, redeemedOrg: string | null): void;
