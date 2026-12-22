@@ -1,3 +1,4 @@
+import { CAP_ORG_ONEWAY, hasCap } from "../station-caps";
 import { NO_ENTERPRISE, type DirectoryEnterprise } from "../enterprise";
 import type { DirectoryCompute } from "./l4es";
 import type { StationGarden } from "./garden";
@@ -203,11 +204,11 @@ export class DirectoryDb {
   }
 
   stationHasOrgOneway(station: string): boolean {
-    return this.one("SELECT caps FROM station_caps WHERE station = ?", station)?.caps === "org-oneway";
+    return hasCap(this.one("SELECT caps FROM station_caps WHERE station = ?", station)?.caps as string | null | undefined, CAP_ORG_ONEWAY);
   }
 
   recordStationCaps(station: string, caps: string, host: DirectoryHost): boolean {
-    const changed = this.stationHasOrgOneway(station) !== (caps === "org-oneway");
+    const changed = this.stationHasOrgOneway(station) !== hasCap(caps, CAP_ORG_ONEWAY);
     this.run("INSERT OR REPLACE INTO station_caps (station, caps, updated_at) VALUES (?, ?, ?)", station, caps, nowSeconds());
     if (!changed) return false;
     host.enterprise.onStationCapsChanged(station);

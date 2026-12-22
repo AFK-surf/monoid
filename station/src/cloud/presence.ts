@@ -11,7 +11,7 @@ import WebSocket from "ws";
 import { log } from "../ops/log.ts";
 import { nowSecs } from "../ops/files.ts";
 import { version } from "../ops/version.ts";
-import { type Cloud as CloudState, type CloudGarden, type RigSelf, MODE_PENDING_S, cloudGardenOf, cloudHubOf, isRevocation, joinedOf, joinedPendingPath, pendingLockPath, personChainsOf, rigGrantsPath, rigsOf, waysSaidOf } from "./state.ts";
+import { type Cloud as CloudState, type CloudGarden, type RigSelf, MODE_PENDING_S, cloudGardenOf, cloudHubOf, cloudOrgOf, isRevocation, joinedOf, joinedPendingPath, pendingLockPath, personChainsOf, rigGrantsPath, rigsOf, waysSaidOf } from "./state.ts";
 import { type Entry, asEntry, entryHash, fold } from "../../../shared/lock.ts";
 import type { StationKey } from "./key.ts";
 import type { CloudSaid } from "./plane.ts";
@@ -302,7 +302,7 @@ const connect = (s: CloudState, key: StationKey, plane: ProviderSpec, said: ((ev
       let originChanged = false;
       const ts = nowSecs();
       // New clouds read the canonical proof; old clouds their original one.
-      const headers = signedHeaders(plane.connectPrefixes, state.station, ts, (prefix) => key.sign(`${prefix}-station-connect-v1:${state.origin}:${state.station}:${ts}`), { version: version() });
+      const headers = signedHeaders(plane.connectPrefixes, state.station, ts, (prefix) => key.sign(`${prefix}-station-connect-v1:${state.origin}:${state.station}:${ts}`), { version: version(), ...(plane.provider === "stillfail" ? { caps: "org-rpc" } : {}) });
       const url = `${state.origin.replace("http", "ws")}${plane.connectPath}`;
       const regional = plane.provider === "stillfail" && s.transport.eligible(state.origin, plane.provider);
       const socket = created = regional ? s.transport.websocket(url, headers, WebSocket) : new WebSocket(url, { headers, handshakeTimeout: CONNECT_TIMEOUT_MS });
@@ -459,6 +459,7 @@ const connect = (s: CloudState, key: StationKey, plane: ProviderSpec, said: ((ev
         }
         if (cloudSaid(body, said)) return;
         if (body?.type === "tool") tool(s, plane, socket, body);
+        else if (body?.type === "org_rpc") orgRpc(s, plane, socket, body);
         else {
           try {
             applyFrame(s, body, (frame) => socket.readyState === WebSocket.OPEN && socket.send(JSON.stringify(frame)), personOpts, track);
@@ -571,6 +572,58 @@ function tool(s: CloudState, plane: ProviderSpec, socket: WebSocket, body: any) 
   };
   if (run === null) reply({ ok: false, error: { code: "unavailable", message: "this station takes no device tools now" } });
   else run(body.request).then(reply, (e) => reply({ ok: false, error: { code: "invalid_request", message: (e as Error).message } }));
+}
+
+const ORG_RPC_MAX_INFLIGHT = 16;
+const ORG_RPC_MAX_REPLY_BYTES = 1024 * 1024;
+const orgRpcInflight = new WeakMap<WebSocket, number>();
+
+/// An organization RPC request pushed on the presence socket (`{type: "org_rpc", id, method, params, actor}`).
+/// Refused fail-closed unless this is an active org-managed agent station on still.fail cloud.
+function orgRpc(s: CloudState, plane: ProviderSpec, socket: WebSocket, body: any) {
+  if (typeof body.id !== "string" || body.id.length === 0 || body.id.length > 128) return;
+  const reply = (status: number, payload: unknown) => {
+    if (socket.readyState !== WebSocket.OPEN) return;
+    let frame = JSON.stringify({ type: "org_rpc_reply", id: body.id, status, body: payload });
+    if (Buffer.byteLength(frame, "utf8") > ORG_RPC_MAX_REPLY_BYTES) {
+      frame = JSON.stringify({ type: "org_rpc_reply", id: body.id, status: 502, body: { error: "reply_too_large" } });
+    }
+    socket.send(frame);
+  };
+  if (plane.provider !== "stillfail" || s.removed() || s.state?.org?.managed !== true || s.state.org.mode !== "agent") {
+    reply(403, { error: "org_managed_agent_only" });
+    return;
+  }
+  const run = s.orgRpcCalls;
+  if (run === null) {
+    reply(503, { error: "station_starting" });
+    return;
+  }
+  if (typeof body.method !== "string") {
+    reply(400, { error: "invalid_rpc_method" });
+    return;
+  }
+  const active = orgRpcInflight.get(socket) ?? 0;
+  if (active >= ORG_RPC_MAX_INFLIGHT) {
+    reply(429, { error: "station_busy" });
+    return;
+  }
+  orgRpcInflight.set(socket, active + 1);
+  const done = () => {
+    const cur = orgRpcInflight.get(socket) ?? 1;
+    if (cur <= 1) orgRpcInflight.delete(socket);
+    else orgRpcInflight.set(socket, cur - 1);
+  };
+  run({ method: body.method, params: body.params, actor: body.actor }).then(
+    (res) => {
+      done();
+      reply(res.status, res.body);
+    },
+    (e) => {
+      done();
+      reply(500, { error: (e as Error)?.message ?? "org_rpc_failed" });
+    },
+  );
 }
 
 /// The cloud says the station is out of its workspace: marked in cloud.json, kept through restarts. Its write failing
@@ -735,6 +788,11 @@ function applyFrame(s: CloudState, body: any, send: (frame: unknown) => unknown,
         const cloudHub = cloudHubOf(body.hub);
         if (cloudHub !== null) st.hub = cloudHub;
         else delete st.hub;
+        if (!wrongHome) {
+          const cloudOrg = cloudOrgOf(body.org);
+          if (cloudOrg !== null) st.org = cloudOrg;
+          else delete st.org;
+        }
         // The home workspace's own relays and ways turned off as the plane kept them: what mesh/ways.ts takes first.
         if (!wrongHome) {
           const ways = waysSaidOf(body.ways);

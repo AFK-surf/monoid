@@ -615,6 +615,7 @@ pub struct ApplyFrameResult {
   pub outbound : Array[base_codec::Json]
   pub cloud_said : Option[CloudSaid]
   pub tool_call : Option[(String, base_codec::Json)]
+  pub org_rpc_call : Option[(String, base_codec::Json)]
   pub control_frame : Option[(String, base_codec::Json)]
   pub person_changed : Array[(String, String, Int)]
   pub moved_ws_changed : Array[String]
@@ -637,6 +638,7 @@ fn plain_frame_res(out : Array[base_codec::Json]) -> ApplyFrameResult {
     outbound: out,
     cloud_said: None,
     tool_call: None,
+    org_rpc_call: None,
     control_frame: None,
     person_changed: [],
     moved_ws_changed: [],
@@ -718,6 +720,24 @@ pub fn apply_frame(store : CloudStore, body : base_codec::Json, now_secs : Int64
   }
   if is_control_frame_type(typ) {
     return ApplyFrameResult::{ ..plain_frame_res(out), control_frame: apply_control_frame(store, typ, body, now_secs, out) }
+  }
+  if typ == "org_rpc" {
+    match base_codec::json_get(body, "id") {
+      Some(base_codec::Json::Str(id)) if id.length() > 0 && id.length() <= 128 => {
+        let allowed = provider_eq(store.provider(), Provider::Stillfail) && !store.removed() && store.managed_by_org() && store.org_mode() == "agent"
+        if !allowed {
+          out.push(base_codec::json_obj([
+            ("type", base_codec::json_str("org_rpc_reply")),
+            ("id", base_codec::json_str(id)),
+            ("status", base_codec::json_int(403)),
+            ("body", base_codec::json_obj([("error", base_codec::json_str("org_managed_agent_only"))])),
+          ]))
+          return plain_frame_res(out)
+        }
+        return ApplyFrameResult::{ ..plain_frame_res(out), org_rpc_call: Some((id, body)) }
+      }
+      _ => return plain_frame_res(out)
+    }
   }
   if typ == "tool" {
     match base_codec::json_get(body, "id") {
