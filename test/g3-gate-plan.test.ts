@@ -733,14 +733,26 @@ test("station-host-sessions and macOS station-host shards split unit/sessions/bu
   ]) {
     assert.equal(runPlan(p).station_host_sessions, "true", `${p} must enable station_host_sessions`);
   }
-  // The PR already tested Linux host sessions before the beta push, and main push skips all 4 station-host flags.
-  for (const p of ["station/native/launcher/src/main.rs", "scripts/check.sh", "pion/station-host/host_sessions/src/foo.pion"]) {
+  // On main push, keep all 4 macOS flags false. Run station_host_sessions only when its inputs changed, so it refreshes main CAS and reach snapshots without wasting runs on unrelated pushes.
+  for (const p of ["station/native/launcher/src/main.rs", "scripts/check.sh"]) {
     const out = runPlan(p, { GITHUB_REF: "refs/heads/main", GITHUB_EVENT_NAME: "push" });
     assert.equal(out.station_host_sessions, "false", `main push touching ${p} must skip station_host_sessions`);
     assert.equal(out.station_host_macos, "false");
     assert.equal(out.station_host_macos_unit, "false");
     assert.equal(out.station_host_macos_sessions, "false");
     assert.equal(out.station_host_macos_build, "false");
+  }
+  for (const p of ["pion/station-host/host_sessions/src/foo.pion", "scripts/plan.sh"]) {
+    const out = runPlan(p, { GITHUB_REF: "refs/heads/main", GITHUB_EVENT_NAME: "push" });
+    assert.equal(out.station_host_sessions, "true", `main push touching ${p} must run station_host_sessions`);
+    assert.equal(out.station_host_macos, "false");
+    assert.equal(out.station_host_macos_unit, "false");
+    assert.equal(out.station_host_macos_sessions, "false");
+    assert.equal(out.station_host_macos_build, "false");
+  }
+  {
+    const out = runPlan("station/native/launcher/src/main.rs", { GITHUB_REF: "refs/heads/main", GITHUB_EVENT_NAME: "workflow_dispatch" });
+    assert.equal(out.station_host_sessions, "true", "main workflow_dispatch must keep station_host_sessions enabled");
   }
   // External dependency tests/docs/testdata must not trigger macOS station-host shards or station_host_sessions.
   for (const p of [
