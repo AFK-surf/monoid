@@ -243,6 +243,13 @@ pub fn parse_cloud_me_strict(j : base_codec::Json) -> Result[CloudMe, String] {
       }
       _ => return Err("malformed /v1/me: workspaces[" + i.to_string() + "].members must be non-negative integer")
     }
+    match base_codec::json_get(w, "rigs") {
+      None | Some(base_codec::Json::Null) => ()
+      Some(base_codec::Json::Num(n, repr)) => if !is_non_neg_json_int(n, repr) {
+        return Err("malformed /v1/me: workspaces[" + i.to_string() + "].rigs must be non-negative integer")
+      }
+      _ => return Err("malformed /v1/me: workspaces[" + i.to_string() + "].rigs must be non-negative integer")
+    }
     match check_opt_str_field(w, "emoji", i) {
       Err(e) => return Err(e)
       Ok(_) => ()
