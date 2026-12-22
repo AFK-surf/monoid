@@ -428,7 +428,7 @@ fn chat_create_filed(w : World, db : sql_db::Db, owner : TurnOwner, filed : Chat
   }
   let made : Array[String] = []
   let told : Array[base_codec::Json] = []
-  match create_chat(w, db, filed.data, filed.session, args, made~, fixed_id=Some(filed.child_id), staged_attachments=Some(filed.made), told~) {
+  match create_chat(w, db, filed.data, filed.session, args, made~, fixed_id=Some(filed.child_id), staged_attachments=Some(filed.made), told~, owner=Some(owner)) {
     Ok(said) => {
       told_rows(owner, told)
       if made.length() == 0 {
