@@ -132,29 +132,53 @@ test "notification center: its last page counts what waits and what was not look
   if left(round) != "c d" { panic("d said more at the end: " + left(round)) }
 }
 
+/// What the round's end lists as dealt with, each session with what came of it.
+fn wc_done(round : CenterRound) -> String {
+  signals::untracked(fn() {
+    collections::arr_map(center_done_rows(round), fn(r) {
+      settings::number(Some(r.item), "seq").to_int64().to_string() + " " + center_outcome(round, r)
+    }).join(", ")
+  })
+}
+
 ///|
-test "notification center: an answer given on its last page is said of that card alone, not of its chat's next" {
+test "notification center: each question of a chat is in the round's list with its own answer, one answered in its chat too" {
+  let round = center_round_new(sfbase::ChatCenter::{ ended: signals::signal(false) })
+  let handled = sf::t("web-main.attention.center.handled")
+  // (the first answered in the chat, which asks a second at once)
+  center_take(round, [wc_row("a", "wait", 1.0)], wc_key("a"))
+  let second = wc_row("a", "wait", 2.0)
+  center_take(round, [second], wc_key("a"))
+  if wc_done(round) != "1 " + handled { panic("answered in its chat: " + wc_done(round)) }
+  // (the second answered on the last page, a third come, answered there too)
+  center_note(round, second, Some("yes"))
+  center_take(round, [], "")
+  let third = wc_row("a", "wait", 3.0)
+  center_take(round, [third], "")
+  if wc_done(round) != "1 " + handled + ", 2 yes" { panic("while the third waits: " + wc_done(round)) }
+  center_note(round, third, Some("no"))
+  center_take(round, [], "")
+  if wc_done(round) != "1 " + handled + ", 2 yes, 3 no" { panic("all answered: " + wc_done(round)) }
+  center_reset(round)
+  center_take(round, [wc_row("a", "wait", 4.0)], wc_key("a"))
+  center_take(round, [], "")
+  if wc_done(round) != "4 " + handled { panic("another round: " + wc_done(round)) }
+}
+
+///|
+test "notification center: a question that still waits behind its chat's newer one, or put off with its chat, is not in the round's list" {
+  let round = center_round_new(sfbase::ChatCenter::{ ended: signals::signal(false) })
   let first = wc_row("a", "wait", 1.0)
-  let round = CenterRound::{
-    rows: signals::signal([first]),
-    at: sfbase::ChatCenter::{ ended: signals::signal(true) },
-    led: signals::ref_new(""),
-    left: signals::ref_new(false),
-    until: signals::signal(collections::ordered_map_new()),
-    said: signals::signal(collections::ordered_map_new()),
-  }
-  center_note(round, first, Some("yes"))
-  let said = fn(r : CenterRow) { signals::untracked(fn() { center_outcome(round, r) }) }
-  if said(first) != "yes" { panic("said as " + said(first)) }
-  let next = wc_row("a", "wait", 2.0)
-  if said(next) != sf::t("web-main.attention.center.handled") { panic("the next card said as " + said(next)) }
-  // (the next answered there too: both in the round's list, each with its own)
-  let done = fn() { signals::untracked(fn() { collections::arr_map(center_done_rows(round), fn(r) { center_outcome(round, r) }) }) }
-  round.rows.set([next])
-  if done() != ["yes"] { panic("while the next waits: " + done().join(" ")) }
-  center_note(round, next, Some("no"))
-  round.rows.set([CenterRow::{ ..next, state: .Gone }])
-  if done() != ["yes", "no"] { panic("both answered: " + done().join(" ")) }
+  let second = wc_row("a", "wait", 2.0)
+  center_take(round, [first], wc_key("a"))
+  center_take(round, [first, second], wc_key("a"))
+  if wc_done(round) != "" { panic("still waiting: " + wc_done(round)) }
+  center_mark(round, wc_key("a"), .Later)
+  center_take(round, [], "")
+  if wc_done(round) != "" { panic("put off: " + wc_done(round)) }
+  center_mark(round, wc_key("a"), .Back)
+  center_take(round, [second], wc_key("a"))
+  if wc_done(round) != "1 " + sf::t("web-main.attention.center.handled") { panic("the first answered: " + wc_done(round)) }
 }
 
 ///|

@@ -176,6 +176,31 @@ test "notification center: the inbox turned off with the window open leaves a ch
 }
 
 ///|
+test "notification center: a question dealt with is gone to from the last page; the inbox turned off and on begins a round with nothing of the one before" {
+  let (t, src, wid) = wn_open()
+  for _ in 0..<4 { wn_press(t, wid, wn_next()) }
+  wn_press(t, wid, sf::t("web-main.attention.snoozeNow.1h"))
+  wn_press(t, wid, sf::t("web-main.attention.snoozeNow.1h"))
+  wn_press(t, wid, "先不合")
+  if !cw_finds(t, wid, "先不合") { panic("setup: its answer is not said: " + cw_listed(cw_words(t, wid))) }
+  let k = "ws2/st9\u{1}s-w1"
+  let gone_to = fn() { collections::ordered_map_get_mapkey(sfbase::go_tos_rev, k).unwrap_or(0) }
+  let before = gone_to()
+  wn_press(t, wid, "PR #12088 审核")
+  if wn_ended(t, wid) || wn_chat(wid) != "s-w1" || gone_to() != before + 1 { panic("not at its question: " + wn_chat(wid)) }
+  for on in [false, true] {
+    let kept : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("inbox", if on { codec::Json::True } else { codec::Json::False })])
+    let params : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("experimental", codec::Json::Object(kept))])
+    ui::as_window(0, fn() { (src.call)("prefs.set", codec::Json::Object(params), fn(_) { }) })
+    t.run_for(ui::move_most_ms)
+    if signals::untracked(fn() { sfbase::inbox_on(src) }) != on { panic("setup: the inbox is not turned") }
+  }
+  for _ in 0..<6 { if !wn_ended(t, wid) { wn_press(t, wid, wn_next()) } }
+  if !wn_ended(t, wid) || !cw_finds(t, wid, sf::t("web-main.attention.center.end")) { panic("no end: " + cw_listed(cw_words(t, wid))) }
+  if cw_finds(t, wid, "先不合") || cw_finds(t, wid, sf::t("web-main.attention.center.later")) { panic("the round before: " + cw_listed(cw_words(t, wid))) }
+}
+
+///|
 test "notification center: an approval still open is listed on its last page and answered over it" {
   let (t, _, wid) = wn_open(asks=true)
   let open = fn() {
