@@ -738,7 +738,7 @@ fn Remoting::tool(self : Remoting, name : String, session : String, args : base_
 }
 
 // A session archived: its prepared remote tasks, remote rooms, views, vault runs and forwards closed.
-fn Remoting::archived(self : Remoting, session : String) -> Unit {
+fn Remoting::archived(self : Remoting, session : String, db : Option[sql_db::Db] = None) -> Unit {
   self.notices.clear(session)
   self.close_session(session)
   self.computer_trees.with_lock(fn(items) {
@@ -749,7 +749,7 @@ fn Remoting::archived(self : Remoting, session : String) -> Unit {
   match self.hosts { Some(h) => { let _ = h.remote.close_session(session, now, fn(_ : Result[base_codec::Json, String]) -> Unit { () }) }; None => () }
   match self.vault {
     Some((runs,_)) => {
-      for ws in runs.archived(session, self) {
+      for ws in runs.archived(session, self, db=db) {
         self.events.tell("vault-grants-changed", base_codec::json_obj([]), base_codec::json_obj([("workspace",base_codec::json_str(ws))]), Some("vault-grants-changed\u{0}" + ws))
       }
     }

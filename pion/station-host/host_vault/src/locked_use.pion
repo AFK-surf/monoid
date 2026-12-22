@@ -165,7 +165,7 @@ pub fn VaultActor::revoke_locked(self : VaultActor, ws : String, viewer : String
 // End a session (archived or removed): forget its in-memory grants in deterministic order,
 // delete its plain vault_grants via `vault_grants_session` index, and expire its pending
 // requests via `vault_pending_session_v5` (keeper.ts `end` + secrets.ts sessionRemoved).
-pub fn VaultActor::end_session(self : VaultActor, session : String) -> Array[String] {
+pub fn VaultActor::end_session(self : VaultActor, session : String, db : Option[sql_db::Db] = None) -> Array[String] {
   if session == "" { return [] }
   let forgotten : Array[String] = []
   let mem_keys : Array[String] = []
@@ -197,15 +197,21 @@ pub fn VaultActor::end_session(self : VaultActor, session : String) -> Array[Str
       }
     })
   }
-  match sql_db::Db::attach(self.path) {
-    Ok(db) => {
-      let settled : Array[(String, String)] = []
-      let _ = end_session_in_db(db, session, forgotten, settled)
-      for x in settled { self.expired_told(db, x.0, x.1) }
-      db.close()
+  if self.path == "" { return forgotten }
+  let d = match db {
+    Some(warm) => warm
+    None => match sql_db::Db::attach(self.path) {
+      Ok(attached) => {
+        let _ = attached.set_writer_wal_pragmas()
+        attached
+      }
+      Err(_) => return forgotten
     }
-    Err(_) => ()
   }
+  let settled : Array[(String, String)] = []
+  let _ = end_session_in_db(d, session, forgotten, settled)
+  for x in settled { self.expired_told(d, x.0, x.1) }
+  if db.is_none() { d.close() }
   forgotten
 }
 
@@ -222,14 +228,14 @@ fn end_session_in_db(db : sql_db::Db, session : String, forgotten : Array[String
   Ok(())
 }
 
-pub fn VaultDoor::end_session(self : VaultDoor, session : String) -> Unit {
-  let _ = self.actor.end_session(session)
+pub fn VaultDoor::end_session(self : VaultDoor, session : String, db : Option[sql_db::Db] = None) -> Unit {
+  let _ = self.actor.end_session(session, db=db)
 }
 
 // As `end_session`: the workspaces whose grants here it ended (each told `vault-grants-changed`).
-pub fn VaultDoor::end_session_workspaces(self : VaultDoor, session : String) -> Array[String] {
+pub fn VaultDoor::end_session_workspaces(self : VaultDoor, session : String, db : Option[sql_db::Db] = None) -> Array[String] {
   let out : Array[String] = []
-  for key in self.actor.end_session(session) {
+  for key in self.actor.end_session(session, db=db) {
     let (ws, _) = split_held_key(key)
     if ws != "" && !out.contains(ws) { out.push(ws) }
   }

@@ -1094,7 +1094,7 @@ fn folder_proposal_expire_due(db : sql_db::Db, box : host_runtime::Mailbox[Reque
 }
 
 fn folder_proposals_withdraw_session(db : sql_db::Db, box : host_runtime::Mailbox[Request], session : String, now_ms : Int64) -> Unit {
-  if ensure_folder_proposals_schema(db).is_err() { return }
+  if !db.has_schema("table", "folder_organize_proposals").unwrap_or(false) { return }
   let rows = match db.all(
     "SELECT id FROM folder_organize_proposals WHERE session = ?1 AND status = 'pending'",
     [base_codec::json_str(session)],
