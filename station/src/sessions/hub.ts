@@ -2394,7 +2394,7 @@ export class Hub {
       }
       said = { text: [said.text, ...missing].filter((t) => t !== "").join("\n\n"), attachments: said.attachments };
     }
-    const fromBot = message.fromBot === true || chat.knownPerson?.(message.user)?.bot === true;
+    const fromBot = message.fromBot === true || chat.knownPerson?.(message.user)?.bot === true || this.knownBot(config, message.user);
     // The files are recorded in the message's own transaction: a message kept without them could never get them, its
     // redelivery being the same message (a Telegram update whose files failed to write is delivered again).
     const deferred = [...quotedFiles, ...deferredMessageFiles];
@@ -3704,13 +3704,26 @@ export class Hub {
   /// `connect.bots`, told as they change), by station.
   readonly toldBots = new Map<string, Set<string>>();
 
+  /// Whether `user` matches a known bot of this station's connects (including remote/Hub connects), another station's
+  /// connect bots (`toldBots`), or Slackbot (`USLACKBOT`).
+  private knownBot(config: HubConfig, user: string): boolean {
+    if (user === "") return false;
+    if (user === "USLACKBOT") return true;
+    if (config.connects.some((c) => {
+      const chat = this.chatOf(c.id);
+      if (chat === undefined) return false;
+      return chat.botUserId() === user || (chat.botId?.() ?? "") === user
+        || (chat.identity?.()?.botUserId ?? "") === user || (chat.identity?.()?.botId ?? "") === user;
+    })) return true;
+    for (const bots of this.toldBots.values()) if (bots.has(user)) return true;
+    return false;
+  }
+
   /// A marked notice from a platform bot. Connect bot IDs also identify notices on surfaces that omit fromBot.
   private stationNotice(config: HubConfig, message: InboundMessage): boolean {
     if (!isNotice(message.text)) return false;
     if (message.fromBot === true) return true;
-    if (config.connects.some((c) => (this.chatOf(c.id)?.botUserId() ?? "") === message.user && message.user !== "")) return true;
-    for (const bots of this.toldBots.values()) if (bots.has(message.user)) return true;
-    return false;
+    return this.knownBot(config, message.user);
   }
 
   /// Connects of this station whose bot user id matches `user`.
