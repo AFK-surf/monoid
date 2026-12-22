@@ -131,6 +131,7 @@ test "feishu-api-multipart: validation, RFC 7578 binary body, workspace boundary
   let reqs_ch : Channel[String] = Channel::new(8)
   let stop = host_runtime::CancelToken::new()
   let out_ch : Channel[Result[Unit, String]] = Channel::new(1)
+  let srv_stop = AtomicInt::new(0)
   scope(w, fn(s : Scope) -> Unit {
     spawn(s, fn() -> Unit {
       let responses = [
@@ -141,6 +142,7 @@ test "feishu-api-multipart: validation, RFC 7578 binary body, workspace boundary
       for resp in responses {
         let fd = tcp_accept(w, listener)
         if fd < 0 { break }
+        if srv_stop.load() != 0 { tcp_close(w, fd); break }
         let mut raw = ""
         while true {
           let chunk = tcp_read(w, fd, 16384)
@@ -177,6 +179,9 @@ test "feishu-api-multipart: validation, RFC 7578 binary body, workspace boundary
         }
       }
     }
+    srv_stop.store(1)
+    let wake = tcp_connect(w, "127.0.0.1", port)
+    if wake >= 0 { tcp_close(w, wake) }
     let _ = out_ch.send(res)
   })
   tcp_close(w, listener)
