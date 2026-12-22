@@ -8,6 +8,60 @@ import "shell"
 import "store"
 import "wire"
 
+/// Partition committed SSE `thread` writes of eligible threads into zero-SQL direct Markdown candidates
+/// and threads requiring a merged scan (edits, in-place replacements, or uncoded station notices).
+fn collect_sse_md_work(
+  eligible_md_threads : Map[Int, Bool],
+  replaced : Array[(Int, Int)],
+  pending_events : Array[CoreEvent],
+) -> (Array[(Int, String)], Array[Int]) {
+  let scan_threads : Array[Int] = []
+  let scan_set : Map[Int, Bool] = Map::new()
+  for pair in replaced {
+    let th = pair.0
+    if eligible_md_threads.get(th) == Some(true) && !scan_set.contains(th) {
+      scan_set.set(th, true)
+      scan_threads.push(th)
+    }
+  }
+  for ev in pending_events {
+    match ev {
+      CoreEvent::EntryAdded(_, th, entry, _) => {
+        if eligible_md_threads.get(th) == Some(true) &&
+        (entry.kind == "edit" || (entry.kind == "message" && present::is_station_author(Some(entry.author_kind)) && entry.notice.is_none())) &&
+        !scan_set.contains(th) {
+          scan_set.set(th, true)
+          scan_threads.push(th)
+        }
+      }
+      _ => ()
+    }
+  }
+  let direct_texts : Array[(Int, String)] = []
+  for ev in pending_events {
+    match ev {
+      CoreEvent::EntryAdded(_, th, entry, _) => {
+        if eligible_md_threads.get(th) == Some(true) && !scan_set.contains(th) && entry.kind == "message" && !entry.letter {
+          let cand : Option[String] = match entry.notice {
+            Some(w) => if w.length() > 0 { Some(w) } else { None }
+            None => if entry.author_kind != "person" && !present::is_station_author(Some(entry.author_kind)) && entry.text.length() > 0 && !entry.text.contains("<@") {
+              Some(entry.text)
+            } else {
+              None
+            }
+          }
+          match cand {
+            Some(t) => direct_texts.push((th, t))
+            None => ()
+          }
+        }
+      }
+      _ => ()
+    }
+  }
+  (direct_texts, scan_threads)
+}
+
 /// Apply a batch of raw Station SSE events in a SINGLE `sql::Burst` transaction,
 /// parsing each event at most once before coalescing and applying.
 pub fn StationEvents::apply_sse_batch(self : StationEvents, events : Array[wire::Event], already_coalesced : Bool = false) -> sql::SqlResult[Int] {
@@ -109,6 +163,8 @@ fn StationEvents::apply_sse_batch_parsed(self : StationEvents, events : Array[Pa
     pending_last_event_id.is_some(),
   )
   let burst_wrote = [false]
+  let eligible_md_threads : Map[Int, Bool] = Map::new()
+  self.burst_eligible_md = Some(eligible_md_threads)
   let mirror_losses_before = self.mirror.soon_losses
   // (what of the shared rows heard this burst holds unwritten, let go of if it is rolled back; what reads are judged by,
   // put back then)
@@ -333,6 +389,7 @@ fn StationEvents::apply_sse_batch_parsed(self : StationEvents, events : Array[Pa
     burst_wrote[0] = b.is_open()
     sql::SqlResult::Ok(applied)
   }, released=Some(self.heard_released(staged)))
+  self.burst_eligible_md = None
   self.woke.sse_event_id = None
   if res is sql::SqlResult::Err(_) { self.shared_dirty_restore(dirty_gen_was, dirty_untracked_was, dirty_was) }
   // Only an empty burst can defer its position. A failed write must take
@@ -381,6 +438,12 @@ fn StationEvents::apply_sse_batch_parsed(self : StationEvents, events : Array[Pa
         if threads.length() > 0 { (self.on_entries_committed)(before_entry, after_entry, threads) }
       }
       self.burst_committed()
+      if eligible_md_threads.length() > 0 {
+        let (direct_texts, scan_threads) = collect_sse_md_work(eligible_md_threads, replaced, pending_events)
+        if direct_texts.length() > 0 || scan_threads.length() > 0 {
+          (self.on_sse_md)(direct_texts, scan_threads)
+        }
+      }
       if replaced.length() > 0 { self.replacements_committed(replaced) }
       for th in removed_peek_threads {
         self.revisions.running.remove(th)
