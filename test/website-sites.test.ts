@@ -192,7 +192,7 @@ test("monoid.build links iPhone downloads to the language-neutral App Store page
   const tpl = readFileSync(new URL("../website/index.html", import.meta.url), "utf8");
   const appStoreUrl = "https://apps.apple.com/app/monoid/id6832495462";
   const iosLinks = [...tpl.matchAll(/<a\b[^>]*href="https:\/\/apps\.apple\.com\/[^"]*"[^>]*>/g)].map((m) => m[0]);
-  assert.equal(iosLinks.length, 3, "devices panel, download card, and footer download list");
+  assert.equal(iosLinks.length, 2, "download card and footer download list");
   for (const tag of iosLinks) {
     assert.ok(tag.includes(`href="${appStoreUrl}"`), tag);
     assert.ok(!tag.includes("data-app"), "App Store links must not get ?ref= appended by main.js");
