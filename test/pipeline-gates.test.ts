@@ -5,7 +5,7 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, posix } from "node:path";
 import test from "node:test";
@@ -1234,7 +1234,7 @@ test("natives: every job that may build pion-reader, station-pion, launcher or c
   const builders: Record<string, [string, string[]]> = {
     "pipeline.yml": [pipeline, [
       "natives-build-linux", "natives-readers-linux", "natives-mac", "natives-mac-reader", "natives-mac-station-pion",
-      "natives-mac-main",
+      "natives-mac-main", "station-host-macos-sessions",
     ]],
     "main-natives-linux.yml": [mainNatives, [
       "publish", "publish-readers", "publish-mac", "publish-mac-reader", "publish-mac-station-pion",
@@ -1246,7 +1246,7 @@ test("natives: every job that may build pion-reader, station-pion, launcher or c
   // What builds none of them: Rust alone, or only fetches what a natives job published.
   const others = new Set([
     "natives-mac-shell-station", "publish-mac-shell-station", "publish-mac-station-pion-mq",
-    "station-host-sessions", "station-host-macos", "station-host-macos-sessions", "station-host-macos-build",
+    "station-host-sessions", "station-host-macos", "station-host-macos-build",
   ]);
   // Jobs sharing an anchored step list (`steps: *…`) are checked through the job holding the anchor.
   const aliases: Record<string, string> = {
@@ -1309,6 +1309,147 @@ test("beta-station: wait-natives and station-other wait out a cold publisher: 12
   const timeouts = readFileSync(new URL("../scripts/ci-timeouts.py", import.meta.url), "utf8");
   assert.match(timeouts, /^    \("beta-station\.yml", "wait-natives"\): 12,$/m);
   assert.match(timeouts, /^    \("beta-station\.yml", "station-other"\): 12,$/m);
+});
+
+test("station-host-macos-sessions drops natives-mac-reader and ensures cli:darwin-arm64 in place", () => {
+  const block = jobBlock(pipeline, "station-host-macos-sessions");
+  assert.deepEqual(needsOf(block), ["plan", "natives-mac-shell-station"]);
+  const jobs = docs[".github/workflows/pipeline.yml"]!.jobs!;
+  const job = jobs["station-host-macos-sessions"]!;
+  assert.doesNotMatch(String(job.if ?? ""), /needs\.natives-mac-reader/);
+  for (const opts of [pr, queue, { event: "workflow_dispatch", ref: "refs/heads/main" }]) {
+    const withSessions = { ...opts, outputs: { station_host_macos_sessions: "true" } };
+    for (const shell of ["success", "skipped"] as const) {
+      assert.equal(evalJob("station-host-macos-sessions", { "natives-mac-shell-station": shell, "natives-mac-reader": "failure" }, withSessions), true);
+      assert.equal(evalJob("station-host-macos-sessions", { "natives-mac-shell-station": shell, "natives-mac-reader": "cancelled" }, withSessions), true);
+    }
+    for (const shell of ["failure", "cancelled"] as const) {
+      assert.equal(evalJob("station-host-macos-sessions", { "natives-mac-shell-station": shell }, withSessions), false);
+    }
+  }
+
+  const nativesStep = job.steps!.find((step) => step.uses === "./.github/actions/natives")!;
+  assert.equal(nativesStep.with?.targets, "darwin-arm64");
+  assert.equal(nativesStep.with?.["exclude-parts"], "pion-reader");
+  assert.equal(nativesStep.with?.pattern, "natives-mac-shell-station-${{ github.sha }}");
+  assert.doesNotMatch(String(nativesStep.with?.manifests ?? ""), /natives-mac-reader/);
+  for (const [shell, want] of [["success", "natives-mac-shell-station"], ["skipped", ""]] as const) {
+    const val: unknown = evaluate(String(nativesStep.with?.manifests), {
+      lookup: (p: string) => p === "needs.natives-mac-shell-station.result" ? shell : "",
+      cancelled: false,
+      needs: [],
+    }).value;
+    assert.equal(val, want, `station-host-macos-sessions manifests when natives-mac-shell-station=${shell}`);
+  }
+
+  const installStep = job.steps!.find((step) => step.name === "Install native Apple station shell and host tools")!;
+  const testStep = job.steps!.find((step) => step.name === "Run macOS host_sessions unit tests")!;
+  const envOf = (step: { env?: Record<string, string> }) => step.env ?? {};
+  assert.equal(envOf(installStep).PION_TOKEN, "${{ secrets.PION_TOKEN }}");
+  assert.equal(envOf(testStep).GH_TOKEN, "${{ github.token }}");
+  assert.equal(envOf(testStep).PION_TOKEN, "${{ secrets.PION_TOKEN }}");
+  const testRun = String(testStep.run ?? "");
+  const pioncAt = testRun.indexOf("ensure-pionc.sh --print-path");
+  const authAt = testRun.indexOf("GIT_CONFIG_VALUE_0=");
+  const pathAt = testRun.indexOf('export PATH="$(dirname "$compiler"):$PATH"');
+  const ensureCliAt = testRun.indexOf("node scripts/native.ts ensure cli:darwin-arm64");
+  const testAt = testRun.indexOf("pionc test --json --timings --package host_sessions");
+  assert.ok(pioncAt > 0 && authAt > pioncAt && pathAt > authAt && ensureCliAt > pathAt && testAt > ensureCliAt,
+    "cli:darwin-arm64 fallback must run after ensure-pionc.sh, PION_TOKEN git auth, and PATH setup, and before pionc test");
+  const readerHeader = pipeline.slice(pipeline.indexOf("  # Build the Mac reader"), pipeline.indexOf("  natives-mac-reader:"));
+  assert.doesNotMatch(readerHeader, /needs only the CLI from this job/);
+
+  // Execute the actual Install step and cold fallback block with a stub `node` for hot, cold, and stale STILLFAIL_CLI paths.
+  const tmp = mkdtempSync(join(tmpdir(), "mac-sessions-cli-"));
+  try {
+    const binDir = join(tmp, "bin");
+    const shellDir = join(tmp, "shell");
+    const cliDir = join(tmp, "cli");
+    mkdirSync(binDir);
+    mkdirSync(shellDir);
+    mkdirSync(cliDir);
+    writeFileSync(join(cliDir, "stillfail-cli"), "#!/bin/sh\nexit 0\n");
+    chmodSync(join(cliDir, "stillfail-cli"), 0o755);
+    writeFileSync(join(binDir, "node"), `#!/usr/bin/env bash
+set -euo pipefail
+echo "$*" >> "$CALL_LOG"
+case "$*" in
+  "scripts/native.ts fetch shell-apple-station darwin-arm64") echo "$FAKE_SHELL_DIR" ;;
+  "scripts/native.ts ensure runner:darwin-arm64") exit 0 ;;
+  "scripts/native.ts path runner darwin-arm64") echo "$FAKE_SHELL_DIR" ;;
+  "scripts/native.ts fetch cli darwin-arm64")
+    if [ "\${FAKE_CLI_PREBUILT:-0}" = "1" ]; then echo "$FAKE_CLI_DIR"; exit 0; fi
+    echo "cli darwin-arm64 not prebuilt" >&2
+    exit 1
+    ;;
+  "scripts/native.ts ensure cli:darwin-arm64") exit 0 ;;
+  "scripts/native.ts file cli darwin-arm64") echo "$FAKE_CLI_DIR/stillfail-cli" ;;
+  *) echo "unexpected node call: $*" >&2; exit 2 ;;
+esac
+`);
+    chmodSync(join(binDir, "node"), 0o755);
+
+    const fallbackMatch = /(if \[ -z "\$\{STILLFAIL_CLI:-\}" \] \|\| \[ ! -x "\$STILLFAIL_CLI" \]; then[\s\S]*?\nfi)/.exec(testRun);
+    assert.ok(fallbackMatch, "Run macOS host_sessions unit tests has STILLFAIL_CLI fallback guard");
+    const fallbackScript = `${fallbackMatch[1]!}\nprintf '%s' "$STILLFAIL_CLI" > "$RESULT_FILE"\n`;
+
+    const runCase = (name: string, prebuilt: string, presetCli?: string) => {
+      const caseDir = join(tmp, name);
+      mkdirSync(caseDir);
+      const ghEnv = join(caseDir, "github.env");
+      const callLog = join(caseDir, "calls.log");
+      const resultFile = join(caseDir, "cli.out");
+      const runnerTemp = join(caseDir, "tmp");
+      mkdirSync(runnerTemp);
+      writeFileSync(ghEnv, "");
+      writeFileSync(callLog, "");
+      const env = {
+        ...process.env,
+        PATH: `${binDir}:${process.env.PATH ?? ""}`,
+        RUNNER_TEMP: runnerTemp,
+        GITHUB_ENV: ghEnv,
+        CALL_LOG: callLog,
+        RESULT_FILE: resultFile,
+        FAKE_SHELL_DIR: shellDir,
+        FAKE_CLI_DIR: cliDir,
+        FAKE_CLI_PREBUILT: prebuilt,
+      };
+      const inst = spawnSync("bash", ["-euo", "pipefail", "-c", String(installStep.run ?? "")], { env, encoding: "utf8" });
+      assert.equal(inst.status, 0, `${name} install failed: ${inst.stderr}`);
+      const envMap: Record<string, string> = {};
+      for (const l of readFileSync(ghEnv, "utf8").trim().split("\n").filter(Boolean)) {
+        const i = l.indexOf("=");
+        envMap[l.slice(0, i)] = l.slice(i + 1);
+      }
+      const fbEnv: NodeJS.ProcessEnv = { ...env };
+      if (presetCli !== undefined) fbEnv.STILLFAIL_CLI = presetCli;
+      else if (envMap.STILLFAIL_CLI) fbEnv.STILLFAIL_CLI = envMap.STILLFAIL_CLI;
+      else delete fbEnv.STILLFAIL_CLI;
+      const fb = spawnSync("bash", ["-euo", "pipefail", "-c", fallbackScript], {
+        env: fbEnv,
+        encoding: "utf8",
+      });
+      assert.equal(fb.status, 0, `${name} fallback failed: ${fb.stderr}`);
+      return { envMap, calls: readFileSync(callLog, "utf8").trim().split("\n").filter(Boolean), cli: readFileSync(resultFile, "utf8") };
+    };
+
+    const hot = runCase("hot", "1");
+    assert.equal(hot.envMap.STILLFAIL_CLI, join(cliDir, "stillfail-cli"));
+    assert.equal(hot.cli, join(cliDir, "stillfail-cli"));
+    assert.ok(!hot.calls.includes("scripts/native.ts ensure cli:darwin-arm64"), "hot path skips cli ensure");
+
+    const cold = runCase("cold", "0");
+    assert.equal(cold.envMap.STILLFAIL_CLI, undefined, "cold install leaves STILLFAIL_CLI unset");
+    assert.equal(cold.cli, join(cliDir, "stillfail-cli"));
+    assert.ok(cold.calls.includes("scripts/native.ts ensure cli:darwin-arm64"), "cold path runs cli ensure");
+    assert.ok(cold.calls.includes("scripts/native.ts file cli darwin-arm64"), "cold path resolves cli path");
+
+    const stale = runCase("stale", "0", join(tmp, "missing-cli"));
+    assert.equal(stale.cli, join(cliDir, "stillfail-cli"));
+    assert.ok(stale.calls.includes("scripts/native.ts ensure cli:darwin-arm64"), "stale STILLFAIL_CLI triggers cli ensure");
+  } finally {
+    rmSync(tmp, { recursive: true, force: true });
+  }
 });
 
 test("station-host-macos-build saves its CAS with 35 s left, as its 25 s reserve and ~10 s upload need", () => {
@@ -1699,6 +1840,7 @@ test("deltas-web runs on main when web_beta=true and app-web succeeded, and neve
 // Parse Actions YAML once with Ruby's standard library (also on the Ubuntu runner). The plan job
 // runs workflow guards before pnpm install. Resolve aliases before examining individual jobs.
 type Step = {
+  name?: string;
   env?: Record<string, string>;
   id?: string;
   if?: string;
@@ -1710,7 +1852,7 @@ type Step = {
   "timeout-minutes"?: number;
   "continue-on-error"?: boolean;
 };
-const docs: Record<string, { env?: Record<string, string | number>; jobs?: Record<string, { env?: Record<string, string>; steps?: Step[] }>; runs?: { steps?: Step[] } }> =
+const docs: Record<string, { env?: Record<string, string | number>; jobs?: Record<string, { if?: string; env?: Record<string, string>; steps?: Step[] }>; runs?: { steps?: Step[] } }> =
   JSON.parse(execFileSync("ruby", ["-ryaml", "-rjson", "-e", [
     'files = Dir[".github/workflows/*.yml", ".github/actions/*/action.yml"]',
     'puts JSON.generate(files.map { |f| [f, YAML.safe_load(File.read(f), aliases: true)] }.to_h)',

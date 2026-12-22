@@ -2326,7 +2326,7 @@ exec "${process.execPath}" "$@"
   assert.equal(quietBranch.missing_win_list, "");
   assert.equal(quietBranch.missing_mac_shell_station_list, "");
 
-  // 3. Branch with station_host_macos_sessions=true (and station=false): plans the station shell and CLI without natives-mac-main.
+  // 3. Branch with station_host_macos_sessions=true (and station=false): plans the station shell only; sessions fetches or builds cli in place.
   const macHostBranch = runNativesPlan("refs/heads/feat/host-test", {
     station: "false",
     station_windows_test: "false",
@@ -2337,9 +2337,9 @@ exec "${process.execPath}" "$@"
     station_host_macos_sessions: "true",
   });
   assert.equal(macHostBranch.missing_mac_shell_station_list, "shell-apple-station:darwin-arm64");
-  assert.equal(macHostBranch.missing_mac_reader_list, "cli:darwin-arm64");
-  assert.equal(macHostBranch.natives_mac_reader, "needed");
-  assert.ok(macHostBranch.branch_manifests!.split(" ").includes("natives-mac-reader"));
+  assert.equal(macHostBranch.missing_mac_reader_list, "");
+  assert.equal(macHostBranch.natives_mac_reader, "ready");
+  assert.ok(!macHostBranch.branch_manifests!.split(" ").includes("natives-mac-reader"));
   assert.equal(macHostBranch.missing_mac_list, "");
   assert.equal(macHostBranch.missing_mac_main_list, "");
   assert.equal(macHostBranch.linux_matrix, '{"include":[]}');
@@ -2950,7 +2950,7 @@ test("pipeline.yml plan natives step scopes Linux want to actual consumers and s
     );
   }
 
-  // merge_group macOS station-host shard split: unit/build alone needs shell-apple-station only; sessions adds cli.
+  // merge_group macOS station-host shard split: neither unit/build nor sessions plans natives-mac-reader (sessions builds missing cli in place).
   {
     const unitOnly = runNatives("merge_group", { station_host_macos: "true", station_host_macos_unit: "true", station_host_macos_sessions: "false" });
     assert.deepEqual(unitOnly.missingCalls, ["shell-apple-station:darwin-arm64"]);
@@ -2958,9 +2958,14 @@ test("pipeline.yml plan natives step scopes Linux want to actual consumers and s
     assert.equal(unitOnly.out.natives_mac_reader, "ready");
 
     const sessOnly = runNatives("merge_group", { station_host_macos: "true", station_host_macos_sessions: "true" });
-    assert.deepEqual(sessOnly.missingCalls[0]!.trim().split(/\s+/).sort(), ["cli:darwin-arm64", "shell-apple-station:darwin-arm64"]);
+    assert.deepEqual(sessOnly.missingCalls, ["shell-apple-station:darwin-arm64"]);
     assert.equal(sessOnly.out.natives_mac_shell_station, "needed");
-    assert.equal(sessOnly.out.natives_mac_reader, "needed");
+    assert.equal(sessOnly.out.natives_mac_reader, "ready");
+
+    // station=true still plans BRANCH_MAC_READER (including cli:darwin-arm64) in natives-mac-reader.
+    const withStation = runNatives("merge_group", { station: "true", station_host_macos: "true", station_host_macos_sessions: "true" });
+    assert.equal(withStation.out.natives_mac_reader, "needed");
+    assert.equal(withStation.out.missing_mac_reader_list, "pion-reader:darwin-arm64 cli:darwin-arm64 updater:darwin-arm64");
   }
 
   // pion-station-main's wait-shell shells (plan's pion_station_need_*): each planned on its own, in the PR's and the
