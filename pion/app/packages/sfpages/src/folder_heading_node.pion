@@ -94,6 +94,7 @@ fn list_day_or_group_heading_node(line : view::View, src : sfbase::Source, ws : 
       let touch = signals::untracked(finger)
       let mark = if touch { 18.0 } else { folder_mark }
       let dot_side = if touch { 8.0 } else { 6.0 }
+      let comma_dot_side = if touch { 14.0 } else { 12.0 }
       let ring = if touch { 1.5 } else { proj_mark_ring }
       let end_col = fn(row : view::View) { if compact() { sf::list_end_column_compact(row, at) } else { sf::list_end_column(at) } }
       let end_in = fn(row : view::View, mark : Double) { if compact() { sf::list_end_column_compact_in(row, mark, at) } else { sf::list_end_column_in(mark, at) } }
@@ -217,20 +218,31 @@ fn list_day_or_group_heading_node(line : view::View, src : sfbase::Source, ws : 
               if waits {
                 waiting_ring_node(k, dot_side, ring)
               } else {
-                sf::spokes_node(k, if touch { 13.0 } else { 10.0 }, sf::mark_yellow, loc="src/sfpages/folder_heading_node.pion@stillfail") |> ignore
+                task_busy_mark_node(k, comma_dot_side, if touch { 13.0 } else { 10.0 }, loc="src/sfpages/folder_heading_node.pion@stillfail")
               }
             }, loc="src/sfpages/folder_heading_node.pion@stillfail")
             sf::tip_node(tips, dot, fn() { collections::opt_map_or(day_of(), "", fn(d) { d.running_count.to_string() }) }, within=true) |> ignore
           }, loc="src/sfpages/folder_heading_node.pion@stillfail")
           target.show(fn() { quiet_end() && collections::opt_map_or(day_of(), false, fn(d) { d.alert_count > 0 }) }, at_once=instant, along_row=!instant, fn(dot) {
             if own_fade && instant { fade_in(dot) }
-            dot.width(.Is(Some(dot_side)), loc="src/sfpages/folder_heading_node.pion@stillfail").height(.Is(Some(dot_side)), loc="src/sfpages/folder_heading_node.pion@stillfail").radius(.Is(dot_side / 2.0), loc="src/sfpages/folder_heading_node.pion@stillfail").ground(.By(fn() { ui::tree_theme().color(sf::mark_red) }), loc="src/sfpages/folder_heading_node.pion@stillfail").shrink(.Is(0.0), loc="src/sfpages/folder_heading_node.pion@stillfail") |> ignore
+            dot.shrink(.Is(0.0), loc="src/sfpages/folder_heading_node.pion@stillfail") |> ignore
+            task_status_or_legacy(dot, "alert", comma_dot_side, fn(k) {
+              k.width(.Is(Some(dot_side)), loc="src/sfpages/folder_heading_node.pion@stillfail").height(.Is(Some(dot_side)), loc="src/sfpages/folder_heading_node.pion@stillfail").radius(.Is(dot_side / 2.0), loc="src/sfpages/folder_heading_node.pion@stillfail").ground(.By(fn() { ui::tree_theme().color(sf::mark_red) }), loc="src/sfpages/folder_heading_node.pion@stillfail").shrink(.Is(0.0), loc="src/sfpages/folder_heading_node.pion@stillfail") |> ignore
+            })
             sf::tip_node(tips, dot, fn() { collections::opt_map_or(day_of(), "", fn(d) { d.alert_count.to_string() }) }, within=true) |> ignore
           }, loc="src/sfpages/folder_heading_node.pion@stillfail")
           target.show(fn() { quiet_end() && collections::opt_map_or(day_of(), false, fn(d) { d.asking_count > 0 || d.unread_count > 0 }) }, at_once=instant, along_row=!instant, fn(dot) {
             if own_fade && instant { fade_in(dot) }
             let asking = fn() { collections::opt_map_or(day_of(), false, fn(d) { d.asking_count > 0 }) }
-            dot.width(.Is(Some(dot_side)), loc="src/sfpages/folder_heading_node.pion@stillfail").height(.Is(Some(dot_side)), loc="src/sfpages/folder_heading_node.pion@stillfail").radius(.Is(dot_side / 2.0), loc="src/sfpages/folder_heading_node.pion@stillfail").ground(.By(fn() { if asking() { ui::tree_theme().color(sf::mark_blue) } else { 0L } }), loc="src/sfpages/folder_heading_node.pion@stillfail").edge(.By(fn() { if asking() { (0.0, 0L) } else { (ring, ui::tree_theme().color(sf::mark_blue)) } }), loc="src/sfpages/folder_heading_node.pion@stillfail").shrink(.Is(0.0), loc="src/sfpages/folder_heading_node.pion@stillfail") |> ignore
+            dot.shrink(.Is(0.0), loc="src/sfpages/folder_heading_node.pion@stillfail") |> ignore
+            dot.pick(at_once=true, fn() { (sf::comma_look(), asking()) }, fn(k, st) {
+              let (is_comma, is_asking) = st
+              if is_comma {
+                sf::comma_task_status_node(k, if is_asking { "wait" } else { "done" }, comma_dot_side)
+              } else {
+                k.width(.Is(Some(dot_side)), loc="src/sfpages/folder_heading_node.pion@stillfail").height(.Is(Some(dot_side)), loc="src/sfpages/folder_heading_node.pion@stillfail").radius(.Is(dot_side / 2.0), loc="src/sfpages/folder_heading_node.pion@stillfail").ground(.By(fn() { if is_asking { ui::tree_theme().color(sf::mark_blue) } else { 0L } }), loc="src/sfpages/folder_heading_node.pion@stillfail").edge(.By(fn() { if is_asking { (0.0, 0L) } else { (ring, ui::tree_theme().color(sf::mark_blue)) } }), loc="src/sfpages/folder_heading_node.pion@stillfail").shrink(.Is(0.0), loc="src/sfpages/folder_heading_node.pion@stillfail") |> ignore
+              }
+            }, loc="src/sfpages/folder_heading_node.pion@stillfail")
           }, loc="src/sfpages/folder_heading_node.pion@stillfail")
           // Keep the count beside the closed folder's marks.
           target.show(at_once=true, fn() { quiet_end() && collections::opt_map_or(day_of(), false, fn(d) { d.chat_count > 0 }) }, fn(cb) {
@@ -251,10 +263,13 @@ fn list_day_or_group_heading_node(line : view::View, src : sfbase::Source, ws : 
         let both = signals::computed(fn(_) {
           if finger() || folder() == "" { return true }
           let marks = if collapsed() {
+            let is_comma = sf::comma_look()
+            let busy_w = if is_comma { comma_dot_side } else { 10.0 }
+            let dot_w = if is_comma { comma_dot_side } else { 6.0 }
             collections::opt_map_or(day_of(), 0.0, fn(d) {
-              (if d.running_count > 0 { 10.0 + folder_head_gap } else { 0.0 }) +
-              (if d.alert_count > 0 { 6.0 + folder_head_gap } else { 0.0 }) +
-              (if d.asking_count > 0 || d.unread_count > 0 { 6.0 + folder_head_gap } else { 0.0 }) +
+              (if d.running_count > 0 { (if sfbase::day_waits(d) { dot_side } else { busy_w }) + folder_head_gap } else { 0.0 }) +
+              (if d.alert_count > 0 { dot_w + folder_head_gap } else { 0.0 }) +
+              (if d.asking_count > 0 || d.unread_count > 0 { dot_w + folder_head_gap } else { 0.0 }) +
               (if d.chat_count > 0 { folder_count_w + folder_head_gap } else { 0.0 })
             })
           } else {

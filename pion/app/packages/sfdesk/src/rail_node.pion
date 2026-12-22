@@ -595,6 +595,14 @@ fn rail_hung_node(sq : view::View, at : () -> RailAt, shown : () -> Double, mark
 }
 
 ///|
+/// A chat mark hung on a rail square's corner (`14x14` room): uses `1pt` ring padding and `12pt` glyph in Comma look
+/// so the icon stays centered inside the rail cutout disc without overflowing.
+fn rail_chat_mark_node(ring : view::View, tone : () -> String) -> Unit {
+  ring.padding(.By(fn() { if sf::comma_look() { (1.0, 1.0, 1.0, 1.0) } else { (2.0, 2.0, 2.0, 2.0) } }), loc="src/sfdesk/rail_node.pion@stillfail") |> ignore
+  sfpages::chat_mark_node(ring, tone, comma_side=12.0)
+}
+
+///|
 /// A workspace in a window of its own, hung on its square's corner: the external mark a chat's row has for one.
 fn rail_apart_node(ring : view::View) -> Unit {
   ring.says(.By(fn() { Some(view::said(.Image, label=sf::t("web-pages.chatWindow.inWindow"))) })) |> ignore
@@ -829,7 +837,7 @@ fn rail_place_node(item : view::View, src : sfbase::Source, tips : sf::TipLayer,
     // hung on its ground's corner
     k.sq.show(fn() { tone() != "" && at().mark > 0.0 }, fn(m) {
       m.over(.Is(true), loc="src/sfdesk/rail_node.pion@stillfail") |> ignore
-      rail_hung_node(m, at, fn() { at().mark }, fn(ring) { sfpages::chat_mark_node(ring, tone) }, under?=under, glass?=glass)
+      rail_hung_node(m, at, fn() { at().mark }, fn(ring) { rail_chat_mark_node(ring, tone) }, under?=under, glass?=glass)
     }, loc="src/sfdesk/rail_node.pion@stillfail")
     k.sq.show(dot, fn(m) {
       m.over(.Is(true), loc="src/sfdesk/rail_node.pion@stillfail") |> ignore
@@ -921,7 +929,7 @@ fn rail_transfers_node(r : view::View, src : sfbase::Source, tips : sf::TipLayer
         sf::coming_mark_node(k.sq, fn() { going().percent.to_double() / 100.0 }, rail_icon_size, k.ink, loc="src/sfdesk/rail_node.pion@stillfail")
         k.sq.show(fn() { going().failed }, fn(m) {
           m.over(.Is(true), loc="src/sfdesk/rail_node.pion@stillfail") |> ignore
-          rail_hung_node(m, at, fn() { 1.0 }, fn(ring) { sfpages::chat_mark_node(ring, fn() { "alert" }) }, under?=under, glass?=glass)
+          rail_hung_node(m, at, fn() { 1.0 }, fn(ring) { rail_chat_mark_node(ring, fn() { "alert" }) }, under?=under, glass?=glass)
         }, loc="src/sfdesk/rail_node.pion@stillfail")
     })
     rail_transfers_key.v = Some(key)
@@ -968,7 +976,7 @@ fn rail_update_node(u : view::View, src : sfbase::Source, tips : sf::TipLayer, a
     |> ignore
     k.sq.show(rail_update_failed, fn(m) {
       m.over(.Is(true), loc="src/sfdesk/rail_node.pion@stillfail") |> ignore
-      rail_hung_node(m, at, fn() { 1.0 }, fn(ring) { sfpages::chat_mark_node(ring, fn() { "alert" }) }, under?=under, glass?=glass)
+      rail_hung_node(m, at, fn() { 1.0 }, fn(ring) { rail_chat_mark_node(ring, fn() { "alert" }) }, under?=under, glass?=glass)
     }, loc="src/sfdesk/rail_node.pion@stillfail")
   })
   |> ignore
@@ -1095,7 +1103,7 @@ fn rail_workspaces_node(r : view::View, src : sfbase::Source, tips : sf::TipLaye
           // another's: what waits there, as its rows' marks
           k.sq.show(fn() { kept_tone() != "" }, fn(m) {
             m.over(.Is(true), loc="src/sfdesk/rail_node.pion@stillfail") |> ignore
-            rail_hung_node(m, at, fn() { 1.0 }, fn(ring) { sfpages::chat_mark_node(ring, kept_tone) }, under?=under, glass?=glass)
+            rail_hung_node(m, at, fn() { 1.0 }, fn(ring) { rail_chat_mark_node(ring, kept_tone) }, under?=under, glass?=glass)
           }, loc="src/sfdesk/rail_node.pion@stillfail")
         })
         moved.row(id, row, key, row, fn() { true })
@@ -1139,7 +1147,7 @@ fn rail_workspaces_node(r : view::View, src : sfbase::Source, tips : sf::TipLaye
         // what waits in another not kept on the rail, as its row's mark
         k.sq.show(fn() { tone() != "" }, fn(m) {
           m.over(.Is(true), loc="src/sfdesk/rail_node.pion@stillfail") |> ignore
-          rail_hung_node(m, at, fn() { 1.0 }, fn(ring) { sfpages::chat_mark_node(ring, tone) }, under?=under, glass?=glass)
+          rail_hung_node(m, at, fn() { 1.0 }, fn(ring) { rail_chat_mark_node(ring, tone) }, under?=under, glass?=glass)
         }, loc="src/sfdesk/rail_node.pion@stillfail")
         // else an invitation waiting: the accent's dot
         k.sq.show(fn() { tone() == "" && sfpages::invitations_waiting(src).length() > 0 }, fn(m) {
