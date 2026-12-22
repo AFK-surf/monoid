@@ -5,8 +5,8 @@
    of a chat still at work. */
 @media (prefers-reduced-motion: no-preference) {
   .motion { --ease: cubic-bezier(.65, 0, .35, 1); }
-  .motion :where([data-play] :is(.g, .g > *, .stream i, .ln, .pop, .ty > span, .typed, .ph0, .send, .pill > i, .draw, .num.on, .fix, .row)) { animation-delay: calc(var(--s, 0) * 1s); animation-fill-mode: both; animation-timing-function: var(--ease); animation-play-state: paused; }
-  .motion :where([data-play].on :is(.g, .g > *, .stream i, .ln, .pop, .ty > span, .typed, .ph0, .send, .pill > i, .draw, .num.on, .fix, .row)) { animation-play-state: running; }
+  .motion :where([data-play] :is(.g, .g > *, .stream i, .ln, .pop, .ty > span, .typed, .ph0, .send, .pill > i, .draw, .num.on, .row)) { animation-delay: calc(var(--s, 0) * 1s); animation-fill-mode: both; animation-timing-function: var(--ease); animation-play-state: paused; }
+  .motion :where([data-play].on :is(.g, .g > *, .stream i, .ln, .pop, .ty > span, .typed, .ph0, .send, .pill > i, .draw, .num.on, .row)) { animation-play-state: running; }
 
   /* :where: these are what each kind below starts from. */
 
@@ -17,9 +17,8 @@
   .motion [data-play] .ln { animation-name: line; animation-duration: .28s; }
   .motion [data-play] .stream i { animation-name: show; animation-duration: .28s; animation-delay: calc(var(--s) * 1s + var(--i) * 38ms); }
 
-  /* A person's choice lands; the page beside the chat takes the fix. */
+  /* A person's choice lands. */
   .motion [data-play] .num.on { animation-name: unpicked; animation-duration: .35s; }
-  .motion [data-play] .fix { animation-name: too-wide; animation-duration: .7s; }
 
   /* Typing */
   .motion .ty::after { content: ""; position: absolute; left: 0; top: 50%; width: 1.5px; height: 1.2em; margin-top: -.6em; background: currentColor; }
@@ -57,5 +56,4 @@
 @keyframes fill { from { transform: scaleX(0); } }
 @keyframes wipe { from { clip-path: inset(0 100% 0 0); } to { clip-path: inset(0 0 0 0); } }
 @keyframes unpicked { from { background: var(--c-num); color: inherit; } }
-@keyframes too-wide { from { width: 320px; } }
 @keyframes draw { from { clip-path: inset(-4px 100% -4px 0); } to { clip-path: inset(-4px -4px -4px 0); } }
