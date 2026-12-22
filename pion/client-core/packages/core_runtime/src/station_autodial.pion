@@ -493,7 +493,7 @@ fn read_linked_workspaces(sess : RuntimeSession, skip : String = "", after_list 
   // Check subscriptions only for stale rows. An unfocused workspace with no viewers waits until focus returns.
   if after_list is Some(cached) && !sess.core.other_workspaces_on() {
     for ws in counts.keys() {
-      if cached.get(ws) is Some(n) && n > counts.get(ws).unwrap_or(n) && !ids.contains(ws) && workspace_watched_by_sub(sess, ws) {
+      if cached.get(ws) is Some(n) && n != counts.get(ws).unwrap_or(n) && !ids.contains(ws) && workspace_watched_by_sub(sess, ws) {
         ids.push(ws)
       }
     }
@@ -511,8 +511,8 @@ fn read_linked_workspaces(sess : RuntimeSession, skip : String = "", after_list 
       }
       continue
     }
-    // A smaller summary means the cached list still contains a removed station.
-    if after_list is Some(cached) && cached.get(ws) is Some(n) && n <= counts.get(ws).unwrap_or(n) {
+    // A different summary count means stations were added or removed since the cached workspace view.
+    if after_list is Some(cached) && cached.get(ws) is Some(n) && n == counts.get(ws).unwrap_or(n) {
       continue
     }
     // (keyed by the session it was asked in: a slow read of an earlier one never holds a newer one back)
@@ -520,10 +520,50 @@ fn read_linked_workspaces(sess : RuntimeSession, skip : String = "", after_list 
     if only_unfetched && sess.ws_detail_fetched.get(key).is_some() {
       guard counts.get(ws) is Some(expected) else { continue }
       guard cached_station_count(sess, ws) is Some(n) else { continue }
-      if n <= expected { continue }
+      if n == expected { continue }
     }
     read_workspace_view(sess, ws)
   }
+}
+
+let HUB_MISSING_STATION_COOLDOWN_MS : Int64 = 15000L
+
+/// Whether `station` is present in the cached workspace view's `stations` or `rigs` list.
+fn cached_workspace_has_station(sess : RuntimeSession, ws : String, station : String) -> Bool {
+  guard store::get_workspace(sess.db, ws) is sql::SqlResult::Ok(Some(row)) else { return false }
+  guard base_codec::json_parse(row.json) is base_codec::JsonParseResult::Ok(view) else { return false }
+  let has_in = fn(field : String) -> Bool {
+    guard base_codec::json_get(view, field) is Some(base_codec::Json::Arr(items)) else { return false }
+    for item in items {
+      if opt_str_param(item, "id") == Some(station) { return true }
+    }
+    false
+  }
+  has_in("stations") || has_in("rigs")
+}
+
+/// Self-heal Hub WS vs cached workspace roster split-brain: when Hub reports an online station not in the
+/// cached workspace view (`stations` or `rigs`), trigger a per-workspace cooldown-throttled `/v1/workspaces/<ws>` read.
+fn note_hub_online_station(sess : RuntimeSession, ws : String, station : String) -> Unit {
+  if sess.stopped || sess.cloud.is_none() || station.length() == 0 || !sess.core.can_read_workspace(ws) {
+    return
+  }
+  if cached_workspace_has_station(sess, ws, station) {
+    return
+  }
+  if needs_workspace_cloud_confirm(sess, ws) || sess.pending_live_ws_replay_seq.get(ws).is_some() {
+    return
+  }
+  if workspace_view_read_out(sess, ws) {
+    return
+  }
+  let key = sess.session_gen.to_string() + "|" + ws
+  let now = sess.core.rt.now()
+  if sess.hub_missing_station_refresh_at.get(key) is Some(last) && now >= last && now - last < HUB_MISSING_STATION_COOLDOWN_MS {
+    return
+  }
+  sess.hub_missing_station_refresh_at.set(key, now)
+  read_workspace_view(sess, ws)
 }
 
 /// A read of workspace `ws`'s view, asked as `seq`, out (`ws_detail_inflight`).
@@ -636,7 +676,7 @@ fn workspace_view_read_lost(sess : RuntimeSession, gen : Int64, ws : String, seq
     if !transient_event || !sess.core.membership.can_commit_workspace(ws, seq) { return }
     guard listed_station_counts(sess).get(ws) is Some(expected) else { return }
     guard cached_station_count(sess, ws) is Some(n) else { return }
-    if n <= expected { return }
+    if n == expected { return }
   } else if sess.core.membership.ws_commit_seq_of(ws) > latest {
     return
   }

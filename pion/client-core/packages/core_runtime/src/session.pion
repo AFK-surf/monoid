@@ -111,6 +111,8 @@ struct RuntimeSession {
   ws_detail_inflight : Map[String, Array[Int64]]
   /// The workspaces whose `/v1/workspaces/<ws>` committed fresh in this session, as `<session_gen>|<ws>` (`station_autodial.pion`).
   ws_detail_fetched : Map[String, Bool]
+  /// Monotonic timestamp (ms) of the last Hub-triggered refresh for a workspace with an uncached online station, as `<session_gen>|<ws>`.
+  hub_missing_station_refresh_at : Map[String, Int64]
   /// The workspaces whose views committed in the background since their pages were last told and their stations last
   /// dialled (`cloud_ops.pion` `cloud_commit_told_soon`): a wave of reads told once, after it, in one task.
   cloud_told_soon : Map[String, Bool]
@@ -455,6 +457,7 @@ fn clear_runtime_ephemeral_caches(sess : RuntimeSession) -> Unit {
   autodial_waits_let_go(sess)
   sess.ws_detail_inflight.clear()
   sess.ws_detail_fetched.clear()
+  sess.hub_missing_station_refresh_at.clear()
   ws_confirm_let_go(sess)
   clear_all_ws_confirm_401_state(sess)
   let mdks = sess.md_stores.keys()
@@ -577,6 +580,7 @@ fn stop_runtime_session(sess : RuntimeSession) -> Unit {
   sess.autodialed.clear()
   sess.ws_detail_inflight.clear()
   sess.ws_detail_fetched.clear()
+  sess.hub_missing_station_refresh_at.clear()
   ws_confirm_let_go(sess)
   clear_all_ws_confirm_401_state(sess)
   match sess.cloud {
@@ -673,6 +677,7 @@ fn new_runtime_session(
     autodial_wait_turn: 0,
     ws_detail_inflight: Map::new(),
     ws_detail_fetched: Map::new(),
+    hub_missing_station_refresh_at: Map::new(),
     cloud_told_soon: Map::new(),
     cloud_told_soon_gen: -1L,
     autodial_runs: 0,
