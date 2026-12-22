@@ -59,3 +59,93 @@ test "this machine's own chats are none of a workspace's, its home one's neither
   if !sees_ws(host_mesh::local_viewer(), local) { panic("their own person does not") }
   if sees_ws(host_mesh::local_viewer(), base_codec::json_null()) { panic("the home workspace's rows read here") }
 }
+
+test "take_local_logins writes profiles and localLogins in one config update" (w : World) {
+  let _ = station_sys::set_world(w)
+  let dir = station_sys::tmpdir() + "/sf-local-atomic-" + clock_monotonic_us().to_string()
+  let _ = station_sys::mkdir_p(dir)
+  let logins = match ll_json("[{\"runtime\":\"claude\",\"loggedIn\":true,\"usable\":true,\"email\":\"lin@example.com\"}]") { Arr(xs) => xs; _ => [] }
+  let before = host_upkeep::config_generation()
+  let made = take_local_logins(w, dir, logins)
+  let delta = host_upkeep::config_generation() - before
+  let cfg = base_codec::json_obj(read_config_obj(w, dir))
+  let profiles = values(prop(cfg, "profiles"))
+  let taken = string_items(prop(cfg, "localLogins"))
+  aas_rm(dir)
+  debug_assert(made == ["machine-claude"], "expected machine-claude adopted")
+  debug_assert(delta == 1, "expected exactly 1 config write, got " + delta.to_string())
+  debug_assert(profiles.length() == 1 && field(profiles[0], "id") == "machine-claude" && prop(profiles[0], "localOnly") is Bool(true), "expected localOnly profile")
+  debug_assert(taken == ["claude"], "expected localLogins [claude], got " + base_codec::json_stringify(prop(cfg, "localLogins")))
+}
+
+test "adopt_machine_profile_config records localLogins atomically and only on success when requested" {
+  let run = fn(initial : String, record : Bool, write_ok : Bool) -> (Result[String, (Int, String)], Int, Int, base_codec::Json) {
+    let calls : Array[Int] = [0]
+    let writes : Array[Int] = [0]
+    let saved : Array[base_codec::Json] = [ll_json(initial)]
+    let r = adopt_machine_profile_config(
+      "/unused",
+      "machine-claude",
+      "claude",
+      "Claude Code",
+      ll_json("{\"localOnly\":true}"),
+      "",
+      "already",
+      fn(change : (Array[(String, base_codec::Json)]) -> Result[Bool, String]) -> Result[Unit, String] {
+        calls[0] = calls[0] + 1
+        let fs = match ll_json(initial) { Obj(kvs) => kvs; _ => [] }
+        match change(fs) {
+          Ok(true) => {
+            if !write_ok { return Err("disk full") }
+            writes[0] = writes[0] + 1
+            saved[0] = base_codec::json_obj(fs)
+            Ok(())
+          }
+          Ok(false) => Ok(())
+          Err(e) => Err(e)
+        }
+      },
+      record_local_login=record,
+    )
+    (r, calls[0], writes[0], saved[0])
+  }
+  // record_local_login=true writes profiles and localLogins in a single callback.
+  let (r1, c1, w1, s1) = run("{}", true, true)
+  debug_assert(r1 == Ok("machine-claude") && c1 == 1 && w1 == 1, "expected 1 call and 1 write")
+  debug_assert(values(prop(s1, "profiles")).length() == 1, "expected 1 profile")
+  debug_assert(string_items(prop(s1, "localLogins")) == ["claude"], "expected [claude]")
+  // Existing runtime in localLogins is not duplicated.
+  let (r2, c2, w2, s2) = run("{\"localLogins\":[\"claude\"]}", true, true)
+  debug_assert(r2 == Ok("machine-claude") && c2 == 1 && w2 == 1, "expected 1 call and 1 write for dedup")
+  debug_assert(string_items(prop(s2, "localLogins")) == ["claude"], "expected deduplicated [claude]")
+  // Duplicate profile fails with 409 without writing or modifying localLogins.
+  let (r3, c3, w3, s3) = run("{\"profiles\":[{\"id\":\"machine-claude\",\"runtime\":\"claude\"}]}", true, true)
+  debug_assert(r3 == Err((409, "already")) && c3 == 1 && w3 == 0, "expected 409 without write")
+  debug_assert(base_codec::json_get(s3, "localLogins").is_none(), "expected localLogins untouched on 409")
+  // Write failure returns 500 without persisting profiles or localLogins.
+  let (r4, c4, w4, s4) = run("{}", true, false)
+  debug_assert(r4 == Err((500, "disk full")) && c4 == 1 && w4 == 0, "expected 500 without write")
+  debug_assert(values(prop(s4, "profiles")).length() == 0 && base_codec::json_get(s4, "localLogins").is_none(), "expected nothing persisted on write error")
+  // Default record_local_login=false does not touch localLogins.
+  let (r5, c5, w5, s5) = run("{}", false, true)
+  debug_assert(r5 == Ok("machine-claude") && c5 == 1 && w5 == 1, "expected 1 call and 1 write for default")
+  debug_assert(values(prop(s5, "profiles")).length() == 1 && base_codec::json_get(s5, "localLogins").is_none(), "expected localLogins omitted when false")
+  // Explicit default parameter omission matches false.
+  let calls6 : Array[Int] = [0]
+  let saved6 : Array[base_codec::Json] = [ll_json("{}")]
+  let r6 = adopt_machine_profile_config(
+    "/unused",
+    "machine-claude",
+    "claude",
+    "Claude Code",
+    ll_json("{}"),
+    "",
+    "already",
+    fn(change : (Array[(String, base_codec::Json)]) -> Result[Bool, String]) -> Result[Unit, String] {
+      calls6[0] = calls6[0] + 1
+      let fs : Array[(String, base_codec::Json)] = []
+      match change(fs) { Ok(_) => { saved6[0] = base_codec::json_obj(fs); Ok(()) }; Err(e) => Err(e) }
+    },
+  )
+  debug_assert(r6 == Ok("machine-claude") && calls6[0] == 1 && base_codec::json_get(saved6[0], "localLogins").is_none(), "expected omitted default not to write localLogins")
+}
