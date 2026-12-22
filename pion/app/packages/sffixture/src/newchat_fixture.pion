@@ -665,6 +665,8 @@ fn fix_combos(pins? : Bool) -> codec::Json {
   } else {
     [("claude-opus-5-5", "claude", "high", 0), ("gpt-6", "codex", "medium", 0), ("claude-opus-5-5", "claude", "high", 300), ("claude-sonnet-5", "claude", "low", 0), ("gpt-6", "codex", "high", 0)]
   }
+  // (one used here never, starred as the panel was changed to it)
+  if pins && !n.crowded { all.push(("gpt-6", "codex", "low", 0)) }
   // (at most four, as the core's: one taken out, the next of them in its place; those starred apart, every one)
   let key = fn(c : (String, String, String, Int)) { fix_combo_key(c.0, c.1, c.2, if c.3 > 0 { "\{c.3 * 1000}" } else { "" }) }
   let kept = collections::arr_filter(all, fn(c) { fix_pinned.contains(key(c)) == pins && !fix_forgotten.contains(fix_combo_key(c.0, c.1, c.2, if c.3 > 0 { "\{c.3 * 1000}" } else { "" })) })

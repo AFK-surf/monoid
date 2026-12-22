@@ -1386,8 +1386,8 @@ fn triple_body_node(b : view::View, src : sfbase::Source, station : String, of :
       []
     }
   }
-  // (the first level's one row lit: the one pressed while its model is picked, whatever goes with it is changed to under it;
-  // else the configuration it runs on exactly, else its model's own row, else a configuration of its model)
+  // (the first level's one row lit: the configuration it runs on exactly, else the one pressed while its model is picked,
+  // whatever goes with it is changed to under it, else its model's own row, else a configuration of its model)
   let same_model = fn() -> Option[String] {
     for x in combos() {
       if settings::text(Some(x), "model") == picked() { return Some(triple_combo_key(Some(x))) }
@@ -1398,12 +1398,35 @@ fn triple_body_node(b : view::View, src : sfbase::Source, station : String, of :
     let (used, lk) = first_ids()
     used.contains(picked()) || lk.contains(picked()) || flat()
   }
-  let lit_key = fn() -> String {
-    let (key, model) = contents.pressed.get()
-    if key != "" && model == picked() { return key }
-    for x in combos() {
-      if settings::flag(Some(x), "selected") { return triple_combo_key(Some(x)) }
+  // (a configuration that is how a starred model runs anyway is that model's row in the one list, said once, but one
+  // starred itself; read as the panel opens, so moving how hard it thinks never takes a row out)
+  let twice : signals::Ref[Option[Array[String]]] = signals::ref_new(Option::None)
+  let said_twice = fn() -> Array[String] {
+    match twice.v {
+      Some(ks) => ks
+      Option::None => {
+        let ks = collections::arr_filter_map(combos(), fn(x) {
+          if pinned_c.get().contains(triple_combo_key(Some(x))) { return None }
+          match model_of(settings::text(Some(x), "model")) {
+            Some(o) if settings::flag(Some(o), "liked") && triple_combo_is_usual(Some(x), settings::field(Some(o), "usual")) => Some(triple_combo_key(Some(x)))
+            _ => Option::None
+          }
+        })
+        if v() is Some(_) { twice.v = Some(ks) }
+        ks
+      }
     }
+  }
+  let lit_key = fn() -> String {
+    for x in combos() {
+      if settings::flag(Some(x), "selected") {
+        let k = triple_combo_key(Some(x))
+        return if said_twice().contains(k) { "model/" + picked() } else { k }
+      }
+    }
+    // (one taken out since it was pressed is no row)
+    let (key, model) = contents.pressed.get()
+    if key != "" && model == picked() && (key.starts_with("model/") || collections::arr_iter(combos()).any(fn(x) { triple_combo_key(Some(x)) == key })) { return key }
     if own_row() { return "model/" + picked() }
     same_model().unwrap_or("model/" + picked())
   }
@@ -1675,24 +1698,6 @@ fn triple_body_node(b : view::View, src : sfbase::Source, station : String, of :
     shown_order.v = ks
     ks
   }
-  // (a configuration that is how a starred model runs anyway is that model's row in the one list, said once; read
-  // as the panel opens, so moving how hard it thinks never takes a row out)
-  let twice : signals::Ref[Option[Array[String]]] = signals::ref_new(Option::None)
-  let said_twice = fn() -> Array[String] {
-    match twice.v {
-      Some(ks) => ks
-      Option::None => {
-        let ks = collections::arr_filter_map(combos(), fn(x) {
-          match model_of(settings::text(Some(x), "model")) {
-            Some(o) if settings::flag(Some(o), "liked") && triple_combo_is_usual(Some(x), settings::field(Some(o), "usual")) => Some(triple_combo_key(Some(x)))
-            _ => Option::None
-          }
-        })
-        twice.v = Some(ks)
-        ks
-      }
-    }
-  }
   let first_keys = fn() -> Array[String] {
     let groups : Array[(String, Array[String])] = []
     let ks = combos_shown()
@@ -1718,7 +1723,7 @@ fn triple_body_node(b : view::View, src : sfbase::Source, station : String, of :
         let k = signals::untracked(lit_key)
         let mut far = false
         for i, x in rows { if x == k { far = sheet && rows.length() - i > 4 } }
-        led.v = Some(if far { k } else { "" })
+        if v() is Some(_) { led.v = Some(if far { k } else { "" }) }
         if far { k } else { "" }
       }
     }
@@ -1923,10 +1928,11 @@ fn triple_body_node(b : view::View, src : sfbase::Source, station : String, of :
                   Option::None => Some(last.v)
                 }
               }
-              // (taken out: fading where it is, from the change that took it out, nothing to press there)
+              // (taken out: fading where it is, from the change that took it out, nothing to press there; put back as it
+              // leaves, whole again)
               let gone = fn() { collections::ordered_map_contains_mapkey(leaving.get(), k) }
               let fade = motion::Way::new(1.0)
-              r.reacts(at_start=false, gone, fn(g) { if g { fade.go(0.0, motion::tween(sf::leave_ms, ease=.Out), at=r.cause_at(), loc="src/sfpages/model_triple.pion@stillfail") } })
+              r.reacts(at_start=false, gone, fn(g) { fade.go(if g { 0.0 } else { 1.0 }, motion::tween(sf::leave_ms, ease=.Out), at=r.cause_at(), loc="src/sfpages/model_triple.pion@stillfail") })
               r.alpha(.By(fn() { fade.shown_on(r) }), loc="src/sfpages/model_triple.pion@stillfail") |> ignore
               // (the row lit says how it runs as it is changed under it: the one place that is said)
               let held = fn() { lit(k) }
@@ -3631,9 +3637,20 @@ fn triple_combo_row_node(r : view::View, src : sfbase::Source, station : String,
       pick_draft(src, station, of, contents, params())
     }
   }
+  // (lit while what goes with it is changed to under it, it says that and not its own: so its star is that one's, none
+  // yet or it would have a row, and there is nothing said there to take out)
+  let own = fn() { !on() || selected() }
+  let its_own = pinned
+  let pinned = fn() { own() && its_own() }
   // (starred, this configuration alone: its model's star is its model's)
   let star = fn() {
     let p = params()
+    if !signals::untracked(own) {
+      let now = settings::field(signals::untracked(o), "usual")
+      for k in ["runtime", "effort", "fast", "speed", "tui", "context"] {
+        p.set(k, settings::field(now, k).unwrap_or(codec::Json::Null))
+      }
+    }
     p.set("combo", codec::Json::True)
     p
   }
@@ -3661,7 +3678,7 @@ fn triple_combo_row_node(r : view::View, src : sfbase::Source, station : String,
     if signals::untracked(able) {
       let liked = signals::untracked(pinned)
       let entries = [Some(triple_star_item(src, station, of, star(), liked))]
-      if !liked { entries.push(Some(sf::menu_item_of(sf::t("common.remove"), forget, icon="trash", danger=true))) }
+      if !liked && signals::untracked(own) { entries.push(Some(sf::menu_item_of(sf::t("common.remove"), forget, icon="trash", danger=true))) }
       sf::menu(entries, from=sf::at_point(m.wx, m.wy), title=signals::untracked(fn() { triple_spaced(label()) }))
     }
   })
@@ -3733,8 +3750,8 @@ fn triple_combo_row_node(r : view::View, src : sfbase::Source, station : String,
 }
 
 ///|
-/// A configuration's row's key: its model, runtime, how hard it thinks, how fast and how much context, so two of one
-/// model are two.
+/// A configuration's row's key: its model, runtime, how hard it thinks, how fast, how much context and its run mode, so
+/// two of one model are two.
 fn triple_combo_key(x : Option[codec::Json]) -> String {
   let speed = settings::text(x, "speed")
   let fast = if speed != "" {
@@ -3750,7 +3767,7 @@ fn triple_combo_key(x : Option[codec::Json]) -> String {
     Some(codec::Json::Number(n, _)) => n.to_int64().to_string()
     _ => ""
   }
-  "combo/" + settings::text(x, "model") + "/" + settings::text(x, "runtime") + "/" + settings::text(x, "effort") + "/" + fast + "/" + context
+  "combo/" + settings::text(x, "model") + "/" + settings::text(x, "runtime") + "/" + settings::text(x, "effort") + "/" + fast + "/" + context + (if settings::flag(x, "tui") { "/tui" } else { "" })
 }
 
 ///|

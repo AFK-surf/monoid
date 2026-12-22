@@ -60,8 +60,11 @@ pub fn part_stars(keys : Array[String]) -> (Array[String], Array[base_codec::Jso
   (models, combos)
 }
 
+/// The most configurations starred a panel is told: as many as its history keeps, a page's bytes bounded by them.
+let combo_stars_most : Int = 64
+
 /// The configurations a control's panel offers: those used most and not starred, at most `CHOOSE_NEAR`, and those
-/// `starred`, all of them that still run, the first starred first.
+/// `starred` that still run, the last `combo_stars_most` of them, the first starred first.
 pub fn offered_combos(
   history : Array[base_codec::Json],
   starred : Array[base_codec::Json],
@@ -74,10 +77,10 @@ pub fn offered_combos(
   lang : String,
 ) -> (Array[base_codec::Json], Array[base_codec::Json]) {
   let ranked : Array[base_codec::Json] = []
-  for i in 0..<starred.length() {
+  for i in (if starred.length() > combo_stars_most { starred.length() - combo_stars_most } else { 0 })..<starred.length() {
     ranked.push(cj_with(starred[i], "count", base_codec::json_int(starred.length() - i)))
   }
-  let pins = frequent_combos(ranked, options, current, fixed, show_runtime, ultrafast_available, overview_known, lang, most=starred.length())
+  let pins = frequent_combos(ranked, options, current, fixed, show_runtime, ultrafast_available, overview_known, lang, most=ranked.length())
   let used : Array[base_codec::Json] = []
   for c in frequent_combos(history, options, current, fixed, show_runtime, ultrafast_available, overview_known, lang, most=CHOOSE_NEAR + pins.length()) {
     let mut pinned = false

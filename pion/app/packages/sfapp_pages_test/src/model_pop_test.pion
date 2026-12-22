@@ -576,6 +576,16 @@ test "wide, few models: a configuration used most taken out from its row's menu 
   t.run_for(ui::move_most_ms)
   if !(t.query(.Button, label="GPT-6 · Medium") is Some(_) && t.query(.Button, label="GPT-6 · High") is None) { panic("the one taken out was not put back") }
   if !(t.get(.Button, label="GPT-6 · Medium").rect == undone_at) { panic("the one put back is not where it was") }
+  // (put back while it still leaves: whole again, not left faded out)
+  let (gx, gy, gw, gh) = undone_at
+  t.right_click(gx + gw / 2.0, gy + gh / 2.0)
+  t.run_for(ui::move_most_ms)
+  t.click(.MenuItem, label="移除")
+  t.run_for(sf::leave_ms / 4.0)
+  t.click(.Button, label="撤销")
+  t.run_for(ui::move_most_ms)
+  let faded = collections::arr_iter(t.boxes_held()).any(fn(b) { b.kind == "text" && b.text == "GPT-6" && b.y >= gy && b.y < gy + gh && b.x >= gx && b.x < gx + gw && b.opacity < 1.0 })
+  if t.query(.Button, label="GPT-6 · Medium") is None || faded { panic("put back while it leaves, it stays faded out") }
   forget("GPT-6 · Medium")
   let audit_after = t.audit()
   // the rest taken out: no configuration, nor their name, the panel still open; the starred and the rest there
@@ -591,6 +601,129 @@ test "wide, few models: a configuration used most taken out from its row's menu 
     let held = page_faults("newchat")
     if !(collections::arr_filter(audit_before, fn(f) { !held.contains(f) }) == []) { panic("assert_eq failed at model_pop_test.mbt:469") }
     if !(collections::arr_filter(audit_after, fn(f) { !held.contains(f) }) == []) { panic("assert_eq failed at model_pop_test.mbt:487") }
+  }
+}
+
+///|
+test "a configuration changed under its row is starred as it now runs, its own as it was; changed to one that has a row, that row is lit" {
+  for win in [(1280.0, 800.0, 0), (390.0, 844.0, 2)] {
+    let calls : Array[(String, codec::Json)] = []
+    let base = sfapp::fixture_app("newchat-model")
+    let src : sfbase::Source = sfbase::Source::{ ..base, call: fn(name, params, done) {
+      calls.push((name, params))
+      (base.call)(name, params, done)
+    } }
+    let t = ui::Tester::new(fn(c) { sfapp::view(c, src) }, tree=sfapp::app_tree(src), w=win.0, h=win.1, platform=win.2)
+    t.run_for(sfapptest::squeeze_opening)
+    let phone = win.2 != 0
+    let item : view::Role = if phone { .Button } else { .MenuItem }
+    let effort = fn(at : Double, said : String) {
+      if phone {
+        let (x, y, w, h) = t.get(.Slider, label="思考深度").rect
+        t.tap(x + w * at, y + h / 2.0)
+      } else {
+        t.click(.Radio, label=said)
+      }
+      t.run_for(ui::move_most_ms)
+    }
+    let menu = fn(l : String) {
+      let (x, y, w, h) = t.get(.Button, label=l).rect
+      t.right_click(x + w / 2.0, y + h / 2.0)
+      t.run_for(ui::move_most_ms)
+    }
+    t.click(.Button, label="GPT-6 · Medium")
+    t.run_for(ui::move_most_ms)
+    effort(0.05, "Low")
+    if t.query(.Button, label="GPT-6 · Low") is None || t.query(.Button, label="GPT-6 · Medium") is Some(_) { panic("the row lit says what it is changed to") }
+    menu("GPT-6 · Low")
+    if t.query(item, label="移除") is Some(_) { panic("nothing it says there is among those used most") }
+    t.click(item, label="收藏")
+    t.run_for(ui::move_most_ms)
+    let said = collections::arr_filter(calls, fn(c) { c.0 == "pick.like" })
+    if said.length() != 1 { panic("starred once") }
+    let p = Some(said[0].1)
+    if !(settings::text(p, "model") == "gpt-6" && settings::text(p, "runtime") == "codex" && settings::text(p, "effort") == "low") { panic("another configuration is starred: " + said[0].1.stringify()) }
+    // (the one starred has a row of its own, lit; the one it was changed from says its own again)
+    let weight = fn(l : String) { collections::opt_map(words_in(t, t.get(.Button, label=l).rect, "GPT-6"), fn(b) { b.weight }).unwrap_or(0) }
+    if !(weight("GPT-6 · Low") > weight("GPT-6 · Medium")) { panic("the one starred is not the one lit") }
+  }
+}
+
+///|
+/// The model's panel of a new chat with what `of` makes of its topic `pick`.
+fn model_pop_pick(of : (collections::OrderedMap[String, codec::Json]) -> Unit, w : Double, h : Double, platform : Int) -> ui::Tester {
+  let base = sfapp::fixture_app("newchat-model")
+  let src : sfbase::Source = sfbase::Source::{ ..base, topic_read: fn(topic, params) {
+    settings::fixture_followed()
+    let snap = base.topic(topic, params).get().snapshot()
+    match snap.value {
+      Some(codec::Json::Object(o)) if topic == "pick" => {
+        let m = o.copy()
+        of(m)
+        sfbase::Topic::{ ..snap, value: Some(codec::Json::Object(m)) }
+      }
+      _ => snap
+    }
+  } }
+  let t = ui::Tester::new(fn(c) { sfapp::view(c, src) }, tree=sfapp::app_tree(src), w=w, h=h, platform=platform)
+  t.run_for(sfapptest::squeeze_opening)
+  t
+}
+
+///|
+/// A configuration of Opus 5.5 at High as the core says one, in a terminal or not.
+fn opus_high(text : String, tui : Bool, selected : Bool) -> codec::Json {
+  let flag = fn(b : Bool) { if b { codec::Json::True } else { codec::Json::False } }
+  let m = collections::ordered_map_from_array([("model", codec::Json::String("claude-opus-5-5")), ("runtime", codec::Json::String("claude")), ("effort", codec::Json::String("high")), ("name", codec::Json::String("Opus 5.5")), ("text", codec::Json::String(text)), ("selected", flag(selected))])
+  if tui { m.set("tui", codec::Json::True) }
+  codec::Json::Object(m)
+}
+
+///|
+test "two configurations apart in their run mode alone are two rows, one starred, the other not" {
+  let t = model_pop_pick(fn(m) {
+    m.set("combos", codec::Json::Array([opus_high("High", false, true)]))
+    m.set("pins", codec::Json::Array([opus_high("High · TUI", true, false)]))
+  }, 1280.0, 800.0, 0)
+  let (print, tui) = (t.get(.Button, label="Opus 5.5 · High").rect, t.get(.Button, label="Opus 5.5 · High · TUI").rect)
+  if print.1 == tui.1 { panic("the two are one row") }
+  let weight = fn(r : (Double, Double, Double, Double)) { collections::opt_map(words_in(t, r, "Opus 5.5"), fn(b) { b.weight }).unwrap_or(0) }
+  if !(weight(print) > weight(tui)) { panic("the one it runs on alone is drawn picked") }
+  let menu = fn(r : (Double, Double, Double, Double)) {
+    t.right_click(r.0 + r.2 / 2.0, r.1 + r.3 / 2.0)
+    t.run_for(ui::move_most_ms)
+  }
+  menu(tui)
+  if t.query(.MenuItem, label="取消收藏") is None { panic("the terminal's is starred") }
+  t.key(ui::key_escape)
+  t.run_for(ui::move_most_ms)
+  menu(print)
+  if t.query(.MenuItem, label="收藏") is None { panic("the other is not") }
+}
+
+///|
+test "a starred model that runs as a configuration used most does is said once, its row drawn picked as the panel opens" {
+  for win in [(1280.0, 800.0, 0), (390.0, 844.0, 2)] {
+    sffixture::new_fix.liked.clear()
+    let t = model_pop_pick(fn(m) {
+      m.set("combos", codec::Json::Array([opus_high("High", false, true)]))
+      m.set("pins", codec::Json::Array([]))
+      m.set("liked", codec::Json::Array([codec::Json::String("claude-opus-5-5")]))
+      m.set("options", codec::Json::Array(collections::arr_map(settings::items(Some(codec::Json::Object(m)), "options"), fn(o) {
+        match o {
+          codec::Json::Object(f) if settings::text(Some(o), "model") == "claude-opus-5-5" => {
+            let g = f.copy()
+            g.set("liked", codec::Json::True)
+            g.set("usual", codec::Json::Object(collections::ordered_map_from_array([("runtime", codec::Json::String("claude")), ("effort", codec::Json::String("high"))])))
+            codec::Json::Object(g)
+          }
+          _ => o
+        }
+      })))
+    }, win.0, win.1, win.2)
+    if t.query(.Button, label="Opus 5.5 · High") is Some(_) { panic("said twice at \{win.0}") }
+    let weight = fn(l : String) { collections::opt_map(words_in(t, t.get(.Button, label=l).rect, l), fn(b) { b.weight }).unwrap_or(0) }
+    if !(weight("Opus 5.5") > weight("Sonnet 5")) { panic("no row is drawn picked at \{win.0}") }
   }
 }
 

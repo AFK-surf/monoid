@@ -407,7 +407,8 @@ test "pick: the panel of a new chat's control: drafted, saved, kept; starred, fo
   ch_must(ch_text(ch_pick(core, 46, ch_st("st1"), "new"), ["pins"]).contains("gpt-6-astra"), "its model unstarred leaves it")
   let _ = ch_ok(core, 47, "pick.like", "{" + combo + ",\"combo\":true,\"liked\":false}")
   let plain = ch_pick(core, 48, ch_st("st1"), "new")
-  ch_must(ch_text(plain, ["pins"]) == "[]" && ch_text(plain, ["combos"]).contains("gpt-6-astra"), "among those used most again")
+  let plain_said = ch_text(plain, [])
+  ch_must(!plain_said.contains("\"pins\"") && ch_text(plain, ["combos"]).contains("gpt-6-astra"), "among those used most again")
   let _ = ch_ok(core, 49, "pick.forget", "{" + combo + "}")
   // the device's terminal mode: its own record, shown where the station runs it
   let saved_docs : Array[String] = []

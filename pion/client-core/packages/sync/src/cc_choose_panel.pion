@@ -1442,7 +1442,7 @@ fn ClientCore::choose_pick_view(self : ClientCore, station : String, of_name : S
   out.push(("saveText", base_codec::json_str(save_text)))
   out.push(("borrow", borrow))
   out.push(("combos", choose_combo_views(used_combos)))
-  out.push(("pins", choose_combo_views(pins)))
+  if pins.length() > 0 { out.push(("pins", choose_combo_views(pins))) }
   out.push(("liked", base_codec::json_arr(liked)))
   out.push(("makers", base_codec::json_arr(makers)))
   let block = if choose_hub_workspace(station) != "" { base_codec::Json::Null } else { self.choose_safe_mode_block(station, None) }

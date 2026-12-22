@@ -211,7 +211,19 @@ test "小屏 touch: 新对话's 模型 sheet over the focused composer rises at 
   if !((y_down - y_search).abs() < 1.0 && (h_down - h_search).abs() < 1.0) { panic("assertion failed at sheet_focus_wbtest.mbt:201: pointer-down keeps sheet at \{dmath::format_double_shortest(y_search)}+\{dmath::format_double_shortest(h_search)}, got \{dmath::format_double_shortest(y_down)}+\{dmath::format_double_shortest(h_down)}") }
   t.release(bx + bw / 2.0, by + bh / 2.0)
   sheet_rested(t, "sf-present")
-  if t.query(.Button, label="Sonnet 5") is None { panic("the maker's models, a step further") }
+  // (a model there taken, then confirmed: the sheet sinks whole, the composer's keyboard given back once it has gone)
+  t.click(.Button, label="Sonnet 5")
+  t.draw()
+  if !(sffixture::new_fix.d_model == "claude-sonnet-5" && t.query(view::Role::Dialog) is Some(_)) { panic("the model is not drafted in the sheet still open") }
+  t.set_ime_inset(0.0)
+  t.resize_next(390.0, 844.0)
+  sheet_rested(t, "sf-present")
+  t.click(.Button, label="确认")
+  if !(sffixture::new_fix.model == "claude-sonnet-5") { panic("the model is not confirmed") }
+  if t.ime().0 { panic("the keyboard is up before the sheet has gone") }
+  sheet_rested(t, "sf-present")
+  if t.query(view::Role::Dialog) is Some(_) { panic("the sheet is still there") }
+  if !(t.ime().0) { panic("the composer's keyboard is not given back") }
 }
 
 ///|
