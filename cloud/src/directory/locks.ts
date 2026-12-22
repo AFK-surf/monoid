@@ -657,14 +657,15 @@ export class DirectoryLocks {
     return { devices };
   }
 
-  /** Operator read-only view of all devices that asked for credentials in the workspace in the last 31 days, plus its current members. */
-  adminDevices(workspace: string): { devices: DeviceView[]; members: { sub: string; email: string; role: Role }[] } {
+  /** Operator read-only view of all devices that asked for credentials in the workspace in the last `days` days (default 31, max 365), plus its current members. */
+  adminDevices(workspace: string, days = 31): { devices: DeviceView[]; members: { sub: string; email: string; role: Role }[] } {
     if (!this.#db.one("SELECT id FROM workspaces WHERE id = ?", workspace)) fail(404, "workspace_not_found");
+    const windowDays = Number.isInteger(days) && days >= 1 && days <= 365 ? days : fail(400, "invalid_days");
     this.flushDevices(true);
     const devices = this.#db.rows(
       `SELECT d.sub, COALESCE(u.email, '') AS email, d.device, d.base, d.kind, d.label, d.first_seen, d.last_seen FROM devices d LEFT JOIN users u ON u.sub = d.sub
         WHERE d.workspace = ? AND d.last_seen >= ? AND d.sub IN (SELECT sub FROM members WHERE workspace = ?) ORDER BY d.sub, d.last_seen DESC`,
-      workspace, nowSeconds() - 31 * 86400, workspace,
+      workspace, nowSeconds() - windowDays * 86400, workspace,
     ) as unknown as DeviceView[];
     const members = this.#db.rows(
       `SELECT m.sub, COALESCE(u.email, '') AS email, m.role FROM members m LEFT JOIN users u ON u.sub = m.sub WHERE m.workspace = ? ORDER BY m.sub`,

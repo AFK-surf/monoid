@@ -1327,11 +1327,14 @@ async function handleAdmin(request: Request, env: Env, path: string, actor: Admi
   // One workspace's page, read alone.
   const wsItem = RE_WS_ITEM.exec(path);
   if (wsItem && method === "GET") return directory(() => dir.adminWorkspace(wsItem[1]!));
-  // One workspace's devices (last 31 days from Directory) and members' active Account DO sessions (read-only).
+  // One workspace's devices (last `days` days from Directory, default 31, max 365) and members' active Account DO sessions (read-only).
   const wsDevices = RE_WS_DEVICES.exec(path);
   if (wsDevices && method === "GET") {
+    const rawDays = new URL(request.url).searchParams.get("days");
+    const days = rawDays === null ? 31 : /^[0-9]+$/.test(rawDays) ? Number(rawDays) : NaN;
+    if (!Number.isInteger(days) || days < 1 || days > 365) return reply({ error: "invalid_days" }, 400);
     return directory(async () => {
-      const { devices, members } = await readDirectory(env, (d) => d.adminDevices(wsDevices[1]!));
+      const { devices, members } = await readDirectory(env, (d) => d.adminDevices(wsDevices[1]!, days));
       const sessions: { sub: string; email: string; role: Role; id: string; name: string; created_at: number; expires_at: number; refresh_expires_at: number }[] = [];
       for (let i = 0; i < members.length; i += 16) {
         const batch = await Promise.all(
