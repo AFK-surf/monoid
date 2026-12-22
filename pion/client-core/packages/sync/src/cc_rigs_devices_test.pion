@@ -4,6 +4,11 @@
 
 import "base_codec"
 import "effect"
+import "present"
+import "protocol"
+import "sql"
+import "sqlite_shell"
+import "store"
 
 fn rdc_put_workspace(core : ClientCore) -> Unit {
   let raw = "{\"id\":\"" + OPS_WS + "\",\"name\":\"W\",\"role\":\"member\",\"stations\":[{\"id\":\"st1\",\"name\":\"Maple\"},{\"id\":\"st2\",\"name\":\"Oak\"}],\"rigs\":[{\"id\":\"rig1\",\"name\":\"Pi\",\"owner\":\"u-alice\",\"owner_email\":\"lin@example.com\",\"owner_name\":\"Lin\"}]}"
@@ -237,3 +242,691 @@ test "rigs: nothing held past the account or the station let go of; a read answe
   let _ = core.membership.install_pending_auth_confirm(OPS_WS, gen, 2L)
   rdc_must(rdc_sub(core, 5, "rigs").contains("\"waiting\":true") && rdc_sub(core, 6, "devices").contains("\"waiting\":true"), "waiting while confirmed again")
 }
+
+// ── W188 regression tests & 5-round AB/BA benchmark ──
+
+fn rdc_sql_open_core(rt : effect::Runtime, sh : sqlite_shell::SqliteShell, acct : String, doc : String) -> ClientCore {
+  seed_empty_account(sh, acct)
+  let h = match store::open_account_db(sh.sh, acct) {
+    sql::SqlResult::Ok(x) => x
+    sql::SqlResult::Err(e) => panic("rdc open_account_db: " + e.message)
+  }
+  let st = HeldStation::new()
+  let core = ClientCore::new(OPS_WS, OPS_WS + "/st0", rt, h.db, st.transport(), fn() -> Unit {})
+  let _ = core.set_db_account_sub("u-alice")
+  core.membership.set_unauthenticated(false)
+  let _ = core.membership.bind_station(OPS_WS, OPS_WS + "/st0")
+  core.auth_store.register_account(views::StoredAccount::{
+    sub: "u-alice",
+    email: "lin@example.com",
+    name: "Lin",
+    picture: "",
+    access: "acc-1",
+    refresh: "ref-1",
+    access_expires: 0L,
+  })
+  if doc.length() > 0 {
+    // Seed via raw SQL so cold `rigs_devices_shown` hits SQLite as a real cold open does (not row_cache_on_workspace_upsert).
+    match core.db.run(sql_workspace_put(), params=[base_codec::json_str(OPS_WS), base_codec::json_str(doc), base_codec::json_int64(1000L)]) {
+      sql::SqlResult::Ok(_) => ()
+      sql::SqlResult::Err(e) => panic("rdc seed workspace: " + e.message)
+    }
+  }
+  core
+}
+
+fn rdc_topic(name : String) -> protocol::Topic {
+  protocol::Topic::{ name, params: [("workspace", base_codec::json_str(OPS_WS))] }
+}
+
+fn rdc_sql_steps_since(sh : sqlite_shell::SqliteShell, from : Int) -> Int64 {
+  let mut steps = 0L
+  for i in from..<sh.ran_steps.length() {
+    steps += sh.ran_steps[i]
+  }
+  steps
+}
+
+fn rdc_answer_with_etag(st : HeldStation, label : String, nth : Int, status : Int, etag : String, body : String) -> Unit {
+  let mut n = 0
+  for i in 0..<st.held.length() {
+    let (l, k) = st.held[i]
+    if l == label {
+      if n == nth {
+        let headers = if etag.length() > 0 { [("etag", etag)] } else { [] }
+        k(effect::Exit::Succeeded(HttpReply::{ status, headers, body: body.to_bytes() }))
+        return
+      }
+      n += 1
+    }
+  }
+  panic("no " + label + " #" + nth.to_string())
+}
+
+fn rdc_fleet_workspace_doc(station_count : Int, rig_count : Int, pad_members : Int) -> String {
+  let stations : Array[base_codec::Json] = []
+  for s in 0..<station_count {
+    stations.push(base_codec::json_obj([
+      ("id", base_codec::json_str("st" + s.to_string())),
+      ("name", base_codec::json_str("Station " + s.to_string())),
+    ]))
+  }
+  let rigs : Array[base_codec::Json] = []
+  for r in 0..<rig_count {
+    rigs.push(base_codec::json_obj([
+      ("id", base_codec::json_str("rig-" + r.to_string())),
+      ("name", base_codec::json_str("Rig " + r.to_string())),
+      ("owner", base_codec::json_str(if r % 2 == 0 { "u-alice" } else { "u-bob" })),
+      ("owner_email", base_codec::json_str(if r % 2 == 0 { "lin@example.com" } else { "bob@example.com" })),
+      ("owner_name", base_codec::json_str(if r % 2 == 0 { "Lin" } else { "Bob" })),
+    ]))
+  }
+  let members : Array[base_codec::Json] = []
+  for m in 0..<pad_members {
+    members.push(base_codec::json_obj([
+      ("sub", base_codec::json_str("u-m-" + m.to_string())),
+      ("email", base_codec::json_str("member" + m.to_string() + "@example.com")),
+      ("name", base_codec::json_str("Member Padding Name " + m.to_string() + " for realistic 60KB workspace doc")),
+      ("role", base_codec::json_str("member")),
+    ]))
+  }
+  base_codec::json_stringify(base_codec::json_obj([
+    ("id", base_codec::json_str(OPS_WS)),
+    ("name", base_codec::json_str("Fleet")),
+    ("role", base_codec::json_str("member")),
+    ("stations", base_codec::json_arr(stations)),
+    ("rigs", base_codec::json_arr(rigs)),
+    ("members", base_codec::json_arr(members)),
+  ]))
+}
+
+fn rdc_fleet_rigs_json(s : Int, rig_count : Int) -> String {
+  let rigs : Array[base_codec::Json] = []
+  for r in 0..<rig_count {
+    let devs : Array[base_codec::Json] = []
+    for d in 0..<4 {
+      devs.push(base_codec::json_obj([
+        ("id", base_codec::json_str("r" + r.to_string() + "-d" + d.to_string())),
+        ("name", base_codec::json_str("Dev " + d.to_string())),
+        ("kind", base_codec::json_str("serial")),
+        ("target", base_codec::json_str("/dev/tty" + d.to_string())),
+        ("baud", base_codec::json_int(115200)),
+        ("open", base_codec::json_bool((s + d) % 2 == 0)),
+      ]))
+    }
+    rigs.push(base_codec::json_obj([
+      ("id", base_codec::json_str("rig-" + r.to_string())),
+      ("at", base_codec::json_int((s * 7 + r * 3) % 100)),
+      ("reached", base_codec::json_bool(s % 2 == 0)),
+      ("open", base_codec::json_bool(s % 3 == 0)),
+      ("vouched", base_codec::json_bool(s == 5)),
+      ("grants", base_codec::json_arr([
+        base_codec::json_obj([("request", base_codec::json_str("gw-" + s.to_string() + "-" + r.to_string())), ("station", base_codec::json_str("st" + ((s + 1) % 50).to_string())), ("exp", base_codec::json_int(100))]),
+        base_codec::json_obj([("request", base_codec::json_str("gd-" + s.to_string() + "-" + r.to_string())), ("device", base_codec::json_str("r" + r.to_string() + "-d0")), ("station", base_codec::json_str("st0"))]),
+      ])),
+      ("requests", base_codec::json_arr([
+        base_codec::json_obj([("id", base_codec::json_str("qr-" + s.to_string() + "-" + r.to_string())), ("status", base_codec::json_str("pending"))]),
+        base_codec::json_obj([("id", base_codec::json_str("qd-" + s.to_string() + "-" + r.to_string())), ("device", base_codec::json_str("r" + r.to_string() + "-d0")), ("status", base_codec::json_str("pending"))]),
+      ])),
+      ("devices", base_codec::json_arr(devs)),
+    ]))
+  }
+  base_codec::json_stringify(base_codec::json_obj([("workspace", base_codec::json_str(OPS_WS)), ("rigs", base_codec::json_arr(rigs))]))
+}
+
+fn rdc_fleet_devices_json(s : Int) -> String {
+  base_codec::json_stringify(base_codec::json_obj([
+    ("workspace", base_codec::json_str(OPS_WS)),
+    ("devices", base_codec::json_arr([
+      base_codec::json_obj([("id", base_codec::json_str("wd-" + s.to_string())), ("name", base_codec::json_str("Whole " + s.to_string())), ("kind", base_codec::json_str("airplay")), ("target", base_codec::json_str("t"))]),
+    ])),
+    ("phones", base_codec::json_arr([
+      base_codec::json_obj([
+        ("id", base_codec::json_str("phone-" + (s % 5).to_string())),
+        ("name", base_codec::json_str("Phone " + s.to_string())),
+        ("target", base_codec::json_str("adb-" + s.to_string())),
+        ("ownerEmail", base_codec::json_str(if s % 2 == 0 { "lin@example.com" } else { "bob@example.com" })),
+        ("online", base_codec::json_bool(s >= 45)),
+        ("open", base_codec::json_bool(s == 0)),
+        ("grants", base_codec::json_arr([
+          base_codec::json_obj([
+            ("request", base_codec::json_str("pg-" + s.to_string())),
+            ("session", base_codec::json_str("sess-" + s.to_string())),
+            ("chat", base_codec::json_str("chat-" + s.to_string())),
+            ("title", base_codec::json_str("Phone task " + s.to_string())),
+            ("by", base_codec::json_str("lin@example.com")),
+            ("timeoutKind", base_codec::json_str("hour")),
+            ("timeoutSeconds", base_codec::json_int(3600)),
+            ("exp", base_codec::json_int(100 + s)),
+            ("until", base_codec::json_int(50 + s)),
+          ]),
+        ])),
+      ]),
+    ])),
+  ]))
+}
+
+test "rigs: rigs_devices_shown reuses cached workspace_doc and handles invalid docs safely" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let doc = rdc_fleet_workspace_doc(2, 2, 20)
+  let core = rdc_sql_open_core(rt, sh, "rdc-ws-cache", doc)
+  let from_cold = sh.ran.length()
+  let p_cold = core.station_searches.workspace_parses
+  core.rigs_devices_shown(rdc_topic("devices"))
+  let ws_cold = co_ran(sh, from_cold, "FROM workspace")
+  let parses_cold = core.station_searches.workspace_parses - p_cold
+  rdc_must(ws_cold == 1, "cold rigs_devices_shown reads workspace once, got " + ws_cold.to_string())
+  rdc_must(parses_cold == 1L, "cold rigs_devices_shown parses once, got " + parses_cold.to_string())
+
+  let from_warm = sh.ran.length()
+  let p_warm = core.station_searches.workspace_parses
+  core.rigs_devices_shown(rdc_topic("devices"))
+  core.rigs_devices_shown(rdc_topic("rigs"))
+  let ws_warm = co_ran(sh, from_warm, "FROM workspace")
+  let parses_warm = core.station_searches.workspace_parses - p_warm
+  rdc_must(ws_warm == 0, "warm rigs_devices_shown issues 0 workspace SQL, got " + ws_warm.to_string())
+  rdc_must(parses_warm == 0L, "warm rigs_devices_shown parses 0 times, got " + parses_warm.to_string())
+  // In-handle upsert with changed JSON invalidates workspace_doc and parses once on next shown (0 SQL via row cache).
+  let doc2 = rdc_fleet_workspace_doc(3, 2, 20)
+  match store::upsert_workspace(core.db, OPS_WS, doc2, confirmed=Some(2000L)) {
+    sql::SqlResult::Ok(_) => ()
+    sql::SqlResult::Err(e) => panic("rdc upsert invalidation: " + e.message)
+  }
+  let p_after = core.station_searches.workspace_parses
+  core.rigs_devices_shown(rdc_topic("devices"))
+  rdc_must(core.station_searches.workspace_parses - p_after == 1L, "upsert invalidates workspace_doc")
+  let p_after_warm = core.station_searches.workspace_parses
+  core.rigs_devices_shown(rdc_topic("rigs"))
+  rdc_must(core.station_searches.workspace_parses - p_after_warm == 0L, "post-upsert warm shown parses 0 times")
+  let _ = core.db.close()
+
+  // Missing, empty, non-object, wrong workspace id, and corrupt JSON must all yield [].
+  let bad_docs = ["", "[]", "{\"id\":\"other\",\"stations\":[{\"id\":\"st0\",\"name\":\"X\"}]}", "{bad"]
+  for i in 0..<bad_docs.length() {
+    let brt = effect::Runtime::new()
+    let bdb = SimAccountDb::new(brt)
+    let bst = HeldStation::new()
+    let bcore = ops_core(brt, bdb, bst)
+    if i > 0 {
+      let _ = bcore.db.run(sql_workspace_put(), params=[base_codec::json_str(OPS_WS), base_codec::json_str(bad_docs[i]), base_codec::json_int64(1000L)])
+    }
+    bcore.rigs_devices_shown(rdc_topic("devices"))
+    let _ = brt.run_ready()
+    rdc_must(rdc_asked(bst, "GET /rigs") == 0 && rdc_asked(bst, "GET /devices") == 0, "bad doc #" + i.to_string() + " reads nothing")
+  }
+}
+
+test "devices: 100x 304 replies trigger zero redundant push_rigs_devices recomputes" {
+  let rt = effect::Runtime::new()
+  let sim_db = SimAccountDb::new(rt)
+  let st0 = HeldStation::new()
+  let core = ops_core(rt, sim_db, st0)
+  let doc = rdc_fleet_workspace_doc(50, 25, 0)
+  let _ = core.db.run(sql_workspace_put(), params=[base_codec::json_str(OPS_WS), base_codec::json_str(doc), base_codec::json_int64(1000L)])
+  // ops_core mounts st0 on OPS_WS/st1; register every other station explicitly.
+  let stations : Array[HeldStation] = []
+  for s in 0..<50 {
+    if s == 1 {
+      stations.push(st0)
+    } else {
+      let st = HeldStation::new()
+      stations.push(st)
+      core.register_station_transport(OPS_WS + "/st" + s.to_string(), st.transport(), workspace=OPS_WS)
+    }
+  }
+  let _ = rdc_sub(core, 1, "devices")
+  let _ = rt.run_ready()
+  for s in 0..<50 {
+    rdc_answer_with_etag(stations[s], "GET /rigs", 0, 200, "\"r-" + s.to_string() + "\"", rdc_fleet_rigs_json(s, 25))
+    rdc_answer_with_etag(stations[s], "GET /devices", 0, 200, "\"d-" + s.to_string() + "\"", rdc_fleet_devices_json(s))
+  }
+  let _ = rt.run_ready()
+  rdc_must(core.rigs_devices.held.length() == 100, "all 100 lists held")
+
+  let pushes = [0]
+  core.event_sink = Some(fn(_ev, _gen) {
+    pushes[0] += 1
+    true
+  })
+  core.rigs_devices_shown(rdc_topic("devices"))
+  let _ = rt.run_ready()
+  for s in 0..<50 {
+    rdc_answer_with_etag(stations[s], "GET /rigs", 1, 304, "\"r-" + s.to_string() + "\"", "")
+    rdc_answer_with_etag(stations[s], "GET /devices", 1, 304, "\"d-" + s.to_string() + "\"", "")
+  }
+  let _ = rt.run_ready()
+  rdc_must(pushes[0] == 0, "100x 304 replies must trigger 0 push_rigs_devices recomputes, got " + pushes[0].to_string())
+
+  // Freshly parsed identical payloads passed directly to rd_take also skip pushes.
+  for s in 0..<50 {
+    core.rd_take("rigs", OPS_WS + "/st" + s.to_string(), rdc_said_json(rdc_fleet_rigs_json(s, 25)))
+    core.rd_take("devices", OPS_WS + "/st" + s.to_string(), rdc_said_json(rdc_fleet_devices_json(s)))
+  }
+  rdc_must(pushes[0] == 0, "identical fresh JSON rd_take must trigger 0 pushes, got " + pushes[0].to_string())
+}
+
+test "rigs/devices: rd_take pushes on content, key-order, number-repr, station_gen, first, and drop_stations changes" {
+  // Direct rd_json_exact_eq invariants.
+  let nan = base_codec::json_num(0.0 / 0.0)
+  rdc_must(rd_json_exact_eq(nan, nan), "NaN equals NaN")
+  rdc_must(!rd_json_exact_eq(rdc_said_json("1"), rdc_said_json("1.0")), "1 != 1.0")
+  rdc_must(!rd_json_exact_eq(rdc_said_json("0"), rdc_said_json("-0")), "0 != -0")
+  rdc_must(!rd_json_exact_eq(rdc_said_json("{\"a\":1,\"b\":2}"), rdc_said_json("{\"b\":2,\"a\":1}")), "obj key order matters")
+  rdc_must(rd_json_exact_eq(rdc_said_json("{\"a\":1,\"b\":[2,3]}"), rdc_said_json("{\"a\":1,\"b\":[2,3]}")), "identical nested JSON")
+
+  let rt = effect::Runtime::new()
+  let sim_db = SimAccountDb::new(rt)
+  let st = HeldStation::new()
+  let core = ops_core(rt, sim_db, st)
+  rdc_put_workspace(core)
+  let addr = OPS_WS + "/st1"
+  let _ = rdc_sub(core, 1, "devices")
+  let pushes = [0]
+  let last_ev : Array[String] = [""]
+  core.event_sink = Some(fn(ev, _gen) {
+    pushes[0] += 1
+    last_ev[0] = protocol::encode_core_event(ev).0
+    true
+  })
+
+  let p_base = "{\"workspace\":\"" + OPS_WS + "\",\"devices\":[],\"phones\":[{\"id\":\"p1\",\"online\":false,\"grants\":[{\"request\":\"r1\",\"session\":\"s\",\"chat\":\"c\",\"title\":\"t\",\"by\":\"lin@example.com\",\"timeoutKind\":\"hour\",\"timeoutSeconds\":3600,\"exp\":1,\"until\":2}]}]}"
+  // (5a) First rd_take pushes.
+  core.rd_take("devices", addr, rdc_said_json(p_base))
+  rdc_must(pushes[0] == 1, "first rd_take pushes")
+  core.rd_take("devices", addr, rdc_said_json(p_base))
+  rdc_must(pushes[0] == 1, "repeat identical rd_take skipped")
+
+  // (1) Content field change pushes.
+  let p_content = "{\"workspace\":\"" + OPS_WS + "\",\"devices\":[],\"phones\":[{\"id\":\"p1\",\"online\":true,\"grants\":[{\"request\":\"r1\",\"session\":\"s\",\"chat\":\"c\",\"title\":\"t\",\"by\":\"lin@example.com\",\"timeoutKind\":\"hour\",\"timeoutSeconds\":3600,\"exp\":1,\"until\":2}]}]}"
+  core.rd_take("devices", addr, rdc_said_json(p_content))
+  rdc_must(pushes[0] == 2 && last_ev[0].contains("\"online\":true"), "content change pushes")
+
+  // (2) Object key-order change in phone.grants pushes and held keeps new order.
+  let p_order = "{\"workspace\":\"" + OPS_WS + "\",\"devices\":[],\"phones\":[{\"id\":\"p1\",\"online\":true,\"grants\":[{\"request\":\"r1\",\"session\":\"s\",\"chat\":\"c\",\"title\":\"t\",\"by\":\"lin@example.com\",\"timeoutSeconds\":3600,\"timeoutKind\":\"hour\",\"exp\":1,\"until\":2}]}]}"
+  core.rd_take("devices", addr, rdc_said_json(p_order))
+  let held_order = match core.rigs_devices.held.get("devices\n" + addr) {
+    Some(h) => base_codec::json_stringify(h.said)
+    None => ""
+  }
+  rdc_must(pushes[0] == 3 && held_order.contains("\"timeoutSeconds\":3600,\"timeoutKind\":\"hour\""), "key-order change pushes: " + held_order)
+
+  // (3) Number repr change (1 vs 1.0) pushes and held keeps new repr.
+  let p_repr = "{\"workspace\":\"" + OPS_WS + "\",\"devices\":[],\"phones\":[{\"id\":\"p1\",\"online\":true,\"grants\":[{\"request\":\"r1\",\"session\":\"s\",\"chat\":\"c\",\"title\":\"t\",\"by\":\"lin@example.com\",\"timeoutSeconds\":3600,\"timeoutKind\":\"hour\",\"exp\":1.0,\"until\":2}]}]}"
+  core.rd_take("devices", addr, rdc_said_json(p_repr))
+  let held_repr = match core.rigs_devices.held.get("devices\n" + addr) {
+    Some(h) => base_codec::json_stringify(h.said)
+    None => ""
+  }
+  rdc_must(pushes[0] == 4 && held_repr.contains("\"exp\":1.0"), "number repr change pushes: " + held_repr)
+
+  // (4) station_gen increment pushes even with identical payload (reset counter after boundary's own re-anchor push).
+  let _ = core.auth.bump_workspace(OPS_WS)
+  pushes[0] = 0
+  core.rd_take("devices", addr, rdc_said_json(p_repr))
+  rdc_must(pushes[0] == 1, "station_gen change pushes, got " + pushes[0].to_string())
+  let new_gen = core.station_gen(addr)
+  let held_gen_ok = match core.rigs_devices.held.get("devices\n" + addr) {
+    Some(h) => h.gen == new_gen
+    None => false
+  }
+  rdc_must(held_gen_ok, "held gen updated")
+
+  // (5b) After drop_stations, identical payload pushes again with no duplicate order entry.
+  core.rigs_devices.drop_stations([addr])
+  core.rd_take("devices", addr, rdc_said_json(p_repr))
+  rdc_must(pushes[0] == 2 && core.rigs_devices.order.length() == 1, "post-drop rd_take pushes once without duplicate order")
+}
+
+// ── W188_BENCH_START ──
+
+fn w188b_arm() -> String {
+  let p = cw_getenv(str_data_ptr("W188_BENCH_ARM\u{0}"))
+  if ptr_is_null(p) { "cand" } else { cstr_to_str(p) }
+}
+
+fn w188b_fnv1a64(s : String) -> (Int, String) {
+  let bytes = s.to_bytes()
+  let mut h = 0xcbf29ce484222325UL
+  for i in 0..<bytes.length() {
+    h = (h ^ bytes[i].to_int().to_int64().reinterpret_as_uint64()) * 0x100000001b3UL
+  }
+  let digits : Array[String] = []
+  let mut x = h
+  for _ in 0..<16 {
+    let d = match x % 16UL {
+      0UL => "0"
+      1UL => "1"
+      2UL => "2"
+      3UL => "3"
+      4UL => "4"
+      5UL => "5"
+      6UL => "6"
+      7UL => "7"
+      8UL => "8"
+      9UL => "9"
+      10UL => "a"
+      11UL => "b"
+      12UL => "c"
+      13UL => "d"
+      14UL => "e"
+      _ => "f"
+    }
+    digits.push(d)
+    x = x / 16UL
+  }
+  let mut out = ""
+  let mut j = 15
+  while j >= 0 {
+    out += digits[j]
+    j -= 1
+  }
+  (bytes.length(), out)
+}
+
+fn w188b_topic(name : String) -> protocol::Topic {
+  protocol::Topic::{ name, params: [("workspace", base_codec::json_str(OPS_WS))] }
+}
+
+fn w188b_sql_steps_since(sh : sqlite_shell::SqliteShell, from : Int) -> Int64 {
+  let mut steps = 0L
+  for i in from..<sh.ran_steps.length() {
+    steps += sh.ran_steps[i]
+  }
+  steps
+}
+
+fn w188b_open_core(rt : effect::Runtime, sh : sqlite_shell::SqliteShell, acct : String) -> ClientCore {
+  seed_empty_account(sh, acct)
+  let h = match store::open_account_db(sh.sh, acct) {
+    sql::SqlResult::Ok(x) => x
+    sql::SqlResult::Err(e) => panic("w188b open_account_db: " + e.message)
+  }
+  let st = HeldStation::new()
+  let core = ClientCore::new(OPS_WS, OPS_WS + "/st0", rt, h.db, st.transport(), fn() -> Unit {})
+  let _ = core.set_db_account_sub("u-alice")
+  core.membership.set_unauthenticated(false)
+  let _ = core.membership.bind_station(OPS_WS, OPS_WS + "/st0")
+  core.auth_store.register_account(views::StoredAccount::{
+    sub: "u-alice",
+    email: "lin@example.com",
+    name: "Lin",
+    picture: "",
+    access: "acc-1",
+    refresh: "ref-1",
+    access_expires: 0L,
+  })
+  core
+}
+
+fn w188b_answer_etag(st : HeldStation, label : String, nth : Int, status : Int, etag : String, body : String) -> Unit {
+  let mut n = 0
+  for i in 0..<st.held.length() {
+    let (l, k) = st.held[i]
+    if l == label {
+      if n == nth {
+        let headers = if etag.length() > 0 { [("etag", etag)] } else { [] }
+        k(effect::Exit::Succeeded(HttpReply::{ status, headers, body: body.to_bytes() }))
+        return
+      }
+      n += 1
+    }
+  }
+  panic("w188b no " + label + " #" + nth.to_string())
+}
+
+fn w188b_workspace_doc(station_count : Int, rig_count : Int, pad_members : Int) -> String {
+  let stations : Array[base_codec::Json] = []
+  for s in 0..<station_count {
+    stations.push(base_codec::json_obj([
+      ("id", base_codec::json_str("st" + s.to_string())),
+      ("name", base_codec::json_str("Station " + s.to_string())),
+    ]))
+  }
+  let rigs : Array[base_codec::Json] = []
+  for r in 0..<rig_count {
+    let row : Array[(String, base_codec::Json)] = [
+      ("id", base_codec::json_str("rig-" + r.to_string())),
+      ("name", base_codec::json_str("Rig " + r.to_string())),
+      ("owner", base_codec::json_str(if r % 2 == 0 { "u-alice" } else { "u-bob" })),
+      ("owner_email", base_codec::json_str(if r % 2 == 0 { "lin@example.com" } else { "bob@example.com" })),
+      ("owner_name", base_codec::json_str(if r % 2 == 0 { "Lin" } else { "Bob" })),
+    ]
+    if r % 5 == 1 {
+      row.push(("managed", base_codec::json_str("org")))
+      row.push(("pool_id", base_codec::json_str("pool-" + (r % 3).to_string())))
+      row.push(("pool_name", base_codec::json_str("GPU Pool " + (r % 3).to_string())))
+      row.push(("isolation_mode", base_codec::json_str("sandboxed")))
+      row.push(("vault_allow", base_codec::json_bool(true)))
+    }
+    rigs.push(base_codec::json_obj(row))
+  }
+  let members : Array[base_codec::Json] = []
+  for m in 0..<pad_members {
+    members.push(base_codec::json_obj([
+      ("sub", base_codec::json_str("u-m-" + m.to_string())),
+      ("email", base_codec::json_str("member" + m.to_string() + "@example.com")),
+      ("name", base_codec::json_str("Member Padding Name " + m.to_string() + " for realistic 60KB workspace doc")),
+      ("role", base_codec::json_str("member")),
+    ]))
+  }
+  base_codec::json_stringify(base_codec::json_obj([
+    ("id", base_codec::json_str(OPS_WS)),
+    ("name", base_codec::json_str("Fleet")),
+    ("role", base_codec::json_str("member")),
+    ("stations", base_codec::json_arr(stations)),
+    ("rigs", base_codec::json_arr(rigs)),
+    ("members", base_codec::json_arr(members)),
+  ]))
+}
+
+fn w188b_host_load(seed : Int) -> base_codec::Json {
+  base_codec::json_obj([
+    ("os", base_codec::json_str("Linux 6.12")),
+    ("arch", base_codec::json_str("x64")),
+    ("cpus", base_codec::json_int(8)),
+    ("cpuModel", base_codec::json_str("Example CPU")),
+    ("cpuBusy", base_codec::json_obj([("share", base_codec::json_num(0.25 + (seed % 5).to_double() * 0.1)), ("seconds", base_codec::json_int(60))])),
+    ("loadAvg", base_codec::json_arr([base_codec::json_int(2), base_codec::json_int(1), base_codec::json_int(1)])),
+    ("memory", base_codec::json_obj([("totalBytes", base_codec::json_int64(17179869184L)), ("availableBytes", base_codec::json_int64(4294967296L))])),
+    ("disk", base_codec::json_obj([("path", base_codec::json_str("/data")), ("totalBytes", base_codec::json_int64(107374182400L)), ("freeBytes", base_codec::json_int64(53687091200L))])),
+    ("gpus", base_codec::json_null()),
+    ("running", base_codec::json_obj([("remoteTasks", base_codec::json_int(1)), ("jobs", base_codec::json_int(0)), ("services", base_codec::json_int(0)), ("turns", base_codec::json_int(0))])),
+    ("relay", base_codec::json_null()),
+    ("checkedAt", base_codec::json_int(1000 + seed)),
+  ])
+}
+
+fn w188b_rigs_json(s : Int, rig_count : Int) -> String {
+  let rigs : Array[base_codec::Json] = []
+  for r in 0..<rig_count {
+    let devs : Array[base_codec::Json] = []
+    for d in 0..<4 {
+      devs.push(base_codec::json_obj([
+        ("id", base_codec::json_str("r" + r.to_string() + "-d" + d.to_string())),
+        ("name", base_codec::json_str("Dev " + d.to_string())),
+        ("kind", base_codec::json_str("serial")),
+        ("target", base_codec::json_str("/dev/tty" + d.to_string())),
+        ("baud", base_codec::json_int(115200)),
+        ("open", base_codec::json_bool((s + d) % 2 == 0)),
+      ]))
+    }
+    let obj : Array[(String, base_codec::Json)] = [
+      ("id", base_codec::json_str("rig-" + r.to_string())),
+      ("at", base_codec::json_int((s * 7 + r * 3) % 100)),
+      ("reached", base_codec::json_bool(s % 2 == 0)),
+      ("open", base_codec::json_bool(s % 3 == 0)),
+      ("vouched", base_codec::json_bool(s == 5)),
+      ("grants", base_codec::json_arr([
+        base_codec::json_obj([("request", base_codec::json_str("gw-" + s.to_string() + "-" + r.to_string())), ("station", base_codec::json_str("st" + ((s + 1) % 50).to_string())), ("exp", base_codec::json_int(100))]),
+        base_codec::json_obj([("request", base_codec::json_str("gd-" + s.to_string() + "-" + r.to_string())), ("device", base_codec::json_str("r" + r.to_string() + "-d0")), ("station", base_codec::json_str("st0"))]),
+      ])),
+      ("requests", base_codec::json_arr([
+        base_codec::json_obj([("id", base_codec::json_str("qr-" + s.to_string() + "-" + r.to_string())), ("status", base_codec::json_str("pending"))]),
+        base_codec::json_obj([("id", base_codec::json_str("qd-" + s.to_string() + "-" + r.to_string())), ("device", base_codec::json_str("r" + r.to_string() + "-d0")), ("status", base_codec::json_str("pending"))]),
+      ])),
+      ("devices", base_codec::json_arr(devs)),
+    ]
+    if r % 2 == 0 {
+      obj.push(("load", w188b_host_load(s + r)))
+    }
+    rigs.push(base_codec::json_obj(obj))
+  }
+  base_codec::json_stringify(base_codec::json_obj([("workspace", base_codec::json_str(OPS_WS)), ("rigs", base_codec::json_arr(rigs))]))
+}
+
+fn w188b_devices_json(s : Int) -> String {
+  base_codec::json_stringify(base_codec::json_obj([
+    ("workspace", base_codec::json_str(OPS_WS)),
+    ("devices", base_codec::json_arr([
+      base_codec::json_obj([("id", base_codec::json_str("wd-" + s.to_string())), ("name", base_codec::json_str("Whole " + s.to_string())), ("kind", base_codec::json_str("airplay")), ("target", base_codec::json_str("t"))]),
+    ])),
+    ("phones", base_codec::json_arr([
+      base_codec::json_obj([
+        ("id", base_codec::json_str("phone-" + (s % 5).to_string())),
+        ("name", base_codec::json_str("Phone " + s.to_string())),
+        ("target", base_codec::json_str("adb-" + s.to_string())),
+        ("ownerEmail", base_codec::json_str(if s % 2 == 0 { "lin@example.com" } else { "bob@example.com" })),
+        ("online", base_codec::json_bool(s >= 45)),
+        ("open", base_codec::json_bool(s == 0)),
+        ("grants", base_codec::json_arr([
+          base_codec::json_obj([
+            ("request", base_codec::json_str("pg-" + s.to_string())),
+            ("session", base_codec::json_str("sess-" + s.to_string())),
+            ("chat", base_codec::json_str("chat-" + s.to_string())),
+            ("title", base_codec::json_str("Phone task " + s.to_string())),
+            ("by", base_codec::json_str("lin@example.com")),
+            ("timeoutKind", base_codec::json_str("hour")),
+            ("timeoutSeconds", base_codec::json_int(3600)),
+            ("exp", base_codec::json_int(100 + s)),
+            ("until", base_codec::json_int(50 + s)),
+          ]),
+        ])),
+      ]),
+    ])),
+  ]))
+}
+
+fn w188b_run_core_cycle(
+  arm : String,
+  acct : String,
+  doc : String,
+  rigs_raw : Array[String],
+  devs_raw : Array[String],
+  emit : Bool,
+) -> Unit {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let core = w188b_open_core(rt, sh, acct)
+  let sts : Array[HeldStation] = []
+  for s in 0..<50 {
+    let st = HeldStation::new()
+    sts.push(st)
+    core.register_station_transport(OPS_WS + "/st" + s.to_string(), st.transport(), workspace=OPS_WS)
+  }
+  // Seed after transport registration via raw SQL so cold subscribe hits SQLite without pre-warming row_cache.
+  match core.db.run(sql_workspace_put(), params=[base_codec::json_str(OPS_WS), base_codec::json_str(doc), base_codec::json_int64(1000L)]) {
+    sql::SqlResult::Ok(_) => ()
+    sql::SqlResult::Err(e) => panic("w188b seed workspace: " + e.message)
+  }
+  let sql0 = sh.ran.length()
+  let t0 = clock_monotonic_us()
+  let _ = rdc_sub(core, 1, "devices")
+  let _ = rt.run_ready()
+  let cold_us = clock_monotonic_us() - t0
+  let cold_ws_sql = co_ran(sh, sql0, "FROM workspace")
+  let cold_vm = w188b_sql_steps_since(sh, sql0)
+
+  for s in 0..<50 {
+    w188b_answer_etag(sts[s], "GET /rigs", 0, 200, "\"r-" + s.to_string() + "\"", rigs_raw[s])
+    w188b_answer_etag(sts[s], "GET /devices", 0, 200, "\"d-" + s.to_string() + "\"", devs_raw[s])
+  }
+  let _ = rt.run_ready()
+  rdc_must(core.rigs_devices.held.length() == 100, "w188b all 100 lists held")
+
+  let wsql0 = sh.ran.length()
+  let t1 = clock_monotonic_us()
+  core.rigs_devices_shown(w188b_topic("devices"))
+  let _ = rt.run_ready()
+  let warm_us = clock_monotonic_us() - t1
+  let warm_ws_sql = co_ran(sh, wsql0, "FROM workspace")
+  let warm_vm = w188b_sql_steps_since(sh, wsql0)
+
+  let pushes = [0]
+  core.event_sink = Some(fn(_ev, _gen) {
+    pushes[0] += 1
+    true
+  })
+  let t2 = clock_monotonic_us()
+  for s in 0..<50 {
+    w188b_answer_etag(sts[s], "GET /rigs", 1, 304, "\"r-" + s.to_string() + "\"", "")
+    w188b_answer_etag(sts[s], "GET /devices", 1, 304, "\"d-" + s.to_string() + "\"", "")
+  }
+  let _ = rt.run_ready()
+  let ref304_us = clock_monotonic_us() - t2
+  if emit {
+    cw_say("W188_BENCH|arm=" + arm + "|metric=core_subscribe_devices_cold|us=" + cold_us.to_string() + "|ws_sql=" + cold_ws_sql.to_string() + "|vm_steps=" + cold_vm.to_string())
+    cw_say("W188_BENCH|arm=" + arm + "|metric=core_rigs_devices_shown_warm|us=" + warm_us.to_string() + "|ws_sql=" + warm_ws_sql.to_string() + "|vm_steps=" + warm_vm.to_string())
+    cw_say("W188_BENCH|arm=" + arm + "|metric=core_100x_304_e2e|us=" + ref304_us.to_string() + "|pushes=" + pushes[0].to_string())
+  }
+  let _ = core.db.close()
+}
+
+test "w188 bench single arm" {
+  let flag = cw_getenv(str_data_ptr("W188_BENCH\u{0}"))
+  if ptr_is_null(flag) || cstr_to_str(flag) != "1" {
+    return
+  }
+  let arm = w188b_arm()
+  let doc = w188b_workspace_doc(50, 25, 410)
+  let view = rdc_said_json(doc)
+  let viewer = present::RigsViewer::{ sub: Some("u-alice"), email: "lin@example.com", code_of: lock_short_code, locked: true, app: true, personal: "member" }
+  let rigs_said : Array[present::RigsSaid] = []
+  let devs_said : Array[present::DevicesSaid] = []
+  let rigs_raw : Array[String] = []
+  let devs_raw : Array[String] = []
+  for s in 0..<50 {
+    let sid = "st" + s.to_string()
+    let addr = OPS_WS + "/" + sid
+    let rr = w188b_rigs_json(s, 25)
+    let dr = w188b_devices_json(s)
+    rigs_raw.push(rr)
+    devs_raw.push(dr)
+    rigs_said.push(present::RigsSaid::{ address: addr, station: sid, rigs: rd_list_of(rdc_said_json(rr), "rigs") })
+    let dj = rdc_said_json(dr)
+    devs_said.push(present::DevicesSaid::{ address: addr, station: sid, devices: rd_list_of(dj, "devices"), phones: rd_list_of(dj, "phones") })
+  }
+  // Include an unlisted station reporting rig devices so both branches are exercised.
+  rigs_said.push(present::RigsSaid::{
+    address: OPS_WS + "/unlisted",
+    station: "unlisted",
+    rigs: rd_list_of(rdc_said_json("{\"rigs\":[{\"id\":\"rig-0\",\"at\":5000,\"reached\":true,\"open\":true,\"vouched\":true,\"grants\":[{\"request\":\"gu0\",\"station\":\"st0\"}],\"requests\":[{\"id\":\"qu0\",\"device\":\"u0-d0\",\"status\":\"pending\"}],\"devices\":[{\"id\":\"u0-d0\",\"name\":\"UnlistedUART\",\"kind\":\"serial\",\"target\":\"/dev/u0\"}]}]}"), "rigs"),
+  })
+
+  cw_say("W188_BENCH|arm=" + arm + "|workspace_doc_bytes=" + doc.to_bytes().length().to_string())
+
+  // Warmup once, then measure once for algo_rigs_value and algo_devices_value.
+  let _ = present::rigs_value(viewer, view, rigs_said)
+  let t0 = clock_monotonic_us()
+  let rigs_out = present::rigs_value(viewer, view, rigs_said)
+  let rigs_us = clock_monotonic_us() - t0
+  let rigs_str = base_codec::json_stringify(rigs_out)
+  rdc_must(!(rigs_out is base_codec::Json::Null) && rigs_str.contains("\"host\"") && rigs_str.contains("\"managed\":\"org\""), "w188b rigs shape/org/host")
+  let (rigs_bytes, rigs_hash) = w188b_fnv1a64(rigs_str)
+  cw_say("W188_BENCH|arm=" + arm + "|metric=algo_rigs_value|us=" + rigs_us.to_string() + "|bytes=" + rigs_bytes.to_string() + "|hash=" + rigs_hash)
+
+  let _ = present::devices_value(viewer, view, rigs_said, devs_said)
+  let t1 = clock_monotonic_us()
+  let devs_out = present::devices_value(viewer, view, rigs_said, devs_said)
+  let devs_us = clock_monotonic_us() - t1
+  let devs_str = base_codec::json_stringify(devs_out)
+  rdc_must(!(devs_out is base_codec::Json::Null) && devs_str.contains("u0-d0") && devs_str.contains("\"via\":\"phone\""), "w188b devices shape/unlisted/phone")
+  let (devs_bytes, devs_hash) = w188b_fnv1a64(devs_str)
+  cw_say("W188_BENCH|arm=" + arm + "|metric=algo_devices_value|us=" + devs_us.to_string() + "|bytes=" + devs_bytes.to_string() + "|hash=" + devs_hash)
+
+  // Warmup one full ClientCore cycle, then measure one clean cycle.
+  w188b_run_core_cycle(arm, "w188b-warm-" + arm, doc, rigs_raw, devs_raw, false)
+  w188b_run_core_cycle(arm, "w188b-meas-" + arm, doc, rigs_raw, devs_raw, true)
+}
+
+// ── W188_BENCH_END ──

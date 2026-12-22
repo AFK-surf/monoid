@@ -2,7 +2,6 @@ import "base_codec"
 import "i18n"
 import "protocol"
 import "sql"
-import "store"
 
 // Newcomers of safe mode, waiting to be let in while nobody who could is there: 1:1 with
 // `client/core-ts/src/views/lock-newcomers.ts` (and its callers in `views/lock.ts`, `views/pair.ts`,
@@ -23,13 +22,10 @@ fn newcomers_path(ws : String, rest : String) -> String {
 
 /// The workspace's view's `role` of the viewer ("" none read).
 fn ClientCore::newcomers_role(self : ClientCore, ws : String) -> String {
-  match store::get_workspace(self.db, ws) {
-    sql::SqlResult::Ok(Some(row)) => match base_codec::json_parse(row.json) {
-      base_codec::JsonParseResult::Ok(j) => match base_codec::json_get(j, "role") {
-        Some(base_codec::Json::Str(r)) => r
-        _ => ""
-      }
-      base_codec::JsonParseResult::Err(_) => ""
+  match self.workspace_doc(ws) {
+    sql::SqlResult::Ok(Some(j)) => match base_codec::json_get(j, "role") {
+      Some(base_codec::Json::Str(r)) => r
+      _ => ""
     }
     _ => ""
   }

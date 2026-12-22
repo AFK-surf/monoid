@@ -353,7 +353,7 @@ fn lists_side_node(s : view::View, src : sfbase::Source, tips : sf::TipLayer, at
   s.box(fn(o) {
     o.over(.Is(true), loc="src/sfdesk/side_node.pion@stillfail").lies_along(.Is(.Between), loc="src/sfdesk/side_node.pion@stillfail").alpha(.By(fn() { 1.0 - away() }), loc="src/sfdesk/side_node.pion@stillfail") |> ignore
     lists_band_node(o, src, tips, workspace, at, scrim_active, ground?=ground)
-    lists_foot_node(o, src, workspace, at, scrim_active)
+    lists_foot_node(o, src, workspace, at, scrim_active, tips)
   }, loc="src/sfdesk/side_node.pion@stillfail")
   |> ignore
   s.show(sfpages::search_on_lists, fn(k) {

@@ -8,6 +8,9 @@ struct HubConnectState {
   mut refresh : () -> Unit
   snapshots : Map[String, HubConnectSnapshot]
   reading : Map[String, Bool]
+  read_seq : Map[String, Int64]
+  mut next_read_seq : Int64
+  list_seen : Map[String, Bool]
   moving : Map[String, Bool]
   retry_attempts : Map[String, Int]
   retry_timers : Map[String, effect::Fiber[Unit]]
@@ -25,13 +28,17 @@ struct HubConnectState {
 }
 
 struct HubConnectSnapshot {
+  url : String
   generation : Int
   rows : Array[base_codec::Json]
+  // True when the snapshot is kept across a transient Hub disconnect or sibling-route rebuild
+  // until a fresh connect.list.ok replaces it; live availability and mutations stay gated on !stale.
+  stale : Bool
 }
 
 fn HubConnectState::new() -> HubConnectState {
   HubConnectState::{
-    pool: None, refresh: fn() {}, snapshots: Map::new(), reading: Map::new(), moving: Map::new(),
+    pool: None, refresh: fn() {}, snapshots: Map::new(), reading: Map::new(), read_seq: Map::new(), next_read_seq: 0L, list_seen: Map::new(), moving: Map::new(),
     retry_attempts: Map::new(), retry_timers: Map::new(), list_errors: Map::new(), waiting_shown: Map::new(),
     hub_samplers: Map::new(), hub_turn: 0L, hub_values: Map::new(), hub_last: Map::new(), hub_samples: Map::new(),
     hub_paused: Map::new(),
@@ -60,6 +67,8 @@ fn ClientCore::hub_connects_let_go(self : ClientCore) -> Unit {
   }
   held.retry_timers.clear()
   held.retry_attempts.clear()
+  held.read_seq.clear()
+  held.list_seen.clear()
   held.list_errors.clear()
   held.waiting_shown.clear()
 }
@@ -130,13 +139,26 @@ pub fn ClientCore::hub_connector_changed(self : ClientCore, ws : String, availab
   self.station_cards.touch("hubNet")
   if !available || !self.hub_workspace_allowed(ws) {
     let had_state = held.snapshots.get(ws).is_some()
+    || held.reading.get(ws).is_some()
     || held.retry_timers.get(ws).is_some()
     || held.list_errors.get(ws).is_some()
     || held.waiting_shown.get(ws).is_some()
+    held.next_read_seq += 1L
+    held.read_seq.set(ws, held.next_read_seq)
+    held.reading.remove(ws)
     self.cancel_hub_connect_retry(ws)
-    held.snapshots.remove(ws)
     held.list_errors.remove(ws)
-    held.waiting_shown.remove(ws)
+    let retain = !available && self.hub_snapshot_retains(ws)
+    if retain {
+      if let Some(s) = held.snapshots.get(ws) {
+        if !s.stale {
+          held.snapshots.set(ws, HubConnectSnapshot::{ url: s.url, generation: s.generation, rows: s.rows, stale: true })
+        }
+      }
+    } else {
+      held.snapshots.remove(ws)
+      held.waiting_shown.remove(ws)
+    }
     let now_pending = match held.pool {
       Some(pool) => self.hub_workspace_allowed(ws) && pool.connectors_pending(ws)
       None => false
@@ -156,15 +178,19 @@ pub fn ClientCore::hub_connector_changed(self : ClientCore, ws : String, availab
     return
   }
   let pool = match held.pool { Some(p) => p; None => return }
+  let req_url = match pool.route_url(ws) { Some(u) => u; None => return }
   let epoch = self.account_epoch
   let gen = self.auth.workspace_auth_gen(ws)
   let may = fn() -> Bool {
     self.account_epoch == epoch && self.auth.workspace_auth_gen(ws) == gen && self.hub_workspace_allowed(ws)
   }
+  held.next_read_seq += 1L
+  let seq = held.next_read_seq
+  held.read_seq.set(ws, seq)
   held.reading.set(ws, false)
   let _ = self.rt.fork_quiet_named("hub-connect-list", fn(done : (effect::Exit[Unit]) -> Unit) -> Unit {
     pool.connector_request_k(ws, "connect.list", [], may, fn(ex : effect::Exit[base_codec::Json]) -> Unit {
-      if self.account_epoch != epoch {
+      if self.account_epoch != epoch || held.read_seq.get(ws) != Some(seq) {
         done(effect::Exit::Succeeded(()))
         return
       }
@@ -173,6 +199,7 @@ pub fn ClientCore::hub_connector_changed(self : ClientCore, ws : String, availab
       if may() && pool.connectors_available(ws) {
         let mut ok_rows : Option[Array[base_codec::Json]] = None
         let mut err_msg = ""
+        let mut forbidden = false
         match ex {
           effect::Exit::Succeeded(frame) => {
             if j_str(frame, "type") != "error" {
@@ -180,6 +207,8 @@ pub fn ClientCore::hub_connector_changed(self : ClientCore, ws : String, availab
                 Some(base_codec::Json::Arr(rows)) => ok_rows = Some(rows)
                 _ => ()
               }
+            } else if j_str(frame, "code") == "forbidden" {
+              forbidden = true
             }
             if ok_rows.is_none() {
               match j_opt_str(frame, "error") {
@@ -192,23 +221,37 @@ pub fn ClientCore::hub_connector_changed(self : ClientCore, ws : String, availab
         }
         match ok_rows {
           Some(rows) => {
+            held.list_seen.set(ws, true)
             held.retry_attempts.remove(ws)
             held.list_errors.remove(ws)
             held.waiting_shown.remove(ws)
-            held.snapshots.set(ws, HubConnectSnapshot::{ generation: gen, rows: rows })
+            if pool.route_url(ws) == Some(req_url) {
+              held.snapshots.set(ws, HubConnectSnapshot::{ url: req_url, generation: gen, rows: rows, stale: false })
+            } else {
+              held.snapshots.remove(ws)
+            }
             (held.refresh)()
           }
           None => {
             if err_msg == "" {
               err_msg = hub_connect_fault(self.lang, "hub_connectors_unavailable").error.message
             }
-            let prev_err = held.list_errors.get(ws)
-            held.list_errors.set(ws, err_msg)
-            if !again {
-              self.schedule_hub_connect_retry(ws, epoch, gen)
-            }
-            if self.hub_connector_snapshot(ws).is_none() || prev_err != Some(err_msg) {
+            if forbidden {
+              held.list_seen.set(ws, true)
+              self.cancel_hub_connect_retry(ws)
+              held.snapshots.remove(ws)
+              held.waiting_shown.remove(ws)
+              held.list_errors.set(ws, err_msg)
               (held.refresh)()
+            } else {
+              let prev_err = held.list_errors.get(ws)
+              held.list_errors.set(ws, err_msg)
+              if !again {
+                self.schedule_hub_connect_retry(ws, epoch, gen)
+              }
+              if self.hub_connector_snapshot(ws).is_none() || prev_err != Some(err_msg) {
+                (held.refresh)()
+              }
             }
           }
         }
@@ -231,7 +274,8 @@ fn ClientCore::hub_connects_wait_state(self : ClientCore, ws : String) -> (Bool,
       (false, None)
     }
     Some(pool) => {
-      let waiting = pool.connectors_pending(ws) || held.reading.get(ws).is_some() || held.retry_timers.get(ws).is_some()
+      let retained = self.hub_snapshot_retains(ws)
+      let waiting = retained || pool.connectors_pending(ws) || held.reading.get(ws).is_some() || held.retry_timers.get(ws).is_some()
       let failing = if pool.connectors_available(ws) { held.list_errors.get(ws) } else { None }
       if waiting || failing.is_some() {
         held.waiting_shown.set(ws, true)
@@ -244,8 +288,8 @@ fn ClientCore::hub_connects_wait_state(self : ClientCore, ws : String) -> (Bool,
 }
 
 fn ClientCore::hub_connect_has_rows(self : ClientCore, ws : String) -> Bool {
-  match self.hub_connector_snapshot(ws) {
-    Some(s) => {
+  match self.hub_connector_display_snapshot(ws) {
+    Some((s, _)) => {
       for row in s.rows {
         if hub_connection_kind(row) {
           return true
@@ -257,15 +301,54 @@ fn ClientCore::hub_connect_has_rows(self : ClientCore, ws : String) -> Bool {
   }
 }
 
-fn ClientCore::hub_connector_snapshot(self : ClientCore, ws : String) -> Option[HubConnectSnapshot] {
+fn ClientCore::hub_retain_url(self : ClientCore, ws : String) -> Option[String] {
   if !self.hub_workspace_allowed(ws) { return None }
   match self.hub_connects.pool {
-    Some(pool) if pool.connectors_available(ws) => ()
+    Some(pool) => {
+      let url = match pool.route_url(ws) { Some(u) => u; None => return None }
+      if pool.connectors_refused(ws) || pool.connectors_unsupported(ws) {
+        return None
+      }
+      Some(url)
+    }
+    None => None
+  }
+}
+
+fn ClientCore::hub_retained_snapshot(self : ClientCore, ws : String) -> Option[HubConnectSnapshot] {
+  match (self.hub_retain_url(ws), self.hub_connects.snapshots.get(ws)) {
+    (Some(url), Some(s)) if s.url == url && s.generation == self.auth.workspace_auth_gen(ws) => Some(s)
+    _ => None
+  }
+}
+
+fn ClientCore::hub_snapshot_retains(self : ClientCore, ws : String) -> Bool {
+  self.hub_retained_snapshot(ws).is_some()
+}
+
+fn ClientCore::hub_connector_snapshot(self : ClientCore, ws : String) -> Option[HubConnectSnapshot] {
+  if !self.hub_workspace_allowed(ws) { return None }
+  let url = match self.hub_connects.pool {
+    Some(pool) if pool.connectors_available(ws) => match pool.route_url(ws) {
+      Some(u) => u
+      None => return None
+    }
     _ => return None
   }
   match self.hub_connects.snapshots.get(ws) {
-    Some(s) if s.generation == self.auth.workspace_auth_gen(ws) => Some(s)
+    Some(s) if !s.stale && s.url == url && s.generation == self.auth.workspace_auth_gen(ws) => Some(s)
     _ => None
+  }
+}
+
+fn ClientCore::hub_connector_display_snapshot(self : ClientCore, ws : String) -> Option[(HubConnectSnapshot, Bool)] {
+  match self.hub_connector_snapshot(ws) {
+    Some(s) => return Some((s, false))
+    None => ()
+  }
+  match self.hub_retained_snapshot(ws) {
+    Some(s) => Some((s, true))
+    None => None
   }
 }
 
@@ -282,10 +365,17 @@ fn hub_connection_kind(row : base_codec::Json) -> Bool {
   j_str(row, "connectId") != "" && (kind == "slack" || kind == "feishu" || kind == "lark")
 }
 
-fn hub_connect_shown(row : base_codec::Json, lang : String) -> base_codec::Json {
+fn hub_connect_shown(row : base_codec::Json, lang : String, reconnecting : Bool = false) -> base_codec::Json {
   let id = j_str(row, "connectId")
   let kind = j_str(row, "kind")
-  let state = j_opt_str(row, "state").unwrap_or("offline")
+  let raw_state = j_opt_str(row, "state").unwrap_or("offline")
+  let is_enabled = match base_codec::json_get(row, "enabled") {
+    Some(base_codec::Json::Bool(b)) => b
+    _ => raw_state != "disabled"
+  }
+  let synthetic_reconnecting = reconnecting && is_enabled && raw_state != "disabled" && raw_state != "error" && raw_state != "reconnecting"
+  let state = if synthetic_reconnecting { "reconnecting" } else { raw_state }
+  let last_error = if synthetic_reconnecting { base_codec::Json::Null } else { hub_field(row, "lastError") }
   let settings = hub_field(row, "settings")
   let team = hub_field(hub_field(settings, "team"), "name")
   let bind = hub_field(row, "bind")
@@ -301,13 +391,13 @@ fn hub_connect_shown(row : base_codec::Json, lang : String) -> base_codec::Json 
     ("kind", base_codec::json_str(if kind == "slack" { kind } else { "feishu" })),
     ("team", team),
     ("botImage", hub_field(settings, "botImage")),
-    ("enabled", j_bool_value(row, "enabled", state != "disabled")),
+    ("enabled", base_codec::json_bool(is_enabled)),
     ("mode", base_codec::json_str(j_opt_str(row, "mode").unwrap_or("multi-session"))),
     ("requireMention", j_bool_value(row, "requireMention", true)),
     ("bind", if have_runtime { bind } else { base_codec::json_obj([("runtime", base_codec::json_str("claude"))]) }),
     ("slack", base_codec::json_obj([("appToken", base_codec::json_str("")), ("botToken", base_codec::json_str(""))])),
     ("connection", base_codec::json_obj([
-      ("state", base_codec::json_str(state)), ("lastError", hub_field(row, "lastError")), ("error", hub_field(row, "lastError")),
+      ("state", base_codec::json_str(state)), ("lastError", last_error), ("error", last_error),
     ])),
     ("sessions", base_codec::json_int(0)),
   ]
@@ -338,14 +428,17 @@ fn j_bool_value(row : base_codec::Json, key : String, fallback : Bool) -> base_c
 }
 
 fn ClientCore::with_hub_connects(self : ClientCore, ws : String, held : base_codec::Json, mine : Bool) -> base_codec::Json {
-  let rows = match self.hub_connector_snapshot(ws) { Some(s) => s.rows; None => return held }
+  let (rows, reconnecting) = match self.hub_connector_display_snapshot(ws) {
+    Some((s, r)) => (s.rows, r)
+    None => return held
+  }
   let items = present::cj_arr(held, "items")
   if !mine {
     for row in rows {
       if hub_connection_kind(row) {
         items.push(base_codec::json_obj([
           ("station", base_codec::json_str("hub")), ("stationName", base_codec::json_str("Monoid Hub")),
-          ("hubHosted", base_codec::json_bool(true)), ("connect", hub_connect_shown(row, self.lang)),
+          ("hubHosted", base_codec::json_bool(true)), ("connect", hub_connect_shown(row, self.lang, reconnecting=reconnecting)),
         ]))
       }
     }
@@ -356,11 +449,14 @@ fn ClientCore::with_hub_connects(self : ClientCore, ws : String, held : base_cod
 }
 
 fn ClientCore::hub_connect_page(self : ClientCore, ws : String, id : String) -> base_codec::Json {
-  let rows = match self.hub_connector_snapshot(ws) { Some(s) => s.rows; None => return base_codec::Json::Null }
+  let (rows, reconnecting) = match self.hub_connector_display_snapshot(ws) {
+    Some((s, r)) => (s.rows, r)
+    None => return base_codec::Json::Null
+  }
   for row in rows {
     if hub_connection_kind(row) && j_str(row, "connectId") == id {
       // (its runtime may change: the Hub's `connect.upsert` takes a new one for its new conversations)
-      let shown = hub_connect_shown(row, self.lang)
+      let shown = hub_connect_shown(row, self.lang, reconnecting=reconnecting)
       let fields = [
         ("station", base_codec::json_str("hub")), ("stationName", base_codec::json_str("Monoid Hub")),
         ("hubHosted", base_codec::json_bool(true)), ("connect", shown),

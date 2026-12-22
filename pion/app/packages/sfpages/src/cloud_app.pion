@@ -122,6 +122,8 @@ fn create_workspace(src : sfbase::Source, account : Option[codec::Json], code : 
     match r {
       Ok(v) => sfbase::pick_workspace(src, settings::text(Some(v), "id"))
       Err(e) => {
+        // (made beside this device's own chats, no landing to say it on)
+        if sfbase::local_space_opened() { sfbase::toast_later(landing_error_words(e)) }
         landing.create_code.set(settings::text(Some(e), "code"))
         landing.create_error.set(landing_error_words(e))
         // once asked for a code, the form stays while codes are tried

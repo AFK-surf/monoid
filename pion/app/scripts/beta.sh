@@ -342,6 +342,8 @@ linux() {
   fi
   cp "$updater_bin" "$stage/stillfail-updater"
   chmod +x "$stage/stillfail-updater"
+  # The station it carries (native/station_own.h), the test channel's as the app is. STILLFAIL_NO_STATION=1: none.
+  [ "${STILLFAIL_NO_STATION:-}" = 1 ] || (cd "$REPO" && node scripts/app-station.ts "$stage" "linux-$arch" beta) || exit 1
   cp "$icon" "$stage/icon.png"
   echo "0.1.$n" > "$stage/VERSION"
   sh "$A/scripts/check-zero-hermes.sh" linux "$stage" "$stage/stillfail" "$stage/stillfail-updater" "$stage"/lib*.so* || exit 1

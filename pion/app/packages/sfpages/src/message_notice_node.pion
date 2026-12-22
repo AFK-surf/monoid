@@ -478,7 +478,7 @@ fn notice_words_node(v : view::View, src : sfbase::Source, here : MessageNodeHer
       sf::markdown_node(v, fn() { m().notice_words }, tree=fn() { m().notice_md }, size=fn() { meta }, line=fn() { th.leading(notice_leading).unwrap_or(0.0) / meta }, one_line_by=fn() { !open() }, ink=fn() {
         let failed = m().notice_failed
         notice_comma_ink(failed).unwrap_or(if failed { sf::theme().p.red } else { 0L })
-      }, on_link=fn(h) { sfbase::open_link(h) }, link_cards=(here.tips, message_link_card(src, here.station, fn() { "" }, m)), chat_title=fn(h) { chat_title_of(m())(h) }, chat_agents=fn(h) { linked_agents_of(m())(h) }, station_mark=fn(st) { sfbase::station_mark_for(src, st) }, loc="src/sfpages/message_notice_node.pion@stillfail")
+      }, on_link=fn(h) { sfbase::open_link(h, chat=sfbase::chat_ref(here.station, here.session)) }, link_cards=(here.tips, message_link_card(src, here.station, fn() { "" }, m)), chat_title=fn(h) { chat_title_of(m())(h) }, chat_agents=fn(h) { linked_agents_of(m())(h) }, station_mark=fn(st) { sfbase::station_mark_for(src, st) }, loc="src/sfpages/message_notice_node.pion@stillfail")
       |> ignore
     }
   }

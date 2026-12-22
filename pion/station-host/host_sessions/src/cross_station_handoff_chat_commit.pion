@@ -60,6 +60,14 @@ fn handoff_chat_commit_source_db_deltas(
       Err(e) => return Err(e.message)
       Ok(None) => ()
     }
+    match t.first(
+      "SELECT 1 FROM thread_sessions m JOIN threads t ON t.id=m.thread WHERE m.session=?1 AND m.left_at IS NULL AND t.surface NOT IN ('chat','stillfail','ember') LIMIT 1",
+      [base_codec::json_str(key)],
+    ) {
+      Ok(Some(_)) => return Err("native chat has active relayed external thread(s) and cannot commit zero-file handoff")
+      Err(e) => return Err(e.message)
+      Ok(None) => ()
+    }
     let ws_col = sql_db::row_val(srow, "ws")
     match t.run(
       "INSERT INTO handed_over(session, station, ws, thread, there, at) VALUES(?1,?2,?3,?4,?5,?6) ON CONFLICT(session) DO UPDATE SET station=?2, ws=?3, thread=?4, there=?5, at=?6",
@@ -391,7 +399,7 @@ fn handle_native_chat_activate_done(
   if ok {
     let now_ms = owner.wall_ms(w)
     let _ = handoff_chat_finalize_source_db(db, key, ws, now_ms)
-    cancel_waiting(owner, key)
+    abandon_waiting(owner, key)
     detach_warm_for_retry(owner, key)
     handoff_chat_emit_moved_event(remoting, key, to, thread_a, thread_b, ws, home_ws)
     told_rows(owner, [comma_session_row(key)])
@@ -584,7 +592,7 @@ fn handoff_finalize_recovered_chat_in_actor(
   if eff_ws != "" {
     let _ = handoff_chat_finalize_source_db(db, sk, eff_ws, now_ms)
   }
-  cancel_waiting(owner, sk)
+  abandon_waiting(owner, sk)
   detach_warm_for_retry(owner, sk)
   match remoting {
     Some(r) => handoff_chat_emit_moved_event(r, sk, to, thread_a, thread_b, eff_ws, home_ws)

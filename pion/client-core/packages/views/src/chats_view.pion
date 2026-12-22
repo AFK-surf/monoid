@@ -805,9 +805,8 @@ pub fn project_chats(
   }
   // A move excludes a source row only when sides.apart names it. Keep every move in moved_set for row checks.
   let cacheable = moved_gen >= 0L && trusted && gen >= 0L && (filter.tag.is_none() || tag_gen >= 0L) &&
-  outbox_empty && pending_shown == 0 && changing_by_station.length() == 0 &&
-  apart_threads.length() == 0 && apart_sessions.length() == 0 && list.refill.is_none()
-  let mut next_groups = if cacheable { previous } else { None }
+  outbox_empty && pending_shown == 0 && sides.apart.length() == 0 && list.refill.is_none()
+  let mut next_groups = if cacheable { adapt_group_window_for_apart(db, previous, apart_threads, apart_sessions) } else { None }
   let shrink = list.begin_with_apart_shrink(db, wq, store_filter, changed_keys, flat=paging.is_none() && !filter.group_by_project, gen~, tag_gen~, held=trusted && match list.made { Some(m) => physical_equal(m.db, db); None => false })
   let mut extra_shown = 0
   let cands : Array[(store::ChatWindowRow, Bool)] = []
@@ -853,11 +852,11 @@ pub fn project_chats(
       }
       None => {
         let fetched : Array[(store::ChatWindowRow, Bool)] = []
-        let next = GroupWindow::new(gen, moved_gen)
+        let next = GroupWindow::new(gen, moved_gen, apart_threads, apart_sessions)
         match read_grouped_window_rows(db, wq, store_filter, totals, pg, arc_read(pg, arc_pins, first), fetched, next_groups, next) {
           sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
           sql::SqlResult::Ok(_) => {
-            if cacheable { next_groups = Some(next) }
+            if cacheable { mark_exhausted_groups(next, totals); next_groups = Some(next) }
             let saved : Array[store::ChatWindowRow] = []
             for i in 0..<fetched.length() {
               saved.push(fetched[i].0)
@@ -944,13 +943,14 @@ pub fn project_chats(
     match memo.rows.get(mk) {
       Some(prev) if !dirty_set.contains(dk) && (use_explicit_dirty || memo.record_current(prev, dk, db, trusted, row_gen)) && prev.index_fp == idx_fp && !whole_changed =>
       if prev.raw_json.length() > 0 {
-        if !prev.answered && prev.asked.is_none() && !row_has_changing_overlay(wr.station, wr.id, prev.session, prev.ov_thread, changing_id_map, changing_th_map) && !moved_set.contains(memo_key(wr.station, prev.session)) &&
+        if !prev.answered && !row_has_changing_overlay(wr.station, wr.id, prev.session, prev.ov_thread, changing_id_map, changing_th_map) && !moved_set.contains(memo_key(wr.station, prev.session)) &&
         station_map.get(wr.station) is Some(st) && memo.record_current(prev, dk, db, trusted, row_gen) &&
         prev.meta_fp == source_meta(wr, st, prev.db_unread, prev.thread, empty_change_overlay(), marks,
           slack_keys.get(wr.station).unwrap_or(""), archive_hint, gone_at(fails_gone_by_station, wr.station, no_gone)) {
           memo_touch(memo, mk)
           kept_entries.set(dk, prev)
           memo.rows_reused += 1
+          match (prev.thread, prev.asked) { (Some(th), Some(seq)) => kept_asking.push((wr, th, seq)); _ => () }
           continue
         }
         if memo_fresh(prev, db, trusted, row_gen) { fresh_rows.set(dk, true) }
@@ -1017,7 +1017,7 @@ pub fn project_chats(
       }
     }
   }
-  kept_answered_since(kept_asking, kept_entries, need, answered, answered_ahead)
+  kept_answered_since(kept_asking, kept_entries, need, answered, answered_ahead, payloads, fresh_rows, db, trusted, row_gen, memo)
   match store::query_chat_window_payloads(db, need) {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     sql::SqlResult::Ok(rows) => {

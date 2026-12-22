@@ -1414,8 +1414,9 @@ fn keys_capsule_over_node(fill : view::View, pg : ScreenPage, sides~ : Bool) -> 
     // (over the stage's foot while it is there: the picture's foot may be panned clear of it)
     u.keys_over.set(true)
     o.owns(fn() { u.keys_over.set(false) }) |> ignore
-    let beside = fn() { minimap_beside_keys(u, u.keys_cap) == Some(true) }
-    let over_row = fn() { minimap_beside_keys(u, u.keys_cap) == Some(false) }
+    let cap_ready = signals::signal(false, same=fn(a, b) { a == b })
+    let beside = fn() { cap_ready.get() && minimap_beside_keys(u, u.keys_cap) == Some(true) }
+    let over_row = fn() { cap_ready.get() && minimap_beside_keys(u, u.keys_cap) == Some(false) }
     o.box(fn(place) {
       sf::style_node(place, fn() { if sides { screen_foot_center().then(sf::sides_clear(ui::Space::S2.px())) } else { screen_foot_center() } }, loc="src/sfpages/screen_bars_node.pion@stillfail")
       // (the screen's map while only part of the picture is in sight: in the stage's foot corner where the row, centred
@@ -1428,6 +1429,7 @@ fn keys_capsule_over_node(fill : view::View, pg : ScreenPage, sides~ : Bool) -> 
           sf::style_node(cap, fn() { keys_capsule_box() }, in_row=true, loc="src/sfpages/screen_bars_node.pion@stillfail")
           cap.shrink(.Is(1.0), loc="src/sfpages/screen_bars_node.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/screen_bars_node.pion@stillfail") |> ignore
           u.keys_cap = Some(cap)
+          cap_ready.set(true)
           floats_capsule_node(cap)
           keys_row_node(cap, pg)
         }, loc="src/sfpages/screen_bars_node.pion@stillfail")

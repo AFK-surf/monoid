@@ -64,6 +64,7 @@ fn fpr_post_job(
     why: if kind == "need_human" { "need input" } else { "" },
     about: None,
     turn_id: turn_id,
+    held_id: "",
     identity: "{}",
     is_progress: kind == "",
     args_str: "{}",

@@ -412,7 +412,7 @@ test "wide, crowded, the panel gone up from its control: the configuration used 
   let t = model_pop_calls("newchat-crowded-model", calls)
   t.run_for(ui::move_most_ms)
   let first = t.get(.Button, label="GPT-6 Astra · Medium").rect
-  let foot = t.get(.Button, label="DeepSeek Harness").rect
+  let foot = t.get(.Button, label=sf::t("web-main.model.confirm")).rect
   if !(wholly_in_view(t, first)) { panic("assertion failed at model_pop_test.mbt:336: \{repr_tuple([dmath::format_double_shortest(first.0), dmath::format_double_shortest(first.1), dmath::format_double_shortest(first.2), dmath::format_double_shortest(first.3)])}") }
   if !(first.1 + first.3 <= foot.1) { panic("assertion failed at model_pop_test.mbt:337: \{repr_tuple([dmath::format_double_shortest(first.0), dmath::format_double_shortest(first.1), dmath::format_double_shortest(first.2), dmath::format_double_shortest(first.3)])} over the foot's \{repr_tuple([dmath::format_double_shortest(foot.0), dmath::format_double_shortest(foot.1), dmath::format_double_shortest(foot.2), dmath::format_double_shortest(foot.3)])}") }
   t.click(.Button, label="GPT-6 Astra · Medium")
@@ -867,7 +867,9 @@ test "wide, all models: the open panel makes room for a model and how it runs on
   let name = sfapptest::words_whole(t, "GPT-6 Astra", model)
   let runtime = sfapptest::words_whole(t, "Codex · Medium · Ultrafast · 1.1M", model)
   if !(name is Some(n) && runtime is Some(r) && (n.1 - r.1).abs() < 4.0) { panic("assertion failed at model_pop_test.mbt:573: \{{ let tup = (model, name, runtime); repr_tuple([{ let pair = tup.0; repr_tuple([dmath::format_double_shortest(pair.0), dmath::format_double_shortest(pair.1), dmath::format_double_shortest(pair.2), dmath::format_double_shortest(pair.3)]) }, match (tup.1) { Some(v) => repr_some(repr_tuple([dmath::format_double_shortest(v.0), dmath::format_double_shortest(v.1), dmath::format_double_shortest(v.2), dmath::format_double_shortest(v.3)])), None => "None" }, match (tup.2) { Some(v) => repr_some(repr_tuple([dmath::format_double_shortest(v.0), dmath::format_double_shortest(v.1), dmath::format_double_shortest(v.2), dmath::format_double_shortest(v.3)])), None => "None" }]) }}") }
-  if !(panel.0 >= 0.0 && panel.0 + panel.2 <= 1280.0 && panel.2 < 960.0) { panic("assertion failed at model_pop_test.mbt:574: \{repr_tuple([dmath::format_double_shortest(panel.0), dmath::format_double_shortest(panel.1), dmath::format_double_shortest(panel.2), dmath::format_double_shortest(panel.3)])}") }
+  // (in the window, and no wider than the makers, a model's row and the column of how it runs need, its lines' longest
+  // runtime at 1.5 times the words)
+  if !(panel.0 >= 0.0 && panel.0 + panel.2 <= 1280.0 && panel.2 < 1000.0) { panic("assertion failed at model_pop_test.mbt:574: \{repr_tuple([dmath::format_double_shortest(panel.0), dmath::format_double_shortest(panel.1), dmath::format_double_shortest(panel.2), dmath::format_double_shortest(panel.3)])}") }
 }
 
 ///|
@@ -883,17 +885,17 @@ test "wide, many models and Codex's efforts and speeds: the models, how hard it 
     if !(i == 0 || r.1 > levels[i - 1].1) { panic("assertion failed at model_pop_test.mbt:587: \{repr_array(collections::arr_map(levels, fn(x) { repr_tuple([dmath::format_double_shortest(x.0), dmath::format_double_shortest(x.1), dmath::format_double_shortest(x.2), dmath::format_double_shortest(x.3)]) }))}") }
     if !(r.0 + r.2 <= px + pw && r.1 + r.3 <= py + ph) { panic("assertion failed at model_pop_test.mbt:588: \{repr_tuple([dmath::format_double_shortest(r.0), dmath::format_double_shortest(r.1), dmath::format_double_shortest(r.2), dmath::format_double_shortest(r.3)])} past the panel") }
   }
-  // speed sits directly under effort in the right column (1-click radio rows, no 跟随订阅), runtime stays in the foot
+  // how fast, a line under how hard it thinks in the right column, over the foot; what it runs on at the foot (no 跟随订阅)
   let runtime = t.get(.Button, label="DeepSeek Harness").rect
-  let standard = t.get(.Radio, label="标准").rect
-  let fast = t.get(.Radio, label="Fast").rect
-  if !(standard.0 == levels[0].0 && fast.0 == standard.0) { panic("assertion failed at model_pop_test.mbt:594: \{repr_tuple([dmath::format_double_shortest(standard.0), dmath::format_double_shortest(standard.1), dmath::format_double_shortest(standard.2), dmath::format_double_shortest(standard.3)])} \{repr_tuple([dmath::format_double_shortest(fast.0), dmath::format_double_shortest(fast.1), dmath::format_double_shortest(fast.2), dmath::format_double_shortest(fast.3)])} beside \{{ let tup = levels[0]; repr_tuple([dmath::format_double_shortest(tup.0), dmath::format_double_shortest(tup.1), dmath::format_double_shortest(tup.2), dmath::format_double_shortest(tup.3)]) }}") }
-  if !(standard.1 > levels[levels.length() - 1].1 + levels[levels.length() - 1].3) { panic("assertion failed at model_pop_test.mbt:595: \{repr_tuple([dmath::format_double_shortest(standard.0), dmath::format_double_shortest(standard.1), dmath::format_double_shortest(standard.2), dmath::format_double_shortest(standard.3)])}") }
-  if !(fast.1 > standard.1 && fast.1 + fast.3 <= runtime.1) { panic("assertion failed at model_pop_test.mbt:596: \{repr_tuple([dmath::format_double_shortest(fast.0), dmath::format_double_shortest(fast.1), dmath::format_double_shortest(fast.2), dmath::format_double_shortest(fast.3)])} above foot \{repr_tuple([dmath::format_double_shortest(runtime.0), dmath::format_double_shortest(runtime.1), dmath::format_double_shortest(runtime.2), dmath::format_double_shortest(runtime.3)])}") }
+  let speed = t.get(.Button, label=sf::t("web-main.model.speed") + " 标准").rect
+  let last = levels[levels.length() - 1]
+  if !(runtime.1 > speed.1 + speed.3) { panic("what it runs on not at the foot") }
+  for r in [speed] {
+    if !(r.0 <= levels[0].0 && r.0 + r.2 <= px + pw && r.1 > last.1 + last.3 && r.1 + r.3 <= runtime.1) { panic("assertion failed: a line of how it runs under the efforts: \{repr_tuple([dmath::format_double_shortest(r.0), dmath::format_double_shortest(r.1), dmath::format_double_shortest(r.2), dmath::format_double_shortest(r.3)])}") }
+  }
   if !(collections::arr_iter(t.words()).all(fn(w) { w.0 != "跟随订阅" })) { panic("assertion failed at model_pop_test.mbt:597: 跟随订阅 said") }
-  t.click(.Radio, label="Fast")
-  t.run_for(sfapptest::squeeze_opening)
-  if !(t.get(.Radio, label="Fast").check == Some(.On)) { panic("assert_eq failed at model_pop_test.mbt:600") }
+  line_pick(t, sf::t("web-main.model.speed"), "Fast")
+  if !(t.query(.Button, label=sf::t("web-main.model.speed") + " Fast") is Some(_)) { panic("assert_eq failed at model_pop_test.mbt:600: speed not Fast") }
 }
 
 ///|
@@ -910,20 +912,22 @@ test "wide: how hard it thinks picked in the panel is made what it runs on at on
 }
 
 ///|
-test "wide: how much context sits in the right column under effort; one click applies it at once" {
+test "wide: how much context is a line under effort in the right column; picked in what it opens, applied at once" {
   let t = model_pop("newchat-model")
   let (px, py, pw, ph) = t.get(view::Role::Dialog).rect
   let high = t.get(.Radio, label="High").rect
-  let context = t.get(.Radio, label="完整 · 1M").rect
-  if !(context.0 == high.0 && context.1 > high.1 + high.3 && context.1 + context.3 <= py + ph && context.0 + context.2 <= px + pw) { panic("assertion failed at model_pop_test.mbt:622: \{repr_tuple([dmath::format_double_shortest(context.0), dmath::format_double_shortest(context.1), dmath::format_double_shortest(context.2), dmath::format_double_shortest(context.3)])}, effort \{repr_tuple([dmath::format_double_shortest(high.0), dmath::format_double_shortest(high.1), dmath::format_double_shortest(high.2), dmath::format_double_shortest(high.3)])}, the panel \{{ let tup = (px, py, pw, ph); repr_tuple([dmath::format_double_shortest(tup.0), dmath::format_double_shortest(tup.1), dmath::format_double_shortest(tup.2), dmath::format_double_shortest(tup.3)]) }}") }
-  if !(collections::arr_iter(t.words()).any(fn(w) { w.0 == "上下文" })) { panic("assertion failed at model_pop_test.mbt:623: no name before it") }
-  let steps = collections::arr_map(["完整 · 1M", "500K", "300K", "200K"], fn(l) { (l, t.get(.Radio, label=l).check) })
+  let head = sf::t("web-main.model.context")
+  let context = t.get(.Button, label=head + " 完整 · 1M").rect
+  if !(context.0 <= high.0 && context.1 > high.1 + high.3 && context.1 + context.3 <= py + ph && context.0 + context.2 <= px + pw) { panic("assertion failed at model_pop_test.mbt:622: \{repr_tuple([dmath::format_double_shortest(context.0), dmath::format_double_shortest(context.1), dmath::format_double_shortest(context.2), dmath::format_double_shortest(context.3)])}, effort \{repr_tuple([dmath::format_double_shortest(high.0), dmath::format_double_shortest(high.1), dmath::format_double_shortest(high.2), dmath::format_double_shortest(high.3)])}") }
+  t.click(.Button, label=head + " 完整 · 1M")
+  t.run_for(sfapptest::squeeze_opening)
+  let steps = collections::arr_map(["完整 · 1M", "500K", "300K", "200K"], fn(l) { (l, t.get(.MenuItemRadio, has=l).check) })
   if !(steps == [("完整 · 1M", Some(.On)), ("500K", Some(.Off)), ("300K", Some(.Off)), ("200K", Some(.Off))]) { panic("assert_eq failed at model_pop_test.mbt:625") }
-  t.click(.Radio, label="300K")
+  t.click(.MenuItemRadio, has="300K")
   t.run_for(sfapptest::squeeze_opening)
   if !(sffixture::new_fix.d_context == "300000") { panic("assert_eq failed at model_pop_test.mbt:628") }
-  if !(t.get(.Radio, label="300K").check == Some(.On)) { panic("assert_eq failed at model_pop_test.mbt:629") }
-  if !(t.get(.Radio, label="完整 · 1M").check == Some(.Off)) { panic("assert_eq failed at model_pop_test.mbt:630") }
+  if !(t.query(.Button, label=head + " 300K") is Some(_)) { panic("assert_eq failed at model_pop_test.mbt:629") }
+  if t.query(.Dialog).is_none() { panic("the panel shut as a context was picked") }
 }
 
 ///|
@@ -965,10 +969,10 @@ fn sidekick_selection(instant : Bool) -> Unit {
   if instant { cl_set(t, src, ["modelInstant"], true) }
   let (px, py, pw, ph) = t.get(view::Role::Dialog).rect
   let high = t.get(.Radio, label="High").rect
-  let sidekick = t.get(.Button, label="无").rect
+  let sidekick = t.get(.Button, label=sf::t("web-main.model.sidekick") + " 无").rect
   if !(sidekick.1 > high.1 + high.3 && sidekick.1 + sidekick.3 <= py + ph && sidekick.0 + sidekick.2 <= px + pw) { panic("assertion failed at model_pop_test.mbt:673: \{repr_tuple([dmath::format_double_shortest(sidekick.0), dmath::format_double_shortest(sidekick.1), dmath::format_double_shortest(sidekick.2), dmath::format_double_shortest(sidekick.3)])}, the panel \{{ let tup = (px, py, pw, ph); repr_tuple([dmath::format_double_shortest(tup.0), dmath::format_double_shortest(tup.1), dmath::format_double_shortest(tup.2), dmath::format_double_shortest(tup.3)]) }}") }
   if !(collections::arr_iter(t.words()).any(fn(w) { w.0 == "副模型" })) { panic("assertion failed at model_pop_test.mbt:674: no name before it") }
-  t.click(.Button, label="无")
+  t.click(.Button, label=sf::t("web-main.model.sidekick") + " 无")
   t.run_for(ui::move_most_ms)
   if !(t.query(.Button, label="副模型") is Some(_)) { panic("assertion failed at model_pop_test.mbt:677: expected true") }
   if !(t.query(.Button, label="SWE-2") is Some(_)) { panic("assertion failed at model_pop_test.mbt:678: expected true") }
@@ -990,7 +994,7 @@ fn sidekick_selection(instant : Bool) -> Unit {
   }
   t.click(.Button, label="副模型")
   t.run_for(sfapptest::squeeze_opening)
-  if !(t.query(.Button, label="SWE-2 · High") is Some(_)) { panic("assertion failed at model_pop_test.mbt:690: the foot says the updated sidekick effort") }
+  if !(t.query(.Button, label=sf::t("web-main.model.sidekick") + " SWE-2 · High") is Some(_)) { panic("assertion failed at model_pop_test.mbt:690: its line says the updated sidekick effort") }
 }
 ///|
 test "the model control says its speed on small and large screens with larger words" {
@@ -1046,16 +1050,14 @@ test "Ultrafast can be selected and cleared on small and large screens with larg
         t.run_for(sfapptest::squeeze_opening)
         if !(sffixture::new_fix.d_speed == "standard") { panic("the standard speed is drafted") }
       } else {
-        if !(t.get(.Radio, label="标准").check == Some(.On)) { panic("assert_eq failed at model_pop_test.mbt:741") }
-        if !(t.get(.Radio, label="Ultrafast").check == Some(.Off)) { panic("assert_eq failed at model_pop_test.mbt:742") }
-        t.click(.Radio, label="Ultrafast")
-        t.run_for(sfapptest::squeeze_opening)
+        // (how fast, a line under how hard it thinks: the speeds in what it opens)
+        let speed = sf::t("web-main.model.speed")
+        line_pick(t, speed, "Ultrafast")
         if !(sffixture::new_fix.d_speed == "ultrafast") { panic("assert_eq failed at model_pop_test.mbt:745") }
-        if !(t.get(.Radio, label="Ultrafast").check == Some(.On)) { panic("assert_eq failed at model_pop_test.mbt:746") }
-        t.click(.Radio, label="标准")
-        t.run_for(sfapptest::squeeze_opening)
+        if !(t.query(.Button, label=speed + " Ultrafast") is Some(_)) { panic("assert_eq failed at model_pop_test.mbt:746") }
+        line_pick(t, speed, "标准")
         if !(sffixture::new_fix.d_speed == "standard") { panic("assert_eq failed at model_pop_test.mbt:749") }
-        if !(t.get(.Radio, label="标准").check == Some(.On)) { panic("assert_eq failed at model_pop_test.mbt:750") }
+        if !(t.query(.Button, label=speed + " 标准") is Some(_)) { panic("assert_eq failed at model_pop_test.mbt:750") }
       }
       if !(collections::arr_filter(collections::arr_map(t.audit(), bare), fn(f) { !held.contains(f) }) == []) { panic("assert_eq failed at model_pop_test.mbt:752") }
     }
@@ -1071,7 +1073,7 @@ test "Claude run mode can be changed in the model settings on small and large sc
       t.click(.Button, label=sf::t("web-main.model.runSettings"))
       t.run_for(sfapptest::squeeze_opening)
     }
-    let says = fn(mode : String) { if phone { "运行模式 " + mode } else { mode } }
+    let says = fn(mode : String) { sf::t("web-main.model.claudeMode") + " " + mode }
     let item : view::Role = if win.0 == "phone" { .Button } else { .MenuItemRadio }
     for mode in ["TUI", "Print"] {
       t.click(.Button, label=says(if mode == "TUI" { "Print" } else { "TUI" }))
@@ -1319,6 +1321,81 @@ test "wide: the model panel's lines meet each other and its edges, at its first 
       }
     }
   }
+}
+
+///|
+/// The line of how it runs called `head` beside the models pressed, and `value` picked in what it opens.
+fn line_pick(t : ui::Tester, head : String, value : String) -> Unit {
+  t.click(.Button, has=head + " ")
+  t.run_for(sfapptest::squeeze_opening)
+  t.click(.MenuItemRadio, has=value)
+  t.run_for(sfapptest::squeeze_opening)
+}
+
+///|
+/// `newchat-model` beside its control with its pick as the core says it, then `change` made to it.
+fn model_pop_with(change : (collections::OrderedMap[String, codec::Json]) -> Unit) -> ui::Tester {
+  let base = sfapp::fixture_app("newchat-model")
+  let src : sfbase::Source = sfbase::Source::{ ..base, topic_read: fn(name, params) {
+    settings::fixture_followed()
+    let snap = base.topic(name, params).get().snapshot()
+    match (name, snap.value) {
+      ("pick", Some(codec::Json::Object(o))) => {
+        let m = o.copy()
+        change(m)
+        sfbase::Topic::{ ..snap, value: Some(codec::Json::Object(m)) }
+      }
+      _ => snap
+    }
+  } }
+  let t = ui::Tester::new(fn(c) { sfapp::view(c, src) }, tree=sfapp::app_tree(src), w=1280.0, h=800.0, platform=0, loc="src/sfapp_pages_test/model_pop_test.pion:1330@stillfail")
+  t.run_for(sfapptest::squeeze_opening)
+  t
+}
+
+///|
+fn many_contexts(m : collections::OrderedMap[String, codec::Json]) -> Unit {
+  m.set("contexts", codec::Json::Array(collections::arr_map([("", "完整 · 1M"), ("200000", "200K"), ("300000", "300K"), ("400000", "400K"), ("500000", "500K"), ("600000", "600K"), ("800000", "800K")], fn(c) {
+    codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String(c.0)), ("text", codec::Json::String(c.1))]))
+  })))
+  m.set("efforts", codec::Json::Array(collections::arr_map(["low", "medium", "high", "xhigh", "max"], fn(e) { codec::Json::String(e) })))
+}
+
+///|
+test "wide: account, runtime, speed, run mode and context all set: who runs it and what on at the foot, the rest lines beside the models, none scrolled away" {
+  for mode in ["newchat-providers-model-full", "newchat-providers-model-full-long"] {
+    let t = model_pop(mode)
+    first_level_lines_meet(t, mode)
+    let (px, py, pw, ph) = t.get(view::Role::Dialog).rect
+    let foot = t.get(.Button, label=sf::t("web-main.model.confirm")).rect
+    for head in [sf::t("web-main.model.speed"), sf::t("web-main.model.claudeMode"), sf::t("web-main.model.context")] {
+      let r = t.get(.Button, has=head + " ").rect
+      if !(r.0 >= px && r.0 + r.2 <= px + pw && r.1 >= py && r.1 + r.3 <= foot.1 && wholly_in_view(t, r)) { panic("\{mode}: \{head} not wholly in the column: \{repr_tuple([dmath::format_double_shortest(r.0), dmath::format_double_shortest(r.1), dmath::format_double_shortest(r.2), dmath::format_double_shortest(r.3)])}") }
+    }
+    if !(pw < 720.0) { panic("\{mode}: the panel held wide by its foot: \{dmath::format_double_shortest(pw)}") }
+    // (what it runs on right after who runs it, wherever it can run as TUI too: never pushed to the foot's far end)
+    let runtime = t.get(.Button, label="Claude Code").rect
+    if mode == "newchat-providers-model-full" {
+      let who = t.get(.Button, label="2 个账号").rect
+      if !(runtime.0 > who.0 + who.2 && runtime.0 - (who.0 + who.2) < 16.0) { panic("\{mode}: what it runs on apart from who runs it: \{dmath::format_double_shortest(who.0 + who.2)} to \{dmath::format_double_shortest(runtime.0)}") }
+    }
+    if ph <= 0.0 { panic("no panel") }
+  }
+}
+
+///|
+test "wide: a long account's name at the foot never holds the panel wider than its columns" {
+  let w0 = model_pop_with(many_contexts).get(view::Role::Dialog).rect.2
+  let t = model_pop_with(fn(m) {
+    many_contexts(m)
+    m.set("who", codec::Json::String("Claude Max 订阅 · lin 的个人账号 · 备用 · 团队共享 · 每周额度 84% · 5 小时窗口 100%"))
+  })
+  let w1 = t.get(view::Role::Dialog).rect.2
+  if !near(w1, w0) { panic("assert_eq failed: the panel \{dmath::format_double_shortest(w1)} wide, \{dmath::format_double_shortest(w0)} with a short name") }
+  first_level_lines_meet(t, "long account")
+  // (five efforts and seven contexts, the case first seen scrolled: every level in view, the context a line under them)
+  let context = t.get(.Button, label=sf::t("web-main.model.context") + " 完整 · 1M").rect
+  if !(wholly_in_view(t, context) && wholly_in_view(t, t.get(.Radio, label=sf::t("web-main.model.effortLevel.max")).rect)) { panic("a level or the context scrolled out of view") }
 }
 
 ///|
@@ -1672,7 +1749,7 @@ test "wide: usualMost and keep_check keep model panel width steady across parame
       t_all.click(.Button, label=sf::t("web-main.model.allModels"))
       t_all.run_for(ui::move_most_ms)
       let all_rect = t_all.get(view::Role::Dialog).rect
-      t_all.click(.Button, label="Print")
+      t_all.click(.Button, label=sf::t("web-main.model.claudeMode") + " Print")
       t_all.run_for(sfapptest::squeeze_opening)
       t_all.click(.MenuItemRadio, label="TUI")
       t_all.run_for(sfapptest::squeeze_opening)
@@ -1680,17 +1757,17 @@ test "wide: usualMost and keep_check keep model panel width steady across parame
       t_all.click(.Radio, label=eff_w("max"))
       t_all.run_for(sfapptest::squeeze_opening)
       assert_steady(t_all, all_rect, "all: effort max")
-      t_all.click(.Radio, label="Fast")
+      line_pick(t_all, sf::t("web-main.model.speed"), "Fast")
       t_all.run_for(sfapptest::squeeze_opening)
       assert_steady(t_all, all_rect, "all: speed Fast")
-      t_all.click(.Radio, label="500K")
+      line_pick(t_all, sf::t("web-main.model.context"), "500K")
       t_all.run_for(sfapptest::squeeze_opening)
       assert_steady(t_all, all_rect, "all: context 500K")
       let f52_row = t_all.get(.Button, label="Fable 5.2").rect
       let f52_name = sfapptest::words_whole(t_all, "Fable 5.2", f52_row)
       let f52_usual = sfapptest::words_whole(t_all, "CC / AGY · " + eff_w("max") + " · TUI · Fast · 500K", f52_row)
       if !(f52_name is Some(n) && f52_usual is Some(u) && u.0 >= n.0 + n.2 && (n.1 - u.1).abs() < 6.0) { panic("assertion failed at model_pop_test.mbt:1496: \{lang} \{dmath::format_double_shortest(scale)}: Fable 5.2 + usualText must stay on one line: \{{ let tup = (f52_row, f52_name, f52_usual); repr_tuple([{ let pair = tup.0; repr_tuple([dmath::format_double_shortest(pair.0), dmath::format_double_shortest(pair.1), dmath::format_double_shortest(pair.2), dmath::format_double_shortest(pair.3)]) }, match (tup.1) { Some(o) => repr_some(repr_tuple([dmath::format_double_shortest(o.0), dmath::format_double_shortest(o.1), dmath::format_double_shortest(o.2), dmath::format_double_shortest(o.3)])), None => "None" }, match (tup.2) { Some(o) => repr_some(repr_tuple([dmath::format_double_shortest(o.0), dmath::format_double_shortest(o.1), dmath::format_double_shortest(o.2), dmath::format_double_shortest(o.3)])), None => "None" }]) }}") }
-      t_all.click(.Button, label="TUI")
+      t_all.click(.Button, label=sf::t("web-main.model.claudeMode") + " TUI")
       t_all.run_for(sfapptest::squeeze_opening)
       t_all.click(.MenuItemRadio, label="Print")
       t_all.run_for(sfapptest::squeeze_opening)
@@ -1704,15 +1781,15 @@ test "wide: usualMost and keep_check keep model panel width steady across parame
       t_first.click(.Radio, label=eff_w("xhigh"))
       t_first.run_for(sfapptest::squeeze_opening)
       assert_steady(t_first, first_rect, "first: combo unselected->selected")
-      t_first.click(.Button, label="Print")
+      t_first.click(.Button, label=sf::t("web-main.model.claudeMode") + " Print")
       t_first.run_for(sfapptest::squeeze_opening)
       t_first.click(.MenuItemRadio, label="TUI")
       t_first.run_for(sfapptest::squeeze_opening)
       assert_steady(t_first, first_rect, "first: Print->TUI")
-      t_first.click(.Radio, label="Fast")
+      line_pick(t_first, sf::t("web-main.model.speed"), "Fast")
       t_first.run_for(sfapptest::squeeze_opening)
       assert_steady(t_first, first_rect, "first: speed Fast")
-      t_first.click(.Radio, label="500K")
+      line_pick(t_first, sf::t("web-main.model.context"), "500K")
       t_first.run_for(sfapptest::squeeze_opening)
       assert_steady(t_first, first_rect, "first: context 500K")
     }
@@ -1727,7 +1804,7 @@ test "wide, narrow panel: switching Run mode from TUI to Print keeps footer widt
   let t = ui::Tester::new(fn(c) { sfapp::view(c, base) }, tree=sfapp::app_tree(base), w=1280.0, h=800.0, platform=0, loc="src/sfapp_pages_test/model_pop_test.mbt:1534:11-1534:103@stillfail")
   t.run_for(sfapptest::squeeze_opening)
   let opened = t.get(view::Role::Dialog).rect
-  t.click(.Button, label="TUI")
+  t.click(.Button, label=sf::t("web-main.model.claudeMode") + " TUI")
   t.run_for(sfapptest::squeeze_opening)
   t.click(.MenuItemRadio, label="Print")
   t.run_for(sfapptest::squeeze_opening)
@@ -2307,10 +2384,10 @@ test "instant picker saves context, speed, Claude mode and search selection" {
     let (t, src, calls) = cl_at(mode, 1280.0, 800.0)
     cl_set(t, src, ["modelInstant"], true)
     match mode {
-      "newchat-model" => t.click(.Radio, label="300K")
-      "newchat-tall-model" => t.click(.Radio, label="Fast")
+      "newchat-model" => line_pick(t, sf::t("web-main.model.context"), "300K")
+      "newchat-tall-model" => line_pick(t, sf::t("web-main.model.speed"), "Fast")
       "newchat-tui-model" => {
-        t.click(.Button, label="Print")
+        t.click(.Button, label=sf::t("web-main.model.claudeMode") + " Print")
         t.run_for(sfapptest::squeeze_opening)
         t.click(.MenuItemRadio, label="TUI")
       }
@@ -2548,5 +2625,37 @@ test "instant picker switching controls finishes the old draft without closing t
     // Activating the same control again closes it only if it is still marked open.
     show("session:s-1")
     cl_must(opens.length() == 2 && drops == ["new", "session:s-1"] && t.query(.Dialog).is_none(), "the second control remained open until toggled")
+  }
+}
+
+test "automatic model panel updates the loading notice in place" {
+  let pending = signals::signal(2)
+  let base = sfapp::fixture_app("newchat-crowded-model")
+  let src = sfbase::Source::{ ..base, topic_read: fn(name, params) {
+    let got = base.topic(name, params).get().snapshot()
+    if name != "pick" { return got }
+    guard got.value is Some(codec::Json::Object(orig)) else { return got }
+    let n = pending.get()
+    let pick = orig.copy()
+    pick.set("pendingStations", codec::Json::Number(n.to_double(), Option::None))
+    sfbase::Topic::{ ..got, value: Some(codec::Json::Object(pick)), version: 3 - n }
+  } }
+  let t = ui::Tester::new(fn(c) { sfapp::view(c, src) }, tree=sfapp::app_tree(src), w=1280.0, h=800.0, platform=0, loc="src/sfapp_pages_test/model_pop_test.pion:pending@stillfail")
+  let shown = fn(words : String) { collections::arr_iter(t.words()).any(fn(w) { w.0 == words && w.5 > 0.5 }) }
+  let mut with_notice = 0
+  for n in [2, 1, 0] {
+    pending.set(n)
+    t.run_for(sfapptest::squeeze_opening)
+    let (x, y, w, h) = t.get(view::Role::Dialog).rect
+    let rules = collections::arr_filter(t.drawn_instances(), fn(a) {
+      a.length() > 5 && a[5] == 0.0 && a[3] <= 1.0 && (a[0] - x).abs() < 1.0 && (a[2] - w).abs() < 1.0 && a[1] >= y && a[1] < y + h
+    }).length()
+    if n == 1 { with_notice = rules }
+    if n == 0 {
+      if shown(sf::t("web-main.model.pendingStations", args=[("count", "0")])) { panic("zero notice") }
+      if rules + 1 != with_notice { panic("notice rule: " + with_notice.to_string() + " to " + rules.to_string()) }
+    }
+    if shown(sf::t("web-main.model.pendingStations", args=[("count", "2")])) != (n == 2) { panic("plural notice") }
+    if shown(sf::t("web-main.model.pendingStation")) != (n == 1) { panic("singular notice") }
   }
 }

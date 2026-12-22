@@ -275,6 +275,120 @@ exec "$REAL_GIT" "$@"
                 self.assertEqual({p.name for p in dst.iterdir()}, {*self.irevs, marker})
                 self.assertTrue(other.is_dir())
 
+    def test_archive_pack_unpack_and_fail_closed(self) -> None:
+        with patch.object(cache, "INVAR", self.invar):
+            locks = (self.app, self.ui)
+            root = self.git_root.parent
+            stage = root / "win-invar"
+            result = self.run_script("--repo", self.invar, "--webview2", str(self.app), str(stage),
+                                     str(self.root / "mirror"), *map(str, locks))
+            self.assertEqual(result.returncode, 0, result.stderr)
+            co = stage / "checkouts"
+            marker = self.irevs[1] + ".ro"
+            (co / marker).touch()
+            sdk = co / self.irevs[1] / "packages/host/native/webview2/v/build/native"
+            for rel in ("include/WebView2.h", "x64/WebView2LoaderStatic.lib", "arm64/WebView2LoaderStatic.lib"):
+                (sdk / rel).parent.mkdir(parents=True, exist_ok=True)
+                (sdk / rel).touch()
+            dep_dir = self.git_root / "sparse" / self.prevs[0]
+            dep_dir.mkdir(parents=True)
+            (dep_dir / "pion.toml").write_text("[package]\n", encoding="utf-8")
+
+            # deps archive must fail closed if an invar rev or stray cache archive sits inside git/
+            leaked = self.git_root / "checkouts" / self.irevs[0]
+            leaked.mkdir(parents=True)
+            with self.assertRaises(ValueError):
+                cache.pack_one(root, "deps", locks)
+            shutil.rmtree(leaked)
+            stray = self.git_root / "win-deps.tar"
+            stray.touch()
+            with self.assertRaises(ValueError):
+                cache.pack_one(root, "deps", locks)
+            stray.unlink()
+
+            # Pack both archives in parallel, wipe extracted dirs, plant read-only files, then unpack in parallel.
+            with redirect_stdout(io.StringIO()):
+                cache.run_archives(root, "pack", ["invar", "deps"], locks)
+            invar_tar = root / "win-invar.tar"
+            deps_tar = root / "win-deps.tar"
+            self.assertTrue(invar_tar.is_file() and invar_tar.stat().st_size > 0)
+            self.assertTrue(deps_tar.is_file() and deps_tar.stat().st_size > 0)
+            shutil.rmtree(stage)
+            shutil.rmtree(self.git_root)
+
+            # Existing read-only files/dirs must be replaced cleanly without PermissionError.
+            ro_dir = self.git_root / "stale"
+            ro_dir.mkdir(parents=True)
+            ro_file = ro_dir / "locked"
+            ro_file.write_text("old", encoding="utf-8")
+            ro_file.chmod(0o444)
+            ro_dir.chmod(0o555)
+            with redirect_stdout(io.StringIO()):
+                cache.run_archives(root, "unpack", ["invar", "deps"], locks)
+            self.assertFalse(invar_tar.exists())
+            self.assertFalse(deps_tar.exists())
+            self.assertFalse(ro_dir.exists())
+            self.assertTrue((co / marker).is_file())
+            self.assertTrue((self.git_root / "sparse" / self.prevs[0] / "pion.toml").is_file())
+
+            # publish moves invar into git/checkouts and cleans any remaining .tar files.
+            invar_tar.touch()
+            cache.move(root, False, locks)
+            self.assertFalse(invar_tar.exists())
+            self.assertTrue((self.git_root / "checkouts" / self.irevs[1]).is_dir())
+
+            # Prefix fallback deps archive with an older rev is accepted.
+            old_root = self.root / "old-cache"
+            old_dep = old_root / "git" / "sparse" / ("0" * 40)
+            old_dep.mkdir(parents=True)
+            (old_dep / "old.txt").write_text("old", encoding="utf-8")
+            with redirect_stdout(io.StringIO()):
+                cache.pack_one(old_root, "deps", locks)
+            shutil.rmtree(old_root / "git")
+            with redirect_stdout(io.StringIO()):
+                cache.unpack_one(old_root, "deps", locks)
+            self.assertTrue((old_root / "git" / "sparse" / ("0" * 40) / "old.txt").is_file())
+
+            # Missing, empty, and corrupt archives fail closed.
+            bad_root = self.root / "bad-cache"
+            bad_root.mkdir()
+            with self.assertRaises(ValueError):
+                cache.unpack_one(bad_root, "invar", locks)
+            (bad_root / "win-invar.tar").write_bytes(b"")
+            with self.assertRaises(ValueError):
+                cache.unpack_one(bad_root, "invar", locks)
+            (bad_root / "win-invar.tar").write_bytes(b"not a tar archive")
+            with self.assertRaises(ValueError):
+                cache.unpack_one(bad_root, "invar", locks)
+            # Invar archive missing WebView2 SDK fails closed and does not clobber destination.
+            (bad_root / "win-invar" / "checkouts" / self.irevs[0]).mkdir(parents=True)
+            (bad_root / "win-invar" / "checkouts" / self.irevs[1]).mkdir(parents=True)
+            with self.assertRaises(ValueError):
+                cache.pack_one(bad_root, "invar", locks)
+            subprocess.run([cache.tar_bin(), "-cf", str(bad_root / "win-invar.tar"),
+                            "-C", str(bad_root / "win-invar"), "."], check=True)
+            shutil.rmtree(bad_root / "win-invar")
+            with self.assertRaises(ValueError):
+                cache.unpack_one(bad_root, "invar", locks)
+            self.assertFalse((bad_root / "win-invar").exists())
+
+    def test_unpack_start_and_join(self) -> None:
+        with patch.object(cache.subprocess, "Popen") as spawn:
+            spawn.return_value.pid = 73
+            cache.unpack_start(self.root, "invar")
+            args = spawn.call_args.args[0]
+            self.assertEqual(args[-2:], ["unpack-worker", "invar"])
+        self.assertEqual((self.root / "invar.unpack.pid").read_text(encoding="ascii"), "73")
+        api = Mock()
+        (self.root / "invar.unpack.log").write_text("unpack log", encoding="utf-8")
+        with patch.dict(sys.modules, {"_winapi": api}), redirect_stdout(io.StringIO()):
+            with self.assertRaises(SystemExit):
+                cache.unpack_join(self.root, "invar")
+            (self.root / "invar.unpack.ok").touch()
+            cache.unpack_join(self.root, "invar")
+        with self.assertRaises(ValueError):
+            cache.unpack_start(self.root, "other")
+
 
 class WorkflowTest(unittest.TestCase):
     wf = (ROOT / ".github/workflows/pion-ui.yml").read_text(encoding="utf-8")
@@ -284,8 +398,10 @@ class WorkflowTest(unittest.TestCase):
         for arch in ("", "-arm64"):
             job = self.wf.split(f"  pion-app-host-windows{arch}:\n", 1)[1]
             job = re.split(r"^  [a-z]", job, maxsplit=1, flags=re.M)[0]
-            phases = ["id: invar", "win_git_cache.py start", "id: toolchain-cache", "id: git-cache",
-                      "id: cas-cache", "win_git_cache.py join",
+            phases = ["id: invar", "win_git_cache.py unpack-start invar", "win_git_cache.py start",
+                      "id: toolchain-cache", "id: git-cache", "win_git_cache.py unpack-start deps",
+                      "id: cas-cache", "win_git_cache.py unpack-join invar", "win_git_cache.py unpack-join deps",
+                      "win_git_cache.py join",
                       'pion-fetch-retry.sh "$PREFIX/bin/pionc.exe" --locked pion/app',
                       'pion-fetch-retry.sh "$PREFIX/bin/pionc.exe" --locked pion/ui',
                       'left="$(LEFT)"', 'timeout "$left" sh pion/app/scripts/check-native-host.sh windows']
@@ -299,14 +415,15 @@ class WorkflowTest(unittest.TestCase):
             self.assertNotIn(gone, self.wf)
 
     def test_split_keys_and_release_consumer(self) -> None:
-        for key, path in (("invar", "win-invar"), ("deps", "git")):
-            pair = "path: ~/.cache/pion/" + path + r"\s+key: pion-ui-git-win-" + key + r"-v1-\$\{\{ steps.pin.outputs\." + key + r" \}\}"
+        for key, path in (("invar", "win-invar.tar"), ("deps", "win-deps.tar")):
+            pair = "path: ~/.cache/pion/" + path + r"\s+key: pion-ui-git-win-" + key + r"-v2-\$\{\{ steps.pin.outputs\." + key + r" \}\}"
             self.assertEqual(len(re.findall(pair, self.wf)), 3)
             self.assertEqual(len(re.findall(pair, self.action)), 1)
             self.assertNotRegex(self.action, pair + r"\s+restore-keys:")
             if key == "invar":
                 self.assertNotRegex(self.wf, pair + r"\s+restore-keys:")
-        self.assertEqual(self.wf.count("restore-keys: |\n            pion-ui-git-win-deps-v1-"), 2)
+        self.assertEqual(self.wf.count("restore-keys: |\n            pion-ui-git-win-deps-v2-"), 2)
+        self.assertIn("win_git_cache.py unpack", self.action)
         self.assertIn("win_git_cache.py publish", self.action)
         for step in ("invar", "git-win", "git"):
             self.assertIn(f"steps.{step}.outputs.cache-hit == 'true'", self.action)
@@ -319,6 +436,7 @@ class WorkflowTest(unittest.TestCase):
         self.assertLess(verify, save)
         self.assertLess(save, build)
         self.assertLess(self.wf.index("win_git_cache.py split"), save)
+        self.assertLess(self.wf.index('win_git_cache.py pack "${pack_targets[@]}"'), save)
         self.assertEqual(self.wf[verify:build].count("steps.git-verify.outputs.ok == 'true'"), 3)
         self.assertLess(self.wf.index("Save Pion git checkouts", save), self.wf.index("win_git_cache.py publish", save))
         step = self.wf[verify:save]

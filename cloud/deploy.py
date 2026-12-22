@@ -178,7 +178,9 @@ CLOUDS = {
         # admin.monoid.build letting in the AFK-surf GitHub organization's members.
         # Its bucket holds its own apps' builds alone: the station's releases, the same code's, read from still.fail's
         # (src/install.ts sharedRelease).
+        "api_routes": [{"pattern": "org.monoid.build/v1/*", "zone_name": "monoid.build"}],
         "api_vars": {
+            "ORG_ORIGIN": "https://org.monoid.build",
             "ACCESS_TEAM_DOMAIN": "https://afksurf.cloudflareaccess.com",
             "ACCESS_AUD": "53ffdc9eaf8c6827ad4081e898f4019d440e0de828643b995759a222c35f86e5",
             "OAUTH_EXTRA_ORIGINS": "https://pool.monoid.build",
@@ -186,7 +188,7 @@ CLOUDS = {
         },
         # Answered as still.fail too once still.fail's accounts moved in (src/guests.ts, src/move.ts; the user,
         # 2026-11-12): still.fail's hosts stay in its account, its API Worker forwarding here.
-        "guests": [{"origin": "https://app.still.fail", "org": "https://org.still.fail", "beta": "https://app.youdid.wtf"}],
+        "guests": [{"origin": "https://app.still.fail", "beta": "https://app.youdid.wtf"}],
     },
 }
 CLOUD = env_var("CLOUD") or ""
@@ -296,6 +298,10 @@ def for_cloud(config: dict, cloud: str = CLOUD) -> dict:
         config["vars"] = kept
     if "ADMIN_ORIGIN" in kept:
         config["vars"] |= CLOUDS[cloud].get("api_vars", {})
+        if "routes" in config:
+            for route in CLOUDS[cloud].get("api_routes", []):
+                if route not in config["routes"]:
+                    config["routes"].append(dict(route))
     return config
 
 

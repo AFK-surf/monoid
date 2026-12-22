@@ -24,9 +24,11 @@ test "comma look: palette, sizes of words and corners are Comma's while it is on
   for dark in [false, true] {
     set_dark(Some(dark))
     let p = theme().p
+    let ut = ui_theme()
     comma_look_must(p.primary == 0x205BFFFFL && p.on_primary == 0xFFFFFFFFL, "Comma's primary button, dark \{dark}")
+    comma_look_must(ut.primary == p.primary && ut.on_primary == p.on_primary, "ui_theme mirrors primary/on_primary, dark \{dark}")
     comma_look_must(p.accent != own.accent && p.bg != own.bg, "Comma's accent and ground, dark \{dark}")
-    comma_look_must(ui_theme().radii.xl2 == 16.0, "Comma's corner scale, dark \{dark}")
+    comma_look_must(ut.radii.xl2 == 16.0, "Comma's corner scale, dark \{dark}")
   }
   set_dark(Option::None)
   comma_look_must(look_corner(pane_corner) == comma_card_corner, "a pane's corner Comma's card's")
@@ -36,7 +38,9 @@ test "comma look: palette, sizes of words and corners are Comma's while it is on
   comma_look_must(field_round() == comma_control_corner, "a field no capsule")
   set_comma_look(false)
   let back = theme().p
+  let ut_back = ui_theme()
   comma_look_must(back.accent == own.accent && back.bg == own.bg && back.primary == own.primary, "still.fail's own palette again")
+  comma_look_must(ut_back.primary == back.primary && ut_back.on_primary == back.on_primary, "ui_theme restores primary/on_primary")
   comma_look_must(field_round() == theme().control_h / 2.0, "a field a capsule again")
 }
 

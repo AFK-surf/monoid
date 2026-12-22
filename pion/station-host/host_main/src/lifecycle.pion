@@ -1,5 +1,6 @@
 import "base_codec"
 import "host_passwords"
+import "host_sessions"
 import "host_upkeep"
 import "station_ops"
 import "station_sys"
@@ -630,6 +631,7 @@ fn Launcher::handle_control_line(
   on_apply_passwords : (json::JsonValue) -> Unit,
   on_warn : (String) -> Unit = fn(_ : String) -> Unit {},
   on_retire : (Bool) -> Unit = fn(_ : Bool) -> Unit {},
+  working : () -> Bool = fn() -> Bool { false },
 ) -> Result[Bool, String] {
   let m = json::parse(line)?
   match string_field(m, "op") {
@@ -689,6 +691,9 @@ fn Launcher::handle_control_line(
       return Ok(false)
     }
     "drain" => on_say("{\"drained\":\"idle\"}")?
+    // (the app that ran this station is gone: asked at each look of the launcher's until nothing begun here
+    // is under way, `parent_ended`)
+    "finish" => if !working() { on_say("{\"finished\":true}")? }
     "carried" => match field_value(m, "carried") {
       JObj(fs) => {
         let mut next_carried = obj(fs)
@@ -749,6 +754,7 @@ fn Launcher::read(self : Launcher, w : World, data : String, dir : String, on_re
         host_upkeep::station_log_warn(w, "vault", msg, [])
       },
       on_retire=on_retire,
+      working=fn() -> Bool { data != "" && host_sessions::store_needs_hold(data, clock_now_ms(w)) },
     )?
     if !keep { return Ok(false) }
   }

@@ -98,6 +98,15 @@ export const routes = ({ updates }: UpdatesDeps): Route[] => {
         await u.uninstall(typeof asked.id === "string" ? asked.id : "", r.lang);
       }),
     },
+    // Cancel an in-flight runtime install/update/repair/uninstall: { id }. Idle runtimes are idempotent no-ops.
+    {
+      method: "POST",
+      pattern: /^\/updates\/cancel$/,
+      handle: answer(async (u, r) => {
+        const asked = input(r);
+        await u.cancel(typeof asked.id === "string" ? asked.id : "", r.lang);
+      }),
+    },
     // One of them updated (or a runtime installed): { id }; the station put back to a release before it: { id, to }.
     {
       method: "POST",

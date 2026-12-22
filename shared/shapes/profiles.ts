@@ -716,6 +716,7 @@ export const PROFILE_SHAPES: Record<string, Shape> = {
     ["fastPlan", opt("bool"), { doc: "How fast it runs where none is picked (the draft's `fast` null): its account's own, true Fast." }],
     ["fastText", opt("String")],
     ["options", vec("ModelOption")],
+    ["pendingStations", opt("u32"), { skipNone: true, doc: "Online stations awaiting a model overview or their first automatic assignment status. Only for automatic picks." }],
     ["otherStations", opt("bool"), { doc: "Other stations have models this station could borrow: false until `pick.set {otherStations:true}` asks to show them. Omitted when there are none; reset each time the panel opens." }],
     ["runtimeFixed", "bool"],
     ["showRuntime", opt("bool"), { doc: "Show the short runtime name even when this model has one runtime, because the station runs more than one runtime." }],

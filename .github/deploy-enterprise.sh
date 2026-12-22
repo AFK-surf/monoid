@@ -141,7 +141,7 @@ strip_deploy_secrets() {
     L4ES_OAUTH_JSON RELAY_TURN_SECRET CLOUDFLARE_TURN_TOKEN R2_ACCESS_KEY_ID \
     R2_SECRET_ACCESS_KEY MONOID_ENTERPRISE_DEPLOY_KEY PION_TOKEN \
     GOOGLE_OAUTH_JSON GCP_TELEMETRY_JSON FCM_SERVICE_ACCOUNT_JSON APNS_JSON \
-    FCM_SERVICE_ACCOUNT_MORE_JSON APNS_MORE_JSON APPLE_JSON REVIEW_ACCOUNTS_JSON \
+    FCM_SERVICE_ACCOUNT_MORE_JSON APNS_MORE_JSON APPLE_JSON AFK_OIDC_JSON REVIEW_ACCOUNTS_JSON \
     FEEDBACK_TOKEN GUEST_GOOGLE_OAUTH_JSON FORWARD_TO FORWARD_SECRET MOVING \
     STILLFAIL_ADMIN_EMAIL
 }
@@ -291,6 +291,7 @@ put apns.json "${APNS_JSON:-}"
 put fcm-service-account-more.json "${FCM_SERVICE_ACCOUNT_MORE_JSON:-}"
 put apns-more.json "${APNS_MORE_JSON:-}"
 put apple.json "${APPLE_JSON:-}"
+put afk-oidc.json "${AFK_OIDC_JSON:-}"
 put l4es-oauth.json "${L4ES_OAUTH_JSON:-}"
 put review-accounts.json "${REVIEW_ACCOUNTS_JSON:-}"
 put feedback-token "${FEEDBACK_TOKEN:-}"
@@ -373,6 +374,24 @@ link_or_install "$core_root/node_modules" "$ent/monoid/node_modules" "$ent/monoi
 if [ -d "$ent/monoid/cloud" ] || [ "$need_cloud_deps" = 1 ]; then
   mkdir -p "$ent/monoid/cloud"
   link_or_install "$core_root/cloud/node_modules" "$ent/monoid/cloud/node_modules" "$ent/monoid/cloud" "$need_cloud_deps"
+fi
+
+# Verify the assembled monoid + monoid-enterprise combination before exposing deploy secrets.
+pre_deploy_check="$ent/scripts/pre-deploy-check.sh"
+if [ ! -f "$pre_deploy_check" ]; then
+  echo "::error::enterprise $part pre-deploy check missing — reproduce in private repo CI" >&2
+  exit 1
+fi
+: > "$log"
+rc=0
+(
+  strip_deploy_secrets
+  unset STILLFAIL_DEPLOY_DIR
+  cd "$ent" &&
+  sh "./scripts/pre-deploy-check.sh" "$part"
+) >> "$log" 2>&1 || rc=$?
+if [ "$rc" -ne 0 ]; then
+  fail_step "$part pre-deploy check" "$rc"
 fi
 
 export STILLFAIL_DEPLOY_DIR="$deploy_dir"

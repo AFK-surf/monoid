@@ -3,6 +3,7 @@ import "codec"
 import "collections"
 import "core"
 import "core_bus"
+import "sf"
 import "sfbase"
 import "signals"
 
@@ -116,6 +117,7 @@ fn tbt_start(typed : Bool) -> TbtRun {
   sfbase::chats_typed_lookup.v = core::typed_of
   sfbase::chat_typed_beside.v = core::typed_messages_beside
   sfbase::chat_typed_decode.v = core::bus_json_to_codec
+  sfbase::chat_typed_decode_prev.v = core::bus_json_to_codec_prev
   TbtRun::{ typed, sub: core::subscribe("chat", params=tbt_params()), memo: core_bus::ChatMemo::new(), msgs: None, body: None, watch: signals::watch(fn() { }) }
 }
 
@@ -436,4 +438,86 @@ test "a chat handed typed with words on their way and an outbox reads none of it
   tbt_must(sfbase::chat_typed_decoded.v - d1 == 1, "the card alone read: " + (sfbase::chat_typed_decoded.v - d1).to_string())
   w2.stop()
   keyed2.rest_unwatched()
+}
+
+///|
+test "typed chat streaming keeps md prefix pointers end-to-end across core_bus, ChatMessages::raw, and sf" {
+  let old_dec = sfbase::chat_typed_decode.v
+  let old_prev = sfbase::chat_typed_decode_prev.v
+  let run = tbt_start(true)
+  let list = run.sub.keyed("messages", ["seq", "outgoing"])
+  let href = "https://example.com/doc"
+  // "needle one" = [0,10], "\n\n" = [10,12], "see " = [12,16], "docs" = [16,20], " " = [20,21], href(23) = [21,44], "\n\n" = [44,46]
+  let base_text = "needle one\n\nsee docs " + href + "\n\n"
+  let b0 = tbt_node("p", [base_codec::json_arr([base_codec::json_int(0), base_codec::json_int(10)])])
+  let link = base_codec::json_arr([
+    tbt_s("a"),
+    base_codec::json_arr([base_codec::json_arr([base_codec::json_int(16), base_codec::json_int(20)])]),
+    base_codec::json_obj([
+      ("href", base_codec::json_arr([base_codec::json_int(21), base_codec::json_int(44)])),
+      ("to", base_codec::json_obj([("peek", tbt_s("pull"))])),
+    ]),
+  ])
+  let b1 = tbt_node("p", [base_codec::json_arr([base_codec::json_int(12), base_codec::json_int(16)]), link])
+  let make_msg = fn(text : String, md : Array[base_codec::Json]) -> base_codec::Json {
+    base_codec::json_obj([
+      ("seq", base_codec::json_int(1)),
+      ("ts", tbt_s("1797000000.1")),
+      ("authorKind", tbt_s("agent")),
+      ("text", tbt_s(text)),
+      ("md", base_codec::json_arr(md)),
+    ])
+  }
+  let extract_md = fn(msgs : sfbase::ChatMessages) -> (String, Array[codec::Json]) {
+    guard msgs.raw("[1,null]") is Some(codec::Json::Object(o)) else { panic("raw msg missing") }
+    guard collections::ordered_map_get_mapkey(o, "text") is Some(codec::Json::String(text)) else { panic("text missing") }
+    guard collections::ordered_map_get_mapkey(o, "md") is Some(codec::Json::Array(md)) else { panic("md missing") }
+    (text, md)
+  }
+  let check_sf = fn(text : String, md : Array[codec::Json], want_hits : Int, tag : String) {
+    let tree = Some(codec::Json::Array(md))
+    let links = sf::md_links_to(text, tree)
+    guard collections::ordered_map_get_mapkey(links, href) is Some(to) && to.peek == "pull" else {
+      panic(tag + ": md_links_to missing link")
+    }
+    // markdown_found_count invokes blocks_of unconditionally even when tree is Some(Array(_))
+    let hits = sf::markdown_found_count(text, tree, ["needle"])
+    tbt_must(hits == want_hits, tag + ": markdown_found_count " + hits.to_string() + " vs " + want_hits.to_string())
+  }
+
+  // Frame 0: 3 blocks
+  let tail0 = "tail zero"
+  let b2_0 = tbt_node("p", [base_codec::json_arr([base_codec::json_int(46), base_codec::json_int(46 + tail0.length())])])
+  tbt_say(run, tbt_chat([make_msg(base_text + tail0, [b0, b1, b2_0])]))
+  guard core::typed_messages_beside(list) is Some(typed_list) else { panic("typed_list missing") }
+  let msgs = sfbase::chat_messages_typed_of(list, typed_list)
+  let (t0, md0) = extract_md(msgs)
+  tbt_must(md0.length() == 3, "frame 0 md len")
+  check_sf(t0, md0, 1, "frame 0")
+
+  // Frame 1: tail block grows
+  let tail1 = "tail zero plus"
+  let b2_1 = tbt_node("p", [base_codec::json_arr([base_codec::json_int(46), base_codec::json_int(46 + tail1.length())])])
+  tbt_say(run, tbt_chat([make_msg(base_text + tail1, [b0, b1, b2_1])]))
+  let (t1, md1) = extract_md(msgs)
+  tbt_must(md1.length() == 3, "frame 1 md len")
+  tbt_must(physical_equal(md1[0], md0[0]) && physical_equal(md1[1], md0[1]), "frame 1 lost md prefix pointer")
+  tbt_must(!physical_equal(md1[2], md0[2]), "frame 1 tail node unexpectedly reused")
+  check_sf(t1, md1, 1, "frame 1")
+
+  // Frame 2: append 4th block
+  let tail2 = tail1 + "\n\n"
+  let b3_from = 46 + tail2.length()
+  let fourth = "fourth block needle"
+  let b3 = tbt_node("p", [base_codec::json_arr([base_codec::json_int(b3_from), base_codec::json_int(b3_from + fourth.length())])])
+  tbt_say(run, tbt_chat([make_msg(base_text + tail2 + fourth, [b0, b1, b2_1, b3])]))
+  let (t2, md2) = extract_md(msgs)
+  tbt_must(md2.length() == 4, "frame 2 md len")
+  tbt_must(physical_equal(md2[0], md1[0]) && physical_equal(md2[1], md1[1]) && physical_equal(md2[2], md1[2]), "frame 2 lost md prefix pointer")
+  check_sf(t2, md2, 2, "frame 2")
+
+  tbt_end(run)
+  sfbase::reset()
+  sfbase::chat_typed_decode.v = old_dec
+  sfbase::chat_typed_decode_prev.v = old_prev
 }

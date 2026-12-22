@@ -1301,6 +1301,8 @@ def _git(*args: str) -> bytes:
 
 MAX_SKIP_REUSE_DEPTH = 16
 MG_RUNS_LOOKED_AT = 16
+# Keep cache-warm lookback aligned with MG_RUNS_LOOKED_AT instead of choose_baseline's 5-run window.
+CACHE_WARM_RUNS_LOOKED_AT = 16
 ANCESTOR_MG_DEPTH = 12
 SCHEDULE_CACHE_MAX_AGE_S = 5 * 86400
 # Refresh foundational high-fanout source changes after 10 minutes so back-to-back merges coalesce.
@@ -1770,7 +1772,7 @@ def _recently_warmed_on_main(group: str, raw_runs: list[dict], repo: str, run_id
         cands = _filter_main_push_runs(raw_runs, repo, run_id, run_number)
     except Exception:
         return None
-    for r in cands[:MAIN_RUNS_LOOKED_AT]:
+    for r in cands[:CACHE_WARM_RUNS_LOOKED_AT]:
         if time.monotonic() >= deadline:
             return None
         age = _run_age_seconds(r, now_epoch)
@@ -1809,7 +1811,7 @@ def _prior_main_cache_state(
       - `("dirty", rid, age_s, path)` if a hard seed input changed, or a foundational/soft seed input exceeded its freshness window
       - `None` if no matching prior run exists or verification fails/times out (caller fails open).
     """
-    for r in prior_cands[:MAIN_RUNS_LOOKED_AT]:
+    for r in prior_cands[:CACHE_WARM_RUNS_LOOKED_AT]:
         if time.monotonic() >= deadline:
             return None
         age = _run_age_seconds(r, now_epoch)
@@ -1905,7 +1907,7 @@ def main_push(workflow_path: str, log, now_epoch: float | None = None) -> dict[s
     # commits back that is, never by a fixed window of commits)
 
     listing = _gh(api, f"/repos/{repo}/actions/workflows/pion-ui.yml/runs?branch=main&event=push"
-                  f"&exclude_pull_requests=true&per_page=25", token, deadline)
+                  f"&exclude_pull_requests=true&per_page=30", token, deadline)
     raw_runs = listing.get("workflow_runs") or []
     base, api_jobs, passed, _prior = choose_baseline(raw_runs, jobs_of, repo, run_id, run_number)
     for x in passed:

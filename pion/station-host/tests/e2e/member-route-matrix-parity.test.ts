@@ -347,6 +347,7 @@ const EXCLUDED_ROUTES: Record<string, string[]> = {
     "POST /station/restart",
     "POST /updates",
     "POST /updates/auto",
+    "POST /updates/cancel",
     "POST /updates/channel",
     "POST /updates/check",
     "POST /updates/uninstall",

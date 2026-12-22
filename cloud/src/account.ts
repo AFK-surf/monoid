@@ -860,6 +860,22 @@ export class Account extends DurableObject<Env> {
     return out;
   }
 
+  /** Active sign-in sessions for operator console reads (read-only, never exposes tokens). */
+  adminSessions(): { id: string; name: string; created_at: number; expires_at: number; refresh_expires_at: number }[] {
+    const data = this.data();
+    if (!data) return [];
+    const now = nowSeconds();
+    return data.sessions
+      .filter((s) => s.expires > now && s.idle > now)
+      .map((s) => ({
+        id: s.id,
+        name: s.name,
+        created_at: s.created,
+        expires_at: s.expires,
+        refresh_expires_at: s.idle,
+      }));
+  }
+
   async fetch(request: Request): Promise<Response> {
     if (new URL(request.url).pathname === "/events") return this.events(request);
     const token = bearerToken(request);

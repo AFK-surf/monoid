@@ -81,3 +81,28 @@ pub fn unsubscribe(w : World, t : CancelToken, fd : Int) -> Unit {
     None => ()
   }
 }
+
+/// Blocks until `done` is signalled (returns `true`) or `stop` is cancelled (returns `false`).
+pub fn wait_for_done(w : World, done : CancelToken, stop : CancelToken) -> Bool {
+  if cancelled(done) { return true }
+  if cancelled(stop) { return false }
+  let both = CancelToken::any(done, stop)
+  let opened : Result[Reactor[Int], String] = Reactor::open(w, both)
+  match opened {
+    Ok(r) => {
+      while !cancelled(done) && !cancelled(stop) {
+        match r.wait(w, -1) {
+          Ok(_) => ()
+          Err(_) => sleep_ms(w, 10) // timer: fallback only if poll wait fails
+        }
+      }
+      r.close(w)
+    }
+    Err(_) => {
+      while !cancelled(done) && !cancelled(stop) {
+        sleep_ms(w, 10)
+      } // timer: fallback only if poller open fails
+    }
+  }
+  cancelled(done)
+}

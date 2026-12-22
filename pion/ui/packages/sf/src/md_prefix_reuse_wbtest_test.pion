@@ -158,7 +158,7 @@ fn pr_held(text : String) -> Array[MdBlock] {
 
 ///|
 fn pr_clear() -> Unit {
-  parsed.clear(); parsed_order.clear(); parsed_used.v = 0; parsed_prefix.clear()
+  parsed.clear(); parsed_order.clear(); parsed_used.v = 0; parsed_prefix.clear(); parsed_fast.clear()
 }
 
 ///|
@@ -576,4 +576,129 @@ test "a reply whose last node has no words of the text (a rule) streams on into 
     let p = parsed_prefix[0]
     if !(pr_place_ok(p) && p.anchor_u16 == from) { panic("step \{k}: kept at \{p.anchor_u16}, the paragraph at \{from}") }
   }
+}
+
+///|
+test "parsed_fast caches parsed hits and core_blocks results without polluting parsed_prefix, and clears on eviction, clear, and reset" {
+  pr_clear()
+  // 1) Non-alone wrapping node falls back to core_blocks: populates parsed_fast, never parsed_prefix
+  let t = pr_text()
+  let wrap_nodes = [pr_block(t, 0, 1), pr_el("div", [pr_el("p", [t.put("内文")]), codec::Json::Array([pr_s("hr")])])]
+  let wrap_text = t.sb.to_string()
+  let wb0 = blocks_of(wrap_text, Some(codec::Json::Array(wrap_nodes)))
+  if !(parsed_prefix.length() == 0) { panic("wrap node polluted parsed_prefix") }
+  if !(parsed_fast.length() == 1 && physical_equal(parsed_fast[0].0, wrap_text) && physical_equal(parsed_fast[0].1, wrap_nodes)) {
+    panic("core_blocks path did not populate parsed_fast")
+  }
+  let wb1 = blocks_of(wrap_text, Some(codec::Json::Array(wrap_nodes)))
+  if !physical_equal(wb1, wb0) { panic("parsed_fast hit returned different blocks") }
+
+  // 2) parsed hit after both parsed_prefix and parsed_fast eviction writes back to parsed_fast without polluting parsed_prefix
+  pr_clear()
+  let s0 = pr_stream(4, 1, "a", 100, 1)[0]
+  let b0 = blocks_of(s0.0, Some(codec::Json::Array(s0.1)))
+  let evict_n = if parsed_fast_most > parsed_prefix_most { parsed_fast_most } else { parsed_prefix_most }
+  for i in 0..=evict_n {
+    let si = pr_stream(3, 1, "other\{i}", 100, 1)[0]
+    blocks_of(si.0, Some(codec::Json::Array(si.1))) |> ignore
+  }
+  // s0 is evicted from both parsed_prefix (cap 8) and parsed_fast (cap 16), still present in parsed (cap 4096)
+  if !collections::ordered_map_contains_mapkey(parsed, s0.0) { panic("s0 unexpectedly evicted from parsed") }
+  for f in parsed_fast {
+    if physical_equal(f.0, s0.0) || f.0 == s0.0 { panic("s0 not evicted from parsed_fast before parsed-hit test") }
+  }
+  let prefix_len_before = parsed_prefix.length()
+  let b0_again = blocks_of(s0.0, Some(codec::Json::Array(s0.1)))
+  if !physical_equal(b0_again, b0) { panic("parsed hit returned different blocks") }
+  if !(parsed_prefix.length() == prefix_len_before) { panic("parsed hit polluted parsed_prefix") }
+  let last_fast = parsed_fast[parsed_fast.length() - 1]
+  if !(physical_equal(last_fast.0, s0.0) && physical_equal(last_fast.1, s0.1) && physical_equal(last_fast.2, b0)) {
+    panic("parsed hit did not populate parsed_fast")
+  }
+  let b0_fast = blocks_of(s0.0, Some(codec::Json::Array(s0.1)))
+  if !physical_equal(b0_fast, b0) { panic("parsed_fast hit after parsed hit returned different blocks") }
+
+  // 3) Evicting old from parsed removes it from parsed_fast too
+  let huge = utf16::str_repeat("z", parsed_budget - 10)
+  blocks_of(huge, Some(codec::Json::Array([]))) |> ignore
+  if collections::ordered_map_contains_mapkey(parsed, s0.0) { panic("s0 not evicted from parsed") }
+  for f in parsed_fast {
+    if physical_equal(f.0, s0.0) || f.0 == s0.0 { panic("evicted s0 stayed in parsed_fast") }
+  }
+
+  // 4) Manual parsed.clear() clears parsed_fast on next blocks_of
+  let s1 = pr_stream(3, 1, "manual", 100, 1)[0]
+  blocks_of(s1.0, Some(codec::Json::Array(s1.1))) |> ignore
+  if !(parsed_fast.length() > 0) { panic("parsed_fast should be non-empty") }
+  parsed.clear(); parsed_order.clear(); parsed_used.v = 0
+  let s2 = pr_stream(3, 1, "afterclear", 100, 1)[0]
+  blocks_of(s2.0, Some(codec::Json::Array(s2.1))) |> ignore
+  if !(parsed_fast.length() == 1 && physical_equal(parsed_fast[0].0, s2.0)) { panic("manual parsed.clear did not clear parsed_fast") }
+
+  // 5) ui::on_reset clears parsed_fast
+  ui::Tester::new(fn(c) { begin(c) |> ignore }, w=100.0, h=100.0, platform=0, loc="md_prefix_reuse_wbtest_test.pion@ui") |> ignore
+  if !(parsed_fast.length() == 0 && parsed_prefix.length() == 0 && parsed.length() == 0) { panic("parsed_fast not cleared on reset") }
+
+  // 6) Prefix-reused node array (simulating bus_json_to_codec_prev) hits blocks_kept_of and keeps MdBlock physical_equal
+  let steps = pr_stream(10, 2, "增量", 100, 1)
+  let (t0, n0) = steps[0]
+  let blocks0 = blocks_of(t0, Some(codec::Json::Array(n0)))
+  let (t1, n1_full) = steps[1]
+  let reused : Array[codec::Json] = Array::with_capacity(n1_full.length())
+  for i in 0..<(n1_full.length() - 1) { reused.push(n0[i]) }
+  reused.push(n1_full[n1_full.length() - 1])
+  let blocks1 = blocks_of(t1, Some(codec::Json::Array(reused)))
+  for i in 0..<(reused.length() - 1) {
+    if !physical_equal(blocks1[i], blocks0[i]) { panic("blocks_kept_of missed reused node " + i.to_string()) }
+  }
+}
+
+///|
+test "parsed_fast refreshes LRU order on hit so a hot message survives past parsed_fast_most insertions" {
+  pr_clear()
+  let a = pr_stream(4, 1, "lru_a", 100, 1)[0]
+  let a_blocks = blocks_of(a.0, Some(codec::Json::Array(a.1)))
+  if !physical_equal(blocks_of(a.0, Some(codec::Json::Array(a.1))), a_blocks) {
+    panic("initial parsed_fast hit returned different blocks")
+  }
+  // Insert 12 distinct messages: a is evicted from parsed_prefix (cap 8) but remains at parsed_fast[0]
+  for i in 0..<12 {
+    let m = pr_stream(3, 1, "lru_mid_" + i.to_string(), 100, 1)[0]
+    blocks_of(m.0, Some(codec::Json::Array(m.1))) |> ignore
+  }
+  if !(parsed_fast.length() == 13 && physical_equal(parsed_fast[0].0, a.0)) {
+    panic("a should still sit at parsed_fast[0] before refresh")
+  }
+  // Query a again: must hit parsed_fast and promote a to the MRU tail (index 12)
+  if !physical_equal(blocks_of(a.0, Some(codec::Json::Array(a.1))), a_blocks) {
+    panic("refresh parsed_fast hit returned different blocks")
+  }
+  // Insert 8 more distinct messages (total 20 > parsed_fast_most = 16)
+  for i in 0..<8 {
+    let m = pr_stream(3, 1, "lru_tail_" + i.to_string(), 100, 1)[0]
+    blocks_of(m.0, Some(codec::Json::Array(m.1))) |> ignore
+  }
+  if !(parsed_fast.length() <= parsed_fast_most) {
+    panic("parsed_fast exceeded cap: " + parsed_fast.length().to_string())
+  }
+  let mut found = -1
+  for k, f in parsed_fast {
+    if physical_equal(f.0, a.0) && physical_equal(f.1, a.1) {
+      found = k
+    }
+  }
+  if found < 0 {
+    panic("hot message a was evicted from parsed_fast despite LRU refresh")
+  }
+  if !(found == parsed_fast.length() - 9) {
+    panic("hot message a at unexpected LRU index " + found.to_string() + " of " + parsed_fast.length().to_string())
+  }
+  if !physical_equal(blocks_of(a.0, Some(codec::Json::Array(a.1))), a_blocks) {
+    panic("final parsed_fast hit returned different blocks")
+  }
+  let last = parsed_fast[parsed_fast.length() - 1]
+  if !(physical_equal(last.0, a.0) && physical_equal(last.1, a.1) && physical_equal(last.2, a_blocks)) {
+    panic("parsed_fast hit did not move a to the tail")
+  }
+  pr_clear()
 }

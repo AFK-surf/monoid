@@ -251,7 +251,8 @@ pub fn MarksRowPending::has_pending(self : MarksRowPending) -> Bool {
 /// rows, or all its rows when requested. Undo drops all rows of each extra station. An unnamed span carries nothing.
 /// The database, generation and rollback count must still match. Flush checks the final generation again.
 pub fn MarksRowPending::advance_over_chat_writes(self : MarksRowPending, db : sql::Sql, station : String, touched_keys : Map[String, Bool],
-  gen_before : Int64, gen_after : Int64, drop_station_all : Bool = false, archived_only : Bool = false, extra_stations : Array[String] = []) -> Unit {
+  gen_before : Int64, gen_after : Int64, drop_station_all : Bool = false, archived_only : Bool = false, extra_stations : Array[String] = [],
+  marks_noop : Bool = false) -> Unit {
   if (station.length() == 0 && extra_stations.length() == 0) || gen_before < 0L || gen_after <= gen_before || !self.has_pending() { return }
   let stood = match self.db {
     Some(d) => physical_equal(d, db) && self.gen == gen_before && self.losses == db.soon_rollback_count()
@@ -260,8 +261,11 @@ pub fn MarksRowPending::advance_over_chat_writes(self : MarksRowPending, db : sq
   if !stood { return }
   // Archived pages never write the live rows counted here.
   if archived_only { self.gen = gen_after; return }
+  let keep_station_sums = station.length() > 0 && marks_noop && !drop_station_all && !extra_stations.contains(station)
   let sums : Array[(String, String, Int, String)] = []
-  for s in self.sums { if s.0 != station && !extra_stations.contains(s.0) { sums.push(s) } }
+  for s in self.sums {
+    if (s.0 != station || keep_station_sums) && !extra_stations.contains(s.0) { sums.push(s) }
+  }
   let fills : Array[MarksRowFill] = []
   for f in self.fills {
     if extra_stations.contains(f.station) || (f.station == station && (drop_station_all || touched_keys.contains(f.id))) {

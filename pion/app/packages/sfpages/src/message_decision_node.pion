@@ -719,7 +719,7 @@ fn decision_reply_card_node(v : view::View, src : sfbase::Source, here : Message
       .width_share(.Is(1.0), loc="src/sfpages/message_decision_node.pion@stillfail")
       .padding(.Is((sf::corner_inset, sf::corner_inset, sf::corner_inset, 12.0)), loc="src/sfpages/message_decision_node.pion@stillfail")
       |> ignore
-      sf::textarea_node(b, field, rows=2, most=8, corner=sf::row_corner, placeholder_by=fn() {
+      let typed = sf::textarea_node(b, field, rows=2, most=8, corner=sf::row_corner, placeholder_by=fn() {
         match m().card {
           Option::Some(at) => match at.placeholder { placeholder => if utf16::trim(placeholder, chars=" \n\t") != "" {
             placeholder
@@ -728,17 +728,16 @@ fn decision_reply_card_node(v : view::View, src : sfbase::Source, here : Message
           }, _ => panic("unreachable") }
           _ => sf::t("web-main.decisions.replyPlaceholder")
         }
-      }, disabled=fn() { busy() || shut() }, solid=true, card_words=false)
-      // (⌘Enter, Ctrl+Enter elsewhere: sent from the field, as 回复 pressed)
-      .on_key(fn(k) {
-        if k.code == ui::key_code_enter && (k.mods & (ui::mod_cmd | ui::mod_ctrl)) != 0 && !shut() {
+      }, disabled=fn() { busy() || shut() }, solid=true, card_words=false, submitted=fn(_) {
+        if !shut() {
           send()
-          true
-        } else {
-          false
         }
       })
-      |> ignore
+      // Follow 快捷键's 发送 setting (prefs sendKey) just like composer_field_node.
+      ui::field_sends_by(typed, fn() {
+        let command = settings::sends_by_command(src.topic("prefs", collections::ordered_map_new()).get().value)
+        (sf::enter_sends(command=command), sf::command_sends(command))
+      })
     }, loc="src/sfpages/message_decision_node.pion@stillfail")
     |> ignore
     // Bottom zone: hairline-separated action tray (`ask_tray_node`) with concentric `回复` button.
@@ -980,6 +979,7 @@ fn chat_cache_cold_node(v : view::View, src : sfbase::Source, here : MessageNode
         |> ignore
         // (its change on its way to the station: a ring before it)
         at.show(fn() { sfbase::doing(doing()) }, fn(r) { sf::spinner_node(r, size=sf::spinner_size, loc="src/sfpages/message_decision_node.pion@stillfail") |> ignore }, loc="src/sfpages/message_decision_node.pion@stillfail")
+        let cn = composing_node.untracked()
         sf::capsule_chooser_node(at, fn() {
           if collections::opt_map(cold(), fn(c) { c.3 }).unwrap_or(false) {
             sf::t("web-main.chat.afresh")
@@ -996,9 +996,9 @@ fn chat_cache_cold_node(v : view::View, src : sfbase::Source, here : MessageNode
           }
         }, side=view::Side::Top, disabled=held, on_open=fn(on) {
           if on {
-            composing_node.choosing_cache.set(key, true)
-          } else if composing_node.choosing_cache.contains(key) {
-            composing_node.choosing_cache.remove(key, loc="src/sfpages/message_decision_node.pion@stillfail")
+            cn.choosing_cache.set(key, true)
+          } else if cn.choosing_cache.contains(key) {
+            cn.choosing_cache.remove(key, loc="src/sfpages/message_decision_node.pion@stillfail")
           }
         }, loc="src/sfpages/message_decision_node.pion@stillfail")
         |> ignore

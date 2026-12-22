@@ -1546,23 +1546,23 @@ class WorkflowTableTest(unittest.TestCase):
     def test_replay_motion_shards_and_cache_order(self) -> None:
         pages = self.blocks["pion-app-pages-motion"]
         self.assertNotIn("ci_run_replay_motion.sh", pages)
-        replay_step = pages[pages.index("Run sfreplay_flows suite (4/4)"):]
-        self.assertIn("if: github.event_name != 'schedule'", replay_step)
-        self.assertIn('pion/app/packages/sfreplay_flows', replay_step)
-        self.assertIn('--shard "4/4"', replay_step)
-        self.assertEqual(self.text.count('--shard "4/4"'), 1)
-        self.assertNotIn('--shard "3,4/4"', self.text)
-        self.assertLess(pages.index("uses: actions/cache/save@"), pages.index(replay_step))
-        self.assertIn("min_left=45", pages)
-        self.assertIn('if [ "$GITHUB_EVENT_NAME" = "schedule" ]; then\n            min_left=25', pages)
+        self.assertNotIn("sfreplay_flows", pages)
+        self.assertIn("min_left=15", pages)
         replay = self.blocks["pion-app-replay-flows"]
         self.assertIn('if [ "$rem" -ge 10 ]; then', replay)
         fused = "ci_run_replay_motion.sh --fused 1,2,3/4 1/2"
         self.assertEqual(self.text.count(fused), 1)
         self.assertLess(replay.index(fused), replay.index("id: save-budget"))
         pages_test = self.blocks["pion-app-pages-test"]
-        self.assertNotIn("sfreplay_flows", pages_test)
-        self.assertIn("min_left=15", pages_test)
+        replay_step = pages_test[pages_test.index("Run sfreplay_flows suite (4/4)"):]
+        self.assertIn("if: github.event_name != 'schedule'", replay_step)
+        self.assertIn('pion/app/packages/sfreplay_flows', replay_step)
+        self.assertIn('--shard "4/4"', replay_step)
+        self.assertEqual(self.text.count('--shard "4/4"'), 1)
+        self.assertNotIn('--shard "3,4/4"', self.text)
+        self.assertLess(pages_test.index("uses: actions/cache/save@"), pages_test.index(replay_step))
+        self.assertIn("min_left=45", pages_test)
+        self.assertIn('if [ "$GITHUB_EVENT_NAME" = "schedule" ]; then\n            min_left=25', pages_test)
         realsize = self.blocks["pion-app-realsize"]
         second = "ci_run_replay_motion.sh 2/2"
         self.assertEqual(self.text.count(second), 1)
@@ -2865,9 +2865,9 @@ class MainPushTest(unittest.TestCase):
 
         bad = dict(prior, conclusion="cancelled")
         for group in ("host_win", "rules_sched"):
-            self.assertEqual(state(group, [], [bad] * (m.MAIN_RUNS_LOOKED_AT - 1) + [prior]),
+            self.assertEqual(state(group, [], [bad] * (m.CACHE_WARM_RUNS_LOOKED_AT - 1) + [prior]),
                              ("clean", 50, 60, None))
-            self.assertIsNone(state(group, [], [bad] * m.MAIN_RUNS_LOOKED_AT + [prior]))
+            self.assertIsNone(state(group, [], [bad] * m.CACHE_WARM_RUNS_LOOKED_AT + [prior]))
             self.assertIsNone(state(group, [], [dict(prior, run_attempt=2)]))
             self.assertIsNone(state(group, [], [prior], skipped[1:]))
             self.assertIsNone(state(group, None, [prior]))
@@ -3234,6 +3234,167 @@ class MainPushTest(unittest.TestCase):
             "soft main cache drift after 'pion/client-core/packages/sync/src/baz.pion' throttled",
             "\n".join(logs),
         )
+
+    def test_soft_cache_warm_lookback_past_five_skips(self) -> None:
+        import ci_plan_pion_ui as m
+
+        now_epoch = 1800000000.0  # 2027-01-15T08:00:00Z
+        ts_1552s_ago = "2027-01-15T07:34:08Z"  # 25m 52s ago (< 1800s)
+        ts_stale = "2027-01-15T07:30:00Z"  # Exactly 1800s ago
+        skipped_groups = LINUX_CAS_GROUPS | CORE_CAS_GROUPS
+        skip_jobs = _history_jobs(*skipped_groups)
+        skip_timestamps = (
+            "2027-01-15T07:38:00Z",
+            "2027-01-15T07:42:00Z",
+            "2027-01-15T07:46:00Z",
+            "2027-01-15T07:50:00Z",
+            "2027-01-15T07:54:00Z",
+            "2027-01-15T07:58:00Z",
+        )
+
+        # Build 1 writer run (id=50) followed by 6 clean-skip push:main runs (id=51..56).
+        writer_sha = self.git("rev-parse", "HEAD")
+        skip_shas = [self.commit(f"docs/skip-{i}.md") for i in range(6)]
+        soft_path = "pion/client-core/packages/sync/src/b3a5_soft.pion"
+        self.commit(soft_path)
+        tree = self.git("rev-parse", "HEAD^{tree}")
+        mg_sha = "f7" * 20
+        mg = self.base(mg_sha, id=140, run_number=140, event="merge_group", head_branch="gh-readonly-queue/main/pr-b3a5")
+
+        def build_runs(writer_ts: str) -> tuple[list[dict], dict[int, list[dict]]]:
+            runs = [
+                self.base(skip_shas[i], id=51 + i, run_number=51 + i, updated_at=skip_timestamps[i])
+                for i in range(5, -1, -1)
+            ]
+            runs.append(self.base(writer_sha, id=50, run_number=50, updated_at=writer_ts))
+            jobs = {51 + i: skip_jobs for i in range(6)}
+            jobs[50] = _history_jobs()
+            jobs[140] = _history_jobs()
+            return runs, jobs
+
+        # (a) Clean baseline: writer at index 6 (behind 6 clean skips, 1552s < 1800s ago) stays warm via
+        #     _recently_warmed_on_main; jobs_of caches each run_id.
+        runs, jobs = build_runs(ts_1552s_ago)
+        got, logs = self.run_main(runs, jobs=jobs, mg_runs=[mg], mg_trees={mg_sha: tree}, now_epoch=now_epoch)
+        joined = "\n".join(logs)
+        self.assertEqual(got, set(), logs)
+        self.assertIn(
+            f"web_build: soft main cache drift after {soft_path!r} throttled (warmed in main run 50 1552s ago < 1800s)",
+            joined,
+        )
+        run_gets = [g for g in self.gets if isinstance(g, int)]
+        self.assertEqual(len(run_gets), len(set(run_gets)), self.gets)
+
+        # (a1) Unclean baseline (unrelated gate failure, writer at prior index 5 behind 5 earlier clean skips):
+        #      stays warm via _prior_main_cache_state past the old 5-run window.
+        unclean_runs = [dict(runs[0], conclusion="failure"), *runs[1:]]
+        unclean_base_jobs = list(skip_jobs) + [
+            {"name": "pion-ui-gate", "status": "completed", "conclusion": "failure"},
+        ]
+        unclean_jobs = dict(jobs)
+        unclean_jobs[56] = unclean_base_jobs
+        got_u, logs_u = self.run_main(
+            unclean_runs, jobs=unclean_jobs, mg_runs=[mg], mg_trees={mg_sha: tree}, now_epoch=now_epoch,
+        )
+        self.assertEqual(got_u, set(), logs_u)
+        self.assertIn(
+            f"web_build: soft main cache drift after {soft_path!r} throttled (warmed in prior main run 50 1552s ago < 1800s)",
+            "\n".join(logs_u),
+        )
+        run_gets_u = [g for g in self.gets if isinstance(g, int)]
+        self.assertEqual(len(run_gets_u), len(set(run_gets_u)), self.gets)
+
+        # (a2) Also verify _recently_warmed_on_main itself finds writer at index 5 (b3a5) and up to 15 (16th run),
+        #      and stops at index 16 (17th run).
+        non_warm = [
+            self.base(writer_sha, id=70 - i, run_number=70 - i, updated_at="2027-01-15T07:55:00Z")
+            for i in range(16)
+        ]
+        writer_run = self.base(writer_sha, id=50, run_number=50, updated_at=ts_1552s_ago)
+        warm_jobs = {r["id"]: skip_jobs for r in non_warm}
+        warm_jobs[50] = _history_jobs()
+        self.assertEqual(
+            m._recently_warmed_on_main(
+                "web_build", non_warm[:5] + [writer_run], "o/r", 100, 100,
+                warm_jobs.__getitem__, {writer_sha: []}, now_epoch, float("inf"),
+            ),
+            (50, 1552.0),
+        )
+        self.assertEqual(
+            m._recently_warmed_on_main(
+                "web_build", non_warm[:15] + [writer_run], "o/r", 100, 100,
+                warm_jobs.__getitem__, {writer_sha: []}, now_epoch, float("inf"),
+            ),
+            (50, 1552.0),
+        )
+        self.assertIsNone(
+            m._recently_warmed_on_main(
+                "web_build", non_warm[:16] + [writer_run], "o/r", 100, 100,
+                warm_jobs.__getitem__, {writer_sha: []}, now_epoch, float("inf"),
+            )
+        )
+
+        # (b) Negative control: age >= 1800s still refreshes all soft-dirty groups even behind 6 clean skips.
+        runs_stale, jobs_stale = build_runs(ts_stale)
+        got_stale, logs_stale = self.run_main(
+            runs_stale, jobs=jobs_stale, mg_runs=[mg], mg_trees={mg_sha: tree}, now_epoch=now_epoch,
+        )
+        self.assertEqual(got_stale, skipped_groups, logs_stale)
+
+        # (c) Negative control: hard seed change (TOOLCHAIN) still refreshes immediately even with writer 1552s ago.
+        self.commit("pion/app/TOOLCHAIN")
+        hard_tree = self.git("rev-parse", "HEAD^{tree}")
+        mg_hard_sha = "f8" * 20
+        mg_hard = self.base(mg_hard_sha, id=141, run_number=141, event="merge_group", head_branch="gh-readonly-queue/main/pr-hard")
+        jobs_hard = dict(jobs)
+        jobs_hard[141] = _history_jobs()
+        got_hard, logs_hard = self.run_main(
+            runs, jobs=jobs_hard, mg_runs=[mg_hard], mg_trees={mg_hard_sha: hard_tree}, now_epoch=now_epoch,
+        )
+        self.assertEqual(got_hard, skipped_groups | {"host_win"}, logs_hard)
+
+        # (d) choose_baseline keeps MAIN_RUNS_LOOKED_AT == 5 (not widened to CACHE_WARM_RUNS_LOOKED_AT == 16).
+        self.assertEqual(m.MAIN_RUNS_LOOKED_AT, 5)
+        self.assertEqual(m.CACHE_WARM_RUNS_LOOKED_AT, 16)
+        cancelled = [
+            self.base(writer_sha, id=80 - i, run_number=80 - i, conclusion="cancelled")
+            for i in range(5)
+        ]
+        valid = self.base(writer_sha, id=70, run_number=70)
+        base_found, _, passed_over, _ = choose_baseline(
+            cancelled + [valid], lambda rid: [{"name": "x", "steps": []}], "o/r", 100, 100,
+        )
+        self.assertIsNone(base_found)
+        self.assertEqual(len(passed_over), 5)
+
+        # (e) main_push fetches push:main listing with per_page=30.
+        listing_paths: list[str] = []
+        old_env, old_gh, old_cwd = dict(os.environ), m._gh, os.getcwd()
+        try:
+            os.environ.update({
+                "GITHUB_RUN_ATTEMPT": "1",
+                "GITHUB_REPOSITORY": "o/r",
+                "GITHUB_TOKEN": "t",
+                "GITHUB_RUN_ID": "100",
+                "GITHUB_RUN_NUMBER": "100",
+                "GITHUB_SHA": self.git("rev-parse", "HEAD"),
+            })
+
+            def capture_gh(api, path, token, deadline):
+                if "event=push" in path:
+                    listing_paths.append(path)
+                return {"workflow_runs": []}
+
+            m._gh = capture_gh
+            os.chdir(self.tmp)
+            m.main_push(".github/workflows/pion-ui.yml", lambda _msg: None, now_epoch=now_epoch)
+        finally:
+            os.chdir(old_cwd)
+            m._gh = old_gh
+            os.environ.clear()
+            os.environ.update(old_env)
+        self.assertEqual(len(listing_paths), 1)
+        self.assertIn("per_page=30", listing_paths[0])
 
     def test_main_cache_refresh_reads_the_baseline_past_any_window(self) -> None:
         # A client-core change, then more doc-only commits than the ancestor window (none of them a finished push:

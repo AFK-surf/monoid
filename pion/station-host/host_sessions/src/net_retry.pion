@@ -163,6 +163,7 @@ fn net_retry_wait(
 
 // Its retries let go: a person cancelled or stopped them, or it is left for a person.
 fn net_forget(owner : TurnOwner, key : String) -> Unit {
+  borrow_forget(owner, key)
   let sk = carry_slot_key(owner.data, key)
   NET_RETRIES.with_lock(fn(m : Map[String, Int]) -> Unit { let _ = m.remove(sk) })
   NET_STARTS.with_lock(fn(m : Map[String, Int]) -> Unit { let _ = m.remove(sk) })
@@ -312,6 +313,7 @@ fn net_redeliver_delay_ms(owner : TurnOwner, now_mono_ms : Int64) -> Int64 {
 fn net_waits_taken(db : sql_db::Db, owner : TurnOwner) -> Unit {
   for key in owner.waiting.keys() {
     match db.first("SELECT s.runtime, t.outcome, t.declared, t.detail FROM sessions s JOIN turns t ON t.id = (SELECT t2.id FROM turns t2 WHERE t2.session_key = s.key ORDER BY t2.started_at DESC, t2.rowid DESC LIMIT 1) WHERE s.key = ?1", [base_codec::json_str(key)]) {
+      Ok(Some(r)) if is_retrying_wait(r) && text_column(r, "detail").starts_with("borrow_not_lent:") => borrow_wait_taken(owner, key)
       Ok(Some(r)) => if is_retrying_wait(r) && text_column(r, "detail").starts_with("network:") {
         let sk = carry_slot_key(owner.data, key)
         NET_RETRIES.with_lock(fn(m : Map[String, Int]) -> Unit { if m.get(sk).unwrap_or(0) == 0 { m.set(sk, 1) } })

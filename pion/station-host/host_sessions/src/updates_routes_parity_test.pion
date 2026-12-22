@@ -111,6 +111,14 @@ test "parity(updates-routes): manager-only 403 before 404 unavailable, invalid J
     Ok((make, _)) => debug_assert(make(ch_reply) is host_upkeep::UpdatesAsk::UninstallOne("claude", "zh", _), "UninstallOne")
     Err(_) => panic("expected Ok UninstallOne")
   }
+  match updates_parse_ask("lin@example.com", "/updates/cancel", base_codec::json_obj([("id", base_codec::json_str("claude"))]), "zh", words) {
+    Ok((make, _)) => debug_assert(make(ch_reply) is host_upkeep::UpdatesAsk::CancelRuntime("claude", "zh", _), "CancelRuntime")
+    Err(_) => panic("expected Ok CancelRuntime")
+  }
+  match updates_check_gate(ur_ask("member", "POST", "/updates/cancel", "{\"id\":\"claude\"}"), true, words) {
+    Some(r) => debug_assert(r.status == 403, "member /updates/cancel 403")
+    None => panic("expected 403")
+  }
   match updates_parse_ask("lin@example.com", "/updates/check", base_codec::json_obj([]), "zh", words) {
     Ok((make, _)) => debug_assert(make(ch_reply) is host_upkeep::UpdatesAsk::CheckNow("zh", _), "CheckNow")
     Err(_) => panic("expected Ok CheckNow")
@@ -287,6 +295,13 @@ test "updates_parse_ask returns single-source audit fields and omits ignored fie
   match updates_parse_ask("lin@example.com", "/updates/uninstall", base_codec::json_obj([("id", base_codec::json_str("claude"))]), "en", words) {
     Ok((_, audit)) => debug_assert(as_map(audit).get("id") == Some("\"claude\""), "uninstall audit fields")
     Err(_) => panic("expected Ok uninstall")
+  }
+  match updates_parse_ask("lin@example.com", "/updates/cancel", base_codec::json_obj([("id", base_codec::json_str("codex"))]), "en", words) {
+    Ok((_, audit)) => {
+      let m = as_map(audit)
+      debug_assert(m.get("id") == Some("\"codex\"") && m.get("path") == Some("\"/updates/cancel\""), "cancel audit fields")
+    }
+    Err(_) => panic("expected Ok cancel")
   }
 }
 

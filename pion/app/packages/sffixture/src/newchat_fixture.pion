@@ -687,6 +687,14 @@ fn fix_combos(pins? : Bool) -> codec::Json {
 }
 
 ///|
+/// Whether what is drafted in the control `p` asks of is not what it holds: a preset's with no model holds none, though
+/// its panel lights one (as the core's `changed`).
+fn fix_pick_unsaved(p : Option[codec::Json]) -> Bool {
+  let n = new_fix
+  !n.d_none && (settings::flag(Some(fix_pick()), "changed") || (settings::text(p, "of").starts_with("connect-new:preset") && preset_model_cleared.v && n.d_model != ""))
+}
+
+///|
 pub fn fix_pick() -> codec::Json {
   let n = new_fix
   let changed = n.d_none || n.d_speed != n.speed || n.d_tui != n.tui || n.d_context != n.context || (n.d_model != n.model || n.d_effort != n.effort || n.d_runtime != n.runtime || n.d_profile != n.profile || n.d_profiles != n.profiles)
@@ -1387,12 +1395,12 @@ pub fn fixture_new_call(f : Fixture, name : String, params : codec::Json) -> Opt
         }
       }
       if name == "pick.set" && settings::flag(p, "canSave") {
-        let can_save = !n.d_none && !n.borrow && settings::flag(Some(fix_pick()), "changed")
+        let can_save = !n.borrow && fix_pick_unsaved(p)
         f.changed()
         return Some(Ok(codec::Json::Object(collections::ordered_map_from_array([("canSave", if can_save { codec::Json::True } else { codec::Json::False })]))))
       }
       if name == "pick.save" {
-        let changed = !n.d_none && (settings::flag(Some(fix_pick()), "changed") || (settings::text(p, "of").starts_with("connect-new:preset") && preset_model_cleared.v && n.d_model != ""))
+        let changed = fix_pick_unsaved(p)
         if changed {
           if settings::text(p, "of").starts_with("connect-new:preset") { preset_model_cleared.v = false }
           n.model = n.d_model

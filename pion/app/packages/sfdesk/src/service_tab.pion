@@ -176,7 +176,7 @@ fn service_tab_node(q : view::View, src : sfbase::Source, r : sfbase::ChatRef, j
         barred(b)
       }
       1 => {
-        sv_said_node(b, fn() { sfbase::svc("android-chat.preview.notFound", args=[("error", settings::text(now().1, "message"))]) })
+        sfpages::service_down_node(b, fn() { sf::t("web-pages.service.notOpened") }, fn() { settings::text(now().1, "message") }, name, Option::None, fn() { })
         barred(b)
       }
       2 => {
@@ -192,8 +192,14 @@ fn service_tab_node(q : view::View, src : sfbase::Source, r : sfbase::ChatRef, j
         }, fn() { b.window_w() }, close=close, full=full, round=round, tips=tips, beside=beside, loc="src/sfdesk/service_tab.pion@stillfail")
       }
       _ => {
-        sv_said_node(b, fn() {
+        sfbase::service_stopped(r.station, job)
+        sfpages::service_down_node(b, fn() {
           sf::t(if settings::text(now().0, "state") == "failed" { "web-pages.chat.serviceFailed" } else { "web-pages.chat.serviceStopped" }, args=[("name", name())])
+        }, fn() { sf::t("web-pages.service.startsAgain") }, name, Some(r), fn() {
+          // (over the whole window: put away, its chat's composer under it)
+          if signals::untracked(fn() { sfbase::tab_full_is(r.station, r.session, "service:" + job) }) {
+            sfbase::tab_full_close()
+          }
         })
         barred(b)
       }

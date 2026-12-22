@@ -156,7 +156,7 @@ env:
             $dir/member-reads.test.ts $dir/passwords.test.ts $dir/settings-members.test.ts
             $dir/member-workspaces.test.ts $dir/member-archive-infer.test.ts $dir/hub-actions.test.ts
             $dir/projects-members.test.ts $dir/ops-members.test.ts $dir/machine-sessions.test.ts) ;;
-        token:core-station) files=($dir/core-station.test.ts) ;;
+        token:core-station) files=($dir/core-station.test.ts $dir/core-local.test.ts) ;;
         engines:hops)
           suite_args=(--test-name-pattern='Node → Pion|a mesh bind')
           files=($dir/cross-engine-handover.test.ts) ;;

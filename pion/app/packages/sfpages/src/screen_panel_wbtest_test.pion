@@ -1080,7 +1080,7 @@ test "a device taller than wide: as large as the window's height leaves it, what
   // right by the device's body, a button's width away
   // (where the picture's right edge is in the window: the stage has its own place in it)
   let (edge, _) = r.at(1.0, 0.5)
-  if !(rx > edge && rx - edge < sim_bezel + debug_rail_gap + debug_rail_w) { panic("assertion failed at screen_panel_wbtest.mbt:1045: \{dmath::format_double_shortest(rx)} \{dmath::format_double_shortest(edge)}") }
+  if !(rx > edge && rx - edge < debug_rail_gap + debug_rail_w) { panic("assertion failed at screen_panel_wbtest.mbt:1045: \{dmath::format_double_shortest(rx)} \{dmath::format_double_shortest(edge)}") }
   r.t.run_for(sf::toast_ms)
   screen_done(r.t)
 }

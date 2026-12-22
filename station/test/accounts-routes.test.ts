@@ -3327,6 +3327,8 @@ test("built-in Qoder profiles follow workspace settings and cannot supply a comm
       assert.equal((await t.call("PUT", path, { withheld: ["W2"] }, contributor))[0], 403);
       assert.equal((await t.call("PUT", path, { withheld: ["W2"] }, home))[0], 200);
       assert.equal(allowedIn(profile(), "W2", "W1"), false);
+      // (taken up by the Pion station for this machine's own chats: nobody's here, of its home workspace either)
+      for (const at of ["W1", "W2", null]) assert.equal(allowedIn({ ...profile(), withheld: [], localOnly: true }, at, "W1"), false);
       const probeCount: number = probes.length;
       assert.equal((await t.call("POST", "/profiles", { ...request, acp: { builtin } }, contributor))[0], 409);
       assert.equal(probes.length, probeCount);

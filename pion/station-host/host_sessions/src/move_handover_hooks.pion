@@ -169,7 +169,13 @@ fn handle_moved_keys(
   for key in keys.split("\n") {
     if key == "" { continue }
     any = true
-    cancel_waiting(owner, key)
+    match borrow_session(db, key) {
+      None => abandon_waiting(owner, key)
+      Some(_) => {
+        cancel_waiting(owner, key)
+        borrow_release_moved_input(owner, key)
+      }
+    }
     detach_warm_for_retry(owner, key)
     remoting.events.invalidate_session_ws(key)
     told_session(owner, key)

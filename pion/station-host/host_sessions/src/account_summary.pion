@@ -442,7 +442,7 @@ fn enabled_runtimes_in(cfg : base_codec::Json, home : Option[String], ws : Strin
   let at = if ws != "" { ws } else { home.unwrap_or("") }
   let out : Array[String] = []
   for entry in values(prop(cfg,"profiles")) {
-    if prop(entry,"enabled") is Bool(false) { continue }
+    if prop(entry,"enabled") is Bool(false) || kept_local(entry,at) { continue }
     let pid = field(entry, "id")
     match snap {
       Some(s) if pid != "" => match s.status(pid).check {

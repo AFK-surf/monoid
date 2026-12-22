@@ -517,6 +517,9 @@ jobs:
             # what the desktop hosts' local_station says, kept and looked at on a thread of its own (POSIX threads)
             cc -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined -Ipion/app/native pion/app/native/station_snap_test.c -lpthread -o "$RUNNER_TEMP/station_snap_test"
             "$RUNNER_TEMP/station_snap_test"
+            # the station the app runs itself: its release unpacked, its door, its end, the login shell's PATH
+            cc -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined -pthread -Ipion/app/native pion/app/native/station_own_test.c -o "$RUNNER_TEMP/station_own_test"
+            "$RUNNER_TEMP/station_own_test"
             cc -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined -Ipion/app/native pion/app/native/station_with_app_test.c -o "$RUNNER_TEMP/station_with_app_test"
             "$RUNNER_TEMP/station_with_app_test"
             # the Windows installer's dialog words: LANGID mapping and format safety (setup_lang.h, pure C)
@@ -1958,7 +1961,11 @@ jobs:
             exit 0
           fi
           left=$(( JOB_END - $(date +%s) ))
-          min_left=15
+          # Allow 32 s for the 4/4 replay shard and 13 s for the save and cleanup.
+          min_left=45
+          if [ "$GITHUB_EVENT_NAME" = "schedule" ]; then
+            min_left=25
+          fi
           if [ "$left" -ge "$min_left" ]; then
             # (pion-ui-check's `pionc cache pack-ci`: this run's obj/ + sig/ + ccver/ rows alone, failing closed)
             # (staging dirs first: pack-ci keeps a cut run's fresh ones; no build runs now)
@@ -1982,6 +1989,15 @@ jobs:
         with:
           path: ~/.cache/pion/cas
           key: pion-ui-cas-pages-test-linux-x64-v1-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}-${{ steps.pin.outputs.src_hash }}
+
+      - name: Run sfreplay_flows suite (4/4)
+        if: github.event_name != 'schedule'
+        run: |
+          export STILLFAIL_APP_MOD="$PWD/pion/app"
+          python3 pion/app/scripts/ci_run_sharded_tests.py pion/app/packages/sfreplay_flows \
+            --shard "4/4" \
+            --weights-file pion/app/scripts/replay-flows-weights.json \
+            --chunk-size 2 --jobs 4
 
       - name: Warn if job exceeded 60s budget
         if: always()
@@ -3017,11 +3033,7 @@ jobs:
             exit 0
           fi
           left=$(( JOB_END - $(date +%s) ))
-          # Allow 32 s for the 4/4 replay shard and 13 s for the save and cleanup.
-          min_left=45
-          if [ "$GITHUB_EVENT_NAME" = "schedule" ]; then
-            min_left=25
-          fi
+          min_left=15
           if [ "$left" -ge "$min_left" ]; then
             # (pion-ui-check's `pionc cache pack-ci`: this run's obj/ + sig/ + ccver/ rows alone, failing closed)
             # (staging dirs first: pack-ci keeps a cut run's fresh ones; no build runs now)
@@ -3046,15 +3058,6 @@ jobs:
         with:
           path: ~/.cache/pion/cas
           key: pion-ui-cas-pages-motion-linux-x64-v1-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}-${{ steps.pin.outputs.src_hash }}
-
-      - name: Run sfreplay_flows suite (4/4)
-        if: github.event_name != 'schedule'
-        run: |
-          export STILLFAIL_APP_MOD="$PWD/pion/app"
-          python3 pion/app/scripts/ci_run_sharded_tests.py pion/app/packages/sfreplay_flows \
-            --shard "4/4" \
-            --weights-file pion/app/scripts/replay-flows-weights.json \
-            --chunk-size 2 --jobs 4
 
       - name: Warn if job exceeded 60s budget
         if: always()
@@ -4261,8 +4264,12 @@ jobs:
         id: invar
         uses: actions/cache/restore@v6
         with:
-          path: ~/.cache/pion/win-invar
-          key: pion-ui-git-win-invar-v1-${{ steps.pin.outputs.invar }}
+          path: ~/.cache/pion/win-invar.tar
+          key: pion-ui-git-win-invar-v2-${{ steps.pin.outputs.invar }}
+
+      - name: Unpack Invar while the remaining caches restore
+        if: steps.invar.outputs.cache-hit == 'true'
+        run: python pion/app/scripts/win_git_cache.py unpack-start invar
 
       - name: Prepare Invar while the remaining caches restore
         if: steps.invar.outputs.cache-hit != 'true'
@@ -4288,10 +4295,14 @@ jobs:
         id: git-cache
         uses: actions/cache/restore@v6
         with:
-          path: ~/.cache/pion/git
-          key: pion-ui-git-win-deps-v1-${{ steps.pin.outputs.deps }}
+          path: ~/.cache/pion/win-deps.tar
+          key: pion-ui-git-win-deps-v2-${{ steps.pin.outputs.deps }}
           restore-keys: |
-            pion-ui-git-win-deps-v1-
+            pion-ui-git-win-deps-v2-
+
+      - name: Unpack Pion git checkouts while CAS restores
+        if: steps.git-cache.outputs.cache-matched-key != ''
+        run: python pion/app/scripts/win_git_cache.py unpack-start deps
 
       - name: Restore Pion CAS
         id: cas-cache
@@ -4353,6 +4364,12 @@ jobs:
           fi
           T_G0="$(date +%s)"
           if [ "${{ steps.invar.outputs.cache-hit }}" = true ]; then
+            python pion/app/scripts/win_git_cache.py unpack-join invar
+          fi
+          if [ -n "${{ steps.git-cache.outputs.cache-matched-key }}" ]; then
+            python pion/app/scripts/win_git_cache.py unpack-join deps
+          fi
+          if [ "${{ steps.invar.outputs.cache-hit }}" = true ]; then
             python pion/app/scripts/win_git_cache.py publish
           else
             python pion/app/scripts/win_git_cache.py join
@@ -4389,7 +4406,15 @@ jobs:
           if python3 pion/app/scripts/prune_pion_git_cache.py --cache-dir ~/.cache/pion/git pion/ui/pion.lock pion/app/pion.lock &&
             "$PIONC" fetch --locked --offline pion/app > /dev/null && "$PIONC" fetch --locked --offline pion/ui > /dev/null; then
             python pion/app/scripts/win_git_cache.py split
-            echo "ok=true" >> "$GITHUB_OUTPUT"
+            pack_targets=()
+            [ "${{ steps.invar.outputs.cache-hit }}" = true ] || pack_targets+=(invar)
+            [ "${{ steps.git-cache.outputs.cache-hit }}" = true ] || pack_targets+=(deps)
+            if python pion/app/scripts/win_git_cache.py pack "${pack_targets[@]}"; then
+              echo "ok=true" >> "$GITHUB_OUTPUT"
+            else
+              python pion/app/scripts/win_git_cache.py publish
+              echo "::warning title=pion-ui-git-win archive pack failed::skipping their cache save"
+            fi
           else
             echo "::warning title=pion-ui-git-win checkouts unverified::skipping their cache save"
           fi
@@ -4400,8 +4425,8 @@ jobs:
         timeout-minutes: 1
         continue-on-error: true
         with:
-          path: ~/.cache/pion/win-invar
-          key: pion-ui-git-win-invar-v1-${{ steps.pin.outputs.invar }}
+          path: ~/.cache/pion/win-invar.tar
+          key: pion-ui-git-win-invar-v2-${{ steps.pin.outputs.invar }}
 
       - name: Save Pion git checkouts (main / workflow_dispatch)
         if: (github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch') && steps.git-cache.outputs.cache-hit != 'true' && steps.git-verify.outputs.ok == 'true'
@@ -4409,8 +4434,8 @@ jobs:
         timeout-minutes: 1
         continue-on-error: true
         with:
-          path: ~/.cache/pion/git
-          key: pion-ui-git-win-deps-v1-${{ steps.pin.outputs.deps }}
+          path: ~/.cache/pion/win-deps.tar
+          key: pion-ui-git-win-deps-v2-${{ steps.pin.outputs.deps }}
 
       - name: Return the verified Invar trees to pionc
         if: steps.git-verify.outputs.ok == 'true'
@@ -4696,8 +4721,12 @@ jobs:
         id: invar
         uses: actions/cache/restore@v6
         with:
-          path: ~/.cache/pion/win-invar
-          key: pion-ui-git-win-invar-v1-${{ steps.pin.outputs.invar }}
+          path: ~/.cache/pion/win-invar.tar
+          key: pion-ui-git-win-invar-v2-${{ steps.pin.outputs.invar }}
+
+      - name: Unpack Invar while the remaining caches restore
+        if: steps.invar.outputs.cache-hit == 'true'
+        run: python pion/app/scripts/win_git_cache.py unpack-start invar
 
       - name: Prepare Invar while the remaining caches restore
         if: steps.invar.outputs.cache-hit != 'true'
@@ -4723,10 +4752,14 @@ jobs:
         id: git-cache
         uses: actions/cache/restore@v6
         with:
-          path: ~/.cache/pion/git
-          key: pion-ui-git-win-deps-v1-${{ steps.pin.outputs.deps }}
+          path: ~/.cache/pion/win-deps.tar
+          key: pion-ui-git-win-deps-v2-${{ steps.pin.outputs.deps }}
           restore-keys: |
-            pion-ui-git-win-deps-v1-
+            pion-ui-git-win-deps-v2-
+
+      - name: Unpack Pion git checkouts while CAS restores
+        if: steps.git-cache.outputs.cache-matched-key != ''
+        run: python pion/app/scripts/win_git_cache.py unpack-start deps
 
       - name: Restore Pion CAS
         id: cas-cache
@@ -4785,6 +4818,12 @@ jobs:
             echo "Phase Windows pionc toolchain build: $(( $(date +%s) - T_B0 ))s"
           fi
           T_G0="$(date +%s)"
+          if [ "${{ steps.invar.outputs.cache-hit }}" = true ]; then
+            python pion/app/scripts/win_git_cache.py unpack-join invar
+          fi
+          if [ -n "${{ steps.git-cache.outputs.cache-matched-key }}" ]; then
+            python pion/app/scripts/win_git_cache.py unpack-join deps
+          fi
           if [ "${{ steps.invar.outputs.cache-hit }}" = true ]; then
             python pion/app/scripts/win_git_cache.py publish
           else
@@ -5153,6 +5192,9 @@ jobs:
           [ "${#pionc_sha}" -eq 64 ] || { echo "::error::no pionc at '$PIONC' to key the CAS by"; exit 1; }
           echo "pionc sha256 $pionc_sha"
           echo "key=pion-ui-cas-client-core-linux-x64-v2-${{ steps.pin.outputs.pion_sha }}-$(printf '%s\n%s\n' "$pionc_sha" "$inputs" | sha256sum | cut -c1-64)" >> "$GITHUB_OUTPUT"
+          # Decoupled from source `inputs` so PR / merge_group runs can restore the latest main reach snapshot for the
+          # same `(pion_sha, pionc_sha)` pair; `cache_prune.pion` collapses the trailing `<pionc_sha>-<run_id>-<attempt>` suffix.
+          echo "reach_prefix=pion-ui-reach-client-core-linux-x64-v1-${{ steps.pin.outputs.pion_sha }}-$pionc_sha" >> "$GITHUB_OUTPUT"
 
       - name: Restore Pion CAS
         id: cas-cache
@@ -5164,6 +5206,16 @@ jobs:
             pion-ui-cas-client-core-linux-x64-v2-${{ steps.pin.outputs.pion_sha }}-
             pion-ui-cas-client-core-linux-x64-v1-${{ steps.pin.outputs.pion_sha }}-
             pion-client-core-cas-linux-x64-v1-${{ steps.pin.outputs.pion_sha }}-
+
+      - name: Restore client-core reach snapshot (PR / merge_group)
+        id: reach-cache
+        if: github.event_name == 'pull_request' || github.event_name == 'merge_group'
+        uses: actions/cache/restore@v6
+        with:
+          path: ~/.cache/pion-reach/client-core-linux-x64
+          key: ${{ steps.cas-key.outputs.reach_prefix }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            ${{ steps.cas-key.outputs.reach_prefix }}-
 
       # Stands in for AFK-surf/pion's "cache progress after a cut" change (unindexed products adopted into the index,
       # `testmeta` written per task) until the pin includes it, then goes: pionc 57380b7a indexes a test pool's objects
@@ -5339,12 +5391,28 @@ jobs:
             cd "$test_root"
             [ -z "${CORE_TEST_NODE_TMP:-}" ] || export TMPDIR="$CORE_TEST_NODE_TMP"
             TIMEFORMAT="client-core release tests: %3R s"
+            reach_in="$HOME/.cache/pion-reach/client-core-linux-x64/reach.json"
+            reach_out="$RUNNER_TEMP/client-core-reach.json"
+            test_args=(--release --jobs "$(nproc)")
+            if [ "${GITHUB_EVENT_NAME:-}" = pull_request ] || [ "${GITHUB_EVENT_NAME:-}" = merge_group ]; then
+              if [ -s "$reach_in" ]; then
+                echo "Using client-core reach baseline: $reach_in"
+                test_args+=(--affected-from "$reach_in")
+              else
+                echo "No client-core reach baseline restored; running full suite"
+              fi
+            elif [ "${GITHUB_REF:-}" = refs/heads/main ] && { [ "${GITHUB_EVENT_NAME:-}" = push ] || [ "${GITHUB_EVENT_NAME:-}" = workflow_dispatch ] || [ "${GITHUB_EVENT_NAME:-}" = schedule ]; }; then
+              # Run full suite on main/dispatch/schedule so all 18 packages refresh `testbin` mtimes before
+              # `pack-ci --used-since "$JOB_START_EPOCH"` and publish a verified reach snapshot.
+              rm -f "$reach_out"
+              test_args+=(--write-reach "$reach_out")
+            fi
             # (every CPU: pionc builds and runs the packages' tests one at a time unless told; a cold CAS on 4 CPUs of a busy
             # machine took 281 s so and 137 s with --jobs 4: branches and main had this job cut at its 3 minutes)
             # Keep glibc from repeatedly shrinking and growing the heap between tests. Each cycle
             # calls brk and incurs minor page faults when the next test writes to the pages again.
             time GLIBC_TUNABLES=glibc.malloc.top_pad=2097152:glibc.malloc.trim_threshold=8388608:glibc.malloc.mmap_threshold=8388608 \
-              "$PIONC" test --release --jobs "$(nproc)" pion/client-core
+              "$PIONC" test "${test_args[@]}" pion/client-core
           ) &
           PID_CORE=$!
           RC=0
@@ -5411,6 +5479,46 @@ jobs:
         with:
           path: ~/.cache/pion/cas
           key: ${{ steps.save-budget.outputs.key }}
+
+      - name: Check client-core reach save budget (main / workflow_dispatch / schedule)
+        id: reach-budget
+        if: always() && !cancelled() && github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || github.event_name == 'schedule') && steps.test.outcome == 'success'
+        run: |
+          left=$(( JOB_END - $(date +%s) ))
+          if [ "$left" -lt 4 ]; then
+            echo "Skipping client-core reach save (${left}s left, 4 s reserve required)"
+            echo "ok=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          reach_out="$RUNNER_TEMP/client-core-reach.json"
+          if [ ! -s "$reach_out" ]; then
+            echo "::warning title=client-core reach snapshot missing::skipping reach cache save"
+            echo "ok=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          python3 - "$reach_out" <<'PY' || { echo "::warning title=client-core reach snapshot invalid::skipping reach cache save"; echo "ok=false" >> "$GITHUB_OUTPUT"; exit 0; }
+          import json, sys
+          d = json.load(open(sys.argv[1]))
+          assert isinstance(d, dict), "not object"
+          assert d.get("format") == "reach-snap-v1", f"bad format: {d.get('format')!r}"
+          assert d.get("verified") is True, f"not verified: {d.get('verified')!r}"
+          pkgs = d.get("packages")
+          assert isinstance(pkgs, list) and len(pkgs) > 0, "empty packages"
+          PY
+          reach_dir="$HOME/.cache/pion-reach/client-core-linux-x64"
+          rm -rf "$reach_dir" && mkdir -p "$reach_dir"
+          mv "$reach_out" "$reach_dir/reach.json"
+          echo "Reach snapshot: $(du -h "$reach_dir/reach.json" | cut -f1) to save as ${{ steps.cas-key.outputs.reach_prefix }}-${{ github.run_id }}-${{ github.run_attempt }} (${left}s left)"
+          echo "ok=true" >> "$GITHUB_OUTPUT"
+
+      - name: Save client-core reach cache (main / workflow_dispatch / schedule)
+        if: always() && !cancelled() && github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || github.event_name == 'schedule') && steps.reach-budget.outputs.ok == 'true'
+        uses: actions/cache/save@v6
+        timeout-minutes: 1
+        continue-on-error: true
+        with:
+          path: ~/.cache/pion-reach/client-core-linux-x64
+          key: ${{ steps.cas-key.outputs.reach_prefix }}-${{ github.run_id }}-${{ github.run_attempt }}
 
       # Remove bare mirrors and stale dependencies before we save the Git cache.
       - name: Check client-core git checkouts save budget (main / workflow_dispatch)

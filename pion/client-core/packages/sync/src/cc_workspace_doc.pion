@@ -50,7 +50,7 @@ fn ClientCore::workspace_kept(self : ClientCore, ws : String) -> sql::SqlResult[
 /// `ws`'s record as `db` keeps it, as read now: the one read last where `db` is trusted to have written every change
 /// of its table and it is not written since, or where its text is the same; else read and parsed anew.
 fn StationSearches::workspace_kept(self : StationSearches, db : sql::Sql, ws : String, use_held : Bool = true) -> sql::SqlResult[KeptWorkspace] {
-  let trusted = (use_held && self.workspace_docs_held > 0) || workspace_db_trusted(db)
+  let trusted = !db.is_closed() && ((use_held && self.workspace_docs_held > 0) || workspace_db_trusted(db))
   let gen = db.table_generation("workspace")
   match self.workspace_docs.get(ws) {
     Some(k) if trusted && k.db_id == db.id && k.gen == gen => return sql::SqlResult::Ok(k)
@@ -187,7 +187,7 @@ fn StationSearches::workspace_members(self : StationSearches, db : sql::Sql, ws 
 /// Whether `db` is trusted to have written every change of its `workspace` table (`Sql::table_generation`): its tables
 /// checked and written to.
 fn workspace_db_trusted(db : sql::Sql) -> Bool {
-  db.verified_tables.contains("station_fit") && !db.is_read_only()
+  db.verified_tables.contains("station_fit") && !db.is_read_only() && !db.is_closed()
 }
 
 /// No `workspace` table's generation: what a kept record read by a handle not trusted is put at as a page begins to be

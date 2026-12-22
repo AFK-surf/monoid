@@ -122,6 +122,7 @@ test "st50_autodial_cache: workspace_ways and cached station/rig helpers share o
   }
   st50c_must(cached_station_count(sess, IT_WS1) == Some(50), "station count 50")
   st50c_must(cached_rig_count(sess, IT_WS1) == Some(2), "rig count 2")
+  st50c_must(cached_ws_rev(sess, IT_WS1) == Some(1L), "rev 1")
   st50c_must(cached_workspace_has_station(sess, IT_WS1, st50c_hex_id(49)), "has station 49")
   st50c_must(cached_workspace_has_station(sess, IT_WS1, "rig-1"), "has rig-1")
   st50c_must(!cached_workspace_has_station(sess, IT_WS1, "absent-station"), "missing station false")
@@ -138,6 +139,7 @@ test "st50_autodial_cache: workspace_ways and cached station/rig helpers share o
   let _ = store::upsert_workspace(sess.db, IT_WS1, st50c_ws50_json(IT_WS1, 3, 0, ["https://w2.example"], [], 2))
   st50c_must(cached_station_count(sess, IT_WS1) == Some(3), "station count updated to 3")
   st50c_must(cached_rig_count(sess, IT_WS1) == Some(0), "rig count updated to 0")
+  st50c_must(cached_ws_rev(sess, IT_WS1) == Some(2L), "rev updated to 2")
   st50c_must(!cached_workspace_has_station(sess, IT_WS1, st50c_hex_id(49)), "station 49 gone")
   let (relays2, off2) = workspace_ways(sess, IT_WS1)
   st50c_must(relays2 == ["https://w2.example"] && off2.length() == 0, "ways v2")
@@ -150,6 +152,7 @@ test "st50_autodial_cache: workspace_ways and cached station/rig helpers share o
   // Missing workspace returns None / false / ([], []).
   st50c_must(cached_station_count(sess, IT_WS2).is_none(), "missing ws count None")
   st50c_must(cached_rig_count(sess, IT_WS2).is_none(), "missing ws rig None")
+  st50c_must(cached_ws_rev(sess, IT_WS2).is_none(), "missing ws rev None")
   st50c_must(!cached_workspace_has_station(sess, IT_WS2, st50c_hex_id(0)), "missing ws has false")
   let (rm, om) = workspace_ways(sess, IT_WS2)
   st50c_must(rm.length() == 0 && om.length() == 0, "missing ws ways empty")

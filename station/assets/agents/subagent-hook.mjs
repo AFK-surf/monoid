@@ -19,7 +19,7 @@ const agent = input?.agent_id;
 if (agent === undefined || agent === null || agent === "") process.exit(0);
 
 const tool = typeof input.tool_name === "string" ? input.tool_name.split("__").at(-1) : "this tool";
-const instead = "Nothing was sent or changed. Do not retry, and do not look for another way to do it: finish your task and give what you did or found as your final answer. The agent that started you reads it and posts what people need.";
+const instead = "Nothing was sent or changed. Finish your task and return what you did or found to the agent that started you so it can post or ask the user for approval if needed.";
 let reason = `Refused: you are a subagent, and ${tool} is only for the agent that started you. A subagent does not post to the chat, end the turn, write to another chat's agent, or open, leave or archive a chat. ${instead}`;
 if (tool === "slack_api") {
   // A subagent reads Slack as its parent does; only a write is its parent's alone. The method as the station reads it

@@ -263,7 +263,7 @@ fn new_send_go(src : sfbase::Source, sent : (sfbase::ChatRef) -> Unit, v : Optio
       // words in the new chat's, its keyboard as it was; the chat's composer made as nodes is a field of its own,
       // its cursor let go with its page, so asked for there: composer_take_focus; `had_cursor`)
       if had_cursor {
-        composer_take_focus()
+        composer_take_focus(drafts=new_chat_drafts + sf_workspace_of(r))
       }
       back()
       // (the chat made kept as its page comes back, its words sent again there: sfdesk's page_switch_to)
@@ -366,6 +366,10 @@ fn new_send_go(src : sfbase::Source, sent : (sfbase::ChatRef) -> Unit, v : Optio
     let folder_ws = settings::workspace_of(station)
     if stays is Option::None {
       sfbase::new_chat_folder_into(folder_ws, made_params)
+    }
+    if sfbase::local_space_is(folder_ws) {
+      let cwd = signals::untracked(fn() { sfbase::local_folder(settings::machine_sessions_of(station)) })
+      if cwd != "" { made_params.set("cwd", settings::str(cwd)) }
     }
     let in_folder = made_params.contains("folder")
     (src.call)("newChat.create", codec::Json::Object(made_params), fn(res) {

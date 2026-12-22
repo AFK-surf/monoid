@@ -323,12 +323,47 @@ fn md_from_core(text : String) -> Bool {
 }
 
 ///|
+fn parsed_fast_put(text : String, nodes : Array[codec::Json], blocks : Array[MdBlock]) -> Unit {
+  let n = parsed_fast.length()
+  for let mut k = n - 1; k >= 0; k = k - 1 {
+    let f = parsed_fast[k]
+    if physical_equal(f.0, text) && physical_equal(f.1, nodes) {
+      if k != n - 1 {
+        collections::arr_remove(parsed_fast, k) |> ignore
+        parsed_fast.push((text, nodes, blocks))
+      } else {
+        parsed_fast[k] = (text, nodes, blocks)
+      }
+      return
+    }
+  }
+  if n >= parsed_fast_most {
+    collections::arr_remove(parsed_fast, 0) |> ignore
+  }
+  parsed_fast.push((text, nodes, blocks))
+}
+
+///|
 fn blocks_of(text : String, tree : Option[codec::Json]) -> Array[MdBlock] {
   // (parsed emptied by hand, as a test does: nothing kept of it is held there any more)
-  if parsed.length() == 0 && parsed_prefix.length() > 0 { parsed_prefix.clear() }
+  if parsed.length() == 0 {
+    if parsed_prefix.length() > 0 { parsed_prefix.clear() }
+    if parsed_fast.length() > 0 { parsed_fast.clear() }
+  }
   // (the same words and nodes as read last, as each piece of a long reply asks them: what parsed holds for them,
   // found by their objects)
   if tree is Some(codec::Json::Array(nodes)) {
+    let n = parsed_fast.length()
+    for let mut k = n - 1; k >= 0; k = k - 1 {
+      let f = parsed_fast[k]
+      if physical_equal(f.0, text) && physical_equal(f.1, nodes) {
+        if k != n - 1 {
+          collections::arr_remove(parsed_fast, k) |> ignore
+          parsed_fast.push(f)
+        }
+        return f.2
+      }
+    }
     for let mut k = parsed_prefix.length() - 1; k >= 0; k = k - 1 {
       let p = parsed_prefix[k]
       if physical_equal(p.text, text) && physical_equal(p.nodes, nodes) { return p.blocks }
@@ -336,7 +371,10 @@ fn blocks_of(text : String, tree : Option[codec::Json]) -> Array[MdBlock] {
   }
   // (each look in parsed by the words hashes all of them: a long reply's, once to look and once to hold)
   let held = collections::ordered_map_get_mapkey(parsed, text)
-  if held is Some(e) && (e.from_core || (!(tree is Some(codec::Json::Array(_))) && markdown_read.v is Option::None)) { return e.blocks }
+  if held is Some(e) && (e.from_core || (!(tree is Some(codec::Json::Array(_))) && markdown_read.v is Option::None)) {
+    if tree is Some(codec::Json::Array(nodes)) { parsed_fast_put(text, nodes, e.blocks) }
+    return e.blocks
+  }
   // (a message's blocks kept where its nodes are, each weighed once, its words measured from the start kept of them:
   // blocks_kept_of)
   let mut tree_cost = -1
@@ -377,6 +415,9 @@ fn blocks_of(text : String, tree : Option[codec::Json]) -> Array[MdBlock] {
       for let mut k = parsed_prefix.length() - 1; k >= 0; k = k - 1 {
         if physical_equal(parsed_prefix[k].text, old) || parsed_prefix[k].text == old { collections::arr_remove(parsed_prefix, k) |> ignore }
       }
+      for let mut k = parsed_fast.length() - 1; k >= 0; k = k - 1 {
+        if physical_equal(parsed_fast[k].0, old) || parsed_fast[k].0 == old { collections::arr_remove(parsed_fast, k) |> ignore }
+      }
     } else { present = false }
     parsed.remove(old); markdown_asked.remove(old)
     // (what follows its answer gone with it, where nothing of the window's tree reads it now: md_let_go)
@@ -385,6 +426,7 @@ fn blocks_of(text : String, tree : Option[codec::Json]) -> Array[MdBlock] {
   if !present { parsed_order.push(text) }
   // (read by its tree, or held so before: never so after, held was let go or returned above)
   parsed.set(text, ParsedEntry::{ blocks: b, cost: cost, from_core: tree is Some(codec::Json::Array(_)) })
+  if tree is Some(codec::Json::Array(nodes)) { parsed_fast_put(text, nodes, b) }
   parsed_used.v += cost
   b
 }

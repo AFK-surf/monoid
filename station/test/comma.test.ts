@@ -719,7 +719,7 @@ test("Comma memory overlay: validTaskMemory, persistence in CommaTasks, host rea
     assert.ok(opts.instructions.includes("HOST_SAFETY_RULE"));
     assert.ok(opts.instructions.includes("HOST_MACHINE_MEM"));
     assert.ok(!opts.instructions.includes("HOST_PERSON_MEM"));
-    assert.ok(opts.instructions.includes("strictly read-only in a Comma Task"));
+    assert.ok(opts.instructions.includes("read-only in a Comma Task"));
     assert.ok(!opts.instructions.includes("Route memory into four layers"));
     assert.ok(!opts.instructions.includes("project_manage"));
 
@@ -728,7 +728,7 @@ test("Comma memory overlay: validTaskMemory, persistence in CommaTasks, host rea
     assert.ok(emptyInstr.includes(`<memory path="${memoryPath}">\nHOST_KEEP_ME\n</memory>`));
     assert.ok(!emptyInstr.includes("\n\n<comma-memory>\n") && !emptyInstr.includes("</comma-memory>"));
     assert.ok(!emptyInstr.includes("Route memory into four layers"));
-    assert.ok(emptyInstr.includes("strictly read-only in a Comma Task"));
+    assert.ok(emptyInstr.includes("read-only in a Comma Task"));
 
     // Personal Comma / omitted start.memory still enters read-only overlay mode (skips <person-memory>).
     const omittedWs = join(dir, "omitted-ws");
@@ -741,7 +741,7 @@ test("Comma memory overlay: validTaskMemory, persistence in CommaTasks, host rea
     assert.ok(existsSync(join(omittedWs, ".agents", "skills", "team-secret")));
     const omittedOpts = await openOptions(omittedRow, profile, deps, omittedMem, "alice@example.com");
     assert.equal(omittedOpts.skills, join(agentHome, "skills"));
-    assert.ok(omittedOpts.instructions.includes("strictly read-only in a Comma Task"));
+    assert.ok(omittedOpts.instructions.includes("read-only in a Comma Task"));
     assert.ok(!omittedOpts.instructions.includes("\n\n<comma-memory>\n") && !omittedOpts.instructions.includes("</comma-memory>"));
     assert.ok(!omittedOpts.instructions.includes("Route memory into four layers"));
     assert.ok(!omittedOpts.instructions.includes("project_manage"));

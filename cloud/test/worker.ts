@@ -749,7 +749,7 @@ export class Directory extends ProductionDirectory {
       this.#commitWaiters.set(key, list);
     });
   }
-  override removeStation(sub: string, workspace: string, station: string): Promise<void> {
+  override removeStation(sub: string, workspace: string, station: string): Promise<WorkspaceView> {
     const p = super.removeStation(sub, workspace, station);
     if (!this.ctx.storage.sql.exec("SELECT 1 FROM station_members WHERE station = ? AND workspace = ?", station, workspace).toArray().length) {
       this.#noteCommitted(`removeStation:${workspace}:${station}`);

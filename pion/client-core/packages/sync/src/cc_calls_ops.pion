@@ -8,7 +8,6 @@ import "effect"
 import "i18n"
 import "protocol"
 import "sql"
-import "store"
 
 /// Set the host's cloud executor: `(sub, method, path, body, after_write, may_send, k)` runs one cloud operation as
 /// account `sub` (its token, a refresh and one retry on `401`, the session fence) and calls `k` once with its answer.
@@ -56,20 +55,16 @@ pub fn ClientCore::roster_change_refused(self : ClientCore, sub : String, ws : S
     Some(st) => return !st.disabled
     None => if kept > 0 { return true }
   }
-  match store::get_workspace(self.db, ws) {
-    sql::SqlResult::Ok(Some(row)) =>
-    match base_codec::json_parse(row.json) {
-      base_codec::JsonParseResult::Ok(j) => {
-        match base_codec::json_get(j, "members") {
-          Some(base_codec::Json::Arr(_)) => ()
-          _ => return true
-        }
-        match base_codec::json_get(j, "locked") {
-          Some(base_codec::Json::Bool(false)) | None => false
-          _ => true
-        }
+  match self.workspace_doc(ws) {
+    sql::SqlResult::Ok(Some(j)) => {
+      match base_codec::json_get(j, "members") {
+        Some(base_codec::Json::Arr(_)) => ()
+        _ => return true
       }
-      base_codec::JsonParseResult::Err(_) => true
+      match base_codec::json_get(j, "locked") {
+        Some(base_codec::Json::Bool(false)) | None => false
+        _ => true
+      }
     }
     _ => true
   }

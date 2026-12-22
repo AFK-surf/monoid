@@ -230,6 +230,7 @@ HOST_TOKEN_TESTS_EXACT = frozenset({
 # natives and lockfile, the base packages it links beyond base_codec, and the header the core answers.
 CORE_E2E_EXACT = frozenset({
     "pion/station-host/tests/e2e/core-station.test.ts",
+    "pion/station-host/tests/e2e/core-local.test.ts",
     "pion/station-host/tests/e2e/core-station-harness.ts",
     "pion/client-core/pion.toml",
     "pion/client-core/pion.lock",
@@ -1243,6 +1244,7 @@ MAIN_IGNORED_PREFIXES: tuple[str, ...] = (
 # ignored on `push: main` only after MAIN_INPUTS and plan_paths() miss (unknown new scripts still fail open).
 MAIN_IGNORED_SCRIPT_FILES: frozenset[str] = frozenset({
     "scripts/agents-paths.ts",
+    "scripts/app-station.ts",
     "scripts/beta-deadline-test.sh",
     "scripts/build-sw.mjs",
     "scripts/changelog-put.sh",

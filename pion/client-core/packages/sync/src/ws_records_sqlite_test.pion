@@ -207,6 +207,31 @@ fn wsq_station(n : Int, asked : Array[String]) -> StationTransport {
 }
 
 ///|
+test "ws records on SQLite: a station taken out of its workspace goes, the workspace's records kept" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let db = wsq_open(s, "acct-wsq-gone")
+  wsq_in(db, fn(b) { store::ws_records_ready(b, "ws", ws_records::record_wins) })
+  wsq_in(db, fn(b) {
+    match store::ws_records_put_winners(b, "ws", [wsq_row("a", "A", 5, "st1")], ws_records::record_wins) {
+      sql::SqlResult::Ok(_) => ()
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    }
+    match b.run("INSERT INTO list (station, list) VALUES ('ws/st1', 'open')") {
+      sql::SqlResult::Ok(_) => sql::SqlResult::Ok(())
+      sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    }
+  })
+  let optional = match detect_existing_optional_tables(db) { sql::SqlResult::Ok(t) => t; sql::SqlResult::Err(e) => panic(e.message) }
+  wsq_must(optional.contains("ws_record"), "its records' tables are there")
+  wsq_in(db, fn(b) { forget_stations_in_burst(b, ["ws/st1"], optional) })
+  wsq_must(wsq_count(db, "list") == 0, "the station's rows gone")
+  wsq_must(wsq_names(db, "ws") == "a=A", "the workspace's records kept")
+  db.close()
+  s.dispose()
+}
+
+///|
 test "ws records on SQLite: a first read past the stations' limit kept whole, a page at a time, never cut" {
   let rt = effect::Runtime::new()
   let s = sqlite_shell::SqliteShell::new(rt)

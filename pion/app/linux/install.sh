@@ -124,6 +124,8 @@ rm -rf "$slot_stage"
 mkdir -p "$slot_stage"
 # (what is copied is what an update's delta is made from: scripts/release-deltas.ts LINUX_INSTALLED, changed with it)
 cp "$from/stillfail" "$from/stillfail-updater" "$from"/lib*.so* ${hbc:+"$hbc"} "$from/VERSION" "$slot_stage/"
+# (the station it carries, where it does: pion/app/native/station_own.h)
+for f in station.tar.gz station.build; do [ ! -f "$from/$f" ] || cp "$from/$f" "$slot_stage/"; done
 chmod +x "$slot_stage/stillfail" "$slot_stage/stillfail-updater"
 
 sha256_of() {

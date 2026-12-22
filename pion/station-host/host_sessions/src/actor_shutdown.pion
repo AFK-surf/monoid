@@ -14,7 +14,7 @@ fn release_archived_passwords(passwords : Option[host_passwords::PasswordsServic
 fn drain_archived(w : World, db : sql_db::Db, owner : TurnOwner, remoting : Remoting, passwords : Option[host_passwords::PasswordsService], connects : Option[host_connects::ConnectsHandle], devices : Option[host_devices::DevicesService] = None) -> Unit {
   for key in owner.archived {
     cancel_model_switch(owner,key)
-    cancel_waiting(owner,key)
+    abandon_waiting(owner,key)
     let _ = owner.failover.overloaded_retries.remove(key)
     owner.cmft.drop(key)
     let _ = owner.tags_told.remove(key)
@@ -61,13 +61,15 @@ fn refuse_stopping(req : Request, data : String = "") -> Unit {
       let _ = job.done.send_raw(503, [("Content-Type", "application/json")], "{\"error\":\"station_stopping\"}")
     }
     RelayClaim(req) => { let _ = req.reply.send(Err("station stopping")) }
+    RelayCommitTarget(req) => { let _ = req.reply.send(Err("station stopping")) }
+    RelayOriginPosted(req) => { let _ = req.reply.send(Err("station stopping")) }
     HandoffOpen(_,back) => { let _ = back.send(base_codec::json_stringify(base_codec::json_obj([("error",base_codec::json_str("station is stopping")),("status",base_codec::json_int(503))]))) }
     HandoffLocalRouteCas(_,_,_,_,_,ch) => { let _ = ch.send(Err("station stopping")) }
     CrossStationHandoffDone(outcome) => match outcome.pending_reply { Some(done) => { let _ = done.send(reply(503,"{\"error\":\"station stopping\"}")) }; None => () }
     NativeChatHandoffPrepared(outcome) => match outcome.pending_reply { Some(done) => { let _ = done.send(reply(503,"{\"error\":\"station stopping\"}")) }; None => () }
     HandoffChatActivateDone(_,_,_,_,_,_,_,_,Some(done),_) => { let _ = done.send(reply(503,"{\"error\":\"station stopping\"}")) }
     TarLockAcquired(_, Ok(fh)) => { let _ = fh.unlock() }
-    StateWriteDone(_,_,_,_,_,_,_,_,_,Some((done, rep))) => { let _ = done.send(rep) }
+    StateWriteDone(_,_,_,_,_,_,_,_,_,_,Some((done, rep))) => { let _ = done.send(rep) }
     GoingOn(_, BroughtHere(_, _, _, _, _, Some(staged))) => { let _ = agy_import_discard(staged) }
     ChatCreateFiled(f) => { if f.owned { discard_chat_create_stage(f.data, f.child_id) }; answer(f.rid, Err("station stopping"), f.done) }
     CcDone(done) => finish_cc(done.completion)

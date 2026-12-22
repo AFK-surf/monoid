@@ -36,6 +36,7 @@ fn apply_runtime_cloud_patch(sess : RuntimeSession, cs : sync::CloudSync, sub : 
     match sess.core.cloud_workspace_patch(sub, ws, change, now) {
       Some(changed) => {
         if changed {
+          rebind_default_if_placeholder(sess, ws)
           emit_refresh_for(sess, sync::RefreshCause::CloudCommit, workspace=Some(ws))
           let _ = reconcile_station_autodial(sess)
         }
@@ -100,10 +101,12 @@ fn wire_live_cloud_sync(
       let prev_invs = slot_invitation_ids(sess)
       let cached_counts : Map[String, Int] = Map::new()
       let cached_rigs : Map[String, Int] = Map::new()
+      let cached_revs : Map[String, Int64] = Map::new()
       let res = sess.core.accept_account_me(
         me, session_now(sess, me.sub).unwrap_or(""), req_seq=req_seq, now_ms=pion_core_wall_now_ms(),
         cached_station_counts=Some(cached_counts),
         cached_rig_counts=Some(cached_rigs),
+        cached_revs=Some(cached_revs),
       )
       match res {
         Ok(true) => {
@@ -112,7 +115,7 @@ fn wire_live_cloud_sync(
           emit_me_changes(sess)
           notify_sibling_slots_removed_invitations(sess, me, prev_invs)
           let _ = reconcile_station_autodial(sess)
-          read_linked_workspaces(sess, after_list=Some(cached_counts), after_rigs=Some(cached_rigs))
+          read_linked_workspaces(sess, after_list=Some(cached_counts), after_rigs=Some(cached_rigs), after_revs=Some(cached_revs))
         }
         _ => ()
       }
@@ -230,6 +233,7 @@ fn wire_live_cloud_sync(
           sess.ws_detail_fetched.set(sess.session_gen.to_string() + "|" + ws.id, true)
           clear_ws_confirm_401_state(sess, ws.id, committed_req_seq=req_seq)
           sess.core.memberships_workspace_committed(ws.id, same_rev_hint=cs.take_memberships_hint(ws.id))
+          rebind_default_if_placeholder(sess, ws.id)
           emit_refresh_for(sess, sync::RefreshCause::CloudCommit, workspace=Some(ws.id))
           let _ = reconcile_station_autodial(sess)
           // (a workspace its account came back to, said by its view before its `/v1/me`: who owns it decided again,
@@ -980,6 +984,10 @@ fn rebind_cloud_for_account(
   session_id : String,
   access : String,
 ) -> Unit {
+  if sub == LOCAL_SUB {
+    local_space_bind(sess)
+    return
+  }
   if access.length() == 0 || origin.length() == 0 {
     return
   }
@@ -1067,9 +1075,13 @@ fn reapply_device_workspace_on_me(sess : RuntimeSession) -> Unit {
           preserve_unmentioned_ws=true,
         )
         let next_ws = resolve_account_default_workspace(sess.db, dev.prefs, core_opt=Some(sess.core))
-        if next_ws.length() > 0 && next_ws != "ws-default" && next_ws != sess.core.workspace {
-          let next_st = resolve_default_station_for_ws(sess.db, next_ws)
-          rebind_default_told(sess, next_st, next_ws)
+        if next_ws.length() > 0 && next_ws != "ws-default" {
+          if next_ws != sess.core.workspace {
+            let next_st = resolve_default_station_for_ws(sess.db, next_ws)
+            rebind_default_told(sess, next_st, next_ws)
+          } else {
+            rebind_default_if_placeholder(sess, next_ws)
+          }
         }
         sess.core.refresh_prefs_topic()
       }

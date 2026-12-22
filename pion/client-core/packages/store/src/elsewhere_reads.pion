@@ -103,7 +103,7 @@ pub fn elsewhere_probes_many(db : sql::Sql, st : String, keys : Array[String], c
   let rows : Map[String, Array[base_codec::Json]] = Map::new()
   let cold : Array[String] = []
   for key in need {
-    match projection_hit(db, CACHE_ELSEWHERE_SURFACES, mg, tg, open_reads_key(st, key)) {
+    match projection_hit(db, CACHE_ELSEWHERE_SURFACES, tg, mg, open_reads_key(st, key)) {
       Some(text) => rows.set(key, card_array(parsed_opt(Some(text))).unwrap_or([]))
       None => {
         cold.push(key)
@@ -136,7 +136,7 @@ pub fn elsewhere_probes_many(db : sql::Sql, st : String, keys : Array[String], c
       sql::SqlResult::Ok(_) => if trusted && !db.is_closed() && row_cache_trusted(db) && db.table_generation("thread_member") == mg && db.table_generation("thread") == tg {
         for key in cold {
           let text = base_codec::json_stringify(base_codec::json_arr(rows.get(key).unwrap_or([])))
-          projection_put(db, CACHE_ELSEWHERE_SURFACES, mg, tg, open_reads_key(st, key), text)
+          projection_put(db, CACHE_ELSEWHERE_SURFACES, tg, mg, open_reads_key(st, key), text)
         }
       }
       _ => ()

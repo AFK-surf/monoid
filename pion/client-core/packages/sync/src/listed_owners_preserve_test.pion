@@ -1,0 +1,796 @@
+// Incremental maintenance of `session_listed_owners` across `sessions_put_in_burst`, `put_summary_in_burst`, and
+// `remove_hot_session_in_burst`, plus real-disk WAL benchmark for 200 and 500 listed sessions.
+
+import "base_codec"
+import "crypto"
+import "effect"
+import "sql"
+import "sqlite_shell"
+import "store"
+import "wire"
+
+fn lop_must(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("listed_owners_preserve_test failed: " + msg)
+  }
+}
+
+fn lop_json_owners(owners : Array[base_codec::Json]) -> String {
+  base_codec::json_stringify(base_codec::json_arr(owners))
+}
+
+fn lop_cold_json(db : sql::Sql, st : String) -> String {
+  lop_json_owners(ems_ok(store::sessions_listed_owners(db, st)))
+}
+
+fn lop_owner_steps(s : sqlite_shell::SqliteShell, start : Int, stmt : String) -> (Int, Int64) {
+  let mut count = 0
+  let mut steps = 0L
+  for i in start..<s.ran.length() {
+    if s.ran[i] == stmt {
+      count += 1
+      if i < s.ran_steps.length() { steps += s.ran_steps[i] }
+    }
+  }
+  (count, steps)
+}
+
+fn lop_cached_gen(c : ClientCore, st : String) -> Option[Int64] {
+  match c.transcripts.listed_sessions_cache.get(st) {
+    Some(e) => Some(e.generation)
+    None => None
+  }
+}
+
+fn lop_owners_cache_has(db : sql::Sql, st : String) -> Bool {
+  match db.row_caches.get("session_listed_owners") {
+    Some((_, rows)) => rows.contains(st)
+    None => false
+  }
+}
+
+fn lop_count_prefix(s : sqlite_shell::SqliteShell, start : Int, prefix : String) -> Int {
+  let mut count = 0
+  for i in start..<s.ran.length() {
+    if s.ran[i].starts_with(prefix) { count += 1 }
+  }
+  count
+}
+
+fn lop_summary(key : String, ws : Option[String], turns : Int, archived_at : Option[Int], last_active : Int) -> base_codec::Json {
+  let fields : Array[(String, base_codec::Json)] = [
+    ("key", base_codec::json_str(key)),
+    ("turns", base_codec::json_int(turns)),
+    ("lastActiveAt", base_codec::json_int(last_active)),
+  ]
+  if ws is Some(w) { fields.push(("workspace", base_codec::json_str(w))) }
+  if archived_at is Some(a) { fields.push(("archivedAt", base_codec::json_int(a))) }
+  base_codec::Json::Obj(fields)
+}
+
+fn lop_check_matches_cold(s : sqlite_shell::SqliteShell, c : ClientCore, cold : sql::Sql, st : String, msg : String) -> (String, Int) {
+  let t0 = s.ran.length()
+  let got = lop_json_owners(c.listed_owners(st))
+  let (q, _) = lop_owner_steps(s, t0, store::sql_sessions_listed_owners())
+  let want = lop_cold_json(cold, st)
+  lop_must(got == want, msg + ": got " + got + " vs cold " + want)
+  (got, q)
+}
+
+test "listed_owners: sessions_put_in_burst steady, mutate, reorder, clear, dup keys, multi-batch" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let c = ems_core(rt, s, "lop-put")
+  let cold = ems_ok(store::open_account_db(s.sh, "lop-put")).db
+  let db = c.db
+  let st = EMS_ST
+  let other = "other/st"
+
+  // Seed initial listed sessions on both stations.
+  let init_st : Array[base_codec::Json] = []
+  for i in 0..<40 {
+    init_st.push(lop_summary("s" + i.to_string(), Some("/ws/" + (i % 3).to_string()), 1, None, 100 + i))
+  }
+  let b = sql::Burst::new(db)
+  ems_ok(store::sessions_put_in_burst(b, st, init_st))
+  ems_ok(store::sessions_put_in_burst(b, other, [lop_summary("o0", Some("/other"), 1, None, 10)]))
+  ems_ok(b.commit())
+
+  // Cold-read warm both stations.
+  let _ = lop_check_matches_cold(s, c, cold, st, "initial st")
+  let _ = lop_check_matches_cold(s, c, cold, other, "initial other")
+  let st_gen0 = lop_cached_gen(c, st)
+  let other_gen0 = lop_cached_gen(c, other)
+
+  // 1. Steady update (turns/lastActiveAt only, no ord or owner change) -> 0 SQL, 0 decode (rev_tag unchanged).
+  let steady : Array[base_codec::Json] = []
+  for i in 0..<40 {
+    let turns = if i == 1 || i == 20 || i == 39 { 9 } else { 1 }
+    let active = if i == 1 || i == 20 || i == 39 { 999 } else { 100 + i }
+    steady.push(lop_summary("s" + i.to_string(), Some("/ws/" + (i % 3).to_string()), turns, None, active))
+  }
+  ems_ok(store::sessions_put_in_burst(b, st, steady))
+  ems_ok(b.commit())
+  let (_, q1) = lop_check_matches_cold(s, c, cold, st, "steady update")
+  lop_must(q1 == 0, "steady update must run 0 owner SQL, got " + q1.to_string())
+  lop_must(lop_cached_gen(c, st) == st_gen0, "steady update must keep rev_tag unchanged (0 decode)")
+
+  // 2. Multi-batch: combined add + remove + reorder + workspace change across >32 rows.
+  let mutated : Array[base_codec::Json] = [lop_summary("s-new", Some("/new"), 1, None, 2000)]
+  for i in 0..<40 {
+    if i == 5 { continue }
+    let idx = if i == 2 { 3 } else if i == 3 { 2 } else { i }
+    let ws = if idx == 35 { Some("/changed") } else { Some("/ws/" + (idx % 3).to_string()) }
+    mutated.push(lop_summary("s" + idx.to_string(), ws, 10, None, 200 + idx))
+  }
+  ems_ok(store::sessions_put_in_burst(b, st, mutated))
+  ems_ok(b.commit())
+  let (_, q2) = lop_check_matches_cold(s, c, cold, st, "mutated multi-batch")
+  lop_must(q2 == 0, "mutated multi-batch must run 0 owner SQL, got " + q2.to_string())
+
+  // Unrelated station stays 0 SQL and 0 decode.
+  let (_, q_other) = lop_check_matches_cold(s, c, cold, other, "other unchanged")
+  lop_must(q_other == 0 && lop_cached_gen(c, other) == other_gen0, "other station stays 0 SQL and 0 decode")
+
+  // 3. Duplicate key input (last occurrence wins).
+  let dup_list : Array[base_codec::Json] = [
+    lop_summary("dup", Some("/first"), 1, None, 10),
+    lop_summary("mid", Some("/mid"), 1, None, 20),
+    lop_summary("dup", Some("/second"), 2, None, 30),
+  ]
+  ems_ok(store::sessions_put_in_burst(b, st, dup_list))
+  ems_ok(b.commit())
+  let (got_dup, q3) = lop_check_matches_cold(s, c, cold, st, "duplicate key input")
+  lop_must(q3 == 0 && got_dup.contains("/second") && !got_dup.contains("/first"), "duplicate key publishes cleanly with 0 SQL")
+
+  // 4. Clear all listed sessions (>64 unlist batch too).
+  let many : Array[base_codec::Json] = []
+  for i in 0..<70 {
+    many.push(lop_summary("m" + i.to_string(), Some("/m"), 1, None, i))
+  }
+  ems_ok(store::sessions_put_in_burst(b, st, many))
+  ems_ok(b.commit())
+  let _ = lop_check_matches_cold(s, c, cold, st, "70 listed")
+  ems_ok(store::sessions_put_in_burst(b, st, []))
+  ems_ok(b.commit())
+  let (empty_got, q4) = lop_check_matches_cold(s, c, cold, st, "cleared empty")
+  lop_must(q4 == 0 && empty_got == "[]", "clear to empty must publish [] with 0 SQL")
+
+  cold.close()
+  s.dispose()
+}
+
+test "listed_owners: put_summary_in_burst branches, invalid JSON fail-open, key mismatch, prepend_strict" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let c = ems_core(rt, s, "lop-summary")
+  let cold = ems_ok(store::open_account_db(s.sh, "lop-summary")).db
+  let db = c.db
+  let st = EMS_ST
+  let b = sql::Burst::new(db)
+
+  ems_ok(store::sessions_put_in_burst(b, st, [
+    lop_summary("a", Some("/a"), 1, None, 100),
+    lop_summary("b", Some("/b"), 1, None, 200),
+  ]))
+  ems_ok(b.commit())
+  let _ = lop_check_matches_cold(s, c, cold, st, "initial")
+  let gen0 = lop_cached_gen(c, st)
+
+  // Steady turns change -> 0 SQL, rev_tag unchanged.
+  let _ = ems_ok(c.events.put_summary_in_burst(b, lop_summary("a", Some("/a"), 5, None, 105)))
+  ems_ok(b.commit())
+  let (_, q1) = lop_check_matches_cold(s, c, cold, st, "steady turns")
+  lop_must(q1 == 0 && lop_cached_gen(c, st) == gen0, "steady summary keeps rev_tag with 0 SQL")
+
+  // New session prepended -> 0 SQL, first item matches cold read.
+  let _ = ems_ok(c.events.put_summary_in_burst(b, lop_summary("head", Some("/head"), 1, None, 300)))
+  ems_ok(b.commit())
+  let (got2, q2) = lop_check_matches_cold(s, c, cold, st, "prepend new")
+  lop_must(q2 == 0 && got2.starts_with("[{\"key\":\"head\",\"workspace\":\"/head\"}"), "prepend 0 SQL and first")
+
+  // Listed session changes workspace -> 0 SQL.
+  let _ = ems_ok(c.events.put_summary_in_burst(b, lop_summary("a", Some("/a-moved"), 6, None, 310)))
+  ems_ok(b.commit())
+  let (_, q3) = lop_check_matches_cold(s, c, cold, st, "update workspace")
+  lop_must(q3 == 0, "workspace update must run 0 SQL")
+
+  // Archive listed session -> 0 SQL.
+  let _ = ems_ok(c.events.put_summary_in_burst(b, lop_summary("head", Some("/head"), 2, Some(9999), 320)))
+  ems_ok(b.commit())
+  let (got4, q4) = lop_check_matches_cold(s, c, cold, st, "archive unlist")
+  lop_must(q4 == 0 && !got4.contains("\"head\""), "archive unlist must run 0 SQL")
+
+  // Re-list archived session -> 0 SQL, prepended again.
+  let _ = ems_ok(c.events.put_summary_in_burst(b, lop_summary("head", Some("/head-back"), 3, None, 330)))
+  ems_ok(b.commit())
+  let (got4b, q4b) = lop_check_matches_cold(s, c, cold, st, "relist prepend")
+  lop_must(q4b == 0 && got4b.starts_with("[{\"key\":\"head\",\"workspace\":\"/head-back\"}"), "relist prepend 0 SQL")
+
+  // Adversarial: invalid JSON '{' in DB, read once, then repair via put_summary_in_burst -> fail-open SQL reload & exact order.
+  dob_run(db, "UPDATE session SET summary = '{' WHERE station = 'ws-ems/st' AND key = 'a'")
+  let (broken, _) = lop_check_matches_cold(s, c, cold, st, "invalid json present")
+  lop_must(!broken.contains("\"key\":\"a\""), "invalid json row excluded")
+  let _ = ems_ok(c.events.put_summary_in_burst(b, lop_summary("a", Some("/a-fixed"), 7, None, 340)))
+  ems_ok(b.commit())
+  let (fixed, q5) = lop_check_matches_cold(s, c, cold, st, "repaired json order")
+  lop_must(q5 == 1 && fixed.contains("\"key\":\"a\""), "repairing absent row must fail-open to SQL, got " + q5.to_string())
+
+  // Adversarial: key != summary.key removed accurately by PK key with 0 SQL.
+  dob_run(db, "INSERT INTO session(station,key,listed,ord,summary) VALUES ('ws-ems/st','row-0',1,-10,'{\"key\":\"z\",\"workspace\":\"/z\"}')")
+  dob_run(db, "INSERT INTO session(station,key,listed,ord,summary) VALUES ('ws-ems/st','other-z',1,50,'{\"key\":\"row-0\",\"workspace\":\"/keep\"}')")
+  let (warm_mismatch, _) = lop_check_matches_cold(s, c, cold, st, "key mismatch warm")
+  lop_must(warm_mismatch.contains("\"/z\"") && warm_mismatch.contains("\"/keep\""), "both rows visible")
+  ems_ok(c.events.remove_hot_session_in_burst(b, "row-0"))
+  ems_ok(b.commit())
+  let (after_mismatch, q6) = lop_check_matches_cold(s, c, cold, st, "key mismatch remove")
+  lop_must(q6 == 0 && !after_mismatch.contains("\"/z\"") && after_mismatch.contains("\"/keep\""), "remove by PK key with 0 SQL")
+
+  // Remove unlisted & nonexistent -> 0 SQL and rev_tag unchanged.
+  dob_run(db, "INSERT INTO session(station,key,listed,ord,summary) VALUES ('ws-ems/st','unlisted',0,99,'{\"key\":\"unlisted\",\"workspace\":\"/u\"}')")
+  let _ = lop_check_matches_cold(s, c, cold, st, "before unlisted remove")
+  let gen_u = lop_cached_gen(c, st)
+  ems_ok(c.events.remove_hot_session_in_burst(b, "unlisted"))
+  ems_ok(c.events.remove_hot_session_in_burst(b, "does-not-exist"))
+  ems_ok(b.commit())
+  let (_, q7) = lop_check_matches_cold(s, c, cold, st, "after unlisted remove")
+  lop_must(q7 == 0 && lop_cached_gen(c, st) == gen_u, "unlisted/absent remove keeps rev_tag and runs 0 SQL")
+
+  // Adversarial: non-strict prepend (|least| >= 2^53 where least - 1.0 == least) -> fail-open SQL.
+  dob_run(db, "INSERT INTO session(station,key,listed,ord,summary) VALUES ('ws-ems/st','huge',1,-1e17,'{\"key\":\"huge\",\"workspace\":\"/huge\"}')")
+  let _ = lop_check_matches_cold(s, c, cold, st, "huge ord warm")
+  let _ = ems_ok(c.events.put_summary_in_burst(b, lop_summary("after-huge", Some("/ah"), 1, None, 400)))
+  ems_ok(b.commit())
+  let (_, q8) = lop_check_matches_cold(s, c, cold, st, "after huge prepend")
+  lop_must(q8 == 1, "non-strict prepend must fail-open to SQL, got " + q8.to_string())
+
+  // Legacy empty sentinel note ("") followed by Prepend, Update, and Remove (summary archive + row delete) fails open cleanly.
+  c.transcripts.listed_sessions_cache.clear()
+  store::session_listed_owners_note(db, db.table_generation("session"), st)
+  let _ = ems_ok(c.events.put_summary_in_burst(b, lop_summary("after-sentinel", Some("/as"), 1, None, 401)))
+  ems_ok(b.commit())
+  let (_, q9) = lop_check_matches_cold(s, c, cold, st, "after sentinel prepend")
+  lop_must(q9 == 1, "legacy sentinel must fail-open on Prepend, got " + q9.to_string())
+
+  c.transcripts.listed_sessions_cache.clear()
+  store::session_listed_owners_note(db, db.table_generation("session"), st)
+  let _ = ems_ok(c.events.put_summary_in_burst(b, lop_summary("after-sentinel", Some("/as-moved"), 2, None, 402)))
+  ems_ok(b.commit())
+  let (_, q10) = lop_check_matches_cold(s, c, cold, st, "after sentinel update")
+  lop_must(q10 == 1, "legacy sentinel must fail-open on Update, got " + q10.to_string())
+
+  c.transcripts.listed_sessions_cache.clear()
+  store::session_listed_owners_note(db, db.table_generation("session"), st)
+  let _ = ems_ok(c.events.put_summary_in_burst(b, lop_summary("after-sentinel", Some("/as-moved"), 3, Some(9999), 403)))
+  ems_ok(b.commit())
+  let (_, q11) = lop_check_matches_cold(s, c, cold, st, "after sentinel archive remove")
+  lop_must(q11 == 1, "legacy sentinel must fail-open on summary Remove, got " + q11.to_string())
+
+  c.transcripts.listed_sessions_cache.clear()
+  store::session_listed_owners_note(db, db.table_generation("session"), st)
+  ems_ok(c.events.remove_hot_session_in_burst(b, "huge"))
+  ems_ok(b.commit())
+  let (_, q12) = lop_check_matches_cold(s, c, cold, st, "after sentinel delete remove")
+  lop_must(q12 == 1, "legacy sentinel must fail-open on delete Remove, got " + q12.to_string())
+
+  cold.close()
+  s.dispose()
+}
+
+test "listed_owners: rollbacks, savepoint, soon_tx error, read-only, raw SQL, duplicate/NUL JSON fail-open" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let c = ems_core(rt, s, "lop-edge")
+  let cold = ems_ok(store::open_account_db(s.sh, "lop-edge")).db
+  let db = c.db
+  let st = EMS_ST
+  let b = sql::Burst::new(db)
+
+  ems_ok(store::sessions_put_in_burst(b, st, [
+    lop_summary("k1", Some("/w1"), 1, None, 100),
+    lop_summary("k2", Some("/w2"), 1, None, 200),
+  ]))
+  ems_ok(b.commit())
+  let (base_json, _) = lop_check_matches_cold(s, c, cold, st, "edge base")
+
+  // 1. BEGIN ... put/summary/remove ... ROLLBACK.
+  let _ = ems_ok(db.exec("BEGIN"))
+  let step_tx = sql::Burst::in_step(db)
+  let _ = ems_ok(c.events.put_summary_in_burst(step_tx, lop_summary("k3", Some("/w3"), 1, None, 300)))
+  ems_ok(c.events.remove_hot_session_in_burst(step_tx, "k1"))
+  ems_ok(store::sessions_put_in_burst(step_tx, st, [lop_summary("only", Some("/only"), 1, None, 400)]))
+  let inside = lop_json_owners(c.listed_owners(st))
+  lop_must(inside == "[{\"key\":\"only\",\"workspace\":\"/only\"}]", "inside tx sees uncommitted list")
+  let _ = ems_ok(db.exec("ROLLBACK"))
+  let (after_rb, _) = lop_check_matches_cold(s, c, cold, st, "after BEGIN ROLLBACK")
+  lop_must(after_rb == base_json, "rolled back to base")
+
+  // 2. Nested SAVEPOINT rollback inside BEGIN.
+  let _ = ems_ok(db.exec("BEGIN"))
+  let _ = ems_ok(db.exec("SAVEPOINT sp_lop"))
+  let step_sp = sql::Burst::in_step(db)
+  let _ = ems_ok(c.events.put_summary_in_burst(step_sp, lop_summary("sp", Some("/sp"), 1, None, 500)))
+  lop_must(lop_json_owners(c.listed_owners(st)).contains("\"sp\""), "inside savepoint")
+  let _ = ems_ok(db.exec("ROLLBACK TO SAVEPOINT sp_lop"))
+  let _ = ems_ok(db.exec("RELEASE SAVEPOINT sp_lop"))
+  let _ = ems_ok(db.exec("COMMIT"))
+  let (after_sp, _) = lop_check_matches_cold(s, c, cold, st, "after SAVEPOINT rollback")
+  lop_must(after_sp == base_json, "savepoint rolled back")
+
+  // 3. in_soon_tx failure rollback.
+  let noop = fn(_due : () -> Unit) -> (() -> Unit) { fn() -> Unit { () } }
+  let _ = ems_ok(db.in_soon_tx(noop, fn(step : sql::Burst) -> sql::SqlResult[SummaryPut] {
+    c.events.put_summary_in_burst(step, lop_summary("k1", Some("/soon"), 2, None, 600))
+  }))
+  lop_must(lop_json_owners(c.listed_owners(st)).contains("\"/soon\""), "visible in soon tx")
+  let failed = db.in_soon_tx(noop, fn(step : sql::Burst) -> sql::SqlResult[Int] {
+    step.run("INSERT INTO no_such_table(x) VALUES (1)")
+  })
+  lop_must(failed is sql::SqlResult::Err(_), "soon tx failed as expected")
+  let (after_soon, _) = lop_check_matches_cold(s, c, cold, st, "after soon_tx rollback")
+  lop_must(after_soon == base_json, "soon tx rolled back")
+
+  // 4. Raw SQL UPDATE invalidates cache.
+  dob_run(db, "UPDATE session SET listed = 0 WHERE station = 'ws-ems/st' AND key = 'k2'")
+  let (raw_after, _) = lop_check_matches_cold(s, c, cold, st, "after raw SQL")
+  lop_must(!raw_after.contains("\"k2\""), "raw SQL update visible")
+  dob_run(db, "UPDATE session SET listed = 1 WHERE station = 'ws-ems/st' AND key = 'k2'")
+  let _ = lop_check_matches_cold(s, c, cold, st, "restored k2")
+
+  // 5. Duplicate "workspace" key and NUL byte JSON fail-open on both sessions_put_in_burst and put_summary_in_burst.
+  let dup_ws = base_codec::Json::Obj([
+    ("key", base_codec::json_str("dup-ws")),
+    ("workspace", base_codec::json_str("/first")),
+    ("workspace", base_codec::json_str("/second")),
+  ])
+  let nul_ws = base_codec::Json::Obj([
+    ("key", base_codec::json_str("nul-ws")),
+    ("workspace", base_codec::json_str("/a\u{0}b")),
+  ])
+  ems_ok(store::sessions_put_in_burst(b, st, [lop_summary("k1", Some("/w1"), 1, None, 100), dup_ws]))
+  ems_ok(b.commit())
+  let (_, qd1) = lop_check_matches_cold(s, c, cold, st, "dup ws in put_in_burst")
+  lop_must(qd1 == 1, "dup ws in sessions_put_in_burst must fail-open, got " + qd1.to_string())
+
+  let _ = ems_ok(c.events.put_summary_in_burst(b, dup_ws))
+  // Change turns so it is not skipped as unchanged.
+  let dup_ws2 = base_codec::Json::Obj([
+    ("key", base_codec::json_str("dup-ws")),
+    ("turns", base_codec::json_int(2)),
+    ("workspace", base_codec::json_str("/first")),
+    ("workspace", base_codec::json_str("/second")),
+  ])
+  let _ = ems_ok(c.events.put_summary_in_burst(b, dup_ws2))
+  ems_ok(b.commit())
+  let (_, qd2) = lop_check_matches_cold(s, c, cold, st, "dup ws in put_summary_in_burst")
+  lop_must(qd2 == 1, "dup ws in put_summary_in_burst must fail-open, got " + qd2.to_string())
+
+  ems_ok(store::sessions_put_in_burst(b, st, [lop_summary("k1", Some("/w1"), 1, None, 100), nul_ws]))
+  ems_ok(b.commit())
+  let (_, qn1) = lop_check_matches_cold(s, c, cold, st, "nul ws in put_in_burst")
+  lop_must(qn1 == 1, "nul ws in sessions_put_in_burst must fail-open, got " + qn1.to_string())
+
+  let nul_ws2 = base_codec::Json::Obj([
+    ("key", base_codec::json_str("nul-ws")),
+    ("turns", base_codec::json_int(3)),
+    ("workspace", base_codec::json_str("/a\u{0}b")),
+  ])
+  let _ = ems_ok(c.events.put_summary_in_burst(b, nul_ws2))
+  ems_ok(b.commit())
+  let (_, qn2) = lop_check_matches_cold(s, c, cold, st, "nul ws in put_summary_in_burst")
+  lop_must(qn2 == 1, "nul ws in put_summary_in_burst must fail-open, got " + qn2.to_string())
+
+  // 5b. NUL byte inside JSON field names ("workspace\u0000", "key\u0000") must fail-open on both paths.
+  let nul_ws_field = base_codec::Json::Obj([
+    ("key", base_codec::json_str("nul-wf")),
+    ("workspace\u{0}", base_codec::json_str("/nul-wf")),
+  ])
+  let nul_ws_field2 = base_codec::Json::Obj([
+    ("key", base_codec::json_str("nul-wf")),
+    ("turns", base_codec::json_int(2)),
+    ("workspace\u{0}", base_codec::json_str("/nul-wf")),
+  ])
+  let nul_key_field = base_codec::Json::Obj([
+    ("key", base_codec::json_str("nul-kf")),
+    ("key\u{0}", base_codec::json_str("evil")),
+    ("workspace", base_codec::json_str("/nul-kf")),
+  ])
+  let nul_key_field2 = base_codec::Json::Obj([
+    ("key", base_codec::json_str("nul-kf")),
+    ("turns", base_codec::json_int(2)),
+    ("key\u{0}", base_codec::json_str("evil")),
+    ("workspace", base_codec::json_str("/nul-kf")),
+  ])
+  ems_ok(store::sessions_put_in_burst(b, st, [lop_summary("k1", Some("/w1"), 1, None, 100), nul_ws_field]))
+  ems_ok(b.commit())
+  let (_, qnf1) = lop_check_matches_cold(s, c, cold, st, "nul workspace field in put_in_burst")
+  lop_must(qnf1 == 1, "nul workspace field in sessions_put_in_burst must fail-open, got " + qnf1.to_string())
+
+  ems_ok(store::sessions_put_in_burst(b, st, [lop_summary("k1", Some("/w1"), 1, None, 100), nul_ws_field2]))
+  ems_ok(b.commit())
+  let (_, qnf1s) = lop_check_matches_cold(s, c, cold, st, "nul workspace field steady in put_in_burst")
+  lop_must(qnf1s == 1, "nul workspace field steady in sessions_put_in_burst must fail-open, got " + qnf1s.to_string())
+
+  let _ = ems_ok(c.events.put_summary_in_burst(b, nul_ws_field))
+  ems_ok(b.commit())
+  let (_, qnf2) = lop_check_matches_cold(s, c, cold, st, "nul workspace field in put_summary_in_burst")
+  lop_must(qnf2 == 1, "nul workspace field in put_summary_in_burst must fail-open, got " + qnf2.to_string())
+
+  let _ = ems_ok(c.events.put_summary_in_burst(b, nul_ws_field2))
+  ems_ok(b.commit())
+  let (_, qnf2s) = lop_check_matches_cold(s, c, cold, st, "nul workspace field steady in put_summary_in_burst")
+  lop_must(qnf2s == 1, "nul workspace field steady in put_summary_in_burst must fail-open, got " + qnf2s.to_string())
+
+  ems_ok(store::sessions_put_in_burst(b, st, [lop_summary("k1", Some("/w1"), 1, None, 100), nul_key_field]))
+  ems_ok(b.commit())
+  let (_, qkf1) = lop_check_matches_cold(s, c, cold, st, "nul key field in put_in_burst")
+  lop_must(qkf1 == 1, "nul key field in sessions_put_in_burst must fail-open, got " + qkf1.to_string())
+
+  ems_ok(store::sessions_put_in_burst(b, st, [lop_summary("k1", Some("/w1"), 1, None, 100), nul_key_field2]))
+  ems_ok(b.commit())
+  let (_, qkf1s) = lop_check_matches_cold(s, c, cold, st, "nul key field steady in put_in_burst")
+  lop_must(qkf1s == 1, "nul key field steady in sessions_put_in_burst must fail-open, got " + qkf1s.to_string())
+
+  let _ = ems_ok(c.events.put_summary_in_burst(b, nul_key_field))
+  ems_ok(b.commit())
+  let (_, qkf2) = lop_check_matches_cold(s, c, cold, st, "nul key field in put_summary_in_burst")
+  lop_must(qkf2 == 1, "nul key field in put_summary_in_burst must fail-open, got " + qkf2.to_string())
+
+  let _ = ems_ok(c.events.put_summary_in_burst(b, nul_key_field2))
+  ems_ok(b.commit())
+  let (_, qkf2s) = lop_check_matches_cold(s, c, cold, st, "nul key field steady in put_summary_in_burst")
+  lop_must(qkf2s == 1, "nul key field steady in put_summary_in_burst must fail-open, got " + qkf2s.to_string())
+
+  // 6. set_read_only(true) clears row_caches and forces SQL every read.
+  db.set_read_only(true)
+  let (_, qro1) = lop_check_matches_cold(s, c, cold, st, "ro 1")
+  let (_, qro2) = lop_check_matches_cold(s, c, cold, st, "ro 2")
+  lop_must(db.row_caches.length() == 0 && qro1 == 1 && qro2 == 1, "read-only clears row_caches and hits SQL every read")
+
+  cold.close()
+  s.dispose()
+}
+
+fn lop_wal_bench(n : Int, round : Int) -> Unit {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let name = "lop-wal-" + n.to_string() + "-" + round.to_string()
+  let path = wci_tmpdir() + "/" + name + "-" + wci_getpid().to_string() + "-" + clock_monotonic_us().to_string() + ".db"
+  sqlite_shell::seed_empty_account_file(path)
+  s.keep_wal_file(name, path)
+  let db = ems_ok(store::open_account_db(s.sh, name)).db
+  let _ = ems_ok(db.exec("PRAGMA synchronous=NORMAL; PRAGMA wal_autocheckpoint=0"))
+  let cold = ems_ok(store::open_account_db(s.sh, name)).db
+  let c = ClientCore::new(EMS_WS, EMS_ST, rt, db, SimStation::new(rt).transport(), fn() -> Unit {})
+  c.membership.set_unauthenticated(false)
+  let _ = c.membership.bind_station(EMS_WS, EMS_ST)
+  let b = sql::Burst::new(db)
+  let st = EMS_ST
+
+  let base : Array[base_codec::Json] = []
+  for i in 0..<n {
+    base.push(lop_summary("s" + i.to_string(), Some("/repo/" + (i % 16).to_string()), 1, None, 1000 + i))
+  }
+  ems_ok(store::sessions_put_in_burst(b, st, base))
+  ems_ok(b.commit())
+  // Warm initial cache (excluded from steady mixed-write measurement).
+  let _ = lop_check_matches_cold(s, c, cold, st, "wal warm " + n.to_string())
+  let hashes : Array[String] = []
+  let t_sql_start = s.ran.length()
+  let t0 = clock_monotonic_us()
+
+  // Step 1: sessions_put_in_burst steady update (3 sessions change turns/lastActiveAt).
+  let step1 : Array[base_codec::Json] = []
+  for i in 0..<n {
+    let bump = i == 0 || i == (n / 2) || i == (n - 1)
+    step1.push(lop_summary("s" + i.to_string(), Some("/repo/" + (i % 16).to_string()), if bump { 2 } else { 1 }, None, if bump { 2000 + i } else { 1000 + i }))
+  }
+  ems_ok(store::sessions_put_in_burst(b, st, step1))
+  ems_ok(b.commit())
+  hashes.push(lop_json_owners(c.listed_owners(st)))
+
+  // Step 2: sessions_put_in_burst add 2, unlist 1, reorder 2.
+  let step2 : Array[base_codec::Json] = [
+    lop_summary("add-1", Some("/add/1"), 1, None, 3001),
+    lop_summary("add-2", Some("/add/2"), 1, None, 3002),
+  ]
+  for i in 0..<n {
+    if i == 10 { continue }
+    let idx = if i == 2 { 3 } else if i == 3 { 2 } else { i }
+    let bump = idx == 0 || idx == (n / 2) || idx == (n - 1)
+    step2.push(lop_summary("s" + idx.to_string(), Some("/repo/" + (idx % 16).to_string()), if bump { 2 } else { 1 }, None, if bump { 2000 + idx } else { 1000 + idx }))
+  }
+  ems_ok(store::sessions_put_in_burst(b, st, step2))
+  ems_ok(b.commit())
+  hashes.push(lop_json_owners(c.listed_owners(st)))
+
+  // Step 3: put_summary_in_burst prepend new, update workspace, archive unlist.
+  let _ = ems_ok(c.events.put_summary_in_burst(b, lop_summary("live-head", Some("/live"), 1, None, 4000)))
+  ems_ok(b.commit())
+  hashes.push(lop_json_owners(c.listed_owners(st)))
+  let _ = ems_ok(c.events.put_summary_in_burst(b, lop_summary("s5", Some("/repo/moved"), 4, None, 4001)))
+  ems_ok(b.commit())
+  hashes.push(lop_json_owners(c.listed_owners(st)))
+  let _ = ems_ok(c.events.put_summary_in_burst(b, lop_summary("s6", Some("/repo/6"), 5, Some(5000), 4002)))
+  ems_ok(b.commit())
+  hashes.push(lop_json_owners(c.listed_owners(st)))
+
+  // Step 4: remove_hot_session_in_burst delete 1 listed + 1 unlisted.
+  ems_ok(c.events.remove_hot_session_in_burst(b, "s7"))
+  ems_ok(b.commit())
+  hashes.push(lop_json_owners(c.listed_owners(st)))
+  ems_ok(c.events.remove_hot_session_in_burst(b, "s6"))
+  ems_ok(b.commit())
+  hashes.push(lop_json_owners(c.listed_owners(st)))
+
+  let wall_us = clock_monotonic_us() - t0
+  let (owner_q, owner_steps) = lop_owner_steps(s, t_sql_start, store::sql_sessions_listed_owners())
+  let final_cold = lop_cold_json(cold, st)
+  lop_must(hashes[hashes.length() - 1] == final_cold, "wal final mismatch cold n=" + n.to_string())
+  let sha = crypto::sha256_hex(hashes.join("\n").to_bytes())
+  lop_must(owner_q == 0 && owner_steps == 0L, "wal bench expected 0 owner SQL/steps, got q=" + owner_q.to_string() + " steps=" + owner_steps.to_string())
+  cw_say("LOP_BENCH n=" + n.to_string() + " r=" + round.to_string() + " owner_sql=" + owner_q.to_string() + " owner_vm_steps=" + owner_steps.to_string() + " wall_us=" + wall_us.to_string() + " sha=" + sha)
+
+  cold.close()
+  db.close()
+  s.dispose()
+  for suffix in ["", "-wal", "-shm", "-journal"] {
+    let file = path + suffix
+    let _ = unlink(file.as_cstr())
+    let _ = file.length()
+  }
+}
+
+test "listed_owners: real disk WAL mixed-write benchmark (200 and 500 sessions)" {
+  for n in [200, 500] {
+    lop_wal_bench(n, 0)
+  }
+}
+
+test "listed_owners: uncached write-only station skips row_cache publish without disturbing cached station" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let c = ems_core(rt, s, "lop-uncached")
+  let cold = ems_ok(store::open_account_db(s.sh, "lop-uncached")).db
+  let db = c.db
+  let st = EMS_ST
+  let other = "other/st"
+  let b = sql::Burst::new(db)
+
+  // Blank DB: write-only station never creates session_listed_owners cache map.
+  ems_ok(store::sessions_put_in_burst(b, st, [lop_summary("u0", Some("/u0"), 1, None, 10)]))
+  ems_ok(b.commit())
+  lop_must(db.row_caches.get("session_listed_owners").is_none(), "blank DB must not allocate session_listed_owners")
+
+  // Warm `other` only; `st` remains uncached.
+  ems_ok(store::sessions_put_in_burst(b, other, [lop_summary("o0", Some("/o0"), 1, None, 10)]))
+  ems_ok(b.commit())
+  let _ = lop_check_matches_cold(s, c, cold, other, "warm other")
+  let other_gen0 = lop_cached_gen(c, other)
+  lop_must(lop_owners_cache_has(db, other) && !lop_owners_cache_has(db, st), "only other cached")
+
+  // Add, steady update, delete 1, clear to empty on uncached `st`.
+  ems_ok(store::sessions_put_in_burst(b, st, [
+    lop_summary("u0", Some("/u0"), 1, None, 10),
+    lop_summary("u1", Some("/u1"), 1, None, 20),
+  ]))
+  ems_ok(b.commit())
+  lop_must(!lop_owners_cache_has(db, st), "uncached add must not insert st")
+  let (_, qo1) = lop_check_matches_cold(s, c, cold, other, "other after uncached add")
+  lop_must(qo1 == 0 && lop_cached_gen(c, other) == other_gen0, "other intact after uncached add")
+
+  ems_ok(store::sessions_put_in_burst(b, st, [
+    lop_summary("u0", Some("/u0"), 2, None, 11),
+    lop_summary("u1", Some("/u1"), 3, None, 21),
+  ]))
+  ems_ok(b.commit())
+  lop_must(!lop_owners_cache_has(db, st), "uncached steady update must not insert st")
+  let (_, qo2) = lop_check_matches_cold(s, c, cold, other, "other after uncached steady")
+  lop_must(qo2 == 0 && lop_cached_gen(c, other) == other_gen0, "other intact after uncached steady")
+
+  ems_ok(store::sessions_put_in_burst(b, st, [lop_summary("u0", Some("/u0"), 2, None, 11)]))
+  ems_ok(b.commit())
+  lop_must(!lop_owners_cache_has(db, st), "uncached delete must not insert st")
+  let (_, qo3) = lop_check_matches_cold(s, c, cold, other, "other after uncached delete")
+  lop_must(qo3 == 0 && lop_cached_gen(c, other) == other_gen0, "other intact after uncached delete")
+
+  ems_ok(store::sessions_put_in_burst(b, st, []))
+  ems_ok(b.commit())
+  lop_must(!lop_owners_cache_has(db, st), "uncached clear must not insert st")
+  let (_, qo4) = lop_check_matches_cold(s, c, cold, other, "other after uncached clear")
+  lop_must(qo4 == 0 && lop_cached_gen(c, other) == other_gen0, "other intact after uncached clear")
+
+  // First read warms `st` (empty []), after which populate and clear-via-gone both track with 0 SQL.
+  let (w0, qw0) = lop_check_matches_cold(s, c, cold, st, "first warm empty st")
+  lop_must(qw0 == 1 && w0 == "[]" && lop_owners_cache_has(db, st), "first read warms empty st")
+  ems_ok(store::sessions_put_in_burst(b, st, [lop_summary("w1", Some("/w1"), 1, None, 30)]))
+  ems_ok(b.commit())
+  let (w1, qw1) = lop_check_matches_cold(s, c, cold, st, "warmed add")
+  lop_must(qw1 == 0 && w1.contains("\"/w1\""), "warmed add runs 0 SQL")
+  ems_ok(store::sessions_put_in_burst(b, st, []))
+  ems_ok(b.commit())
+  let (w2, qw2) = lop_check_matches_cold(s, c, cold, st, "warmed clear via gone loop")
+  lop_must(qw2 == 0 && w2 == "[]", "warmed clear via gone loop publishes [] with 0 SQL")
+
+  cold.close()
+  s.dispose()
+}
+
+test "listed_owners: hot=true and known=Some production burst paths stay 0 SQL" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let c = ems_core(rt, s, "lop-hot-known")
+  let cold = ems_ok(store::open_account_db(s.sh, "lop-hot-known")).db
+  let db = c.db
+  let st = EMS_ST
+  let b = sql::Burst::new(db)
+
+  ems_ok(store::sessions_put_in_burst(b, st, [
+    lop_summary("h1", Some("/h1"), 1, None, 100),
+    lop_summary("h2", Some("/h2"), 1, None, 200),
+  ]))
+  ems_ok(b.commit())
+  let _ = lop_check_matches_cold(s, c, cold, st, "hot initial")
+  let gen0 = lop_cached_gen(c, st)
+
+  // Part A: hot=true through hot_sessions_burst_begin (2 cold session events).
+  let p1 = lop_summary("h1", Some("/h1"), 2, None, 101)
+  let p2 = lop_summary("h-new", Some("/h-new"), 1, None, 300)
+  let told : Array[Option[ParsedSseEvent]] = [
+    Some(ParsedSseEvent::{ ev: wire::Event::{ name: "session", id: None, data: base_codec::json_stringify(p1) }, payload: Some(p1) }),
+    Some(ParsedSseEvent::{ ev: wire::Event::{ name: "session", id: None, data: base_codec::json_stringify(p2) }, payload: Some(p2) }),
+  ]
+  c.events.hot_sessions_burst_begin(b, told)
+  let _ = ems_ok(c.events.put_summary_in_burst(b, p1, hot=true))
+  ems_ok(b.commit())
+  let (_, qh1) = lop_check_matches_cold(s, c, cold, st, "hot steady")
+  lop_must(qh1 == 0 && lop_cached_gen(c, st) == gen0, "hot steady keeps rev_tag and 0 SQL")
+
+  let _ = ems_ok(c.events.put_summary_in_burst(b, p2, hot=true))
+  ems_ok(b.commit())
+  let (gh2, qh2) = lop_check_matches_cold(s, c, cold, st, "hot prepend")
+  lop_must(qh2 == 0 && gh2.starts_with("[{\"key\":\"h-new\",\"workspace\":\"/h-new\"}"), "hot prepend 0 SQL")
+
+  let _ = ems_ok(c.events.put_summary_in_burst(b, lop_summary("h1", Some("/h1-moved"), 3, None, 305), hot=true))
+  ems_ok(b.commit())
+  let (_, qh3) = lop_check_matches_cold(s, c, cold, st, "hot update ws")
+  lop_must(qh3 == 0, "hot update ws 0 SQL")
+
+  let _ = ems_ok(c.events.put_summary_in_burst(b, lop_summary("h-new", Some("/h-new"), 2, Some(9000), 310), hot=true))
+  ems_ok(b.commit())
+  let (gh4, qh4) = lop_check_matches_cold(s, c, cold, st, "hot archive")
+  lop_must(qh4 == 0 && !gh4.contains("\"h-new\""), "hot archive 0 SQL")
+
+  let _ = ems_ok(c.events.put_summary_in_burst(b, lop_summary("h-new", Some("/h-new-back"), 3, None, 320), hot=true))
+  ems_ok(b.commit())
+  let (gh5, qh5) = lop_check_matches_cold(s, c, cold, st, "hot relist prepend")
+  lop_must(qh5 == 0 && gh5.starts_with("[{\"key\":\"h-new\",\"workspace\":\"/h-new-back\"}"), "hot relist prepend 0 SQL")
+
+  // Part B: known=Some(k) via sessions_known_in_burst (snapshot path).
+  let k_steady = lop_summary("h1", Some("/h1-moved"), 4, None, 330)
+  let k_prepend = lop_summary("k-new", Some("/k-new"), 1, None, 340)
+  let k_update = lop_summary("h2", Some("/h2-moved"), 2, None, 350)
+  let k_archive = lop_summary("k-new", Some("/k-new"), 2, Some(9100), 360)
+  let k_relist = lop_summary("k-new", Some("/k-new-back"), 3, None, 370)
+  let gen_k0 = lop_cached_gen(c, st)
+  let known_s = ems_ok(c.events.sessions_known_in_burst(b, [k_steady]))
+  lop_must(known_s.is_some(), "known_s some")
+  let _ = ems_ok(c.events.put_summary_in_burst(b, k_steady, known=known_s))
+  ems_ok(b.commit())
+  let (_, qk1) = lop_check_matches_cold(s, c, cold, st, "known steady")
+  lop_must(qk1 == 0 && lop_cached_gen(c, st) == gen_k0, "known steady keeps rev_tag and 0 SQL")
+
+  let known_all = ems_ok(c.events.sessions_known_in_burst(b, [k_prepend, k_update, k_archive, k_relist]))
+  lop_must(known_all.is_some(), "known_all some")
+  let _ = ems_ok(c.events.put_summary_in_burst(b, k_prepend, known=known_all))
+  let _ = ems_ok(c.events.put_summary_in_burst(b, k_update, known=known_all))
+  let _ = ems_ok(c.events.put_summary_in_burst(b, k_archive, known=known_all))
+  let _ = ems_ok(c.events.put_summary_in_burst(b, k_relist, known=known_all))
+  ems_ok(b.commit())
+  let (gk2, qk2) = lop_check_matches_cold(s, c, cold, st, "known prepend+update+archive+relist")
+  lop_must(qk2 == 0 && gk2.starts_with("[{\"key\":\"k-new\",\"workspace\":\"/k-new-back\"}"), "known batch 0 SQL")
+
+  cold.close()
+  s.dispose()
+}
+
+test "listed_owners: true multi-batch combinations (steady+mutate and mutate+steady)" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let c = ems_core(rt, s, "lop-multibatch")
+  let cold = ems_ok(store::open_account_db(s.sh, "lop-multibatch")).db
+  let db = c.db
+  let st = EMS_ST
+  let b = sql::Burst::new(db)
+
+  let base : Array[base_codec::Json] = []
+  for i in 0..<40 {
+    base.push(lop_summary("m" + i.to_string(), Some("/ws/" + (i % 3).to_string()), 1, None, 100 + i))
+  }
+  ems_ok(store::sessions_put_in_burst(b, st, base))
+  ems_ok(b.commit())
+  let _ = lop_check_matches_cold(s, c, cold, st, "mb base")
+  let gen0 = lop_cached_gen(c, st)
+
+  // Scenario A: batch 1 (rows 0..31) turns-only, batch 2 (rows 32..39) changes workspace on m35.
+  let scene_a : Array[base_codec::Json] = []
+  for i in 0..<40 {
+    let ws = if i == 35 { Some("/scene-a-ws") } else { Some("/ws/" + (i % 3).to_string()) }
+    scene_a.push(lop_summary("m" + i.to_string(), ws, 2, None, 100 + i))
+  }
+  let ta0 = s.ran.length()
+  ems_ok(store::sessions_put_in_burst(b, st, scene_a))
+  ems_ok(b.commit())
+  let upserts_a = lop_count_prefix(s, ta0, "INSERT INTO session")
+  lop_must(upserts_a == 2, "scene A must execute 2 upsert batches, got " + upserts_a.to_string())
+  let (ga, qa) = lop_check_matches_cold(s, c, cold, st, "scene A steady+mutate")
+  lop_must(qa == 0 && ga.contains("/scene-a-ws") && lop_cached_gen(c, st) != gen0, "scene A 0 SQL and updated")
+
+  // Scenario B: reverse, batch 1 (rows 0..31) changes workspace on m5, batch 2 (rows 32..39) turns-only.
+  let gen1 = lop_cached_gen(c, st)
+  let scene_b : Array[base_codec::Json] = []
+  for i in 0..<40 {
+    let ws = if i == 5 {
+      Some("/scene-b-ws")
+    } else if i == 35 {
+      Some("/scene-a-ws")
+    } else {
+      Some("/ws/" + (i % 3).to_string())
+    }
+    scene_b.push(lop_summary("m" + i.to_string(), ws, 3, None, 100 + i))
+  }
+  let tb0 = s.ran.length()
+  ems_ok(store::sessions_put_in_burst(b, st, scene_b))
+  ems_ok(b.commit())
+  let upserts_b = lop_count_prefix(s, tb0, "INSERT INTO session")
+  lop_must(upserts_b == 2, "scene B must execute 2 upsert batches, got " + upserts_b.to_string())
+  let (gb, qb) = lop_check_matches_cold(s, c, cold, st, "scene B mutate+steady")
+  lop_must(qb == 0 && gb.contains("/scene-b-ws") && lop_cached_gen(c, st) != gen1, "scene B 0 SQL and updated")
+
+  cold.close()
+  s.dispose()
+}
+
+test "listed_owners: publish_after_write wraps safely at ROW_CACHE_MAX" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let c = ems_core(rt, s, "lop-cap")
+  let cold = ems_ok(store::open_account_db(s.sh, "lop-cap")).db
+  let db = c.db
+  let gen0 = db.table_generation("session")
+  for i in 0..<1024 {
+    store::session_listed_owners_store(db, gen0, "cap-" + i.to_string(), [("k", Some("k"), Some("/w"))])
+  }
+  let before_len = match db.row_caches.get("session_listed_owners") {
+    Some((_, rows)) => rows.length()
+    None => 0
+  }
+  lop_must(before_len == 1024, "seeded ROW_CACHE_MAX entries, got " + before_len.to_string())
+
+  let st_over = "cap-overflow"
+  let ov_json = base_codec::json_stringify(lop_summary("ov", Some("/ov"), 1, None, 1))
+  let b = sql::Burst::new(db)
+  let before_gen = db.table_generation("session")
+  ems_ok(b.run("INSERT INTO session(station,key,listed,ord,summary) VALUES (?,?,?,?,?)", params=[
+    base_codec::json_str(st_over),
+    base_codec::json_str("ov"),
+    base_codec::json_int(1),
+    base_codec::json_num(0.0),
+    base_codec::json_str(ov_json),
+  ]))
+  store::session_listed_owners_publish_after_write(db, before_gen, st_over, [("ov", Some("ov"), Some("/ov"))])
+  ems_ok(b.commit())
+
+  let after_len = match db.row_caches.get("session_listed_owners") {
+    Some((_, rows)) => rows.length()
+    None => 0
+  }
+  lop_must(after_len == 1 && lop_owners_cache_has(db, st_over) && !lop_owners_cache_has(db, "cap-0"), "wrapped cleanly at ROW_CACHE_MAX, got len=" + after_len.to_string())
+
+  c.transcripts.listed_sessions_cache.clear()
+  let (_, qov) = lop_check_matches_cold(s, c, cold, st_over, "overflow station read")
+  lop_must(qov == 0, "overflow station must hit cache with 0 SQL, got " + qov.to_string())
+
+  cold.close()
+  s.dispose()
+}

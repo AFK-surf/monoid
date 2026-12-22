@@ -226,7 +226,7 @@ test "group bridge pending_delete flag is idempotent for worker exit finalizer" 
 
 test "group bridge close_and_unregister_worker clears stop and ended before respawn" {
   let bridge = GroupBridge::new()
-  let ch1 : Channel[GroupOutboundCmd] = Channel::new(4)
+  let ch1 : host_runtime::BoundedChan[GroupOutboundCmd] = host_runtime::BoundedChan::new(4)
   let stop1 = host_runtime::CancelToken::new()
   let ended1 : Channel[Bool] = Channel::new(1)
   bridge.register_worker("g1", ch1, stop1, ended1)
@@ -238,7 +238,7 @@ test "group bridge close_and_unregister_worker clears stop and ended before resp
   debug_assert(!bridge.has_worker("g1"), "worker 1 unregistered")
   debug_assert(bridge.begin_disconnect("g1").is_none(), "stop/ended cleared atomically with worker")
   // Respawned worker 2 registers its own stop2/ended2; worker 1 signalling its own ended1 must not touch ended2.
-  let ch2 : Channel[GroupOutboundCmd] = Channel::new(4)
+  let ch2 : host_runtime::BoundedChan[GroupOutboundCmd] = host_runtime::BoundedChan::new(4)
   let stop2 = host_runtime::CancelToken::new()
   let ended2 : Channel[Bool] = Channel::new(1)
   bridge.register_worker("g1", ch2, stop2, ended2)

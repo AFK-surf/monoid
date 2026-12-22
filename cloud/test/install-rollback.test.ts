@@ -41,6 +41,9 @@ exec "${realMv}" "$@"
 
     // 1. Happy path: cross-FS move from $tmp goes to $app.new while $app/station/stillfail-pion stays live;
     //    only same-directory renames touch $app.
+    mkdirSync(join(m.root, "release", "stillfail", "station"), { recursive: true });
+    writeFileSync(join(m.root, "release", "stillfail", "station", "stillfail-pion"), "new-bin");
+    execFileSync("tar", ["-czf", join(m.root, "release.tar.gz"), "-C", join(m.root, "release"), "stillfail"]);
     installMvWrapper();
     const ok = m.run();
     assert.equal(ok.status, 0, ok.out);
@@ -176,6 +179,32 @@ exec "${realMv}" "$@"
     assert.ok(!existsSync(`${app}.old`) && !existsSync(`${app}.new`) && !existsSync(`${app}.failed`));
   } finally {
     if (pid) { try { process.kill(pid, "SIGKILL"); } catch {} }
+    m.done();
+  }
+});
+
+test("install.sh refuses to replace an existing station runtime with an incomplete release archive", () => {
+  const m = machine("linux");
+  const data = join(m.home, ".stillfail");
+  const app = join(data, "app");
+  try {
+    mkdirSync(join(data, "mesh"), { recursive: true });
+    writeFileSync(join(data, "mesh", "cloud.json"), '{"origin": "https://app.still.fail"}');
+    assert.equal(m.run().status, 0, "initial install");
+    writeFileSync(join(app, "VERSION"), "old\n");
+    mkdirSync(join(app, "station"), { recursive: true });
+    writeFileSync(join(app, "station", "stillfail-pion"), "old-bin");
+
+    // Default stub archive lacks station/, NODE_VERSION, and node/bin/node: refuse for both update and token re-enroll.
+    for (const args of [[], ["tok"]]) {
+      const done = m.run(args);
+      assert.notEqual(done.status, 0, `args=${JSON.stringify(args)}: ${done.out}`);
+      assert.match(done.out, /incomplete release/);
+      assert.equal(readFileSync(join(app, "VERSION"), "utf8"), "old\n");
+      assert.equal(readFileSync(join(app, "station", "stillfail-pion"), "utf8"), "old-bin");
+      assert.ok(!existsSync(`${app}.old`) && !existsSync(`${app}.new`));
+    }
+  } finally {
     m.done();
   }
 });

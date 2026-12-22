@@ -255,7 +255,7 @@ fn build_overview_fields(
       ("warm", base_codec::json_int(scoped_sessions(db, sight, owner.warm.keys()))),
     ])),
     // (graduated capabilities and beta station features, matching station/src/features.ts `stationFeatures`)
-    ("features", station_features_json(cfg, if owner.assets == "" { "" } else { nodepath::dirname("/", owner.assets) })),
+    ("features", station_features_said(cfg, if owner.assets == "" { "" } else { nodepath::dirname("/", owner.assets) }, data)),
     // (its managed third-party MCP servers, masked, as they are now: overview.ts `mcpServers`)
     ("mcpServers", base_codec::json_arr(match owner.mcp { Some(m) => m.managed.view(w); None => host_upkeep::managed_mcp_view(cfg) })),
     ("archiving", base_codec::json_obj(arch_fields)),

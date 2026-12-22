@@ -271,11 +271,41 @@ pub fn styled_words(w : view::View, words : () -> String, style : () -> ui::Text
 /// Node `w`'s words (plain or in pieces), said already, set in `style` as styled_words sets them: `w`.
 fn styled_look(w : view::View, style : () -> ui::TextStyle) -> view::View {
   w.words_look(.By(fn() { ui::style_words(style()) }), loc="src/controls/page_node.pion@ui").ink(.By(fn() { ui::style_ink(style()) }), loc="src/controls/page_node.pion@ui") |> ignore
-  let (cut, ellipsis, tabular) = signals::untracked(fn() {
+  let (cut, ellipsis, tabular, center_dyn, center_static) = signals::untracked(fn() {
     let said = style()
     let cut = ui::style_cut(said)
-    (cut, !cut && ui::style_fills(said) && !ui::style_words(said).wrap, ui::style_tabular(said))
+    let narrow_center = match said.narrow {
+      Some(p) => p.center is Some(_)
+      Option::None => false
+    }
+    let dark_center = match said.dark {
+      Some(p) => p.center is Some(_)
+      Option::None => false
+    }
+    (cut, !cut && ui::style_fills(said) && !ui::style_words(said).wrap, ui::style_tabular(said), narrow_center || dark_center, said.base.center)
   })
+  // Fast path avoids +1 reactive binding per text node (a single .By regresses 14/102 sfapp_realsize budget checks).
+  if center_dyn {
+    w.words_centered(.By(fn() {
+      let said = style()
+      let mut c = said.base.center
+      if ui::tree_narrow() {
+        match said.narrow {
+          Some(p) if p.center is Some(_) => c = p.center
+          _ => ()
+        }
+      }
+      if ui::tree_theme().dark {
+        match said.dark {
+          Some(p) if p.center is Some(_) => c = p.center
+          _ => ()
+        }
+      }
+      c.unwrap_or(false)
+    }), loc="src/controls/page_node.pion@ui") |> ignore
+  } else if center_static is Some(c) {
+    w.words_centered(.Is(c), loc="src/controls/page_node.pion@ui") |> ignore
+  }
   if tabular is Some(_) {
     w.words_tabular(.Is(tabular), loc="src/controls/page_node.pion@ui") |> ignore
   }

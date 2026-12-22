@@ -224,7 +224,7 @@ fn open_folder_draft(ws : String, folder : Option[String]) -> Unit {
   sfbase::fresh_reset()
   sfbase::set_new_chat_folder(ws, folder)
   sfbase::open_page(.NewChat)
-  composer_take_focus(drafts=new_chat_drafts)
+  composer_take_focus(drafts=new_chat_drafts + ws)
 }
 
 ///|

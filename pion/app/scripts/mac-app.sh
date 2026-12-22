@@ -334,6 +334,12 @@ else
     exit 1
   }
   cp "$UPDATER_BIN" "$APPDIR/Contents/Helpers/stillfail-updater"
+  # The station it carries (Contents/Resources/station), run where the machine has none (native/station_own.h):
+  # its channel's published release. A preview's is the test channel's. STILLFAIL_NO_STATION=1: none (a check's app).
+  if [ "${STILLFAIL_NO_STATION:-}" != 1 ]; then
+    case $VARIANT in stable | monoid) channel=stable ;; *) channel=beta ;; esac
+    (cd "$SF_SRC" && node scripts/app-station.ts "$APPDIR/Contents/Resources/station" darwin-arm64 "$channel") || exit 1
+  fi
   chmod 0755 "$APPDIR/Contents/Helpers/stillfail-updater"
   # Built in the Electron app's place: what that app's updater runs out of the app it has put in place to open it
   # (pion/app/macos/shipit.c), where it runs it: Frameworks/Squirrel.framework/Resources/ShipIt, here the framework's program

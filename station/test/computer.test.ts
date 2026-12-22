@@ -296,7 +296,7 @@ test("a person driving the screen holds the agent's input off (screenshots go on
   await computer.act("s2", { screen: "browser:T1", action: "click", x: 2, y: 2, wait: 0 });
   const pat = hub.join("browser:T1", { name: "Pat", control: true, tell: () => {} });
   source.views[0]!.inputs = [];
-  await assert.rejects(computer.act("s1", { screen: "browser:T1", action: "type", text: "x" }), /Pat \(.*opened .*\) is controlling browser:T1 right now, so your input was not sent: do not fight them\. Wait .*Ask them in the chat .*disconnect that view/);
+  await assert.rejects(computer.act("s1", { screen: "browser:T1", action: "type", text: "x" }), /Pat \(.*opened .*\) is controlling browser:T1 right now, so your input was not sent\. Wait until they finish, or ask them for approval to take over.*Ask them in the chat .*disconnect that view/);
   assert.deepEqual(source.views[0]!.inputs, []);
   const shot = await computer.act("s1", { screen: "browser:T1" });
   assert.match(text(shot), /Also on this screen: Vic, agent: Chat s2, Pat\./);

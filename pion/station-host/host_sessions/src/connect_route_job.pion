@@ -225,7 +225,7 @@ fn PeerConnectRouteJob::run(self : PeerConnectRouteJob, w : World, cache : host_
             Err(e) => {
               io_eprintln(w, "connect.event forward to " + dest + " failed: " + e)
               if e.starts_with(CONNECT_REFUSED) {
-                refused_reason = e.slice(CONNECT_REFUSED.length(), e.length()) // cap: strip CONNECT_REFUSED prefix
+                refused_reason = refused_reason_of(e)
               }
               refused = self.unconfirmed && connect_refused_outright(rep)
               false
@@ -244,7 +244,7 @@ fn PeerConnectRouteJob::run(self : PeerConnectRouteJob, w : World, cache : host_
         } else if self.is_message && away_told_should_post(akey, self.is_mention) {
           let words = host_upkeep::config_lang(w, self.data)
           let notice = if refused_reason != "" {
-            "⚠️ " + words.tr("station.slack.sessionFailed", [("error", refused_reason)])
+            refused_error_notice(words, refused_reason)
           } else {
             let st_name = station_display_name(self.plane, self.ws, dest)
             "⚠️ " + words.tr("station.connect.stationAway", [("station", st_name)])
@@ -349,7 +349,7 @@ fn PeerConnectRouteJob::rank_on(self : PeerConnectRouteJob, w : World, ranked : 
   let words = host_upkeep::config_lang(w, self.data)
   let notice = if lacked_runtime || refused_error != "" {
     let reason = if refused_error != "" { refused_error } else { "no profile to run on" }
-    "⚠️ " + words.tr("station.slack.sessionFailed", [("error", reason)])
+    refused_error_notice(words, reason)
   } else {
     let names : Array[String] = []
     for s in raw_pool { names.push(station_display_name(self.plane, self.ws, s)) }
@@ -391,10 +391,10 @@ fn PeerConnectRouteJob::hand_off(self : PeerConnectRouteJob, w : World, cache : 
   match self.next {
     Single => {
       if e.starts_with(CONNECT_REFUSED) {
-        let reason = e.slice(CONNECT_REFUSED.length(), e.length()) // cap: strip CONNECT_REFUSED prefix
+        let reason = refused_reason_of(e)
         io_eprintln(w, "connect.event fresh hand-off to " + station + " refused; refusing local fallback: " + reason)
         let words = host_upkeep::config_lang(w, self.data)
-        let notice = "⚠️ " + words.tr("station.slack.sessionFailed", [("error", reason)])
+        let notice = refused_error_notice(words, reason)
         post_connect_route_notice(w, self.stop, self.data, self.home_ws, self.ws, self.connect_id, self.kind, self.ev.channel, self.ev.thread_ts, notice, self.groups)
         self.told(w, false, false)
         self.settle(None, self.drop_of(), None)
@@ -408,7 +408,7 @@ fn PeerConnectRouteJob::hand_off(self : PeerConnectRouteJob, w : World, cache : 
       let rest : Array[StationCandidate] = []
       for i in 1..<ranked.length() { rest.push(ranked[i]) }
       let next_refused = if e.starts_with(CONNECT_REFUSED) {
-        e.slice(CONNECT_REFUSED.length(), e.length()) // cap: strip CONNECT_REFUSED prefix
+        refused_reason_of(e)
       } else {
         prev_refused
       }

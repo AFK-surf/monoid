@@ -156,6 +156,13 @@ fn stop(s : State, t : Int64, code : Int) -> Unit {
   }
 }
 
+// The app that ran this station is gone (--with-parent): the turns under way finish first. The station is asked at each
+// look (one taken over since is asked too) and says `finished` once none runs; one that cannot be asked stops now.
+fn parent_ended(s : State, t : Int64) -> Unit {
+  let a = s.current
+  if a.id > 1 && a.fd > 2 && a.engine.kind == "pion" && a.taken && !a.ending { tell(a, "finish") } else { stop(s, t, 0) }
+}
+
 fn ready(s : State, a : Child, t : Int64, version : String) -> Unit {
   if a.ready != never || a.ending || s.stopping { return }
   s.relink = never

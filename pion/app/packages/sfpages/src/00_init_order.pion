@@ -1476,7 +1476,6 @@ let composing : Composing = Composing::{
   taking: signals::signal(false, same=fn(a, b) { a == b }),
   cc_open: false,
   cold_open: signals::signal("", same=fn(a, b) { a == b }),
-  wanted: false,
   grounds: collections::ordered_map_new(),
   corners: sf::LiveMap::new(),
 }
@@ -1556,16 +1555,21 @@ let composer_width_last : signals::Ref[(String, String, Double, Double)] = signa
 let composer_foot_wide : Double = 16.0
 
 // origin: composer_node.mbt:37:1:38:38
-let composing_node : ComposingNode = ComposingNode::{
-  held: sf::LiveMap::new(),
-  warmed: collections::ordered_map_new(),
-  shown: "",
-  quiet: false,
-  quiet_n: signals::signal(0),
-  focus_waits: "",
-  choosing_cache: sf::LiveMap::new(),
-  submitting: collections::ordered_set_new(),
-}
+// monoid-process-global: session.warm rate-limits per session across all windows
+let composing_warmed : collections::OrderedMap[String, (Int, Double)] = collections::ordered_map_new()
+
+// monoid-process-global: guards duplicate submit per draft key across all windows
+let composing_submitting : collections::OrderedSet[String] = collections::ordered_set_new()
+
+let composing_node : ui::WindowSlot[ComposingNode] = ui::WindowSlot::new(fn() {
+  ComposingNode::{
+    shown: "",
+    side_shown: "",
+    focus_waits: "",
+    wanted: Option::None,
+    choosing_cache: sf::LiveMap::new(),
+  }
+})
 
 // origin: composer_node.mbt:51:1:43:43
 let composer_move_flight : view::Flight = motion::flight_scaled(fn(far) { if far <= 0.5 { 0.0 } else { ui::move_ms(far) } }, ease=.Move)
@@ -5943,11 +5947,6 @@ fn triple_who_room() -> ui::Style {
   style_kept("triple_who_room", fn() { ui::style(row=true, w=sf::grow, align=.ACenter, justify=.JStart, gap=.S2) })
 }
 
-// origin: model_triple.mbt:3569:1:36:36
-fn triple_mode_room() -> ui::Style {
-  style_kept("triple_mode_room", fn() { triple_who_room().then(ui::css("justify=JBetween")) })
-}
-
 // origin: model_triple.mbt:3574:1:38:38
 fn triple_to_all_rule() -> ui::Style {
   css_kept("w=Full py=S1_5")
@@ -6084,6 +6083,9 @@ fn triple_accounts_rule() -> ui::Style {
 
 // origin: model_triple.mbt:3702:1:31:31
 let triple_panel_w : Double = 520.0
+
+// How wide the account's chip at the panel's foot may be: half the panel's first level, its name cut short past it.
+let triple_who_most : Double = triple_panel_w / 2.0
 
 // origin: model_triple.mbt:3706:1:36:36
 let triple_panel_w_many : Double = 660.0
@@ -8051,17 +8053,11 @@ let debug_tab_device : Int = 2
 // origin: screen_debug.mbt:48:1:32:32
 let duo_cover_shape : Double = 0.695
 
-// origin: screen_debug.mbt:52:1:26:26
-let sim_bezel : Double = 8.0
-
 // origin: screen_debug.mbt:56:1:30:30
 let corner_cut_steps : Int = 24
 
 // origin: screen_debug.mbt:60:1:32:32
 let corner_cut_over : Double = 2.0
-
-// origin: screen_debug.mbt:63:1:31:31
-let device_body_ink : Int64 = 0x1C1C1EFFL
 
 // origin: screen_debug.mbt:379:1:32:32
 let volume_slider_w : Double = 200.0
@@ -8586,14 +8582,29 @@ fn take_over_button() -> ui::Style {
 // origin: screen_styles.mbt:270:1:46:46
 let take_over_button_words : ui::TextStyle = ui::text_style(size=.Ui, leading=.L4_75, weight=.Semibold, color=.Bg, wrap=false)
 
-// origin: screen_styles.mbt:283:1:28:28
-fn over_box() -> ui::Style {
-  css_kept("clip align=ACenter justify=JCenter")
-}
-
 // origin: screen_styles.mbt:287:1:32:32
 fn stage_center() -> ui::Style {
   css_kept("w=Full h=Full align=ACenter justify=JCenter")
+}
+
+fn screen_over_room() -> ui::Style {
+  css_kept("row w=Full h=Full px=S6 pb=S8 align=ACenter justify=JCenter")
+}
+
+fn screen_over_box() -> ui::Style {
+  css_kept("w=Full max_w=S80 align=ACenter")
+}
+
+let screen_over_title : ui::TextStyle = ui::text_style(size=.Xl, leading=.L7, weight=.Medium, color=.Fg, w=ui::Len::Full, center=true, balance=true)
+
+fn screen_over_note_box() -> ui::Style {
+  css_kept("w=Full mt=S1")
+}
+
+let screen_over_note : ui::TextStyle = ui::text_style(size=.Sm, leading=.L6, color=.Subtle, w=ui::Len::Full, center=true, balance=true)
+
+fn screen_over_keys() -> ui::Style {
+  css_kept("row w=Full gap=S2 mt=S5 justify=JCenter align=ACenter")
 }
 
 // origin: screen_styles.mbt:292:1:30:30
@@ -8637,38 +8648,6 @@ let wait_spinner : Double = 12.0
 
 // origin: screen_styles.mbt:332:1:39:39
 let wait_pill_words : ui::TextStyle = ui::text_style(size=.Meta, leading=.L5, color=.Fg, center=true, max_lines=2)
-
-// origin: screen_styles.mbt:343:1:29:29
-fn ended_box() -> ui::Style {
-  style_kept("ended_box", fn() { ui::style(p=.S6, max_w=sf::ended_max, gap=.S1, align=.ACenter) })
-}
-
-// origin: screen_styles.mbt:347:1:35:35
-let ended_title : ui::TextStyle = ui::text_style(size=.Title, leading=.L7, weight=.Semibold, color=.OnVeil, center=true)
-
-// origin: screen_styles.mbt:357:1:33:33
-let ended_why : ui::TextStyle = ui::text_style(size=.Meta, leading=.L5, color=.A(.OnVeil, .O70), center=true)
-
-// origin: screen_styles.mbt:363:1:30:30
-fn ended_keys() -> ui::Style {
-  css_kept("row gap=S2 justify=JCenter")
-}
-
-// origin: screen_styles.mbt:370:1:31:31
-fn again_solid() -> ui::Style {
-  style_kept("again_solid", fn() { ui::style(h=sf::row_key, px=.S4, radius=sf::capsule_control_radius(), bg=.Fg, align=.ACenter, justify=.JCenter) })
-}
-
-// origin: screen_styles.mbt:381:1:30:30
-fn again_soft() -> ui::Style {
-  style_kept("again_soft", fn() { again_solid().then(ui::css("bg=Faint")) })
-}
-
-// origin: screen_styles.mbt:385:1:41:41
-let again_solid_words : ui::TextStyle = ui::text_style(size=.Ui, weight=.Semibold, color=.Bg, wrap=false)
-
-// origin: screen_styles.mbt:389:1:40:40
-let again_soft_words : ui::TextStyle = ui::text_style(size=.Ui, weight=.Semibold, color=.Fg, wrap=false)
 
 // origin: screen_styles.mbt:397:1:29:29
 fn drops_box() -> ui::Style {

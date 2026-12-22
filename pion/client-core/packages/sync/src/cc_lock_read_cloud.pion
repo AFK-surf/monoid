@@ -198,15 +198,11 @@ fn ClientCore::lock_held_at(self : ClientCore, ws : String, says : String) -> Bo
 
 /// `cloudSays` of the workspace view kept now: its `lock`'s hash ("" for one with none), None where it has no `lock`.
 fn ClientCore::lock_view_cloud_says(self : ClientCore, ws : String) -> Option[String] {
-  match store::get_workspace(self.db, ws) {
-    sql::SqlResult::Ok(Some(row)) =>
-    match base_codec::json_parse(row.json) {
-      base_codec::JsonParseResult::Ok(j) =>
-      match base_codec::json_get(j, "lock") {
-        Some(l) => Some(match proto_str(l, "hash") { Some(h) => h; None => "" })
-        None => None
-      }
-      base_codec::JsonParseResult::Err(_) => None
+  match self.workspace_doc(ws) {
+    sql::SqlResult::Ok(Some(j)) =>
+    match base_codec::json_get(j, "lock") {
+      Some(l) => Some(match proto_str(l, "hash") { Some(h) => h; None => "" })
+      None => None
     }
     _ => None
   }

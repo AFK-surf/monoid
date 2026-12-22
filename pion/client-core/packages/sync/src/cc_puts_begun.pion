@@ -86,6 +86,12 @@ fn ClientCore::begun_asked(self : ClientCore, id : Int64, name : String, params 
   if !BEGUN_OPS.contains(name) {
     return
   }
+  match (self.call_station_param(params), present::cj_text(params, "id")) {
+    (Ok(station), Some(item_id)) if item_id.length() > 0 && self.write_refused(station).is_none() => {
+      let _ = self.next_software_item_gen(station, item_id)
+    }
+    _ => ()
+  }
   match self.begun_show(name, params) {
     Some(b) => self.puts.begun.set(id, b)
     None => ()

@@ -141,15 +141,17 @@ pub fn input_bar_node(parent : view::View, field : ui::Field, placeholder? : Str
 /// Lines to type in in `parent` (textarea's look: a one-line field grown taller, round as its ends are, or `corner`
 /// round where said; 16 in and 8 under its top, a hairline of the line, on the surface; its words 14 on lines 1.6 of
 /// them), editing `field`: at least `rows` lines high, growing to `most`, its words scrolling in it past them;
-/// `placeholder` while empty (`placeholder_by`: as it is now, followed; `label`: as input_node's); Enter a new line;
-/// `edited`: as input_node's.
+/// `placeholder` while empty (`placeholder_by`: as it is now, followed; `label`: as input_node's); Enter a new line
+/// unless the caller overrides with `ui::field_sends_by`; `command_sends`: ⌘Enter (Ctrl+Enter elsewhere) gives its
+/// words up to `submitted`; `submitted` and `edited`: as input_node's.
 /// While `disabled()`, as input_node's. `solid`, `card_words`, `inset`: as input_node's. The field's node.
-pub fn textarea_node(parent : view::View, field : ui::Field, rows? : Int, most? : Int, placeholder? : String, label? : String, corner? : Double, placeholder_by? : () -> String, disabled? : () -> Bool, description? : () -> String, error? : () -> String, invalid? : () -> Bool, read_only? : () -> Bool, edited? : (String) -> Unit, solid? : Bool, card_words? : Bool, inset? : Double) -> view::View {
+pub fn textarea_node(parent : view::View, field : ui::Field, rows? : Int, most? : Int, placeholder? : String, label? : String, corner? : Double, placeholder_by? : () -> String, disabled? : () -> Bool, description? : () -> String, error? : () -> String, invalid? : () -> Bool, read_only? : () -> Bool, command_sends? : Bool, submitted? : (String) -> Unit, edited? : (String) -> Unit, solid? : Bool, card_words? : Bool, inset? : Double) -> view::View {
   let rows = match rows { Some(v) => v, None => 3 }
   let most = match most { Some(v) => v, None => 16 }
   let placeholder = match placeholder { Some(v) => v, None => "" }
   let label = match label { Some(v) => v, None => "" }
   let disabled = match disabled { Some(v) => v, None => fn() { false } }
+  let command_sends = match command_sends { Some(v) => v, None => false }
   let solid = match solid { Some(v) => v, None => false }
   let card_words = match card_words { Some(v) => v, None => false }
 
@@ -163,7 +165,7 @@ pub fn textarea_node(parent : view::View, field : ui::Field, rows? : Int, most? 
     .padding(.Is((x, ui::Space::px(.S2), x, ui::Space::px(.S2))), loc="src/controls/field_node.pion@ui")
     .min_height(.Is(Some(rows.to_double() * textarea_line + textarea_in)), loc="src/controls/field_node.pion@ui")
     |> ignore
-    let typed = ui::field(f, field, placeholder=placeholder, placeholder_by?=placeholder_by, font_size=input_size, line=textarea_line, label=label, min_lines=rows, max_lines=most, enter_sends=false, edited?=edited, colors_by=fn() {
+    let typed = ui::field(f, field, placeholder=placeholder, placeholder_by?=placeholder_by, font_size=input_size, line=textarea_line, label=label, min_lines=rows, max_lines=most, enter_sends=false, command_sends=command_sends, submitted?=submitted, edited?=edited, colors_by=fn() {
       let th = ui::tree_theme()
       (th.fg, field_placeholder_ink(solid=solid), th.accent)
     })
@@ -222,6 +224,14 @@ fn field_frame(parent : view::View, field : ui::Field, disabled : () -> Bool, in
           None => if small_corner { comma_menu_row_corner } else { field_round() }
         }
       }, fn(f) {
+        let rest_edge = fn() {
+          comma_ui::field_edge(
+            hot=!disabled() && ui::pointing() is .Mouse && f.pointed_in(),
+            high_contrast=ui::more_contrast(),
+            high_contrast_ink=ui::tree_theme().color(.FieldHover),
+          )
+        }
+        comma_field_focus_apply(f, writing, bad, rest_edge)
         ui::field_backdrop(f, field, enabled=live)
         // (its padding the field's to a press, as field_backdrop has it, but lit under the hand and showing the frame's
         // cursor disabled too: not-allowed, where field_backdrop's would show none)
@@ -275,6 +285,86 @@ fn field_frame(parent : view::View, field : ui::Field, disabled : () -> Bool, in
     enable_editor()
   }, loc="src/controls/field_node.pion@ui") |> ignore
   collections::opt_unwrap(made.v)
+}
+
+///|
+/// Overrides `comma_ui`'s heavy 2pt border + 4pt outer focus halo with a crisp 1pt brand/error border and no halo.
+fn comma_field_focus_apply(f : view::View, writing : () -> Bool, invalid : () -> Bool, rest_edge : () -> (Double, Int64)) -> Unit {
+  f
+  .edge(.By(fn() {
+    match (invalid(), writing()) {
+      (true, true) => (1.0, comma_ui::colors().border_error_solid)
+      (true, false) => (1.0, comma_ui::colors().border_error)
+      (false, true) => (1.0, comma_ui::colors().border_brand)
+      (false, false) => rest_edge()
+    }
+  }), loc="src/controls/field_node.pion@ui")
+  .ring(.Is((0.0, 0.0, 0L)), loc="src/controls/field_node.pion@ui")
+  |> ignore
+}
+
+///|
+/// Decorates a custom single-line field container `f` (such as a code field sharing its frame with an inline action
+/// button) with the active look's ground, border, hover/focus edge, focus ring, shadow, full-frame `ui::field_backdrop`,
+/// and I-beam / not-allowed cursor. `writing`: whether to draw the focused border and ring (pass `editor.focused()` when
+/// mouse clicks should show the focus border too, or `editor.focus_shown()` for keyboard-only focus borders).
+pub fn field_box_decorate(f : view::View, field : ui::Field, writing : () -> Bool, disabled? : () -> Bool, solid? : Bool, radius? : () -> Double) -> Unit {
+  let disabled = match disabled { Some(v) => v, None => fn() { false } }
+  let solid = match solid { Some(v) => v, None => false }
+  let rad = match radius { Some(v) => v, None => fn() { field_round() } }
+  let live = fn() { !disabled() }
+  if comma_look_set.untracked() {
+    let hot = fn() {
+      field_edge(
+        hot=!disabled() && ui::pointing() is .Mouse && f.pointed_in(),
+        solid=solid,
+      )
+    }
+    comma_ui::input_frame_decorate(
+      f,
+      writing,
+      disabled=disabled,
+      radius=rad,
+      edge_override=fn() { Some(hot()) },
+      active=comma_look,
+    )
+    .shadow_outside(.Is(true))
+    |> ignore
+    comma_field_focus_apply(f, writing, fn() { false }, hot)
+    ui::field_backdrop(f, field, enabled=live)
+    f
+    .presses(.Is(true))
+    .cursor(.By(fn() { Some(if disabled() { view::Cursor::NotAllowed } else { view::Cursor::IBeam }) }))
+    |> ignore
+    return
+  }
+  f.ground(.By(fn() { ui::tree_theme().color(if solid { .Bg } else { .Surface }) }), loc="src/controls/field_node.pion@ui") |> ignore
+  f.radius(.By(rad), loc="src/controls/field_node.pion@ui") |> ignore
+  ui::field_backdrop(f, field, enabled=live)
+  f
+  .presses(.Is(true))
+  .cursor(.By(fn() { Some(if disabled() { view::Cursor::NotAllowed } else { view::Cursor::IBeam }) }))
+  |> ignore
+  let hot = fn() {
+    writing() ||
+    (!disabled() && (match ui::pointing() {
+      .Mouse => f.pointed_in()
+      .Finger => f.press_shown()
+    }))
+  }
+  let hot_w = motion::NodeWay::new(if signals::untracked(hot) { 1.0 } else { 0.0 })
+  f.reacts(hot, at_start=false, fn(h) { hot_w.go_ms(f, if h { 1.0 } else { 0.0 }, dur_ms, loc="src/controls/field_node.pion@ui") })
+  f.edge(.By(fn() {
+    let p = hot_w.shown(f)
+    if p <= 0.0 {
+      field_edge(hot=false, solid=solid)
+    } else if p >= 1.0 {
+      field_edge(hot=true, solid=solid)
+    } else {
+      (control_edge_now(), mix(field_edge(hot=true, solid=solid).1, p, field_edge(hot=false, solid=solid).1))
+    }
+  }), loc="src/controls/field_node.pion@ui")
+  |> ignore
 }
 
 ///|

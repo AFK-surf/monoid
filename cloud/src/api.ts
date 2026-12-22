@@ -6,7 +6,7 @@ import { stationCaps } from "./station-caps";
 // admin's console has its own, `adminApi`, which only the console's host
 // routes to (index.ts).
 import { CURSOR_MOST, PAGE_MOST, type PageAsk } from "./directory/admin-pages";
-import { ADMIN_KEY_FORMAT, RE_USER_ITEM, RE_WS_ITEM, accessConfigState, adminRouteScope, consoleAdmin, consoleAdminResult, isAdmin, isAllowedAdminAccount, logAdminDenied, parseAdminKeyScopes, redactAuditTarget, redactInviteCode, safeKeyPrefix, scopeSatisfies } from "./admin";
+import { ADMIN_KEY_FORMAT, RE_USER_ITEM, RE_WS_DEVICES, RE_WS_ITEM, accessConfigState, adminRouteScope, consoleAdmin, consoleAdminResult, isAdmin, isAllowedAdminAccount, logAdminDenied, parseAdminKeyScopes, redactAuditTarget, redactInviteCode, safeKeyPrefix, scopeSatisfies } from "./admin";
 import { revokeAppleToken, unsealAppleToken } from "./apple";
 import { bearerToken, clock, denied, digest, limited, minuteLeft, readJson, readJsonSized, readText, reply, verifyToken, nowSeconds, type Claims } from "./auth";
 import { checkApiKeyRate, recordApiKeyFailure } from "./login";
@@ -1279,6 +1279,24 @@ async function handleAdmin(request: Request, env: Env, path: string, actor: Admi
   // One workspace's page, read alone.
   const wsItem = RE_WS_ITEM.exec(path);
   if (wsItem && method === "GET") return directory(() => dir.adminWorkspace(wsItem[1]!));
+  // One workspace's devices (last 31 days from Directory) and members' active Account DO sessions (read-only).
+  const wsDevices = RE_WS_DEVICES.exec(path);
+  if (wsDevices && method === "GET") {
+    return directory(async () => {
+      const { devices, members } = await readDirectory(env, (d) => d.adminDevices(wsDevices[1]!));
+      const sessions: { sub: string; email: string; role: Role; id: string; name: string; created_at: number; expires_at: number; refresh_expires_at: number }[] = [];
+      for (let i = 0; i < members.length; i += 16) {
+        const batch = await Promise.all(
+          members.slice(i, i + 16).map(async (m) => {
+            const rows = await onceMore(() => env.ACCOUNTS.getByName(m.sub).adminSessions());
+            return rows.map((s) => ({ sub: m.sub, email: m.email, role: m.role, ...s }));
+          }),
+        );
+        for (const rows of batch) sessions.push(...rows);
+      }
+      return { devices, sessions };
+    });
+  }
   // A workspace made for a company (「企业 workspace」): { name, owners: [email], members, stations }, and with
   // `provision_key: true` (`provision_key_name`, `provision_key_days`) its first provisioning key, made in the same
   // transaction. That transaction notes `workspace.create`, then `workspace.provision_key_create` (the key itself in this answer alone).

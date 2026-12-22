@@ -594,6 +594,7 @@ pub fn view(c : ui::Ctx, src : sfbase::Source) -> Unit {
   // (downloads.mbt)
   if host {
     sfbase::downloads_frame(c, src)
+    sfbase::service_kept_wake(c)
   }
   let t = sf::begin(c)
   // under it all, the app's ground (what shows under the keyboard as it moves, the frame before the page follows it)
@@ -753,7 +754,8 @@ fn stack_by_finger() -> Bool {
 fn app_is(src : sfbase::Source) -> AppIs {
   match (src.topic("accounts", collections::ordered_map_new()).get().value, (src.fatal)()) {
     (_, Some(_)) => AppIs::Failed
-    (Some(Array(list)), _) if list.length() == 0 => (.SignedOut)
+    // (nobody signed in: this device's own space opens, where there may be one: sfbase's local_space)
+    (Some(Array(list)), _) if list.length() == 0 => if sfbase::local_space_waits() { AppIs::Starting } else { .SignedOut }
     (Some(Array(_)), _) => .SignedIn
     _ => AppIs::Starting
   }
@@ -1077,6 +1079,9 @@ fn window_shell_tree(root : view::View, src : sfbase::Source, wid : Int) -> Unit
     // made read by the core, viewer_host.mbt)
     sf::set_viewer_host(viewer_host_of(src))
   }
+  host_reacts(root, wid, fn() { sfbase::local_space_seen(src) }, fn(seen) { sfbase::local_space_step(src, seen) })
+  host_reacts(root, wid, fn() { sfpages::local_new_account(src) }, fn(account) { sfpages::local_new_account_made(src, account) })
+  host_reacts(root, wid, fn() { sfbase::local_join_due(src) }, fn(due) { if due is Some(d) { sfbase::local_join(src, d) } })
   if sfbase::activity_supported() {
     host_reacts(root, wid, fn() {
       match app_is(src) {

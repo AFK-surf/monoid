@@ -927,7 +927,7 @@ export function serve(m: Members, conn: Connection): Promise<void> {
     conn.close(0, "station_sleeping");
     return Promise.reject(new Error("station_sleeping"));
   }
-  if (m.cloud.removed()) {
+  if (m.cloud.removed() || m.cloud.isRigOnly()) {
     conn.close(2, "station_removed");
     return Promise.reject(new Error("station removed"));
   }

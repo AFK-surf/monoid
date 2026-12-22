@@ -253,7 +253,7 @@ test "model change: nudge carries the probe and pending switch, wakes held comma
     let _ = owner.failover.handoff_in_flight.remove(key)
     complete("first")
     debug_assert(prop(sched_j(model_rpc_read(ch,false)),"handoffPending") is Bool(true),"accepted")
-    debug_assert(owner.box.try_recv() is Ok(Some(ThreadCommandAsked(_,Compact,_,2L))),"completion wakes command")
+    debug_assert(owner.rooms.take_pending_thread_command() is Some((_,Compact,_,2L)),"completion wakes command")
     debug_assert(owner.failover.pending_model_handoff[key].turn == "third","pending on current nudge")
     carry_model_switch(owner,key,"third","fourth")
     owner.active.set(key,r2_make_run("a","fourth",["a"]))
