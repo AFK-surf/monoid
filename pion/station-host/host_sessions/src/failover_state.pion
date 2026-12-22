@@ -74,6 +74,8 @@ struct FailoverState {
   cap_queue : CapQueue
   // Per-TurnOwner 1s batching cloud push notifier + 4h billed-fallback cooldown.
   cloud_notifier : CloudNotifier
+  // Direct actor-thread ephemeral SSE sink (used by `cloud_notify_billed_fallback_for` so a full mailbox never drops it).
+  mut tell_live : Option[(String, base_codec::Json, base_codec::Json) -> Unit]
   // session_key -> consecutive rate-limit refill failure count (capped at 6 for 60s -> 1h exponential backoff).
   refill_failures : Map[String, Int]
   // session_key -> consecutive `TurnFailKind::Overloaded` auto-retry count (15s -> 30s -> give up; FB-192).
@@ -166,6 +168,7 @@ fn FailoverState::new() -> FailoverState {
     in_flight_claims: Map::new(),
     cap_queue: CapQueue::new(),
     cloud_notifier: CloudNotifier::new(host_shim::wall_ms()),
+    tell_live: None,
     refill_failures: Map::new(),
     overloaded_retries: Map::new(),
     tools: ToolsReachState::new(),

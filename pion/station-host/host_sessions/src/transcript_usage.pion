@@ -16,6 +16,12 @@ let usage_shell_id : Int64 = -9223372036854775807L
 
 struct UsageCompletion { error : String; json : String; bytes : Option[String] }
 
+struct UsageEventPending {
+  mut recorded : Bool
+  mut all : Bool
+  mut from : Option[Int64]
+}
+
 struct UsageCounter {
   pending : Mutex[Map[String,Int64]]
   flushed : Mutex[Map[String,Int64]]
@@ -28,10 +34,64 @@ struct UsageCounter {
   cache_wake : CacheWake
   /// Sessions whose saved usage was updated by the background counter; drained on the sessions actor to notify `#live`.
   usage_ready : Mutex[Array[String]]
+  /// Pending real-time `usage` SSE notification carrying the earliest recorded call timestamp (`from`), drained on the actor.
+  usage_event : Mutex[UsageEventPending]
 }
 
 fn UsageCounter::new() -> UsageCounter {
-  UsageCounter::{pending:Mutex::new(Map::new()),flushed:Mutex::new(Map::new()),failed:Mutex::new(Map::new()),seq:AtomicInt::new(0),dead:AtomicInt::new(0),wake:Channel::new(1),done:Channel::new(1),cache_wake:CacheWake::new(),usage_ready:Mutex::new([])}
+  UsageCounter::{
+    pending:Mutex::new(Map::new()),
+    flushed:Mutex::new(Map::new()),
+    failed:Mutex::new(Map::new()),
+    seq:AtomicInt::new(0),
+    dead:AtomicInt::new(0),
+    wake:Channel::new(1),
+    done:Channel::new(1),
+    cache_wake:CacheWake::new(),
+    usage_ready:Mutex::new([]),
+    usage_event:Mutex::new(UsageEventPending::{ recorded: false, all: false, from: None }),
+  }
+}
+
+fn UsageCounter::record_usage_event(self : UsageCounter, from_opt : Option[Int64]) -> Bool {
+  self.usage_event.with_lock(fn(ev) {
+    let was = ev.recorded
+    ev.recorded = true
+    match from_opt {
+      None => {
+        ev.all = true
+        ev.from = None
+      }
+      Some(f) => if !ev.all {
+        match ev.from {
+          None => ev.from = Some(f)
+          Some(prev) if f < prev => ev.from = Some(f)
+          _ => ()
+        }
+      }
+    }
+    !was
+  })
+}
+
+fn UsageCounter::record_sweep_answer(self : UsageCounter, answer : base_codec::Json) -> Bool {
+  let added = match base_codec::json_get(answer, "added") { Some(Num(d, _)) => d.to_int(); _ => 0 }
+  let ans_from : Option[Int64] = match base_codec::json_get(answer, "from") { Some(Num(d, _)) => Some(d.to_int64()); _ => None }
+  if added > 0 || ans_from.is_some() {
+    return self.record_usage_event(ans_from)
+  }
+  false
+}
+
+fn UsageCounter::take_usage_event(self : UsageCounter) -> Option[Option[Int64]] {
+  self.usage_event.with_lock(fn(ev) {
+    if !ev.recorded { return None }
+    let out = if ev.all { None } else { ev.from }
+    ev.recorded = false
+    ev.all = false
+    ev.from = None
+    Some(out)
+  })
 }
 
 fn UsageCounter::take_counted(self : UsageCounter) -> Array[String] {
@@ -460,6 +520,8 @@ fn UsageCounter::sweep_once(
       self.mark_flushed(ok_batch, on_notify=on_notify)
       self.mark_failed(err_batch)
       if has_usage_chat_dirty(db) { enqueue_usage_maintenance() }
+      let added = match base_codec::json_get(answer, "added") { Some(Num(d, _)) => d.to_int(); _ => 0 }
+      let mut woke = self.record_sweep_answer(answer)
       if counted.length() > 0 {
         self.cache_wake.tell()
         let pushed = self.usage_ready.with_lock(fn(q) {
@@ -469,9 +531,10 @@ fn UsageCounter::sweep_once(
           }
           pushed
         })
-        if pushed { wake() }
+        if pushed { woke = true }
       }
-      Ok(match base_codec::json_get(answer, "added") { Some(Num(d, _)) => d.to_int(); _ => 0 })
+      if woke { wake() }
+      Ok(added)
     }
   }
 }

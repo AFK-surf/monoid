@@ -40,12 +40,26 @@ fn rig_short_code(id : String) -> String {
   sb.to_string()
 }
 
-fn roster_of_plane(plane : host_mesh::PlaneInbox, ws : String) -> base_codec::Json {
+fn roster_of_plane_strict(plane : host_mesh::PlaneInbox, ws : String) -> Result[base_codec::Json, String] {
   let q = host_mesh::ReplyQueue::new(1)
   let _ = plane.roster_to(Some(ws), host_mesh::Reply::{ queue: q, token: 0L, wake: 0L })
   match q.recv_timeout(5000L) {
-    Ok(Some(r)) => match r.result { Ok(a) => a.json(); Err(_) => base_codec::json_null() }
-    _ => base_codec::json_null()
+    Ok(Some(r)) => match r.result {
+      Ok(a) => match a.json() {
+        Obj(fs) => Ok(base_codec::json_obj(fs))
+        _ => Err("roster response invalid")
+      }
+      Err(e) => Err(e)
+    }
+    Ok(None) => Err("roster channel closed")
+    Err(_) => Err("roster request timed out")
+  }
+}
+
+fn roster_of_plane(plane : host_mesh::PlaneInbox, ws : String) -> base_codec::Json {
+  match roster_of_plane_strict(plane, ws) {
+    Ok(j) => j
+    Err(_) => base_codec::json_null()
   }
 }
 
@@ -198,123 +212,156 @@ pub fn rig_heard_software(described : base_codec::Json) -> Option[base_codec::Js
   }
 }
 
+fn build_member_rigs_list_from(
+  roster_res : Result[base_codec::Json, String],
+  snap_fn : (Array[String]) -> Result[String, String],
+  local_fn : () -> Result[String, String],
+  ws : String,
+  strict : Bool,
+) -> Result[String, String] {
+  let roster_j = match roster_res {
+    Ok(j) => j
+    Err(e) => if strict { return Err(e) } else { base_codec::json_null() }
+  }
+  let all_ids : Array[String] = []
+  let seen_ids : Map[String, Bool] = Map::new()
+  match base_codec::json_get(roster_j, "rigs") {
+    Some(Arr(rs)) => {
+      for r in rs {
+        let rid = field(r, "id")
+        if rid != "" && !seen_ids.contains(rid) { seen_ids.set(rid, true); all_ids.push(rid) }
+      }
+    }
+    _ => ()
+  }
+  let snap_j = if all_ids.length() > 0 {
+    match snap_fn(all_ids) {
+      Ok(raw) => match base_codec::json_parse(raw) {
+        Ok(Obj(fs)) => base_codec::json_obj(fs)
+        _ => if strict { return Err("rig snapshot JSON invalid") } else { base_codec::json_obj([]) }
+      }
+      Err(e) => if strict { return Err(e) } else { base_codec::json_obj([]) }
+    }
+  } else {
+    base_codec::json_obj([])
+  }
+  let locked = match base_codec::json_get(roster_j, "rigsWaiting") {
+    Some(Arr(ws_rigs)) if ws_rigs.length() > 0 => true
+    _ => match base_codec::json_get(roster_j, "locked") { Some(Bool(true)) => true; _ => false }
+  }
+  let out : Array[base_codec::Json] = []
+  let seen : Map[String, Bool] = Map::new()
+  let push_rig = fn(r : base_codec::Json, waiting : Bool) -> Unit {
+    let rid = field(r, "id")
+    if rid == "" || seen.contains(rid) { return }
+    seen.set(rid, true)
+    let oemail = field(r, "owner_email")
+    let oname = field(r, "owner_name")
+    let fs : Array[(String, base_codec::Json)] = [
+      ("id", base_codec::json_str(rid)),
+      ("name", base_codec::json_str(field(r, "name"))),
+      ("owner", base_codec::json_str(field(r, "owner"))),
+      ("owner_email", base_codec::json_str(oemail)),
+      ("owner_name", base_codec::json_str(oname)),
+      ("ownerEmail", base_codec::json_str(oemail)),
+      ("ownerName", base_codec::json_str(oname)),
+      ("code", base_codec::json_str(rig_short_code(rid))),
+      ("waiting", base_codec::json_bool(waiting)),
+    ]
+    if locked { fs.push(("vouched", base_codec::json_bool(!waiting))) }
+    let s_entry = base_codec::json_get(snap_j, rid).unwrap_or(base_codec::json_null())
+    let reached_v = base_codec::json_get(s_entry, "reached").unwrap_or(base_codec::json_null())
+    let at_v = base_codec::json_get(s_entry, "at").unwrap_or(base_codec::json_null())
+    fs.push(("reached", reached_v))
+    fs.push(("at", at_v))
+    fs.push(("online", base_codec::json_bool(reached_v is Bool(true))))
+    match base_codec::json_get(s_entry, "describe") {
+      Some(dj_raw) => {
+        // How busy its machine was as it last said, beside how it is (rigs/module.ts `heardLoad`); one not reached
+        // since says none.
+        if reached_v is Bool(true) {
+          match rig_heard_load(dj_raw) { Some(l) => fs.push(("load", l)); None => () }
+        }
+        match rig_heard_software(dj_raw) { Some(sw) => fs.push(("software", sw)); None => () }
+        let dj = match base_codec::json_get(dj_raw, "rig") { Some(Obj(rfs)) => base_codec::json_obj(rfs); _ => dj_raw }
+        match base_codec::json_get(dj, "open") { Some(Bool(b)) => fs.push(("open", base_codec::json_bool(b))); _ => () }
+        match base_codec::json_get(dj, "settings") { Some(sv) => fs.push(("settings", sv)); None => () }
+        match base_codec::json_get(dj, "softwareSeq") { Some(sv) => fs.push(("softwareSeq", sv)); None => () }
+        match base_codec::json_get(dj, "person") { Some(pv) => fs.push(("person", pv)); None => () }
+        match base_codec::json_get(dj, "grants") {
+          Some(gv) => fs.push(("grants", enrich_rig_grants_with_names(roster_j, gv)))
+          None => fs.push(("grants", base_codec::json_arr([])))
+        }
+        match base_codec::json_get(dj, "devices") {
+          Some(dv) => fs.push(("devices", dv))
+          None => fs.push(("devices", base_codec::json_arr([])))
+        }
+      }
+      None => ()
+    }
+    let reqs_v = match base_codec::json_get(s_entry, "requests") {
+      Some(Arr(xs)) => base_codec::json_arr(xs)
+      _ => base_codec::json_arr([])
+    }
+    fs.push(("requests", reqs_v))
+    out.push(base_codec::json_obj(fs))
+  }
+  match base_codec::json_get(roster_j, "rigs") {
+    Some(Arr(rs)) => { for r in rs { push_rig(r, false) } }
+    _ => ()
+  }
+  match base_codec::json_get(roster_j, "rigsWaiting") {
+    Some(Arr(ws_rigs)) => { for r in ws_rigs { push_rig(r, true) } }
+    _ => ()
+  }
+  match local_fn() {
+    Ok(local_raw) => match base_codec::json_parse(local_raw) {
+      Ok(local_j) => match base_codec::json_get(local_j, "rigs") {
+        Some(Arr(lrs)) => {
+          for lr in lrs {
+            let rid = field(lr, "id")
+            let alt_id = field(lr, "rig_id")
+            let key = if rid != "" { rid } else { alt_id }
+            if key == "" || !seen.contains(key) {
+              if key != "" { seen.set(key, true) }
+              out.push(lr)
+            }
+          }
+        }
+        _ => if strict { return Err("local rigs JSON invalid") }
+      }
+      Err(_) => if strict { return Err("local rigs JSON parse failed") }
+    }
+    Err(e) => if strict { return Err(e) }
+  }
+  Ok(base_codec::json_stringify(base_codec::json_obj([
+    ("workspace", base_codec::json_str(ws)),
+    ("rigs", base_codec::json_arr(out)),
+  ])))
+}
+
+fn build_member_rigs_list_strict(plane : Option[host_mesh::PlaneInbox], devices : host_devices::DevicesService, ws : String) -> Result[String, String] {
+  match plane {
+    Some(p) => build_member_rigs_list_from(
+      roster_of_plane_strict(p, ws),
+      fn(ids : Array[String]) -> Result[String, String] { devices.rig_workspace_snapshot(ws, ids) },
+      fn() -> Result[String, String] { devices.get_rigs(ws) },
+      ws,
+      true,
+    )
+    None => devices.get_rigs(ws)
+  }
+}
+
 pub fn build_member_rigs_list(plane : Option[host_mesh::PlaneInbox], devices : host_devices::DevicesService, ws : String) -> Result[String, String] {
   match plane {
-    Some(p) => {
-      let roster_j = roster_of_plane(p, ws)
-      let all_ids : Array[String] = []
-      let seen_ids : Map[String, Bool] = Map::new()
-      match base_codec::json_get(roster_j, "rigs") {
-        Some(Arr(rs)) => {
-          for r in rs {
-            let rid = field(r, "id")
-            if rid != "" && !seen_ids.contains(rid) { seen_ids.set(rid, true); all_ids.push(rid) }
-          }
-        }
-        _ => ()
-      }
-      let snap_j = if all_ids.length() > 0 {
-        match devices.rig_workspace_snapshot(ws, all_ids) {
-          Ok(raw) => match base_codec::json_parse(raw) { Ok(j) => j; Err(_) => base_codec::json_obj([]) }
-          Err(_) => base_codec::json_obj([])
-        }
-      } else {
-        base_codec::json_obj([])
-      }
-      let locked = match base_codec::json_get(roster_j, "rigsWaiting") {
-        Some(Arr(ws_rigs)) if ws_rigs.length() > 0 => true
-        _ => match base_codec::json_get(roster_j, "locked") { Some(Bool(true)) => true; _ => false }
-      }
-      let out : Array[base_codec::Json] = []
-      let seen : Map[String, Bool] = Map::new()
-      let push_rig = fn(r : base_codec::Json, waiting : Bool) -> Unit {
-        let rid = field(r, "id")
-        if rid == "" || seen.contains(rid) { return }
-        seen.set(rid, true)
-        let oemail = field(r, "owner_email")
-        let oname = field(r, "owner_name")
-        let fs : Array[(String, base_codec::Json)] = [
-          ("id", base_codec::json_str(rid)),
-          ("name", base_codec::json_str(field(r, "name"))),
-          ("owner", base_codec::json_str(field(r, "owner"))),
-          ("owner_email", base_codec::json_str(oemail)),
-          ("owner_name", base_codec::json_str(oname)),
-          ("ownerEmail", base_codec::json_str(oemail)),
-          ("ownerName", base_codec::json_str(oname)),
-          ("code", base_codec::json_str(rig_short_code(rid))),
-          ("waiting", base_codec::json_bool(waiting)),
-        ]
-        if locked { fs.push(("vouched", base_codec::json_bool(!waiting))) }
-        let s_entry = base_codec::json_get(snap_j, rid).unwrap_or(base_codec::json_null())
-        let reached_v = base_codec::json_get(s_entry, "reached").unwrap_or(base_codec::json_null())
-        let at_v = base_codec::json_get(s_entry, "at").unwrap_or(base_codec::json_null())
-        fs.push(("reached", reached_v))
-        fs.push(("at", at_v))
-        fs.push(("online", base_codec::json_bool(reached_v is Bool(true))))
-        match base_codec::json_get(s_entry, "describe") {
-          Some(dj_raw) => {
-            // How busy its machine was as it last said, beside how it is (rigs/module.ts `heardLoad`); one not reached
-            // since says none.
-            if reached_v is Bool(true) {
-              match rig_heard_load(dj_raw) { Some(l) => fs.push(("load", l)); None => () }
-            }
-            match rig_heard_software(dj_raw) { Some(sw) => fs.push(("software", sw)); None => () }
-            let dj = match base_codec::json_get(dj_raw, "rig") { Some(Obj(rfs)) => base_codec::json_obj(rfs); _ => dj_raw }
-            match base_codec::json_get(dj, "open") { Some(Bool(b)) => fs.push(("open", base_codec::json_bool(b))); _ => () }
-            match base_codec::json_get(dj, "settings") { Some(sv) => fs.push(("settings", sv)); None => () }
-            match base_codec::json_get(dj, "softwareSeq") { Some(sv) => fs.push(("softwareSeq", sv)); None => () }
-            match base_codec::json_get(dj, "person") { Some(pv) => fs.push(("person", pv)); None => () }
-            match base_codec::json_get(dj, "grants") {
-              Some(gv) => fs.push(("grants", enrich_rig_grants_with_names(roster_j, gv)))
-              None => fs.push(("grants", base_codec::json_arr([])))
-            }
-            match base_codec::json_get(dj, "devices") {
-              Some(dv) => fs.push(("devices", dv))
-              None => fs.push(("devices", base_codec::json_arr([])))
-            }
-          }
-          None => ()
-        }
-        let reqs_v = match base_codec::json_get(s_entry, "requests") {
-          Some(Arr(xs)) => base_codec::json_arr(xs)
-          _ => base_codec::json_arr([])
-        }
-        fs.push(("requests", reqs_v))
-        out.push(base_codec::json_obj(fs))
-      }
-      match base_codec::json_get(roster_j, "rigs") {
-        Some(Arr(rs)) => { for r in rs { push_rig(r, false) } }
-        _ => ()
-      }
-      match base_codec::json_get(roster_j, "rigsWaiting") {
-        Some(Arr(ws_rigs)) => { for r in ws_rigs { push_rig(r, true) } }
-        _ => ()
-      }
-      match devices.get_rigs(ws) {
-        Ok(local_raw) => match base_codec::json_parse(local_raw) {
-          Ok(local_j) => match base_codec::json_get(local_j, "rigs") {
-            Some(Arr(lrs)) => {
-              for lr in lrs {
-                let rid = field(lr, "id")
-                let alt_id = field(lr, "rig_id")
-                let key = if rid != "" { rid } else { alt_id }
-                if key == "" || !seen.contains(key) {
-                  if key != "" { seen.set(key, true) }
-                  out.push(lr)
-                }
-              }
-            }
-            _ => ()
-          }
-          Err(_) => ()
-        }
-        Err(_) => ()
-      }
-      Ok(base_codec::json_stringify(base_codec::json_obj([
-        ("workspace", base_codec::json_str(ws)),
-        ("rigs", base_codec::json_arr(out)),
-      ])))
-    }
+    Some(p) => build_member_rigs_list_from(
+      roster_of_plane_strict(p, ws),
+      fn(ids : Array[String]) -> Result[String, String] { devices.rig_workspace_snapshot(ws, ids) },
+      fn() -> Result[String, String] { devices.get_rigs(ws) },
+      ws,
+      false,
+    )
     None => devices.get_rigs(ws)
   }
 }
@@ -333,6 +380,95 @@ fn validate_signed_rig_envelope(signed : base_codec::Json, expected_ws : String,
     return Err("not signed for this workspace")
   }
   Ok(body)
+}
+
+let RIGS_RETRY_MS : Int64 = 1000L
+
+// Single-flight per-workspace `rigs` SSE snapshot coordinator (owned by the sessions actor).
+// At most one snapshot fetch runs per workspace at a time; events arriving while in flight or when
+// `WaitPool` is full / snapshot build fails stay marked dirty and retry after `RIGS_RETRY_MS` backoff.
+struct RigsRefreshState {
+  in_flight : Map[String, Bool]
+  dirty : Map[String, Bool]
+  retry_at : Map[String, Int64]
+}
+
+fn RigsRefreshState::new() -> RigsRefreshState {
+  RigsRefreshState::{ in_flight: Map::new(), dirty: Map::new(), retry_at: Map::new() }
+}
+
+fn RigsRefreshState::mark_dirty(self : RigsRefreshState, ws : String) -> Unit {
+  if ws != "" { self.dirty.set(ws, true) }
+}
+
+fn RigsRefreshState::has_dirty(self : RigsRefreshState) -> Bool {
+  for ws in self.dirty.keys() {
+    if !self.in_flight.contains(ws) { return true }
+  }
+  false
+}
+
+fn RigsRefreshState::delay(self : RigsRefreshState, now : Int64) -> Int64 {
+  let mut best : Int64 = -1L
+  for ws in self.dirty.keys() {
+    if self.in_flight.contains(ws) { continue }
+    let d = match self.retry_at.get(ws) {
+      Some(at) if at > now => at - now
+      _ => 0L
+    }
+    if best < 0L || d < best { best = d }
+  }
+  best
+}
+
+fn RigsRefreshState::pump_with(self : RigsRefreshState, now : Int64, dispatch : (String) -> Bool) -> Int {
+  let mut started = 0
+  let ready : Array[String] = []
+  for ws in self.dirty.keys() {
+    if self.in_flight.contains(ws) { continue }
+    match self.retry_at.get(ws) {
+      Some(at) if at > now => continue
+      _ => ()
+    }
+    ready.push(ws)
+  }
+  for ws in ready {
+    if dispatch(ws) {
+      let _ = self.dirty.remove(ws)
+      let _ = self.retry_at.remove(ws)
+      self.in_flight.set(ws, true)
+      started += 1
+    } else {
+      self.retry_at.set(ws, now + RIGS_RETRY_MS)
+    }
+  }
+  started
+}
+
+fn RigsRefreshState::pump(self : RigsRefreshState, now : Int64, waits : WaitPool, plane : Option[host_mesh::PlaneInbox], box : host_runtime::Mailbox[Request]) -> Unit {
+  let _ = self.pump_with(now, fn(ws : String) -> Bool { waits.submit(Job::RigsSnapshot(plane, ws, box)) })
+}
+
+fn RigsRefreshState::finish(self : RigsRefreshState, ws : String, ok : Bool, now : Int64) -> Unit {
+  let _ = self.in_flight.remove(ws)
+  if ok {
+    let _ = self.retry_at.remove(ws)
+  } else if ws != "" {
+    self.dirty.set(ws, true)
+    self.retry_at.set(ws, now + RIGS_RETRY_MS)
+  }
+}
+
+fn run_rigs_snapshot(plane : Option[host_mesh::PlaneInbox], ws : String, box : host_runtime::Mailbox[Request], devices : Option[host_devices::DevicesService]) -> Unit {
+  if ws == "" { return }
+  let body : Option[String] = match devices {
+    Some(svc) => match build_member_rigs_list_strict(plane, svc, ws) {
+      Ok(raw) => Some(raw)
+      Err(_) => None
+    }
+    None => Some(base_codec::json_stringify(base_codec::json_obj([("workspace", base_codec::json_str(ws)), ("rigs", base_codec::json_arr([]))])))
+  }
+  if box.send(Request::RigsSnapshotDone(ws, body)) { wake() }
 }
 
 fn MemberRig::run(self : MemberRig, devices : Option[host_devices::DevicesService]) -> Unit {
