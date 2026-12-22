@@ -304,6 +304,13 @@ fn drop_model_ultrafast(change : base_codec::Json, moved : Bool, old_model : Str
   }
 }
 
+fn validate_runtime_speed(runtime : String, speed : String) -> Result[Unit,sql_db::SqlError] {
+  let sp = speed.trim()
+  if sp == "ultrafast" && runtime != "codex" { return Err(reject("ultrafast speed is only supported on codex")) }
+  if sp != "" && runtime != "claude" && runtime != "codex" { return Err(reject("speed is only supported on claude and codex")) }
+  Ok(())
+}
+
 // A change put to session `key` in one write (lifecycle.ts `configure`, store.ts `setSessionRuntime` and the setters
 // beside it): another runtime is one setting with its login, model and effort, the runtime session it ran in kept in
 // `runtime_sessions` (store.ts `ranIn`); a login asked for, or one to be picked again, chosen of those this workspace
@@ -331,10 +338,8 @@ fn apply_session_change(t : sql_db::Db, key : String, change : base_codec::Json,
   let drop_uf = drop_model_ultrafast(change,moved,text_column(row,"model"),text_column(row,"speed"))
   let eff_speed = match base_codec::json_get(change,"speed") {
     Some(Str(s)) => {
-      let sp = s.trim()
-      if sp == "ultrafast" && runtime != "codex" { return Err(reject("ultrafast speed is only supported on codex")) }
-      if sp != "" && runtime != "claude" && runtime != "codex" { return Err(reject("speed is only supported on claude and codex")) }
-      sp
+      validate_runtime_speed(runtime,s)?
+      s.trim()
     }
     Some(_) => ""
     None => if moved || base_codec::json_get(change,"fast").is_some() || drop_uf { "" } else { text_column(row,"speed") }
@@ -464,7 +469,8 @@ fn apply_session_change(t : sql_db::Db, key : String, change : base_codec::Json,
     }
     return Ok(warning)
   }
-  let warning = if eff_speed == "ultrafast" || preferred_account != "" || repick || named != "" || profiles.is_some() || (model_text.is_some() && base_codec::json_get(change,"model").is_some()) {
+  let speed_asked = base_codec::json_get(change,"speed").is_some()
+  let warning = if (speed_asked && eff_speed == "ultrafast") || preferred_account != "" || repick || named != "" || profiles.is_some() || (model_text.is_some() && base_codec::json_get(change,"model").is_some()) {
     let profile = choose(!repick)?
     let next_warning = check_cap(profile.id,profile.model)?
     if !repick && named == "" && profiles.is_none() {

@@ -239,7 +239,7 @@ fn create_chat_in_db(
     let (cap,warning) = created_context(args,model,Some(jtext(use_rt)),data~,selected=effective_model)?
     let (key,thread) = new_chat_with_mkdir(t,data,"",opener,use_rt,use_prof,use_model,use_effort,sql_db::row_val(src,"ws"),now,mkdir_fn,fixed_id=use_fixed_id)?
     name_opened_chat(t,key,thread,field(args,"title"))?
-    set_created_chat_options(t,key,args,model,cap,jtext(use_rt)=="acp" || field(model,"profile")!="" || field(args,"profile")!="",false)?
+    set_created_chat_options(t,key,jtext(use_rt),args,model,cap,jtext(use_rt)=="acp" || field(model,"profile")!="" || field(args,"profile")!="",false)?
     let child_ws = match t.first("SELECT workspace FROM sessions WHERE key=?1 LIMIT 1", [base_codec::json_str(key)])? {
       Some(wr) => text_column(wr, "workspace")
       None => ""
