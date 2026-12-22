@@ -256,6 +256,7 @@ pub struct Db {
   cols : Map[String, Bool]
   mut cols_cookie : Int64
   mut iter_depth : Int
+  mut raw_handle_exposed : Bool
   /// A budget armed on the connection by a call `*_within` (meter.pion's contract): no test ceiling armed beside it.
   mut armed : Bool
   /// The test's ceiling armed for the statement stepping now (`meter_start`), and whether it ran out.
@@ -814,12 +815,52 @@ fn Db::errmsg(self : Db) -> String {
 }
 
 fn open_db(path : String, extra_flags : Int, wait_ms : Int) -> Result[Db, SqlError] {
-  let flags = extra_flags | sqlite_ffi::OPEN_READWRITE | sqlite_ffi::OPEN_URI | sqlite_ffi::OPEN_NO_MUTEX
-  let raw = match sqlite_ffi::Db::open(path, flags, busy_timeout_ms=wait_ms) {
+  let key_before = file_stamp_key_for_path(path)
+  let base_flags = sqlite_ffi::OPEN_READWRITE | sqlite_ffi::OPEN_URI | sqlite_ffi::OPEN_NO_MUTEX
+  let flags = extra_flags | base_flags
+  let initial_raw = match sqlite_ffi::Db::open(path, flags, busy_timeout_ms=wait_ms) {
     Ok(d) => d
     Err(e) => {
       let msg = decode_utf8_lossy_bytes(sqlite_ffi::errstr_bytes(e.code))
       return Err(SqlError::{ code: e.code, message: msg })
+    }
+  }
+  let (raw, opened_key) = if extra_flags == 0 {
+    let key_after = file_stamp_key_for_path(path)
+    let k = if key_before == key_after { key_after } else { None }
+    (initial_raw, k)
+  } else if !file_stamp_eligible_path(path) {
+    (initial_raw, None)
+  } else {
+    match key_before {
+      Some(_) => {
+        let key_after = file_stamp_key_for_path(path)
+        let k = if key_before == key_after { key_after } else { None }
+        (initial_raw, k)
+      }
+      None => {
+        let _ = initial_raw.close()
+        let re_before = file_stamp_key_for_path(path)
+        match sqlite_ffi::Db::open(path, base_flags, busy_timeout_ms=wait_ms) {
+          Ok(reopened) => {
+            let re_after = file_stamp_key_for_path(path)
+            let k = match re_before {
+              Some(_) if re_before == re_after => re_after
+              _ => None
+            }
+            (reopened, k)
+          }
+          Err(_) => {
+            match sqlite_ffi::Db::open(path, flags, busy_timeout_ms=wait_ms) {
+              Ok(fallback_raw) => (fallback_raw, None)
+              Err(e) => {
+                let msg = decode_utf8_lossy_bytes(sqlite_ffi::errstr_bytes(e.code))
+                return Err(SqlError::{ code: e.code, message: msg })
+              }
+            }
+          }
+        }
+      }
     }
   }
   let db = Db::{
@@ -839,6 +880,7 @@ fn open_db(path : String, extra_flags : Int, wait_ms : Int) -> Result[Db, SqlErr
     cols: Map::new(),
     cols_cookie: -1L,
     iter_depth: 0,
+    raw_handle_exposed: false,
     armed: false,
     strict_armed: false,
     strict_out: None,
@@ -924,7 +966,7 @@ fn open_db(path : String, extra_flags : Int, wait_ms : Int) -> Result[Db, SqlErr
     pending_usage_sessions: [],
     usage_range_session: None,
     table_gens: Map::new(),
-    opened_file_key: file_stamp_key_for_path(path),
+    opened_file_key: opened_key,
     conn_seq: NEXT_CONN_SEQ.fetch_add(1),
     conn_has_temp: false,
     conn_has_untrusted_temp: false,
@@ -1000,6 +1042,11 @@ pub fn Db::create_isolated(path : String, wait_ms : Int = 250) -> Result[Db, Sql
 
 pub fn Db::is_isolated_shared_writes(self : Db) -> Bool { self.isolated_shared_writes }
 
+/// File identity (`"file:<dev>:<ino>"`) from `stat`, or `None` when missing/inaccessible.
+pub fn file_id_of(path : String) -> Option[String] {
+  sqlite_ffi::file_id(path)
+}
+
 /// Pure-Pion sentinel `Db` handle for unit tests that inject a custom `close_db` transport
 /// without linking `sqlite_ffi` C FFI symbols.
 pub fn Db::mock_for_test(handle : Int64) -> Db {
@@ -1020,6 +1067,7 @@ pub fn Db::mock_for_test(handle : Int64) -> Db {
     cols: Map::new(),
     cols_cookie: -1L,
     iter_depth: 0,
+    raw_handle_exposed: false,
     armed: false,
     strict_armed: false,
     strict_out: None,
@@ -1136,9 +1184,38 @@ pub fn Db::path(self : Db) -> String {
   self.path
 }
 
+/// File identity (`dev:ino`) captured when the connection opened, without the path suffix.
+/// Returns `None` for non-file DBs or when an attach raced with a path replacement.
+pub fn Db::opened_file_id(self : Db) -> Option[String] {
+  match self.opened_file_key {
+    Some(k) => {
+      let n = k.length()
+      for i in 0..<n {
+        if k.code_unit_at(i) == 0 {
+          return Some(k.slice(0, i))
+        }
+      }
+      Some(k)
+    }
+    None => None
+  }
+}
+
+/// Active cursor iteration depth on this connection (`> 0` inside `each_row*` callbacks).
+pub fn Db::iter_depth(self : Db) -> Int {
+  self.iter_depth
+}
+
+/// Whether `handle_id()` was ever called on this connection (allowing raw `sqlite_ffi` access
+/// that bypasses `sql_db` transaction/cursor tracking).
+pub fn Db::is_handle_exposed(self : Db) -> Bool {
+  self.raw_handle_exposed
+}
+
 /// This connection's handle: never another's of the process, as sqlite_ffi's slot generations only grow.
 pub fn Db::handle_id(self : Db) -> Int64 {
   // The slot can be used through sqlite_ffi without going through schema_note.
+  self.raw_handle_exposed = true
   self.conn_has_untrusted_temp = true
   self.raw.handle
 }
@@ -1818,6 +1895,19 @@ pub fn Db::set_journal_size_limit(self : Db, bytes : Int64) -> Result[Unit, SqlE
   self.conn_pragmas("PRAGMA journal_size_limit = " + bytes.to_string())
 }
 
+/// Keeps temporary tables and b-trees in memory (`PRAGMA temp_store = MEMORY`), moving no write generation.
+pub fn Db::set_temp_store_memory(self : Db) -> Result[Unit, SqlError] {
+  self.conn_pragmas("PRAGMA temp_store = MEMORY")
+}
+
+/// Sets memory-mapped I/O size in bytes (`PRAGMA mmap_size`, 0 disables), moving no write generation.
+pub fn Db::set_mmap_size(self : Db, bytes : Int64) -> Result[Unit, SqlError] {
+  if bytes < 0L {
+    return Err(sql_error(1, "mmap size must not be below 0 bytes"))
+  }
+  self.conn_pragmas("PRAGMA mmap_size = " + bytes.to_string())
+}
+
 /// A secondary writer uses the same checkpoint policy as the resident writer.
 pub fn Db::set_writer_wal_pragmas(self : Db) -> Result[Unit, SqlError] {
   self.conn_pragmas(WRITER_WAL_PRAGMAS)
@@ -1994,6 +2084,206 @@ fn read_column_value(stmt : sqlite_ffi::Stmt, index : Int, len_buf : Ptr) -> bas
   } else {
     base_codec::json_null()
   }
+}
+
+/// Zero-boxing parameter binding value for hot BLOB/integer sidecar queries and writes.
+pub enum SqlArg {
+  Null
+  I64(Int64)
+  Str(String)
+  Blob(Bytes)
+}
+
+fn sql_args_to_json(params : Array[SqlArg]) -> Array[base_codec::Json] {
+  let out : Array[base_codec::Json] = []
+  for i in 0..<params.length() {
+    match params[i] {
+      SqlArg::Null => out.push(base_codec::json_null())
+      SqlArg::I64(v) => out.push(int64_to_json(v))
+      SqlArg::Str(s) => out.push(base_codec::json_str(s))
+      SqlArg::Blob(b) => {
+        let items : Array[base_codec::Json] = []
+        for j in 0..<b.length() {
+          items.push(base_codec::json_int(b[j].to_int() & 0xFF))
+        }
+        out.push(base_codec::json_arr(items))
+      }
+    }
+  }
+  out
+}
+
+fn Db::prepared_args(self : Db, sql : String, params : Array[SqlArg]) -> Result[KeptStmt, SqlError] {
+  if self.sticky || self.stop_said() {
+    return Err(preempted_error())
+  }
+  if !self.conn_has_untrusted_temp && pragma_taints_untrusted_temp(sql) { self.conn_has_untrusted_temp = true }
+  if self.query_only && sql_starts(sql, "pragma") { let _ = self.before_pragma(sql) }
+  let kept = match self.kept.take(sql) {
+    Some(k) => k
+    None => {
+      let stmt = match self.raw.prepare(sql) {
+        Ok(s) => s
+        Err(e) => return Err(SqlError::{ code: e.code, message: self.errmsg() })
+      }
+      let col_count = stmt.column_count()
+      let names : Array[String] = []
+      for i in 0..<col_count {
+        names.push(decode_utf8_lossy_bytes(stmt.column_name_bytes(i)))
+      }
+      self.prepares = self.prepares + 1
+      if self.iter_depth == 0 {
+        while self.kept.live >= self.kept_most {
+          self.kept.drop_last()
+        }
+      }
+      let p = sqlite_ffi::print_of(sql)
+      let k = KeptStmt::{
+        stmt: stmt,
+        sql: sql,
+        slot: -1,
+        names: names,
+        reads_only: stmt.readonly(),
+        print: p,
+        entry: self.raw.meter_entry(p),
+      }
+      self.kept.add(k)
+      k
+    }
+  }
+  let needed = kept.stmt.bind_parameter_count()
+  if needed != params.length() {
+    return Err(
+      SqlError::{
+        code: sqlite_ffi::SQLITE_MISUSE,
+        message: "Wrong number of parameters passed to query. Got " +
+        params.length().to_string() +
+        ", needed " +
+        needed.to_string(),
+      },
+    )
+  }
+  for i in 0..<params.length() {
+    let at = i + 1
+    let rc = match params[i] {
+      SqlArg::Null => kept.stmt.bind_null(at)
+      SqlArg::I64(v) => kept.stmt.bind_int64(at, v)
+      SqlArg::Str(s) => kept.stmt.bind_text(at, s)
+      SqlArg::Blob(b) => kept.stmt.bind_blob(at, b)
+    }
+    if rc != sqlite_ffi::SQLITE_OK {
+      reset_stmt(kept.stmt)
+      return Err(SqlError::{ code: rc, message: self.errmsg() })
+    }
+  }
+  Ok(kept)
+}
+
+/// Execute a non-query statement with zero-boxing `SqlArg` parameters; returns number of changed rows.
+/// Connections with `isolated_shared_writes == true` never touch shared `table_gen` counters.
+pub fn Db::run_args(self : Db, sql : String, params : Array[SqlArg]) -> Result[Int, SqlError] {
+  self.changed = self.changed + 1
+  let ms0 = self.meter_start()
+  let t0 = self.timing_t0(ms0)
+  let kept = match self.prepared_args(sql, params) {
+    Ok(k) => k
+    Err(e) => {
+      match self.observer {
+        Some(obs) => obs(sql, sql_args_to_json(params), -1, 0)
+        None => ()
+      }
+      self.meter_abort(ms0)
+      self.timing_finish("run", sql, t0, -1, Some(e.message))
+      return Err(e)
+    }
+  }
+  self.schema_note(sql, kept.reads_only)
+  let rc = kept.stmt.step()
+  let obs_vm = self.meter_done(kept, ms0, rc)
+  let outcome : Result[Int, SqlError] = if rc == sqlite_ffi::SQLITE_ROW {
+    Err(
+      SqlError::{
+        code: rc,
+        message: "Execute returned results - did you mean to call query?",
+      },
+    )
+  } else if rc != sqlite_ffi::SQLITE_DONE {
+    Err(self.stmt_error(rc))
+  } else {
+    Ok(self.raw.changes())
+  }
+  reset_stmt(kept.stmt)
+  self.flush_shared_writes_with(outcome is Ok(_))
+  match self.observer {
+    Some(obs) => obs(sql, sql_args_to_json(params), 0, obs_vm)
+    None => ()
+  }
+  let failed = match outcome { Ok(_) => None; Err(e) => Some(e.message) }
+  self.timing_finish("run", sql, t0, -1, failed)
+  outcome
+}
+
+/// Stream every row with zero-boxing `SqlArg` parameters and zero per-row container allocation.
+pub fn Db::each_row_args(self : Db, sql : String, params : Array[SqlArg], on_row : (RowCursor) -> Unit) -> Result[Unit, SqlError] {
+  self.each_row_args_while(sql, params, fn(cur : RowCursor) -> Bool {
+    on_row(cur)
+    true
+  })
+}
+
+/// Stream rows with zero-boxing `SqlArg` parameters until `on_row` returns `false`.
+pub fn Db::each_row_args_while(self : Db, sql : String, params : Array[SqlArg], on_row : (RowCursor) -> Bool) -> Result[Unit, SqlError] {
+  let ms0 = self.meter_start()
+  let t0 = self.timing_t0(ms0)
+  let kept = match self.prepared_args(sql, params) {
+    Ok(k) => k
+    Err(e) => {
+      match self.observer {
+        Some(obs) => obs(sql, sql_args_to_json(params), -1, 0)
+        None => ()
+      }
+      self.meter_abort(ms0)
+      self.timing_finish("all", sql, t0, -1, Some(e.message))
+      return Err(e)
+    }
+  }
+  if !kept.reads_only {
+    self.changed = self.changed + 1
+  }
+  self.schema_note(sql, kept.reads_only)
+  let len_buf = sqlite_ffi::alloc_len_buf()
+  let cur = RowCursor::{ stmt: kept.stmt, len_buf: len_buf }
+  let mut count = 0
+  self.iter_depth = self.iter_depth + 1
+  while true {
+    let rc = kept.stmt.step()
+    if rc == sqlite_ffi::SQLITE_ROW {
+      count = count + 1
+      if !on_row(cur) { break }
+    } else if rc == sqlite_ffi::SQLITE_DONE {
+      break
+    } else {
+      let _ = self.meter_done(kept, ms0, rc)
+      let err = self.stmt_error(rc)
+      self.iter_depth = self.iter_depth - 1
+      sqlite_ffi::free_ptr(len_buf)
+      reset_stmt(kept.stmt)
+      self.flush_shared_writes_with(false)
+      self.timing_finish("all", sql, t0, -1, Some(err.message))
+      return Err(err)
+    }
+  }
+  self.iter_depth = self.iter_depth - 1
+  sqlite_ffi::free_ptr(len_buf)
+  let obs_vm = self.meter_done(kept, ms0, sqlite_ffi::SQLITE_DONE)
+  reset_stmt(kept.stmt)
+  self.flush_shared_writes()
+  match self.observer {
+    Some(obs) => obs(sql, sql_args_to_json(params), count, obs_vm)
+    None => ()
+  }
+  self.timing_finish("all", sql, t0, count, None)
+  Ok(())
 }
 
 /// Execute a non-query statement with parameters; returns number of changed rows.
@@ -2565,6 +2855,29 @@ pub fn RowCursor::raw_i64(self : RowCursor, index : Int) -> Int64 {
   self.stmt.column_int64(index)
 }
 
+/// Returns the integer value strictly when SQLite's storage class for `index` is `INTEGER`.
+pub fn RowCursor::strict_i64(self : RowCursor, index : Int) -> Option[Int64] {
+  if self.stmt.column_type(index) == sqlite_ffi::COL_INTEGER {
+    Some(self.stmt.column_int64(index))
+  } else {
+    None
+  }
+}
+
+/// Returns the raw SQLite column storage class constant (`sqlite_ffi::COL_*`).
+pub fn RowCursor::col_type(self : RowCursor, index : Int) -> Int {
+  self.stmt.column_type(index)
+}
+
+/// Reads a BLOB column directly into `Bytes` reusing the cursor's length buffer (no JSON array boxing).
+pub fn RowCursor::blob(self : RowCursor, index : Int) -> Bytes {
+  if self.stmt.column_type(index) == sqlite_ffi::COL_BLOB {
+    self.stmt.column_blob_with(index, self.len_buf)
+  } else {
+    Bytes::new(0)
+  }
+}
+
 pub fn RowCursor::i64(self : RowCursor, index : Int, fallback : Int64) -> Int64 {
   match self.opt_i64(index) { Some(v) => v; None => fallback }
 }
@@ -3106,6 +3419,10 @@ pub fn Db::schema_version(self : Db) -> Result[base_codec::Json, SqlError] {
     Ok(c) => Ok(int64_to_json(c))
     Err(e) => Err(e)
   }
+}
+
+pub fn Db::schema_version_i64(self : Db) -> Result[Int64, SqlError] {
+  self.schema_cookie()
 }
 
 /// Whether `entries_target` is a valid BINARY `(thread, target)` index usable with `INDEXED BY entries_target`.
