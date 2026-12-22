@@ -75,6 +75,7 @@ export const PARAMS: Record<string, string> = {
   "widget.setState": "key:string path?:string state?:json",
   "machineSessions.list": "",
   "machineSessions.read": "runtime:string id:string limit?:number",
+  "local.give": "workspace?:string email?:string sub?:string",
   "machineSessions.continue": "runtime?:string id?:string",
   "archiving.save": "days:number slackDays:number",
   "autoChats.save": "enabled:boolean",

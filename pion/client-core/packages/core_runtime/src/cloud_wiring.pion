@@ -982,6 +982,10 @@ fn rebind_cloud_for_account(
   session_id : String,
   access : String,
 ) -> Unit {
+  if sub == LOCAL_SUB {
+    local_space_bind(sess)
+    return
+  }
   if access.length() == 0 || origin.length() == 0 {
     return
   }

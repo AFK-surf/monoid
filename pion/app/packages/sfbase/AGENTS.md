@@ -24,3 +24,11 @@
   `station: "builtin"`: never a provider run or a request made here, nor a provider's name or endpoint known here beyond
   its id). What it hears goes into the draft as an input method's words and is put in only as it ends with a
   commit, never sent; nothing of the audio is kept once handed on.
+- With nobody signed in a desktop opens this device's own space (`local_space.pion`, the core's `local_space.pion`), never
+  the sign-in page, wherever its host has a station to run (`local_door`). What the person reads there names no station,
+  Profile, preset or workspace. The door's token goes to the core alone (`local.open`): never log it, show it or keep it.
+  A station the person stopped or took away is not started again by itself, and one that keeps ending is tried
+  `local_starts_most` times, then left to them.
+- The station the app runs (`pion/app/native/station_own.h`; Windows' twin in `stillfail_station_win.c`, changed with it)
+  is a child of the app, never a login service: only 添加这台 Mac makes one. This machine's own chats go to a workspace
+  only where it is their person's alone, with no station yet (`local_join_due`); beside colleagues they stay here.

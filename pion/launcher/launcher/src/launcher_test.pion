@@ -123,6 +123,22 @@ test "ready promotes once and publication waits for both ports and retirement" {
   debug_assert(!can_publish(s) && s.exit == 42 && b.by == 30030L, "sleep")
 }
 
+test "the parent gone, a serving Pion is asked to finish its turns and one that cannot be asked stops" {
+  let s = fixture()
+  let a = child(20, 99999, Engine::{ ..empty_engine(), kind : "pion" }, 0L, 60L)
+  a.taken = true
+  a.ending = true
+  s.current = a
+  parent_ended(s, 5L)
+  debug_assert(s.stopping && s.exit == 0, "ending already: stops")
+  let n = fixture()
+  let node = child(21, -1, Engine::{ ..empty_engine(), kind : "node" }, 0L, 60L)
+  node.taken = true
+  n.current = node
+  parent_ended(n, 5L)
+  debug_assert(n.stopping, "Node stops at once")
+}
+
 test "failure delay saturates and fifth failed start exits" {
   let s = fixture()
   delay_restart(s, 10L, true)

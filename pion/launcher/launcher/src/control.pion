@@ -82,6 +82,7 @@ fn said(w : World, s : State, a : Child, t : Int64, v : json::JsonValue) -> Unit
       a.reason = "take_failed_reported"
       abandon(w, s, a, t, "did not take over: " + str(v, "failed"))
     } else if yes(v, "sleep") { stop(s, t, 42) }
+    else if yes(v, "finished") { stop(s, t, 0) }
     else if yes(v, "restartFront") && s.next.id == 0 && s.retiring.id == 0 {
       restart_front(w,s)
     } else if json::as_str(get(v, "drained")).is_some() {

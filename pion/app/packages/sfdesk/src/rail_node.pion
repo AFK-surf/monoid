@@ -1116,7 +1116,8 @@ fn rail_workspaces_node(r : view::View, src : sfbase::Source, tips : sf::TipLaye
       }, loc="src/sfdesk/rail_node.pion@stillfail")
       moved.follow_order()
     }, loc="src/sfdesk/rail_node.pion@stillfail")
-    col.show(fn() { ws() is Some(_) }, fn(row) {
+    // (none for this device's own space alone: with nobody signed in there is one place, and nothing to go to)
+    col.show(fn() { ws() is Some(_) && !sfbase::local_space_alone(src) }, fn(row) {
       let key_ref : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
       let opened = fn() {
         match key_ref.v {

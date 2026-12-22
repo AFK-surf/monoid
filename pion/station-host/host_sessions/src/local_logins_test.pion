@@ -1,0 +1,61 @@
+import "base_codec"
+import "host_mesh"
+import "station_sys"
+
+fn ll_json(text : String) -> base_codec::Json {
+  match base_codec::json_parse(text) { Ok(v) => v; Err(e) => panic(e) }
+}
+
+fn ll_viewer(ws : String, home : Bool) -> host_mesh::Viewer {
+  host_mesh::Viewer::{ ..host_mesh::local_viewer(), workspace: ws, home }
+}
+
+test "a login is taken up once, where it is signed in, readable and on no profile" {
+  let logins = match ll_json("[{\"runtime\":\"claude\",\"loggedIn\":true,\"usable\":true},{\"runtime\":\"codex\",\"loggedIn\":true,\"usable\":false}]") { Arr(xs) => xs; _ => [] }
+  if local_logins_due(ll_json("{}"), logins) != ["claude"] { panic("the readable one alone") }
+  if local_logins_due(ll_json("{\"localLogins\":[\"claude\"]}"), logins).length() != 0 { panic("one its person removed stays removed") }
+  if local_logins_due(ll_json("{\"profiles\":[{\"id\":\"machine-claude\",\"runtime\":\"claude\",\"machine\":true}]}"), logins).length() != 0 { panic("one a profile is on already") }
+}
+
+test "a login taken up for this machine's own chats serves no workspace joined later, till it is given" (w : World) {
+  let _ = station_sys::set_world(w)
+  let dir = station_sys::tmpdir() + "/sf-local-logins-" + clock_monotonic_us().to_string()
+  let _ = station_sys::mkdir_p(dir)
+  let logins = match ll_json("[{\"runtime\":\"claude\",\"loggedIn\":true,\"usable\":true,\"email\":\"lin@example.com\"}]") { Arr(xs) => xs; _ => [] }
+  if take_local_logins(w, dir, logins) != ["machine-claude"] { panic("not taken up") }
+  if take_local_logins(w, dir, logins).length() != 0 { panic("taken up twice") }
+  let one = fn() -> base_codec::Json { values(prop(base_codec::json_obj(read_config_obj(w, dir)), "profiles"))[0] }
+  let home = "01ARZ3NDEKTSV4RRFFQ69G5FAV"
+  let p = one()
+  if !profile_serves_ws(p, Some(host_mesh::LOCAL_WORKSPACE), Some(home)) { panic("not for this machine's own chats") }
+  if profile_serves_ws(p, Some(home), Some(home)) || profile_serves_ws(p, None, Some(home)) { panic("the home workspace runs on it") }
+  if profile_allowed_in_workspace(p, home, home) { panic("told to the home workspace") }
+  if profile_allowed_in_pace(p, ll_viewer(home, true), home) { panic("its pace shown in the home workspace") }
+  if give_local_login(w, dir, "claude", host_mesh::LOCAL_WORKSPACE).is_some() { panic("given by its own space") }
+  if give_local_login(w, dir, "claude", home) != Some("machine-claude") { panic("not given") }
+  if !profile_serves_ws(one(), Some(home), Some(home)) { panic("still kept from it") }
+  aas_rm(dir)
+}
+
+test "one taken off and used again here is this machine's own chats' alone, as before; asked in a workspace it is that one's" (w : World) {
+  let _ = station_sys::set_world(w)
+  let home = "01ARZ3NDEKTSV4RRFFQ69G5FAV"
+  let list = "[{\"runtime\":\"claude\",\"loggedIn\":true,\"usable\":true}]"
+  for ws in [host_mesh::LOCAL_WORKSPACE, home] {
+    let dir = station_sys::tmpdir() + "/sf-local-again-" + clock_monotonic_us().to_string()
+    let _ = station_sys::mkdir_p(dir)
+    let body = asked_profile_body("{\"runtime\":\"claude\",\"localOnly\":" + (if ws == home { "true" } else { "false" }) + "}", ws)
+    if finish_adopt_machine_profile_id(w, dir, "claude", list, body_raw=body) != Ok("machine-claude") { panic("not used again") }
+    let p = values(prop(base_codec::json_obj(read_config_obj(w, dir)), "profiles"))[0]
+    if profile_serves_ws(p, Some(home), Some(home)) != (ws == home) { panic("whose it is, asked in " + ws) }
+    aas_rm(dir)
+  }
+}
+
+test "this machine's own chats are none of a workspace's, its home one's neither" {
+  let local = base_codec::json_str(host_mesh::LOCAL_WORKSPACE)
+  let home = ll_viewer("01ARZ3NDEKTSV4RRFFQ69G5FAV", true)
+  if sees_ws(home, local) { panic("the home workspace reads them") }
+  if !sees_ws(host_mesh::local_viewer(), local) { panic("their own person does not") }
+  if sees_ws(host_mesh::local_viewer(), base_codec::json_null()) { panic("the home workspace's rows read here") }
+}

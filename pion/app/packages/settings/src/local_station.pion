@@ -107,6 +107,12 @@ pub fn local_station_said() -> String {
 }
 
 ///|
+/// What the host said of this machine's station as last heard, parsed (null where it is none).
+pub fn local_station_now() -> Option[codec::Json] {
+  Some(local_station_parsed(local_said().get()))
+}
+
+///|
 /// The id of the station this machine is (its host's, the same in every workspace it is in), "" where it is none.
 fn local_station_id() -> String {
   if !local_station_managed() {

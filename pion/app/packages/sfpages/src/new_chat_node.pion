@@ -167,7 +167,10 @@ pub fn new_chat_node(v : view::View, src : sfbase::Source, w : sfbase::Workspace
   v.reacts(fn() { new_chat_pick(going(), fn() { topic().value }) }, fn(now) {
     if now is Some(sig) { sfbase::fresh_picked_sig(sig, of=new_frame_fresh(frame)) }
   })
+  // (this device's own space: one page whatever it can do yet, local_first.pion)
+  let own = sfbase::local_space_is(w.id) && frame.stays is Option::None
   let kind = fn() {
+    if own { return NewKind::On }
     let now = view()
     match settings::field(now, "stations") {
       Some(codec::Json::Array(_)) =>
@@ -359,7 +362,8 @@ fn new_on_tree(v : view::View, on : NewOn) -> Unit {
   // takes no words, sending or with no station to start on)
   let draft = new_frame_draft(on.frame, on.w)
   let w_draft = signals::untracked(fn() { sfbase::writing(on.src, draft) })
-  if on.frame.stays is Some(_) {
+  let own = local_first_is(on)
+  if on.frame.stays is Some(_) || own {
     let armed = side_send_signal(draft)
     let auto_state = fn() {
       let snap = armed.get()
@@ -370,9 +374,12 @@ fn new_on_tree(v : view::View, on : NewOn) -> Unit {
       let quotes = w_draft.quotes.get()
       if sfbase::writing_local_seq(w_draft) != armed_seq ||
       sfbase::refs_serialized(w_draft.key, w_draft.field) != expected_text ||
-      !files.is_empty() ||
-      !quotes.is_empty() {
+      (!own && (!files.is_empty() || !quotes.is_empty())) {
         return -1
+      }
+      // (this machine's own: held till an agent on it is ready, however long that takes)
+      if own && local_first(on) != LocalFirst::Ready {
+        return 0
       }
       let addr = on.address()
       let nv = (on.view)()
@@ -407,7 +414,7 @@ fn new_on_tree(v : view::View, on : NewOn) -> Unit {
           guard snap is Some((armed_seq, expected_text)) else { return }
           if sfbase::writing_local_seq(w_draft) != armed_seq ||
           sfbase::refs_serialized(w_draft.key, w_draft.field) != expected_text ||
-          !signals::untracked(fn() { w_draft.files.get().is_empty() && w_draft.quotes.get().is_empty() }) {
+          (!own && !signals::untracked(fn() { w_draft.files.get().is_empty() && w_draft.quotes.get().is_empty() })) {
             return
           }
           let addr = signals::untracked(fn() { on.address() })
@@ -418,7 +425,7 @@ fn new_on_tree(v : view::View, on : NewOn) -> Unit {
       }
     })
   }
-  let composes = fn() { !(on.going)() && !((on.held)() && on.address() == "") }
+  let composes = fn() { !(on.going)() && (own || !((on.held)() && on.address() == "")) }
   ui::paths_into(v, w_draft.field, fn(paths) {
     if signals::untracked(composes) {
       sfbase::files_into_many(draft, sfbase::finder_dragged(on.src, paths))
@@ -444,7 +451,8 @@ fn new_on_tree(v : view::View, on : NewOn) -> Unit {
     |> ignore
     // (wide, as much room over the scene and the composer as under them; narrow, none: the scene takes it all)
     col.box(fn(over) {
-      over.grow(.By(fn() { if wide() { 1.0 } else { 0.0 } }), loc="src/sfpages/new_chat_node.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfpages/new_chat_node.pion@stillfail") |> ignore
+      // (this device's own, higher: more under the composer than over it, and no picture)
+      over.grow(.By(fn() { if wide() { if own { 0.32 } else { 1.0 } } else { 0.0 } }), loc="src/sfpages/new_chat_node.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfpages/new_chat_node.pion@stillfail") |> ignore
     }, loc="src/sfpages/new_chat_node.pion@stillfail")
     |> ignore
     // (narrow, all that is left over the band, the scene scrolled where it does not fit; wide, as tall as the scene)
@@ -512,6 +520,11 @@ fn new_on_tree(v : view::View, on : NewOn) -> Unit {
         // goes by what the core says as ever; its notices as wide as the column is laid out, `room`)
         held.show(wide, at_once=true, fn(wd) {
           wd.lines_up(.Is(Some(.Middle)), loc="src/sfpages/new_chat_node.pion@stillfail").gap(.Is(ui::Space::px(.S2_5)), loc="src/sfpages/new_chat_node.pion@stillfail") |> ignore
+          if own {
+            wd.width(.By(fn() { Some(room.width()) }), loc="src/sfpages/new_chat_node.pion@stillfail") |> ignore
+            local_first_node(wd, on, fn() { room.width() })
+            return
+          }
           wd.show(fn() { !(on.held)() }, at_once=true, fn(n) {
             n.lines_up(.Is(Some(.Middle)), loc="src/sfpages/new_chat_node.pion@stillfail") |> ignore
             new_notices_node(n, on, fn() { room.width() })
@@ -568,6 +581,11 @@ fn new_scene_node(s : view::View, on : NewOn, wide : () -> Bool) -> Unit {
     // (narrow alone: there at once as the page is laid out another way, #5767; what is in it by what the core says)
     c.show(fn() { !wide() }, at_once=true, fn(nw) {
       nw.lines_up(.Is(Some(.Middle)), loc="src/sfpages/new_chat_node.pion@stillfail") |> ignore
+      if local_first_is(on) {
+        nw.width_share(.Is(1.0), loc="src/sfpages/new_chat_node.pion@stillfail") |> ignore
+        nw.by_room(fn(x, room) { local_first_node(x, on, fn() { room.width() }) }, loc="src/sfpages/new_chat_node.pion@stillfail") |> ignore
+        return
+      }
       nw.show(fn() { problem() != "" }, fn(b) {
         sf::style_node(b, fn() { new_problem_box() }, loc="src/sfpages/new_chat_node.pion@stillfail")
         sf::words_node(b, problem, fn() { if (on.held)() { new_error } else { new_status } }, loc="src/sfpages/new_chat_node.pion@stillfail").words_centered(.Is(true), loc="src/sfpages/new_chat_node.pion@stillfail") |> ignore
@@ -607,6 +625,8 @@ struct NewOn {
 /// Whether its composer takes nothing now (new_composer_place's `locked`): while its stations are read, where there is
 /// none to start on or they could not be read; else where nothing can run it.
 fn NewOn::locked(self : NewOn) -> Bool {
+  // (this device's own takes words from the first: what is sent before it can run is held, local_first_send)
+  if local_first_is(self) { return false }
   new_locked(self.held, self.error, self.view, fn() { self.address() })
 }
 
@@ -745,7 +765,11 @@ fn new_choosers_node(row : view::View, on : NewOn, floating : Bool) -> Unit {
     // (short of room, what each choice may leave out leaves first, in the order they say (new_drop_station_name,
     // preset_drop_words, the model's parts): View::fits)
     r.min_width(.Is(Some(0.0)), loc="src/sfpages/new_chat_node.pion@stillfail").fits(.Is(true), loc="src/sfpages/new_chat_node.pion@stillfail") |> ignore
-    if held {
+    if local_first_is(on) {
+      if held { return }
+      local_folder_control_node(r, on, floating)
+      if waiting || none { return }
+    } else if held {
       // (a made-up station's and model's, in their bones)
       sf::waiting_node(r, fn(b) {
         b.row(.Is(true), loc="src/sfpages/new_chat_node.pion@stillfail").gap(.Is(ui::Space::px(.S1_5)), loc="src/sfpages/new_chat_node.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/new_chat_node.pion@stillfail") |> ignore
@@ -754,12 +778,13 @@ fn new_choosers_node(row : view::View, on : NewOn, floating : Bool) -> Unit {
       }, error=on.error, note=fn() { sf::WaitNote::{ reading: (on.error)() == "", text: "", failing: [] } }, loc="src/sfpages/new_chat_node.pion@stillfail")
       return
     }
-    new_chat_folder_capsule(r, on.src, on.w.id, folder, floating)
+    let own = local_first_is(on)
+    if !own { new_chat_folder_capsule(r, on.src, on.w.id, folder, floating) }
     // (预设 none where the workspace's org hid presets from the person)
-    if presets {
+    if presets && !own {
       new_preset_control_node(r, on, address, floating)
     }
-    if named {
+    if named && !own {
       new_station_control_node(r, on, on.station, on.view, floating)
     }
     if waiting {
@@ -1019,7 +1044,8 @@ fn new_preset_control_node(parent : view::View, on : NewOn, address : String, fl
 /// page becomes its chat: the chat's composer is where it was. Held on no station (none started on yet, the stations'
 /// first value not come): its room as it will be, nothing of it shown or in use.
 fn new_composer_place_node(c : view::View, on : NewOn, roomy : () -> Bool) -> Unit {
-  let away = fn() { (on.going)() || ((on.held)() && on.address() == "") }
+  let own = local_first_is(on)
+  let away = fn() { (on.going)() || (!own && (on.held)() && on.address() == "") }
   // (narrow, its choices in glass over it, at its foot with it: drawn with its top as it opens; wrap in a child box so
   // we never clobber composer_node's over_drawn offset on `r`, while holding pre-send multi-line height via
   // fresh_over_held and fading out smoothly along choices_out; the same as the page leaves, its composer gone)
@@ -1071,7 +1097,7 @@ fn new_composer_place_node(c : view::View, on : NewOn, roomy : () -> Bool) -> Un
         }, loc="src/sfpages/new_chat_node.pion@stillfail")
       }),
       locked: fn() { on.locked() },
-      send: fn(d) { new_send_node(on, signals::untracked(address), signals::untracked(name), d) },
+      send: fn(d) { if !local_first_send(on, d) { new_send_node(on, signals::untracked(address), signals::untracked(name), d) } },
       starting: fn() { new_frame_fresh(on.frame).starting.get() },
       // (narrow, its choices over it: over_choices)
       over_it: Some(over_choices),
@@ -1110,7 +1136,7 @@ fn new_place_ahead(n : view::View, on : NewOn, address : () -> String) -> Unit {
 /// Whether the new-chat view currently has any notice line (quota spent, station down, or safeModeBlock).
 fn has_new_notice(on : NewOn) -> Bool {
   let v = (on.view)()
-  settings::text(v, "spent") != "" || settings::flag(v, "down") || settings::field(v, "safeModeBlock") is Some(codec::Json::Object(_))
+  settings::text(v, "spent") != "" || (settings::flag(v, "down") && !local_first_is(on)) || settings::field(v, "safeModeBlock") is Some(codec::Json::Object(_))
 }
 
 ///|
@@ -1127,7 +1153,7 @@ fn new_notices_node(n : view::View, on : NewOn, width : () -> Double) -> Unit {
       }, loc="src/sfpages/new_chat_node.pion@stillfail")
     }
     line(fn() { settings::text((on.view)(), "spent") != "" }, fn() { settings::text((on.view)(), "spent") })
-    line(fn() { settings::flag((on.view)(), "down") }, fn() {
+    line(fn() { settings::flag((on.view)(), "down") && !local_first_is(on) }, fn() {
       sf::t("web-main.newChat.down", args=[("name", new_station_words((on.station)()))])
     })
     box.show(fn() { settings::field((on.view)(), "safeModeBlock") is Some(codec::Json::Object(_)) }, fn(b) {
@@ -1158,7 +1184,8 @@ fn new_offer_node(c : view::View, on : NewOn, style : ui::Style) -> Unit {
 /// a made-up one in its bones, still once what they wait on failed).
 fn new_head_node(c : view::View, on : NewOn, wide : () -> Bool) -> Unit {
   // (320 wide, 230 narrow: the same picture, its size bound to how the page is laid out)
-  c.pick(fn() { sf::theme().dark }, at_once=true, fn(a, dark) {
+  let own = local_first_is(on)
+  if !own { c.pick(fn() { sf::theme().dark }, at_once=true, fn(a, dark) {
     let name = if dark { "illus_new_chat_dark" } else { "illus_new_chat" }
     let w_now = fn() {
       if wide() {
@@ -1172,7 +1199,7 @@ fn new_head_node(c : view::View, on : NewOn, wide : () -> Bool) -> Unit {
     .width(.By(fn() { Some(w_now()) }), loc="src/sfpages/new_chat_node.pion@stillfail")
     .height(.By(fn() { Some(sf::drawable_height(name, w_now())) }), loc="src/sfpages/new_chat_node.pion@stillfail")
     |> ignore
-  }, loc="src/sfpages/new_chat_node.pion@stillfail")
+  }, loc="src/sfpages/new_chat_node.pion@stillfail") }
   c.box(fn(h) {
     sf::style_node(h, fn() { new_heading_box() }, loc="src/sfpages/new_chat_node.pion@stillfail")
     sf::words_node(h, fn() { sf::t("android-chat.new.heading") }, fn() { new_title }, loc="src/sfpages/new_chat_node.pion@stillfail").words_centered(.Is(true), loc="src/sfpages/new_chat_node.pion@stillfail") |> ignore
@@ -1180,6 +1207,14 @@ fn new_head_node(c : view::View, on : NewOn, wide : () -> Bool) -> Unit {
   |> ignore
   c.box(fn(s) {
     sf::style_node(s, fn() { new_sub_box() }, loc="src/sfpages/new_chat_node.pion@stillfail")
+    if own {
+      s.box(fn(b) {
+        b.min_width(.Is(Some(0.0)), loc="src/sfpages/new_chat_node.pion@stillfail") |> ignore
+        sf::words_node(b, fn() { local_first_sub(on) }, fn() { new_sub }, loc="src/sfpages/new_chat_node.pion@stillfail").words_centered(.Is(true), loc="src/sfpages/new_chat_node.pion@stillfail") |> ignore
+      }, loc="src/sfpages/new_chat_node.pion@stillfail")
+      |> ignore
+      return
+    }
     s.pick(on.held, at_once=true, fn(b, held) {
       b.min_width(.Is(Some(0.0)), loc="src/sfpages/new_chat_node.pion@stillfail") |> ignore
       if held {

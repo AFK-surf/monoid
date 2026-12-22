@@ -2853,6 +2853,7 @@ fn made_fixture(mode : String) -> Fixture {
 ///|
 /// A source of made-up chats (see the top of this file for `mode`).
 pub fn fixture(mode : String) -> sfbase::Source {
+  if mode.starts_with("newchat-local") { return local_fixture(mode) }
   fixture_answers.clear()
   fix_records_seed(mode)
   paged_days.v = Option::None

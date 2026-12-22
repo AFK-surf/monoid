@@ -211,6 +211,8 @@ pub fn ClientCore::autodial_targets(self : ClientCore, only_workspace : Option[S
   for wi in 0..<ws_ids.length() {
     let ws = ws_ids[wi]
     if only_workspace is Some(w) && w != ws { continue }
+    // (this device's own space: its station answers on its local door, never over the mesh)
+    if ws == LOCAL_WORKSPACE { continue }
     // P1-4: EnterpriseHubOnly workspaces never auto-dial direct P2P links.
     if self.trust_mode_of(ws).hub_only() {
       continue

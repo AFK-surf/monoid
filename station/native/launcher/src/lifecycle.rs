@@ -1383,6 +1383,11 @@ impl<O: Os> Lifecycle<O> {
                 self.exit = SLEEP_EXIT;
                 self.stop();
             }
+        } else if message["finished"] == true {
+            if slot == Slot::Current && self.stopping.is_none() {
+                log::info("the parent ended and no turn runs any more; stopping");
+                self.stop();
+            }
         } else if message["restartFront"] == true {
             if slot == Slot::Current {
                 self.restart_front();
@@ -2168,11 +2173,26 @@ impl<O: Os> Lifecycle<O> {
         {
             self.parent_at = Some(now + self.times.parent);
             if self.os.parent_gone() {
-                log::info("parent ended; stopping");
-                self.parent_at = None;
-                self.stop();
+                self.parent_ended();
             }
         }
+    }
+
+    /// The app that ran this station is gone (--with-parent): the turns under way finish first. The station is asked at
+    /// each look (one taken over since is asked too) and says `finished` once none runs; one that cannot be asked (Node
+    /// knows no such ask) stops now.
+    fn parent_ended(&mut self) {
+        if self.stopping.is_none()
+            && let Some(node) = self.current.as_ref()
+            && node.is_pion
+            && node.taken
+        {
+            node.process.tell("finish");
+            return;
+        }
+        log::info("parent ended; stopping");
+        self.parent_at = None;
+        self.stop();
     }
 
     /// When the Pion serving will have served `Times::stable` since it was ready, having taken over (its release's
@@ -3067,6 +3087,23 @@ mod tests {
         assert!(station.stopping.is_none());
         station.pass(MS);
         assert!(station.stopping.is_some());
+        assert_eq!(station.told(node), ["stop"]);
+        station.ended(node, EXITED_0);
+        assert_eq!(station.finished(), Some(0));
+    }
+
+    #[test]
+    fn with_parent_a_pion_station_finishes_its_turns_first() {
+        let mut station = pion_station("parent-finish", "0.1.0", true);
+        station.parent_at = Some(station.os.now + s(2));
+        let node = station.last();
+        station.up(Slot::Current, "0.1.0", 5000);
+        station.os.parent_gone = true;
+        station.pass(s(2));
+        station.pass(s(2));
+        assert_eq!(station.told(node), ["finish", "finish"]);
+        assert!(station.stopping.is_none(), "a turn runs: it goes on");
+        station.heard(node, vec![json!({"finished": true})]);
         assert_eq!(station.told(node), ["stop"]);
         station.ended(node, EXITED_0);
         assert_eq!(station.finished(), Some(0));

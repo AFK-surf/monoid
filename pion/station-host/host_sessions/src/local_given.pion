@@ -1,0 +1,90 @@
+import "base_codec"
+import "host_http"
+import "host_mesh"
+import "host_upkeep"
+import "sql_db"
+import "station_common"
+import "station_store"
+
+// This machine's own chats given to a workspace of their person's alone (POST /local/given, asked by the app with no
+// account as it makes that workspace for someone who just signed in): theirs there from then on, on every device of
+// theirs, under their own address in place of LOCAL_PERSON's, with the machine's logins taken up for them.
+//
+// Said before the station is in the workspace (`localTo` in config.json, so a restart between keeps it), done as the
+// workspace's first ask comes: whoever asks was let in by then, and what they read holds the chats already. Only the app
+// here can ask it (its viewer is LOCAL_WORKSPACE's), so nobody in a workspace ever takes a machine's chats; and only
+// for a workspace its person made for themselves: beside colleagues they stay here (sfpages' local_first.pion).
+
+struct LocalTo {
+  workspace : String
+  email : String
+  sub : String
+}
+
+fn local_to_of(cfg : base_codec::Json) -> Option[LocalTo] {
+  let to = prop(cfg, "localTo")
+  let t = LocalTo::{ workspace: field(to, "workspace"), email: field(to, "email"), sub: field(to, "sub") }
+  if t.workspace == "" || t.workspace == host_mesh::LOCAL_WORKSPACE || t.email == "" || t.sub == "" { None } else { Some(t) }
+}
+
+fn local_to_kept(w : World, data : String) -> Option[LocalTo] {
+  local_to_of(base_codec::json_obj(read_config_obj(w, data)))
+}
+
+fn local_to_keep(w : World, data : String, to : Option[LocalTo]) -> Result[Unit, String] {
+  host_upkeep::update_config(w, data, fn(fs : Array[(String, base_codec::Json)]) -> Result[Bool, String] {
+    base_codec::json_obj_set(fs, "localTo", match to {
+      Some(t) => base_codec::json_obj([("workspace", base_codec::json_str(t.workspace)), ("email", base_codec::json_str(t.email)), ("sub", base_codec::json_str(t.sub))])
+      None => base_codec::json_null()
+    })
+    Ok(true)
+  })
+}
+
+/// POST /local/given {workspace, email, sub}: kept, to be done as that workspace first asks. None where it is not that.
+fn local_given_route(w : World, data : String, ask : host_mesh::MemberAsk) -> Option[(host_http::Reply, Option[LocalTo])] {
+  if path_of(ask) != "/local/given" { return None }
+  if ask.method != "POST" || ask.viewer.workspace != host_mesh::LOCAL_WORKSPACE { return Some((said(404, "not found"), None)) }
+  let body = match base_codec::json_parse(ask.body) { Ok(v) => v; Err(_) => base_codec::json_null() }
+  match local_to_of(base_codec::json_obj([("localTo", body)])) {
+    None => Some((said(400, "workspace, email and sub"), None))
+    Some(t) => match local_to_keep(w, data, Some(t)) {
+      Ok(_) => Some((reply(200, "{\"ok\":true}"), Some(t)))
+      Err(e) => Some((said(500, e), None))
+    }
+  }
+}
+
+/// The chats put in the workspace they were given to, in one write; how many sessions they are.
+fn local_chats_given(db : sql_db::Db, to : LocalTo) -> Result[Int, String] {
+  let done = db.tx(fn(t : sql_db::Db) -> Result[Int, sql_db::SqlError] {
+    let from = base_codec::json_str(host_mesh::LOCAL_PERSON)
+    let email = base_codec::json_str(station_common::ascii_lower(to.email.trim()))
+    let mine = "SELECT key FROM sessions WHERE ws = ?3"
+    let threads = "SELECT thread FROM thread_sessions WHERE session IN (" + mine + ")"
+    let args = [email, from, base_codec::json_str(host_mesh::LOCAL_WORKSPACE)]
+    let _ = t.run("UPDATE entries SET author = ?1 WHERE author = ?2 AND author_kind = 'person' AND thread IN (" + threads + ")", args)?
+    let _ = t.run("UPDATE threads SET created_by = ?1 WHERE created_by = ?2 AND id IN (" + threads + ")", args)?
+    for table in ["pins", "dismissed", "kept_chats"] {
+      let of = if table == "pins" { "session IN (" + mine + ")" } else { "thread IN (" + threads + ")" }
+      let _ = t.run("UPDATE OR IGNORE " + table + " SET viewer = ?1 WHERE viewer = ?2 AND " + of, args)?
+    }
+    let _ = t.run(
+      "UPDATE session_creators SET email_lower = ?1, sub = ?4 WHERE email_lower = ?2 AND session_key IN (" + mine + ")",
+      [args[0], args[1], args[2], base_codec::json_str(to.sub)],
+    )?
+    let moved = station_store::set_sessions_ws(t, Some(host_mesh::LOCAL_WORKSPACE), Some(to.workspace))?
+    Ok(moved.length())
+  })
+  match done { Ok(n) => Ok(n); Err(e) => Err(e.message) }
+}
+
+/// Done now: the chats, then the profiles that were these chats' alone; whether anything of it is left to do.
+fn local_given_done(w : World, db : sql_db::Db, data : String, to : LocalTo) -> Bool {
+  match local_chats_given(db, to) {
+    Err(e) => { host_upkeep::station_log_warn(w, "sessions", "this machine's own chats not given yet", [("error", base_codec::json_str(e))]); return false }
+    Ok(n) => host_upkeep::station_log_info(w, "sessions", "this machine's own chats given to a workspace", [("sessions", base_codec::json_int(n))])
+  }
+  let _ = give_local_login(w, data, "", to.workspace)
+  local_to_keep(w, data, None) is Ok(_)
+}

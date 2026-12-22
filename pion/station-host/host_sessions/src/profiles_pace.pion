@@ -38,6 +38,7 @@ let PACE_SPEED_QUARTER_HOURS : Int64 = 8L
 fn profile_allowed_in_pace(p : base_codec::Json, viewer : host_mesh::Viewer, home : String, console_only~ : Bool = false) -> Bool {
   if console_only && !is_pool_borrowed_profile(p) { return false }
   let ws = if viewer.workspace != "" { viewer.workspace } else { home }
+  if kept_local(p, ws) { return false }
   if station_drivers::custom_acp(p) && (!viewer.home || (ws != "" && ws != home)) { return false }
   if ws == "" { return true }
   let share = prop(p, "share")
@@ -1003,7 +1004,7 @@ fn ProfileCreateJob::run(self : ProfileCreateJob, w : World) -> Unit {
     }
     apply_served_create_fields(fields, served_models)
     if self.runtime != "" { fields.push(("runtime", base_codec::json_str(self.runtime))) }
-    for k in ["models", "enabled", "priority", "workspaces", "withheld", "disabledModels", "maxConcurrentSessions"] {
+    for k in ["models", "enabled", "priority", "workspaces", "withheld", "disabledModels", "maxConcurrentSessions", "localOnly"] {
       match base_codec::json_get(body, k) { Some(v) if !(v is Null) => fields.push((k, v)); _ => () }
     }
     list.push(base_codec::json_obj(fields))
@@ -1147,7 +1148,7 @@ fn adopt_machine_profile_config(
 
 // P1-4 & P2 R5: Persist validated manager fields on machine profile (excluding `enabled`, matching PUT machine rule).
 fn append_profile_manager_fields(fields : Array[(String, base_codec::Json)], body : base_codec::Json) -> Unit {
-  for k in ["priority", "workspaces", "withheld", "disabledModels", "maxConcurrentSessions"] {
+  for k in ["priority", "workspaces", "withheld", "disabledModels", "maxConcurrentSessions", "localOnly"] {
     match base_codec::json_get(body, k) { Some(v) if !(v is Null) => fields.push((k, v)); _ => () }
   }
 }

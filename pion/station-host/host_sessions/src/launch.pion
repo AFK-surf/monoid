@@ -432,6 +432,7 @@ fn profile_allowed_in(raw : base_codec::Json, prof : station_drivers::Profile, w
   match at {
     None => true
     Some(a) => {
+      if kept_local(raw, a) { return false }
       if station_drivers::custom_acp_driver(prof) && home != Some(a) { return false }
       let share = prop(raw, "share")
       if prop(share, "borrowed") is Bool(true) {
@@ -909,6 +910,8 @@ fn fresh_id() -> String {
 }
 
 fn full_member(cloud : base_codec::Json, wanted : Option[String]) -> Bool {
+  // (this machine's own chats: its station is theirs whether or not it is in a workspace)
+  if wanted == Some(host_mesh::LOCAL_WORKSPACE) { return true }
   let home = field(cloud,"workspace")
   if home=="" || !matches_null(prop(cloud,"removed_at")) { return false }
   let ws = wanted.unwrap_or(home)
@@ -922,6 +925,7 @@ fn full_member(cloud : base_codec::Json, wanted : Option[String]) -> Bool {
 }
 
 fn session_member(w : World, data : String, ws : Option[String]) -> Bool {
+  if ws == Some(host_mesh::LOCAL_WORKSPACE) { return true }
   match disk_json(w,data+"/mesh/cloud.json") { Ok(cloud) => full_member(cloud,ws); _ => false }
 }
 

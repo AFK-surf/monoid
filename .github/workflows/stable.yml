@@ -18,6 +18,8 @@ env:
   # Bound stalled Git HTTPS pack transfers so actions/checkout@v5 retries instead of hanging until 5m cancel.
   GIT_HTTP_LOW_SPEED_LIMIT: '1024'
   GIT_HTTP_LOW_SPEED_TIME: '20'
+  # A stable desktop app never goes out without the station it runs with nobody signed in (scripts/app-station.ts).
+  STILLFAIL_STATION_REQUIRED: '1'
 jobs:
   plan:
     if: github.repository_owner == 'AFK-surf' && github.ref == 'refs/heads/main'

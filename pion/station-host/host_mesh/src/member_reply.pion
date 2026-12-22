@@ -66,6 +66,7 @@ fn Plane::member_told(self : Plane, token : Int64, status : Int, kind : String, 
     }
     None => ()
   }
+  if self.local_told(token, status, kind, body) { return }
   match self.hub.members.get(token) {
     Some(id) => {
       self.hub_result(self.hub.streams[id], status, kind, body, true, true)
@@ -98,6 +99,7 @@ fn Plane::members_tick(self : Plane, now : Int64, secs : Int64) -> Unit {
     match self.members.doors.get(conn) { Some(door) => self.member_close(door, 0, if said != "" { said } else { "closed" }); None => { let _ = self.members.closing_why.remove(conn) } }
   }
   self.members.builds.tick(self.client.store, now, secs)
+  self.local_tick(now)
   for token in self.members.asked.keys() {
     let a = self.members.asked[token]
     if a.deadline <= now {

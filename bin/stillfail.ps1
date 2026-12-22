@@ -192,7 +192,7 @@ function Uninstall([bool] $purge) {
     Remove-Item -LiteralPath $full -Recurse -Force -ErrorAction SilentlyContinue
     Write-Host "stillfail: uninstalled, $full removed"
   } else {
-    foreach ($part in @('app', 'app.failed', 'app.before-replace', 'node', 'helper', 'run', 'windows.json')) {
+    foreach ($part in @('app', 'app.failed', 'app.before-replace', 'bundled', 'node', 'helper', 'run', 'windows.json')) {
       Remove-Item -LiteralPath (Join-Path $full $part) -Recurse -Force -ErrorAction SilentlyContinue
     }
     Get-ChildItem -LiteralPath $full -Directory -Filter 'app.old*' -ErrorAction SilentlyContinue | Remove-Item -Recurse -Force -ErrorAction SilentlyContinue

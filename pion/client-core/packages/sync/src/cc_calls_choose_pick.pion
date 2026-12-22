@@ -1057,7 +1057,7 @@ fn ClientCore::call_choose(self : ClientCore, id : Int64, call_name : String, ra
       let made = fn(at : Option[ChoosePlacement]) -> protocol::CoreEvent {
         let carry = match at { Some(p) => p.carry; None => None }
         match self.choose_create(station, of_name, carry) {
-          Ok(ask) => self.choose_create_made(id, station, of_name, key, ask, project=cj_string(params, "project"),folder=cj_string(params,"folder"))
+          Ok(ask) => self.choose_create_made(id, station, of_name, key, ask, project=cj_string(params, "project"),folder=cj_string(params,"folder"),cwd=cj_string(params, "cwd"))
           Err(e) => protocol::CoreEvent::Err(id, e)
         }
       }
@@ -1226,7 +1226,7 @@ fn ClientCore::call_choose(self : ClientCore, id : Int64, call_name : String, ra
 
 /// `newChat.create` once its station stands (cc_choose_place.pion): asked of `station` with `ask` by `key` (the topic's
 /// `next`, else one made now), looked at again where it waited (`write_refused`).
-fn ClientCore::choose_create_made(self : ClientCore, id : Int64, station : String, of_name : String, key : String, picked : base_codec::Json, project~ : Option[String] = None, folder~ : Option[String] = None) -> protocol::CoreEvent {
+fn ClientCore::choose_create_made(self : ClientCore, id : Int64, station : String, of_name : String, key : String, picked : base_codec::Json, project~ : Option[String] = None, folder~ : Option[String] = None, cwd~ : Option[String] = None) -> protocol::CoreEvent {
   let ws = choose_scope_of(station)
   let pid = j_str(shared_field(picked, "presetCopy"), "id")
   let personal = self.folder_scopes.contains(ws) || folder.is_some()
@@ -1252,6 +1252,8 @@ fn ClientCore::choose_create_made(self : ClientCore, id : Int64, station : Strin
       _ => j_set_field(picked, "autoProject", base_codec::json_bool(false))
     }
   }
+  // (this machine's own chats alone: the folder of it one works in, `cwd`)
+  let ask = match cwd { Some(dir) if dir != "" && ws == LOCAL_WORKSPACE => j_set_field(ask, "cwd", base_codec::json_str(dir)); _ => ask }
   match self.write_refused(station) {
     Some(e) => return protocol::CoreEvent::Err(id, e)
     None => ()

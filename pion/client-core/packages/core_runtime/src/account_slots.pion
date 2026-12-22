@@ -114,6 +114,9 @@ struct SlotSet {
   /// Immutable auth_epoch baseline published at startup (`wire_runtime_auth_epoch`) and accounts already checked
   /// once in this process so secondary-slot recovery fires even after primary bumps without re-bumping on remount.
   mut startup_auth_epoch_base : Int64
+  /// This device's own space (`local_space.pion`): whether it is open, and its station's door as the app last said it.
+  mut local_open : Bool
+  mut local_door : Option[LocalDoor]
   auth_epoch_checked_subs : Map[String, Bool]
 }
 
@@ -150,6 +153,8 @@ fn SlotSet::new() -> SlotSet {
     keys_shown: None,
     adb_fetching: Map::new(),
     startup_auth_epoch_base: 0L,
+    local_open: false,
+    local_door: None,
     auth_epoch_checked_subs: Map::new(),
   }
 }
@@ -1122,6 +1127,7 @@ fn add_account_slot_k(
       Some(slot)
     }
     slot_opened(dev, new_stored.sub, opened)
+    if opened.is_some() { local_space_settle(dev) }
     done()
   })
 }

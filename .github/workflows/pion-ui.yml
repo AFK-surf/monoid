@@ -517,6 +517,9 @@ jobs:
             # what the desktop hosts' local_station says, kept and looked at on a thread of its own (POSIX threads)
             cc -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined -Ipion/app/native pion/app/native/station_snap_test.c -lpthread -o "$RUNNER_TEMP/station_snap_test"
             "$RUNNER_TEMP/station_snap_test"
+            # the station the app runs itself: its release unpacked, its door, its end, the login shell's PATH
+            cc -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined -pthread -Ipion/app/native pion/app/native/station_own_test.c -o "$RUNNER_TEMP/station_own_test"
+            "$RUNNER_TEMP/station_own_test"
             cc -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined -Ipion/app/native pion/app/native/station_with_app_test.c -o "$RUNNER_TEMP/station_with_app_test"
             "$RUNNER_TEMP/station_with_app_test"
             # the Windows installer's dialog words: LANGID mapping and format safety (setup_lang.h, pure C)

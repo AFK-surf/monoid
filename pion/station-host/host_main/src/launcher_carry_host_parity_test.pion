@@ -73,6 +73,12 @@ test "parity(launcher-carry): new launcher emits heartbeat and carry frames, and
   debug_assert(ch.handed_over.load() == 0, "drain must leave handed_over == 0")
   debug_assert(said.length() == 1 && said[0].contains("\"drained\":\"idle\""), "drain replied")
 
+  // The app gone (--with-parent): answered only once no turn runs, never stopping by itself.
+  debug_assert(ch.handle_control_line("{\"op\":\"finish\"}", say_fn, hup_fn, freeze_fn, apply_fn, working=fn() -> Bool { true }) == Ok(true), "finish ok")
+  debug_assert(said.length() == 1, "a turn runs: nothing said")
+  debug_assert(ch.handle_control_line("{\"op\":\"finish\"}", say_fn, hup_fn, freeze_fn, apply_fn) == Ok(true), "finish ok")
+  debug_assert(said.length() == 2 && said[1] == "{\"finished\":true}", "none runs: finished")
+
   // Carried frame flips handed_over to 1 and stores carried payload.
   debug_assert(
     ch.handle_control_line("{\"op\":\"carried\",\"carried\":{\"vault\":{\"held\":[2]}}}", say_fn, hup_fn, freeze_fn, apply_fn) == Ok(true),
@@ -86,5 +92,5 @@ test "parity(launcher-carry): new launcher emits heartbeat and carry frames, and
   let mut stop_retired = 0
   debug_assert(ch.handle_control_line("{\"op\":\"stop\"}", say_fn, hup_fn, freeze_fn, apply_fn, on_retire=fn(handover : Bool) -> Unit { stop_retired = if handover { 2 } else { 1 } }) == Ok(false), "stop ends loop")
   debug_assert(stop_retired == 1, "stop retires presence as a plain stop")
-  debug_assert(said.length() == 2 && said[1].contains("\"carry\"") && said[1].contains("\"held\":[2]"), "new launcher emitted carry frame: " + said.join(" | "))
+  debug_assert(said.length() == 3 && said[2].contains("\"carry\"") && said[2].contains("\"held\":[2]"), "new launcher emitted carry frame: " + said.join(" | "))
 }

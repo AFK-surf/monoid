@@ -22,12 +22,9 @@ import "view"
 // moved to 00_init_order.pion: machine_sessions_asked
 
 ///|
-/// The offer as nodes in `parent`, of the station `station()` names (`name()` its name, ""
-/// this machine): the sessions its machine kept asked once a station, as it is first made for it; shown once it has
-/// any, its mark and words quiet till the hand is on it; pressed, their list (open_machine_sessions).
-
-pub fn machine_sessions_offer_node(parent : view::View, core : Core, station : () -> String, name : () -> String, loc~ : String = "") -> Unit {
-  // (asked once a station, as the page is first made on it: as the answer comes, it shows)
+/// The sessions of station `station`'s own agents, asked once a station, as what shows them (`parent`) is first made on
+/// it: as the answer comes, it shows (machine_sessions_of).
+pub fn machine_sessions_ask(parent : view::View, core : Core, station : () -> String) -> Unit {
   parent.reacts(station, fn(st) {
     guard st != "" && !collections::ordered_map_contains_mapkey(machine_sessions_asked, st) else { return }
     machine_sessions_asked.set(st, true)
@@ -38,6 +35,21 @@ pub fn machine_sessions_offer_node(parent : view::View, core : Core, station : (
       }
     })
   })
+}
+
+///|
+/// What station `station`'s own agents ran, the latest first, as its answer said it (none before).
+pub fn machine_sessions_of(station : String) -> Array[codec::Json] {
+  machine_sessions.get(station).unwrap_or([])
+}
+
+///|
+/// The offer as nodes in `parent`, of the station `station()` names (`name()` its name, ""
+/// this machine): the sessions its machine kept asked once a station, as it is first made for it; shown once it has
+/// any, its mark and words quiet till the hand is on it; pressed, their list (open_machine_sessions).
+
+pub fn machine_sessions_offer_node(parent : view::View, core : Core, station : () -> String, name : () -> String, loc~ : String = "") -> Unit {
+  machine_sessions_ask(parent, core, station)
   let words = fn() {
     fill("android-chat.new.machine.offer", [("station", if name() == "" { tr("android-chat.new.machine.here") } else { name() })])
   }
@@ -364,7 +376,7 @@ pub fn open_machine_sessions(core : Core, station : String, name : String) -> Un
 /// sliding in over the list in the same dialog or sheet, back sliding it off, the list as it was left): what was said in it, the latest at the bottom, the list
 /// standing at its end as it comes (`machineSessions.read`); 继续 makes the chat that goes on with it
 /// (`machineSessions.continue`) and opens it. Where it ran and how long ago under its title.
-fn look_at_machine_session(core : Core, station : String, s : codec::Json) -> Unit {
+pub fn look_at_machine_session(core : Core, station : String, s : codec::Json) -> Unit {
   let sv = Some(s)
   let said : signals::Signal[Option[(Array[codec::Json], Int)]] = signals::signal(Option::None)
   let error : signals::Signal[String] = signals::signal("", same=fn(a, b) { a == b })
