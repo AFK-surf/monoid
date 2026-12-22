@@ -14,7 +14,7 @@ import "views"
 /// after one answered or what it brought could not be written.
 /// `held_at`: the head a view said, the cloud not read where no station's word counted but the lock is held that far
 /// by then (pulled meanwhile as the cloud told of it): nothing more to read of it.
-fn ClientCore::read_lock_k(self : ClientCore, ws : String, k : (LockReadOut) -> Unit, held_at : Option[String] = None) -> Unit {
+fn ClientCore::read_lock_k(self : ClientCore, ws : String, k : (LockReadOut) -> Unit, held_at : Option[String] = None, notify_obs : Bool = false) -> Unit {
   let f = self.lock_read_fence(ws)
   let ends = self.lock_read_part(ws).ends
   self.read_lock_of_k(ws, self.lock_stations(ws), fn(out : LockReadOut) -> Unit {
@@ -67,7 +67,7 @@ fn ClientCore::read_lock_k(self : ClientCore, ws : String, k : (LockReadOut) -> 
       })
       None => cloud_read()
     }
-  })
+  }, notify_obs=notify_obs)
 }
 
 /// Whether the workspace view says a head of the lock held, on, that the chain held does not reach (`hasHead`).

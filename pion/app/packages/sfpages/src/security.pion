@@ -205,7 +205,7 @@ pub fn security_node(v : view::View, core : settings::Core, here : () -> setting
       "upgrade" => sf::section_heading_node(b, fn() { settings::text(settings::field(lock(), "upgrade"), "titleText") }, loc="src/sfpages/security.pion@stillfail")
       "upgrade-ask" => upgrade_ask_node(b, core, ws, here, lock)
       // (a return waiting for stations: one row, how many are left; pressed, their dialog: security_upgrade_wait.pion)
-      "upgrade-wait" => upgrade_wait_node(b, core, lock)
+      "upgrade-wait" => upgrade_wait_node(b, core, ws, lock)
       // (why the upgrade is offered and what it brings, under what it waits for: the core's `noteText`)
       "upgrade-note" => sf::page_section_note_node(b, fn() { settings::text(settings::field(lock(), "upgrade"), "noteText") }, loc="src/sfpages/security.pion@stillfail")
       k if k.starts_with(upgrade_key) =>
