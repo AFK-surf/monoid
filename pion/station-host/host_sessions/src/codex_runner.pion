@@ -281,8 +281,9 @@ fn codex_host_row(db : sql_db::Db, row : Map[String,base_codec::Json], profile :
 // As the station starts, after the runners left were found: each app-server left with turns under way taken up, those
 // turns followed to their ends; one whose turns are all gone ended. One that runs not as its profile would now, or
 // beside another of its profile's taken up first, is taken up as being replaced (`codex_drain_key`): no turn goes to it,
-// and it ends after its own. A turn that cannot be followed is ended as cut off.
-fn follow_codex_turns(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner : TurnOwner, handed : Map[String,String], crash_resume~ : Bool = false, stop_requested~ : Map[String, String] = Map::new(), has_snapshot~ : Bool = false, switching~ : Map[String, String] = Map::new(), interrupt_pending~ : Map[String, String] = Map::new()) -> Unit {
+// and it ends after its own. On failed adoption, stop the shared server once before upgrade or crash recovery.
+// Without recovery or confirmed exit, end the affected turns as cut off. Stops and switches keep their own rules.
+fn follow_codex_turns(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner : TurnOwner, handed : Map[String,String], recover_cut_off~ : Bool = false, stop_requested~ : Map[String, String] = Map::new(), has_snapshot~ : Bool = false, switching~ : Map[String, String] = Map::new(), interrupt_pending~ : Map[String, String] = Map::new()) -> Unit {
   let runners = station_drivers::runners_dir(owner.data, "/")
   let ids : Array[String] = []
   // (one whose sessions were not read is kept for its time, whoever's: trim_left_runners)
@@ -312,12 +313,22 @@ fn follow_codex_turns(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, 
       Ok(_) => ()
       Err(why) => {
         io_eprintln(w, "handover: a Codex app-server left with turns under way not taken up (" + why + ")")
+        let mut recover = false
+        if recover_cut_off {
+          for t in turns {
+            let (key, turn, _) = t
+            if stop_requested.get(key) != Some(turn) && switching.get(key) != Some(turn) {
+              recover = retire_for_recovery(w, owner, runners, id)
+              break
+            }
+          }
+        }
         for t in turns {
           let (key, turn, _) = t
           if stop_requested.get(key) == Some(turn) {
             let _ = finish_stopped_with(Some(w), e, db, owner.data, key, turn, owner.wall_ms(w), say=true)
           } else {
-            left_not_taken_up(crash_resume, key, turn, fn(k : String, t : String) -> Unit { end_cut_off(w, e, db, owner, k, t) }, switching~)
+            left_not_taken_up(recover, key, turn, fn(k : String, t : String) -> Unit { end_cut_off(w, e, db, owner, k, t) }, switching~)
           }
         }
       }
