@@ -65,14 +65,47 @@ tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 # Share Node's compile cache across all script checks and tests in this run so TypeScript stripping and module
 # compilation (typescript, scripts/lex.ts, scripts/native.ts, etc.) happen once instead of in every child process.
-if [ "$mode" != plan-linux ] && [ -z "${NODE_COMPILE_CACHE:-}" ]; then
-  NODE_COMPILE_CACHE="$tmp/node-compile-cache"
-  mkdir -p "$NODE_COMPILE_CACHE"
-  export NODE_COMPILE_CACHE
-fi
+case "$mode" in
+  plan-linux|plan-base|base-deps) ;;
+  *)
+    if [ -z "${NODE_COMPILE_CACHE:-}" ]; then
+      NODE_COMPILE_CACHE="$tmp/node-compile-cache"
+      mkdir -p "$NODE_COMPILE_CACHE"
+      export NODE_COMPILE_CACHE
+    fi
+    ;;
+esac
 touches() { printf '%s\n' "$changed" 2>/dev/null | grep -qE "$1"; }
 # (those of $1 but not of $2)
 touches_but() { printf '%s\n' "$changed" 2>/dev/null | grep -E "$1" | grep -qvE "$2"; }
+# Under Bash (scripts/plan.sh's plan-base/plan-linux), match small change lists in-process with [[ =~ ]] instead of
+# forking grep ~110 times per run. Kept inside eval so POSIX sh (dash) never parses Bash regex syntax.
+if [ -n "${BASH_VERSION:-}" ]; then
+  eval '
+    _check_many=0
+    _check_paths=()
+    while IFS= read -r _cp; do
+      _check_paths+=("$_cp")
+      if (( ${#_check_paths[@]} > 16 )); then _check_many=1; break; fi
+    done <<< "$changed"
+    touches() {
+      if (( _check_many )); then printf "%s\n" "$changed" 2>/dev/null | grep -qE "$1"; return; fi
+      local _cp
+      for _cp in "${_check_paths[@]}"; do
+        [[ $_cp =~ $1 ]] && return 0
+      done
+      return 1
+    }
+    touches_but() {
+      if (( _check_many )); then printf "%s\n" "$changed" 2>/dev/null | grep -E "$1" | grep -qvE "$2"; return; fi
+      local _cp
+      for _cp in "${_check_paths[@]}"; do
+        [[ $_cp =~ $1 ]] && ! [[ $_cp =~ $2 ]] && return 0
+      done
+      return 1
+    }
+  '
+fi
 # The lines this run's change adds to the files given (none for `all`, which checks what is, not what changed). A line
 # it only moves (taken out of one of them, put in another as it was: a part moved into web/ui) is not added.
 added() {
@@ -422,8 +455,19 @@ cloud_inputs="cloud client/i18n/brand.ts client/i18n/catalog/zh/common.json clie
 # paths_re <paths>: the ERE `touches` takes for them: each path itself and what is under it, whatever the tree holds now
 # (a directory the change deleted whole is no directory any more, and its files are what git names).
 paths_re() {
-  for p in $1; do printf '%s\n' "$p"; done |
-    sed 's/[.]/\\./g; s/^/^/; s@$@(/|$)@' | paste -sd '|' -
+  _pr_out=""
+  for _pr_p in $1; do
+    _pr_esc=""
+    _pr_rest=$_pr_p
+    while :; do
+      case "$_pr_rest" in
+        *.*) _pr_esc="$_pr_esc${_pr_rest%%.*}\\."; _pr_rest=${_pr_rest#*.} ;;
+        *) _pr_esc="$_pr_esc$_pr_rest"; break ;;
+      esac
+    done
+    _pr_out="${_pr_out:+$_pr_out|}^${_pr_esc}(/|$)"
+  done
+  printf '%s' "$_pr_out"
 }
 ts_cloud=$(paths_re "$cloud_inputs")
 # The gates that read code by TypeScript's parser: the ts part's (check-linux), and the station part's where this run
@@ -1263,8 +1307,10 @@ EOF
   station_paths_but='^pion/(station|runner|launcher|base/packages/base_codec)/(.*_test\.(pion|c)|(.*/)?README\.md)$|^pion/station/scripts/(ci_plan_pion_station|test_ci_plan_pion_station)\.py$'
   # Its tests' native parts, prebuilt (mesh addon, runner, the reader, and for darwin-arm64 and linux-x64 the Rust
   # station's archive command and the launcher).
+  _check_uname_s=$(uname -s)
+  _check_os="$_check_uname_s-$(uname -m)"
   station_natives="mesh runner pion-reader cli"
-  case "$(uname -s)-$(uname -m)" in Darwin-*|Linux-x86_64) station_natives="mesh runner archive-rs launcher pion-reader cli" ;; esac
+  case "$_check_os" in Darwin-*|Linux-x86_64) station_natives="mesh runner archive-rs launcher pion-reader cli" ;; esac
   if part station && touches_but "$station_paths" "$station_paths_but"; then
     prep station deps station
     step "typecheck: station" after station sh -c 'cd station && pnpm exec tsgo --noEmit'
@@ -1312,7 +1358,7 @@ EOF
   # this run's natives jobs when their keys changed, plan.sh's station).
   g3_paths='^pion/station-main/|^pion/station-host/|^pion/plugin_registry/(packages/plugin_registry/|pion\.toml$)|^pion/plugin_sdk/packages/plugin_proto/|^pion/tools/codecgen/(packages/codecgen_rt/|pion\.toml$)|^pion/station/(TOOLCHAIN$|pion\.(toml|lock)$|scripts/|packages/)|^pion/rules/packages/|^pion/sched/(packages/(sched_core|sched_plugin)/|pion\.toml$)|^pion/base/(packages/(base_codec|wire)/|pion\.toml$)|^station/side/pion-station-sessions-host-e2e\.test\.ts$|^pion/runner/(packages/|pion\.(toml|lock)$|scripts/build\.sh$)|^pion/launcher/(launcher/|pion\.(toml|lock)$|scripts/build\.sh$)|^pion/cli/scripts/pe-imports\.py$|^station/native/(runner|mesh)/|^station/src/mesh/endpoint\.ts$|^station/test/(setup-env\.mjs|left-running\.ts|pion-pinned\.ts|sessions-host-ops\.json)$|^client/shell/|^client/Cargo\.(toml|lock)$|^libs/mesh-transport/|^client/i18n/(catalog/[^/]+/station\.json|brand\.ts)$|^vendor/|^scripts/(native\.ts|check\.sh)$'
   g3_paths_but='^pion/.*(_test\.(pion|c)|/(README|AGENTS|CLAUDE)\.md)$|^pion/station-host/(.*/)?(tests|integration)/|^pion/sched/packages/sched_plugin/testdata/|^pion/station-main/scripts/(ci_plan_pion_station_main|test_ci_plan_pion_station_main)\.py$|^pion/station/scripts/(ci_plan_pion_station|test_ci_plan_pion_station)\.py$'
-  case "$(uname -s)-$(uname -m)" in Darwin-arm64|Linux-x86_64) g3_host=1 ;; *) g3_host="" ;; esac
+  case "$_check_os" in Darwin-arm64|Linux-x86_64) g3_host=1 ;; *) g3_host="" ;; esac
   case "$mode" in plan-base|base-deps) g3_host=1 ;; esac
   if part station && [ -n "$g3_host" ] && touches_but "$g3_paths" "$g3_paths_but"; then
     # The host test imports only Node built-ins and local files. Its four binaries come from native.ts.
@@ -1337,7 +1383,7 @@ EOF
   done
   # still.fail Helper (Swift, station/native/helper and the PermissionFlow/serve-sim it uses): built where it changed, on a Mac
   # (Linux runners ship a swift too, but the Helper only builds for macOS).
-  if part station && [ "$(uname -s)" = Darwin ] && touches '^station/native/helper/|^vendor/(PermissionFlow|serve-sim)/' && has swift; then step "Swift: station/native/helper" node scripts/native.ts path helper; fi
+  if part station && [ "$_check_uname_s" = Darwin ] && touches '^station/native/helper/|^vendor/(PermissionFlow|serve-sim)/' && has swift; then step "Swift: station/native/helper" node scripts/native.ts path helper; fi
   if rust_part core && rust_tests && rust_crate mesh-transport && touches '^libs/mesh-transport/'; then
     if has cargo; then remembered "Rust: mesh transport" "libs/mesh-transport vendor/noq-udp" heavy cargo_test libs/mesh-transport --lib -q; else later "Rust: mesh transport"; fi
   fi

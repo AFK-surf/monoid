@@ -67,7 +67,7 @@ base_empty() {
       *) return 1 ;;
     esac
   done <<< "$1"
-  selection=$(sh "$_plan_check_sh" plan-base <<< "$1" 2>&1) && [ "$selection" = empty ]
+  selection=$(bash "$_plan_check_sh" plan-base <<< "$1" 2>&1) && [ "$selection" = empty ]
 }
 
 # Use the unfiltered paths, including rules files. Only extend inline checks to known trees.
@@ -83,7 +83,7 @@ linux_plan() {
       *) inline=false; bounded=false ;;
     esac
   done <<< "$1"
-  selection=$(STILLFAIL_CHECK_BASE_RUNS=$check_base sh "$_plan_check_sh" plan-linux <<< "$1" 2>&1) || return 0
+  selection=$(STILLFAIL_CHECK_BASE_RUNS=$check_base bash "$_plan_check_sh" plan-linux <<< "$1" 2>&1) || return 0
   case "$selection" in
     inline|linux) check_linux_cache=false ;;
     cache) ;;

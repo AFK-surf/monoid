@@ -292,13 +292,41 @@ jobs:
             echo "mac_shell_key=$mac_shell_key" >> "$GITHUB_OUTPUT"
             echo "mac_ghostty_vt_key=$mac_ghostty_vt_key" >> "$GITHUB_OUTPUT"
           fi
-          pick() { printf '%s\n' $all | awk 'BEGIN { for (i = 1; i < ARGC; i++) w[ARGV[i]] = 1; ARGC = 1 } $0 in w' "$@"; }
-          # With pipefail, an early grep match can give printf SIGPIPE and make the match look absent.
+          plan_raw=$'\n'"$(<"$RUNNER_TEMP/plan")"$'\n'
+          plan_has() { [[ $plan_raw == *$'\n'"$1=true"$'\n'* ]]; }
+          plan_any() { local f; for f in "$@"; do plan_has "$f" && return 0; done; return 1; }
+          norm_list() { local -a _n=(); read -r -d '' -a _n <<< "${1:-}" || true; printf '%s' "${_n[*]:-}"; }
+          pick() {
+            local w=" $* " tok out=""
+            for tok in $all; do
+              [[ $w == *" $tok "* ]] && out+="${out:+$'\n'}$tok"
+            done
+            printf '%s' "$out"
+          }
           needs_mini() { [[ ${missing_mac:-} =~ (^|[[:space:]])(mesh|rescue|shell-apple):darwin-arm64($|[[:space:]]) ]]; }
           # (Apple's: native.ts's --mac, its targets darwin-* and ios-*, test/native-missing-plan.test.ts)
-          apple() { printf '%s\n' $all | grep -E ':(darwin|ios)-' || true; }
-          apple_except() { apple | awk 'BEGIN { for (i = 1; i < ARGC; i++) w[ARGV[i]] = 1; ARGC = 1 } !($0 in w)' "$@" || true; }
-          non_apple() { printf '%s\n' $all | grep -vE ':(darwin|ios)-' | grep . || true; }
+          apple() {
+            local tok out=""
+            for tok in $all; do
+              [[ $tok == *:darwin-* || $tok == *:ios-* ]] && out+="${out:+$'\n'}$tok"
+            done
+            printf '%s' "$out"
+          }
+          apple_except() {
+            local w=" $* " tok out=""
+            for tok in $all; do
+              [[ $tok == *:darwin-* || $tok == *:ios-* ]] || continue
+              [[ $w == *" $tok "* ]] || out+="${out:+$'\n'}$tok"
+            done
+            printf '%s' "$out"
+          }
+          non_apple() {
+            local tok out=""
+            for tok in $all; do
+              [[ $tok == *:darwin-* || $tok == *:ios-* ]] || out+="${out:+$'\n'}$tok"
+            done
+            printf '%s' "$out"
+          }
           # A list with the shells pion-station-main's wait-shell waits on for this tree (plan's pion_station_need_*),
           # each once: they are built here, or wait-shell fails the run on natives skipped.
           add_parts() {
@@ -313,7 +341,7 @@ jobs:
             local l="$1" flag part
             for flag in x64:shell-station:linux-x64 arm64:shell-station:linux-arm64 e2e:mesh:linux-x64; do
               part=${flag#*:}
-              if grep -qE "^pion_station_need_${flag%%:*}=true$" "$RUNNER_TEMP/plan"; then
+              if plan_has "pion_station_need_${flag%%:*}"; then
                 case " $l " in *" $part "*) ;; *) l="$l $part" ;; esac
               fi
             done
@@ -323,21 +351,21 @@ jobs:
             all=$(node scripts/native.ts missing --linux --mac)
           elif [ "$GITHUB_EVENT_NAME" = pull_request ]; then
             # pion-station-main still needs the ARM64 shell for its portable host tests.
-            if grep -qE '^(station_tests|station_tests_pr|station|mac_build_macos|release_smoke|side_core)=true$' "$RUNNER_TEMP/plan"; then
+            if plan_any station_tests station_tests_pr station mac_build_macos release_smoke side_core; then
               want="$BRANCH_NATIVES"
             else
               want=""
-              if grep -qE '^bundle=true$' "$RUNNER_TEMP/plan"; then want=$(add_parts "$want" iroh-wasm:wasm32); fi
-              if grep -qE '^check_linux=true$' "$RUNNER_TEMP/plan"; then want=$(add_parts "$want" iroh-wasm:wasm32 cli:linux-x64); fi
-              if grep -qE '^station_host_sessions=true$' "$RUNNER_TEMP/plan"; then want=$(add_parts "$want" shell-station:linux-x64 runner:linux-x64 cli:linux-x64); fi
-              if grep -qE '^check_base_g3=true$' "$RUNNER_TEMP/plan"; then want=$(add_parts "$want" shell-station:linux-x64 pion-reader:linux-x64 mesh:linux-x64 runner:linux-x64 station-pion:linux-x64); fi
+              if plan_has bundle; then want=$(add_parts "$want" iroh-wasm:wasm32); fi
+              if plan_has check_linux; then want=$(add_parts "$want" iroh-wasm:wasm32 cli:linux-x64); fi
+              if plan_has station_host_sessions; then want=$(add_parts "$want" shell-station:linux-x64 runner:linux-x64 cli:linux-x64); fi
+              if plan_has check_base_g3; then want=$(add_parts "$want" shell-station:linux-x64 pion-reader:linux-x64 mesh:linux-x64 runner:linux-x64 station-pion:linux-x64); fi
             fi
-            if grep -qE '^station=true$' "$RUNNER_TEMP/plan"; then
+            if plan_has station; then
               want="$want screen-linux:linux-x64 pion-reader:linux-x64 station-pion:linux-x64 shell-station:linux-arm64"
             fi
             # check-base's G3 (station/side/pion-station-sessions-host-e2e.test.ts) runs station-pion: one main has not
             # published yet is built here with its caches, never cold inside check-base's 5 minutes.
-            if grep -qE '^check_base_g3=true$' "$RUNNER_TEMP/plan"; then
+            if plan_has check_base_g3; then
               case " $want " in *" station-pion:linux-x64 "*) ;; *) want="$want station-pion:linux-x64" ;; esac
             fi
             want=$(with_ps "$want")
@@ -348,35 +376,35 @@ jobs:
               all=""
             fi
           else
-            if grep -qE '^(station_tests|station_tests_pr|station|mac_build_macos|release_smoke|side_core)=true$' "$RUNNER_TEMP/plan"; then
+            if plan_any station_tests station_tests_pr station mac_build_macos release_smoke side_core; then
               base_linux_want="$BRANCH_NATIVES"
             else
               base_linux_want=""
-              if grep -qE '^bundle=true$' "$RUNNER_TEMP/plan"; then base_linux_want=$(add_parts "$base_linux_want" iroh-wasm:wasm32); fi
-              if grep -qE '^check_linux=true$' "$RUNNER_TEMP/plan"; then base_linux_want=$(add_parts "$base_linux_want" iroh-wasm:wasm32 cli:linux-x64); fi
-              if grep -qE '^station_host_sessions=true$' "$RUNNER_TEMP/plan"; then base_linux_want=$(add_parts "$base_linux_want" shell-station:linux-x64 runner:linux-x64 cli:linux-x64); fi
-              if grep -qE '^check_base_g3=true$' "$RUNNER_TEMP/plan"; then base_linux_want=$(add_parts "$base_linux_want" shell-station:linux-x64 pion-reader:linux-x64 mesh:linux-x64 runner:linux-x64 station-pion:linux-x64); fi
+              if plan_has bundle; then base_linux_want=$(add_parts "$base_linux_want" iroh-wasm:wasm32); fi
+              if plan_has check_linux; then base_linux_want=$(add_parts "$base_linux_want" iroh-wasm:wasm32 cli:linux-x64); fi
+              if plan_has station_host_sessions; then base_linux_want=$(add_parts "$base_linux_want" shell-station:linux-x64 runner:linux-x64 cli:linux-x64); fi
+              if plan_has check_base_g3; then base_linux_want=$(add_parts "$base_linux_want" shell-station:linux-x64 pion-reader:linux-x64 mesh:linux-x64 runner:linux-x64 station-pion:linux-x64); fi
             fi
             want="$base_linux_want"
-            if grep -qE '^station=true$' "$RUNNER_TEMP/plan"; then
+            if plan_has station; then
               want="$want screen-linux:linux-x64 rescue:linux-arm64 cli:linux-arm64 updater:linux-arm64 pion-reader:linux-x64 pion-reader:linux-arm64 station-pion:linux-x64 station-pion:linux-arm64 shell-station:linux-arm64 shell-station:win32-x64 $BRANCH_WIN_NATIVES $BRANCH_WIN_READER $BRANCH_WIN_ARM64 $BRANCH_MAC_SHELL_STATION $BRANCH_MAC_STATION_PION"
-            elif grep -qE '^(mac_build_macos|release_smoke)=true$' "$RUNNER_TEMP/plan"; then
+            elif plan_any mac_build_macos release_smoke; then
               want="$want screen-linux:linux-x64 station-pion:linux-x64 $BRANCH_MAC_SHELL_STATION $BRANCH_MAC_STATION_PION"
             fi
-            if grep -qE '^station_windows_test=true$' "$RUNNER_TEMP/plan"; then
+            if plan_has station_windows_test; then
               want="$want shell-station:win32-x64 $BRANCH_WIN_NATIVES $BRANCH_WIN_READER $BRANCH_WIN_ARM64"
             fi
-            if grep -qE '^station_win_arm64_tests=true$' "$RUNNER_TEMP/plan"; then
+            if plan_has station_win_arm64_tests; then
               want=$(add_parts "$want" runner:win32-arm64 pion-reader:win32-arm64 cli:win32-arm64)
             fi
-            if grep -qE '^station_host_macos=true$' "$RUNNER_TEMP/plan"; then
+            if plan_has station_host_macos; then
               want="$want $BRANCH_MAC_SHELL_STATION"
             fi
-            if grep -qE '^check_base_g3=true$' "$RUNNER_TEMP/plan"; then
+            if plan_has check_base_g3; then
               case " $want " in *" station-pion:linux-x64 "*) ;; *) want="$want station-pion:linux-x64" ;; esac
             fi
             want=$(with_ps "$want")
-            if grep -qE '^(check_mac|station|mac_build_macos|release_smoke)=true$' "$RUNNER_TEMP/plan"; then want="$want --mac"; fi
+            if plan_any check_mac station mac_build_macos release_smoke; then want="$want --mac"; fi
             if [ -n "${want// /}" ]; then
               all=$(node scripts/native.ts missing $want)
             else
@@ -385,13 +413,23 @@ jobs:
           fi
           if [ "$GITHUB_REF" = refs/heads/main ]; then
             all_linux=$(non_apple)
-            missing=$(printf '%s\n' $all_linux | grep -vE '^pion-reader:win32-x64$|^station-pion:win32-x64$' || true)
-            missing_win=$(printf '%s\n' $all_linux | grep -E '^pion-reader:win32-x64$|^station-pion:win32-x64$' || true)
+            missing="" missing_win=""
+            for tok in $all_linux; do
+              case "$tok" in
+                pion-reader:win32-x64|station-pion:win32-x64) missing_win+="${missing_win:+$'\n'}$tok" ;;
+                *) missing+="${missing:+$'\n'}$tok" ;;
+              esac
+            done
             all_mac=$(apple)
-            missing_mac=$(printf '%s\n' $all_mac | grep -vE '^(pion-reader|cli|updater):darwin-arm64$|^(shell-apple-station|station-pion):darwin-arm64$' || true)
-            missing_mac_reader=$(printf '%s\n' $all_mac | grep -E '^(pion-reader|cli|updater):darwin-arm64$' || true)
-            missing_mac_shell_station=$(printf '%s\n' $all_mac | grep -E '^shell-apple-station:darwin-arm64$' || true)
-            missing_mac_station_pion=$(printf '%s\n' $all_mac | grep -E '^station-pion:darwin-arm64$' || true)
+            missing_mac="" missing_mac_reader="" missing_mac_shell_station="" missing_mac_station_pion=""
+            for tok in $all_mac; do
+              case "$tok" in
+                pion-reader:darwin-arm64|cli:darwin-arm64|updater:darwin-arm64) missing_mac_reader+="${missing_mac_reader:+$'\n'}$tok" ;;
+                shell-apple-station:darwin-arm64) missing_mac_shell_station+="${missing_mac_shell_station:+$'\n'}$tok" ;;
+                station-pion:darwin-arm64) missing_mac_station_pion+="${missing_mac_station_pion:+$'\n'}$tok" ;;
+                *) missing_mac+="${missing_mac:+$'\n'}$tok" ;;
+              esac
+            done
             missing_mac_main=""
           elif [ "$GITHUB_EVENT_NAME" = pull_request ]; then
             if [ -n "${want// /}" ]; then missing=$(pick $want); else missing=""; fi
@@ -406,34 +444,34 @@ jobs:
             missing_win=""
             missing_mac_shell_station=""
             missing_mac_station_pion=""
-            if grep -qE '^station=true$' "$RUNNER_TEMP/plan"; then
+            if plan_has station; then
               missing_want="$missing_want screen-linux:linux-x64 rescue:linux-arm64 cli:linux-arm64 updater:linux-arm64 pion-reader:linux-x64 pion-reader:linux-arm64 station-pion:linux-x64 station-pion:linux-arm64 shell-station:linux-arm64 shell-station:win32-x64 $BRANCH_WIN_NATIVES $BRANCH_WIN_ARM64"
               missing_win=$(pick $BRANCH_WIN_READER)
               missing_mac_shell_station=$(pick $BRANCH_MAC_SHELL_STATION)
               missing_mac_station_pion=$(pick $BRANCH_MAC_STATION_PION)
-            elif grep -qE '^(mac_build_macos|release_smoke)=true$' "$RUNNER_TEMP/plan"; then
+            elif plan_any mac_build_macos release_smoke; then
               missing_want="$missing_want screen-linux:linux-x64 station-pion:linux-x64"
               missing_mac_shell_station=$(pick $BRANCH_MAC_SHELL_STATION)
               missing_mac_station_pion=$(pick $BRANCH_MAC_STATION_PION)
             fi
-            if grep -qE '^station_windows_test=true$' "$RUNNER_TEMP/plan"; then
+            if plan_has station_windows_test; then
               missing_want="$missing_want shell-station:win32-x64 $BRANCH_WIN_NATIVES $BRANCH_WIN_ARM64"
               [ -n "$missing_win" ] || missing_win=$(pick $BRANCH_WIN_READER)
             fi
-            if grep -qE '^station_win_arm64_tests=true$' "$RUNNER_TEMP/plan"; then
+            if plan_has station_win_arm64_tests; then
               missing_want=$(add_parts "$missing_want" runner:win32-arm64 pion-reader:win32-arm64 cli:win32-arm64)
             fi
-            if [ -z "$missing_mac_shell_station" ] && grep -qE '^station_host_macos=true$' "$RUNNER_TEMP/plan"; then
+            if [ -z "$missing_mac_shell_station" ] && plan_has station_host_macos; then
               missing_mac_shell_station=$(pick $BRANCH_MAC_SHELL_STATION)
             fi
-            if grep -qE '^check_base_g3=true$' "$RUNNER_TEMP/plan"; then
+            if plan_has check_base_g3; then
               case " $missing_want " in *" station-pion:linux-x64 "*) ;; *) missing_want="$missing_want station-pion:linux-x64" ;; esac
             fi
             missing_want=$(with_ps "$missing_want")
             if [ -n "${missing_want// /}" ]; then missing=$(pick $missing_want); else missing=""; fi
             missing_mac=""
             missing_mac_reader=""
-            if grep -qE '^(check_mac|station|mac_build_macos|release_smoke)=true$' "$RUNNER_TEMP/plan"; then
+            if plan_any check_mac station mac_build_macos release_smoke; then
               missing_mac=$(pick $BRANCH_MAC_NATIVES)
               missing_mac_reader=$(pick $BRANCH_MAC_READER)
             fi
@@ -451,7 +489,7 @@ jobs:
           fi
           # Windows x64 readers only need to wait for natives-build when it rebuilds their static shell.
           if [ -n "${missing_win:-}" ] && ! [[ ${missing:-} =~ (^|[[:space:]])shell-station:win32-x64($|[[:space:]]) ]]; then
-            missing=$(printf '%s\n%s\n' "${missing:-}" "$missing_win" | sed '/^$/d')
+            missing="${missing:+$missing$'\n'}$missing_win"
             missing_win=""
           fi
           # A station merge also runs ui-windows. Only there can the bundle wait for the host
@@ -459,94 +497,152 @@ jobs:
           # host in "covered" above so Mini1 does not build it again.
           mac_bundle_from_host=false
           if [ "$GITHUB_EVENT_NAME" = merge_group ] && [ "$GITHUB_REF" != refs/heads/main ] &&
-             [ -n "$missing_mac_station_pion" ] && grep -qx 'station=true' "$RUNNER_TEMP/plan" &&
-             grep -qx 'station_host_macos_build=true' "$RUNNER_TEMP/plan"; then
+             [ -n "$missing_mac_station_pion" ] && plan_has station && plan_has station_host_macos_build; then
             mac_bundle_from_host=true
             missing_mac_station_pion=""
           fi
           echo "mac_bundle_from_host=$mac_bundle_from_host" >> "$GITHUB_OUTPUT"
+          json_esc() { local s=$1; s=${s//\\/\\\\}; s=${s//\"/\\\"}; printf '%s' "$s"; }
+          json_entry() {
+            printf '{"target":"%s","slot":"%s","label":"%s","parts":"%s"}' "$(json_esc "$1")" "$(json_esc "$2")" "$(json_esc "$3")" "$(json_esc "$4")"
+          }
+          json_reader() {
+            printf '{"target":"%s","parts":"%s"}' "$(json_esc "$1")" "$(json_esc "$2")"
+          }
+          json_include() {
+            local out="" item
+            for item in "$@"; do out+="${out:+,}$item"; done
+            printf '{"include":[%s]}' "$out"
+          }
+          targets=()
+          for tok in $missing; do
+            t=${tok#*:}
+            seen=0
+            for prev in "${targets[@]+"${targets[@]}"}"; do
+              if [ "$prev" = "$t" ]; then seen=1; break; fi
+            done
+            if [ "$seen" = 0 ]; then targets+=("$t"); fi
+          done
+          # Sort targets in byte order (same as LC_ALL=C sort -u).
+          if (( ${#targets[@]} > 1 )); then
+            _old_lc_set=${LC_ALL+1}
+            _old_lc=${LC_ALL:-}
+            LC_ALL=C
+            for ((i = 1; i < ${#targets[@]}; i++)); do
+              cur=${targets[$i]}
+              j=$((i - 1))
+              while (( j >= 0 )) && [[ ${targets[$j]} > $cur ]]; do
+                targets[$((j + 1))]=${targets[$j]}
+                j=$((j - 1))
+              done
+              targets[$((j + 1))]=$cur
+            done
+            if [ -n "$_old_lc_set" ]; then LC_ALL=$_old_lc; else unset LC_ALL; fi
+          fi
           host_matrix_entries=()
           android_matrix_entries=()
           wasm_matrix_entries=()
           host_reader_entries=()
           matrix_entries=()
           reader_entries=()
-          for target in $(printf '%s\n' $missing | cut -d: -f2 | sort -u); do
-            t_entries=()
-            t_readers=()
-            target_parts=$(printf '%s\n' $missing | awk -F: -v target="$target" '$2 == target')
-            has_shell=$(printf '%s\n' "$target_parts" | grep -x "shell-station:$target" || true)
-            has_mesh=$(printf '%s\n' "$target_parts" | grep -x "mesh:$target" || true)
-            has_rescue=$(printf '%s\n' "$target_parts" | grep -x "rescue:$target" || true)
+          host_bm=() wasm_bm=() android_bm=() host_reader_bm=() cross_bm=() cross_reader_bm=()
+          for target in "${targets[@]+"${targets[@]}"}"; do
+            t_entries=() t_bm=()
+            t_readers=() tr_bm=()
+            has_shell="" has_mesh="" has_rescue=""
+            t_parts=() t_readers_parts=() t_other_shell=() t_non_reader=()
+            for tok in $missing; do
+              [ "${tok#*:}" = "$target" ] || continue
+              t_parts+=("$tok")
+              case "$tok" in
+                "shell-station:$target") has_shell=$tok ;;
+                "mesh:$target") has_mesh=$tok ;;
+                "rescue:$target") has_rescue=$tok ;;
+                "pion-reader:$target"|"station-pion:$target") t_readers_parts+=("$tok") ;;
+                *)
+                  t_other_shell+=("$tok")
+                  t_non_reader+=("$tok")
+                  ;;
+              esac
+            done
             if [ -n "$has_shell" ]; then
-              t_entries+=("$(jq -cn --arg target "$target" --arg slot "shell" --arg label "$target · shell" --arg parts "$has_shell" '{target: $target, slot: $slot, label: $label, parts: $parts}')")
+              t_entries+=("$(json_entry "$target" shell "$target · shell" "$has_shell")")
+              t_bm+=("natives-$target-shell")
               if [ -n "$has_mesh" ]; then
-                t_entries+=("$(jq -cn --arg target "$target" --arg slot "mesh" --arg label "$target · mesh" --arg parts "$has_mesh" '{target: $target, slot: $slot, label: $label, parts: $parts}')")
+                t_entries+=("$(json_entry "$target" mesh "$target · mesh" "$has_mesh")")
+                t_bm+=("natives-$target-mesh")
               fi
               if [ -n "$has_rescue" ]; then
-                t_entries+=("$(jq -cn --arg target "$target" --arg slot "rescue" --arg label "$target · rescue" --arg parts "$has_rescue" '{target: $target, slot: $slot, label: $label, parts: $parts}')")
+                t_entries+=("$(json_entry "$target" rescue "$target · rescue" "$has_rescue")")
+                t_bm+=("natives-$target-rescue")
               fi
-              readers=$({ printf '%s\n' "$target_parts" | grep -E '^pion-reader:|^station-pion:' || true; } | xargs)
-              if [ -n "$readers" ]; then
-                t_readers+=("$(jq -cn --arg target "$target" --arg parts "$readers" '{target: $target, parts: $parts}')")
+              if [ "${#t_readers_parts[@]}" -gt 0 ]; then
+                t_readers+=("$(json_reader "$target" "${t_readers_parts[*]}")")
+                tr_bm+=("natives-$target-readers")
               fi
-              other=$({ printf '%s\n' "$target_parts" | grep -vE '^(shell-station|mesh|rescue|pion-reader|station-pion):' || true; } | xargs)
-              if [ -n "$other" ]; then
-                t_entries+=("$(jq -cn --arg target "$target" --arg slot "other" --arg label "$target · other" --arg parts "$other" '{target: $target, slot: $slot, label: $label, parts: $parts}')")
+              if [ "${#t_other_shell[@]}" -gt 0 ]; then
+                t_entries+=("$(json_entry "$target" other "$target · other" "${t_other_shell[*]}")")
+                t_bm+=("natives-$target-other")
               fi
             elif [ -n "$has_mesh" ] || [ -n "$has_rescue" ]; then
-              rest=$({ printf '%s\n' "$target_parts" | grep -vE '^(mesh|rescue):' || true; } | xargs)
-              if [ -n "$has_mesh" ] && [ -n "$has_rescue" ]; then
-                t_entries+=("$(jq -cn --arg target "$target" --arg slot "mesh" --arg label "$target · mesh" --arg parts "$has_mesh" '{target: $target, slot: $slot, label: $label, parts: $parts}')")
-                t_entries+=("$(jq -cn --arg target "$target" --arg slot "rescue" --arg label "$target · rescue" --arg parts "$has_rescue" '{target: $target, slot: $slot, label: $label, parts: $parts}')")
-                if [ -n "$rest" ]; then
-                  t_entries+=("$(jq -cn --arg target "$target" --arg slot "default" --arg label "$target" --arg parts "$rest" '{target: $target, slot: $slot, label: $label, parts: $parts}')")
-                fi
-              elif [ -n "$has_mesh" ]; then
-                t_entries+=("$(jq -cn --arg target "$target" --arg slot "mesh" --arg label "$target · mesh" --arg parts "$has_mesh" '{target: $target, slot: $slot, label: $label, parts: $parts}')")
-                if [ -n "$rest" ]; then
-                  t_entries+=("$(jq -cn --arg target "$target" --arg slot "default" --arg label "$target" --arg parts "$rest" '{target: $target, slot: $slot, label: $label, parts: $parts}')")
-                fi
+              if [ "${#t_readers_parts[@]}" -gt 0 ] || [ "${#t_non_reader[@]}" -gt 0 ]; then
+                rest_mr=""
+                for tok in "${t_parts[@]}"; do
+                  case "$tok" in "mesh:$target"|"rescue:$target") ;; *) rest_mr+="${rest_mr:+ }$tok" ;; esac
+                done
               else
-                if [ -n "$rest" ]; then
-                  t_entries+=("$(jq -cn --arg target "$target" --arg slot "rescue" --arg label "$target · rescue" --arg parts "$has_rescue" '{target: $target, slot: $slot, label: $label, parts: $parts}')")
-                  t_entries+=("$(jq -cn --arg target "$target" --arg slot "default" --arg label "$target" --arg parts "$rest" '{target: $target, slot: $slot, label: $label, parts: $parts}')")
-                else
-                  t_entries+=("$(jq -cn --arg target "$target" --arg slot "rescue" --arg label "$target · rescue" --arg parts "$has_rescue" '{target: $target, slot: $slot, label: $label, parts: $parts}')")
-                fi
+                rest_mr=""
+              fi
+              if [ -n "$has_mesh" ]; then
+                t_entries+=("$(json_entry "$target" mesh "$target · mesh" "$has_mesh")")
+                t_bm+=("natives-$target-mesh")
+              fi
+              if [ -n "$has_rescue" ]; then
+                t_entries+=("$(json_entry "$target" rescue "$target · rescue" "$has_rescue")")
+                t_bm+=("natives-$target-rescue")
+              fi
+              if [ -n "$rest_mr" ]; then
+                t_entries+=("$(json_entry "$target" default "$target" "$rest_mr")")
+                t_bm+=("natives-$target")
               fi
             else
-              parts=$(printf '%s\n' "$target_parts" | xargs)
-              other=$({ printf '%s\n' "$target_parts" | grep -vE '^(pion-reader|station-pion):' || true; } | xargs)
-              if [ "$GITHUB_REF" != refs/heads/main ] && [ "$target" = linux-x64 ] && [ -z "$other" ]; then
-                t_readers+=("$(jq -cn --arg target "$target" --arg parts "$parts" '{target: $target, parts: $parts}')")
+              if [ "$GITHUB_REF" != refs/heads/main ] && [ "$target" = linux-x64 ] && [ "${#t_non_reader[@]}" -eq 0 ]; then
+                t_readers+=("$(json_reader "$target" "${t_parts[*]}")")
+                tr_bm+=("natives-$target-readers")
               else
-                t_entries+=("$(jq -cn --arg target "$target" --arg slot "default" --arg label "$target" --arg parts "$parts" '{target: $target, slot: $slot, label: $label, parts: $parts}')")
+                t_entries+=("$(json_entry "$target" default "$target" "${t_parts[*]}")")
+                t_bm+=("natives-$target")
               fi
             fi
             case "$target" in
               linux-x64)
                 host_matrix_entries+=("${t_entries[@]+"${t_entries[@]}"}")
+                host_bm+=("${t_bm[@]+"${t_bm[@]}"}")
                 host_reader_entries+=("${t_readers[@]+"${t_readers[@]}"}")
+                host_reader_bm+=("${tr_bm[@]+"${tr_bm[@]}"}")
                 ;;
               wasm32)
                 wasm_matrix_entries+=("${t_entries[@]+"${t_entries[@]}"}")
+                wasm_bm+=("${t_bm[@]+"${t_bm[@]}"}")
                 ;;
               android-arm64)
                 android_matrix_entries+=("${t_entries[@]+"${t_entries[@]}"}")
+                android_bm+=("${t_bm[@]+"${t_bm[@]}"}")
                 ;;
               *)
                 matrix_entries+=("${t_entries[@]+"${t_entries[@]}"}")
+                cross_bm+=("${t_bm[@]+"${t_bm[@]}"}")
                 reader_entries+=("${t_readers[@]+"${t_readers[@]}"}")
+                cross_reader_bm+=("${tr_bm[@]+"${tr_bm[@]}"}")
                 ;;
             esac
           done
-          host_matrix=$(printf '%s\n' "${host_matrix_entries[@]+"${host_matrix_entries[@]}"}" | jq -cs '{include: .}')
-          android_matrix=$(printf '%s\n' "${android_matrix_entries[@]+"${android_matrix_entries[@]}"}" | jq -cs '{include: .}')
-          wasm_matrix=$(printf '%s\n' "${wasm_matrix_entries[@]+"${wasm_matrix_entries[@]}"}" | jq -cs '{include: .}')
-          host_readers_matrix=$(printf '%s\n' "${host_reader_entries[@]+"${host_reader_entries[@]}"}" | jq -cs '{include: .}')
-          matrix=$(printf '%s\n' "${matrix_entries[@]+"${matrix_entries[@]}"}" | jq -cs '{include: .}')
-          readers_matrix=$(printf '%s\n' "${reader_entries[@]+"${reader_entries[@]}"}" | jq -cs '{include: .}')
+          host_matrix=$(json_include "${host_matrix_entries[@]+"${host_matrix_entries[@]}"}")
+          android_matrix=$(json_include "${android_matrix_entries[@]+"${android_matrix_entries[@]}"}")
+          wasm_matrix=$(json_include "${wasm_matrix_entries[@]+"${wasm_matrix_entries[@]}"}")
+          host_readers_matrix=$(json_include "${host_reader_entries[@]+"${host_reader_entries[@]}"}")
+          matrix=$(json_include "${matrix_entries[@]+"${matrix_entries[@]}"}")
+          readers_matrix=$(json_include "${reader_entries[@]+"${reader_entries[@]}"}")
           echo "linux_host_matrix=$host_matrix" >> "$GITHUB_OUTPUT"
           echo "linux_android_matrix=$android_matrix" >> "$GITHUB_OUTPUT"
           echo "linux_wasm_matrix=$wasm_matrix" >> "$GITHUB_OUTPUT"
@@ -568,7 +664,7 @@ jobs:
               mac_main) list=$missing_mac_main; list_output=missing_mac_main_list ;;
               win_reader) list=$missing_win; list_output=missing_win_list ;;
             esac
-            list=$(printf '%s\n' $list | xargs)
+            list=$(norm_list "$list")
             echo "$list_output=$list" >> "$GITHUB_OUTPUT"
             echo "missing ($kind): ${list:-none}"
             echo "natives_$kind=$([ -n "$list" ] && echo needed || echo ready)" >> "$GITHUB_OUTPUT"
@@ -581,18 +677,13 @@ jobs:
           echo "natives_mac_runner=$natives_mac_runner" >> "$GITHUB_OUTPUT"
           # natives-mac's matrix: on macos-26 each shell-apple target, mesh and rescue on a VM of its own
           # (scripts/mac-natives-matrix.sh), and each entry's branch manifest for check-mac and desktop-build.
-          mac_plan=$(bash scripts/mac-natives-matrix.sh "$natives_mac_runner" $(printf '%s\n' ${missing_mac:-} | xargs))
+          mac_plan=$(bash scripts/mac-natives-matrix.sh "$natives_mac_runner" $(norm_list "${missing_mac:-}"))
           printf '%s\n' "$mac_plan" >> "$GITHUB_OUTPUT"
           echo "missing (mac matrix): $mac_plan"
           natives_mac_manifests=$(printf '%s\n' "$mac_plan" | sed -n 's/^natives_mac_manifests=//p')
           branch_manifests=()
           if [ "$GITHUB_REF" != refs/heads/main ]; then
-            while IFS= read -r m; do [ -n "$m" ] && branch_manifests+=("$m"); done < <(
-              printf '%s\n' "$host_matrix" "$wasm_matrix" "$android_matrix" | jq -r '.include[] | if .slot == "default" then "natives-\(.target)" else "natives-\(.target)-\(.slot)" end'
-              printf '%s' "$host_readers_matrix" | jq -r '.include[] | "natives-\(.target)-readers"'
-              printf '%s' "$matrix" | jq -r '.include[] | if .slot == "default" then "natives-\(.target)" else "natives-\(.target)-\(.slot)" end'
-              printf '%s' "$readers_matrix" | jq -r '.include[] | "natives-\(.target)-readers"'
-            )
+            branch_manifests+=("${host_bm[@]+"${host_bm[@]}"}" "${wasm_bm[@]+"${wasm_bm[@]}"}" "${android_bm[@]+"${android_bm[@]}"}" "${host_reader_bm[@]+"${host_reader_bm[@]}"}" "${cross_bm[@]+"${cross_bm[@]}"}" "${cross_reader_bm[@]+"${cross_reader_bm[@]}"}")
             [ -n "${missing_win:-}" ] && branch_manifests+=(natives-win-reader)
             for m in $natives_mac_manifests; do branch_manifests+=("$m"); done
             [ -n "${missing_mac_reader:-}" ] && branch_manifests+=(natives-mac-reader)
