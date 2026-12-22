@@ -29,6 +29,17 @@ fn merge_workspace_summary_with_detail(
     Some(base_codec::Json::Num(n, _)) => Some(n.to_int())
     _ => None
   }
+  let det_rigs_opt : Option[Int] = match base_codec::json_get(detail_json, "stations") {
+    Some(base_codec::Json::Arr(_)) => match base_codec::json_get(detail_json, "rigs") {
+      Some(base_codec::Json::Arr(xs)) => Some(xs.length())
+      _ => Some(0)
+    }
+    _ => None
+  }
+  let det_rev_opt : Option[Int64] = match base_codec::json_get(detail_json, "rev") {
+    Some(rv) => json_non_neg_int64(rv)
+    None => None
+  }
   let det_members_opt : Option[Int] = match base_codec::json_get(detail_json, "members") {
     Some(base_codec::Json::Arr(xs)) => Some(xs.length())
     Some(base_codec::Json::Num(n, _)) => Some(n.to_int())
@@ -53,6 +64,17 @@ fn merge_workspace_summary_with_detail(
       match det_stations_opt {
         Some(n) => out.push((k, base_codec::json_int(n)))
         None => out.push((k, v))
+      }
+    } else if k == "rigs" {
+      match det_rigs_opt {
+        Some(n) => out.push((k, base_codec::json_int(n)))
+        None => out.push((k, v))
+      }
+    } else if k == "rev" {
+      match (json_non_neg_int64(v), det_rev_opt) {
+        (Some(old_r), Some(new_r)) => out.push((k, base_codec::json_int64(if old_r > new_r { old_r } else { new_r })))
+        (None, Some(new_r)) => out.push((k, base_codec::json_int64(new_r)))
+        _ => out.push((k, v))
       }
     } else if k == "members" {
       match det_members_opt {
@@ -150,6 +172,13 @@ fn synthesize_workspace_summary_from_detail(
     ("stations", base_codec::json_int(stations_n)),
     ("members", base_codec::json_int(members_n)),
   ]
+  match base_codec::json_get(detail_json, "rev") {
+    Some(rv) => match json_non_neg_int64(rv) {
+      Some(r) => fields.push(("rev", base_codec::json_int64(r)))
+      None => ()
+    }
+    None => ()
+  }
   match base_codec::json_get(detail_json, "emoji") {
     Some(base_codec::Json::Str(e)) if e.length() > 0 => fields.push(("emoji", base_codec::json_str(e)))
     _ => ()
@@ -192,7 +221,7 @@ pub fn merge_me_summary_into_workspace_row(
 ) -> base_codec::Json {
   let existing = match existing_ws_row {
     Some(base_codec::Json::Obj(fs)) => fs
-    _ => return me_ws_item
+    _ => return j_without_keys(me_ws_item, ["rev"])
   }
   let me_name = j_str(me_ws_item, "name")
   let me_role = j_str(me_ws_item, "role")

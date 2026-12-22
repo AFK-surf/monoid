@@ -177,7 +177,7 @@ export class CoreDirectory extends DurableObject<Env> {
     this.#workspaces = new DirectoryWorkspaces(this.#db, host);
     this.#members = new DirectoryMembers(this.#db, host);
     this.#referrals = new DirectoryReferrals(this.#db, host);
-    this.#compute = new DirectoryCompute(this.#db, host, (sub, workspace, station) => this.#stations.removeStation(sub, workspace, station, true), {
+    this.#compute = new DirectoryCompute(this.#db, host, async (sub, workspace, station) => { await this.#stations.removeStation(sub, workspace, station, true); }, {
       seal: async (token) => SEALED + (await seal(this.env, L4ES_TOKEN_PURPOSE, token)),
       unseal: async (sealed) => (sealed.startsWith(SEALED) ? unseal(this.env, L4ES_TOKEN_PURPOSE, sealed.slice(SEALED.length)) : null),
     });
@@ -590,7 +590,7 @@ export class CoreDirectory extends DurableObject<Env> {
     return this.#stations.setStationMode(sub, workspace, station, mode);
   }
 
-  removeStation(sub: string, workspace: string, station: string): Promise<void> {
+  removeStation(sub: string, workspace: string, station: string): Promise<WorkspaceView> {
     return this.#stations.removeStation(sub, workspace, station);
   }
 

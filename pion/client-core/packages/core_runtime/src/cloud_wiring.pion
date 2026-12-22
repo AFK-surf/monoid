@@ -101,10 +101,12 @@ fn wire_live_cloud_sync(
       let prev_invs = slot_invitation_ids(sess)
       let cached_counts : Map[String, Int] = Map::new()
       let cached_rigs : Map[String, Int] = Map::new()
+      let cached_revs : Map[String, Int64] = Map::new()
       let res = sess.core.accept_account_me(
         me, session_now(sess, me.sub).unwrap_or(""), req_seq=req_seq, now_ms=pion_core_wall_now_ms(),
         cached_station_counts=Some(cached_counts),
         cached_rig_counts=Some(cached_rigs),
+        cached_revs=Some(cached_revs),
       )
       match res {
         Ok(true) => {
@@ -113,7 +115,7 @@ fn wire_live_cloud_sync(
           emit_me_changes(sess)
           notify_sibling_slots_removed_invitations(sess, me, prev_invs)
           let _ = reconcile_station_autodial(sess)
-          read_linked_workspaces(sess, after_list=Some(cached_counts), after_rigs=Some(cached_rigs))
+          read_linked_workspaces(sess, after_list=Some(cached_counts), after_rigs=Some(cached_rigs), after_revs=Some(cached_revs))
         }
         _ => ()
       }

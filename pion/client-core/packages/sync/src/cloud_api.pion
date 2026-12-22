@@ -107,6 +107,13 @@ fn is_non_neg_json_int(n : Double, repr : String) -> Bool {
   n.to_int64().to_double() == n
 }
 
+pub fn json_non_neg_int64(v : base_codec::Json) -> Option[Int64] {
+  match v {
+    base_codec::Json::Num(n, repr) if is_non_neg_json_int(n, repr) && n <= 9007199254740991.0 => Some(n.to_int64())
+    _ => None
+  }
+}
+
 fn check_opt_str_field(obj : base_codec::Json, key : String, idx : Int) -> Result[Unit, String] {
   match base_codec::json_get(obj, key) {
     None | Some(base_codec::Json::Null) | Some(base_codec::Json::Str(_)) => Ok(())
@@ -249,6 +256,12 @@ pub fn parse_cloud_me_strict(j : base_codec::Json) -> Result[CloudMe, String] {
         return Err("malformed /v1/me: workspaces[" + i.to_string() + "].rigs must be non-negative integer")
       }
       _ => return Err("malformed /v1/me: workspaces[" + i.to_string() + "].rigs must be non-negative integer")
+    }
+    match base_codec::json_get(w, "rev") {
+      None | Some(base_codec::Json::Null) => ()
+      Some(v) => if json_non_neg_int64(v).is_none() {
+        return Err("malformed /v1/me: workspaces[" + i.to_string() + "].rev must be non-negative integer")
+      }
     }
     match check_opt_str_field(w, "emoji", i) {
       Err(e) => return Err(e)
