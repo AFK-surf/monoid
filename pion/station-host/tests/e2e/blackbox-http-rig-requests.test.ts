@@ -1024,12 +1024,14 @@ const commaTask = laneD(async () => {
     assert.deepEqual(cardsIn(commaThread.id), [], "the Comma task's chat carries no card");
     assert.deepEqual(kept().map((e) => e[1]), [title1 + hint.en, title2 + hint.zh, title3 + hint.zh]);
 
-    // 4. Comma refuses the words: station_use answers what it said, as Node's ask throws what postCard threw (the
-    //    request stays asked), and the station logs it; nothing is kept in the task's chat.
+    // 4. Comma refuses the words: station_use keeps the created request id and words while reporting the notice
+    //    failure (isError: true), and the station logs it; nothing is kept in the task's chat.
     fake.answer = (req) => (req.method === "task.post" ? Promise.reject(new Error("task cnv_rig is closed")) : {});
     assert.equal((await ask("POST", `/rigs/requests/${third}/decide`, { allow: false })).status, 200);
     const refusedPost = await useOf({ station: "build-box", reason: "comma refuses" });
     assert.equal(refusedPost.isError, true, refusedPost.text);
+    assert.match(refusedPost.text, /\brq_[a-zA-Z0-9_-]+/);
+    assert.match(refusedPost.text, /Notice could not be posted to/);
     assert.match(refusedPost.text, /task cnv_rig is closed/);
     assert.equal(kept().length, 3, "nothing kept of a post Comma refused");
     await given("the refused notice logged", () => /rigs: the notice of .* was not posted to .*task cnv_rig is closed/.test(station.said()), station.err);

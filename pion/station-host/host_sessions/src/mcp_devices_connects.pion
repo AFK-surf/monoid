@@ -131,14 +131,14 @@ fn resolve_station_use_from_roster(
 
 // What station_use answers its agent, once the notice its request left for the chat's external thread was posted there
 // as the chat's own (rigs/requests.ts `#post`'s `postCard`), by the post every chat_post to a connect takes: waited for
-// off the actor (on this thread), as Node awaits it; on the actor (`db` given) only handed to its pool. A notice not
-// posted is the answer, as Node's `ask` throws what `postCard` threw (the request stays asked, its card where it went),
-// and is logged.
+// off the actor (on this thread), as Node awaits it; on the actor (`db` given) only handed to its pool. When the notice
+// cannot be posted, the request is already created so `asked.said` (including its `rq_...` id) is preserved with the
+// notice failure appended, `isError` stays `true`, and the failure is logged.
 fn said_with_rig_notice(w : World, stop : host_runtime::CancelToken, pool : Option[WaitPool], poster : ConnectPoster, db : Option[sql_db::Db], plane : Option[host_mesh::PlaneInbox], session : String, ws : String, asked : host_devices::StationUseSaid) -> base_codec::Json {
   let (to, text) = match asked.notice { Some(n) => n; None => return text_result(asked.said, false) }
   let failed = fn(why : String) -> base_codec::Json {
     io_eprintln(w, "rigs: the notice of " + session + "'s request was not posted to " + to + ": " + why)
-    text_result(why, true)
+    text_result(asked.said + "\n\nNotice could not be posted to " + to + ": " + why, true)
   }
   let read = match db { Some(d) => d; None => match sql_db::Db::attach(poster.data + "/stillfail.db", wait_ms=5000) { Ok(d) => d; Err(e) => return failed(e.message) } }
   let answer : Channel[host_http::Reply] = Channel::new(1)
