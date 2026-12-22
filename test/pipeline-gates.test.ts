@@ -422,6 +422,30 @@ test("main pushes skip checks but a failed or cancelled dispatch check holds dep
   }
 });
 
+test("pipeline: station-host-sessions guards external fixtures and static source scanners before --affected-from", () => {
+  const job = docs[".github/workflows/pipeline.yml"]!.jobs!["station-host-sessions"]!;
+  const testStep = job.steps!.find((s) => s.name === "Run Linux host_sessions unit tests")!;
+  const budgetStep = job.steps!.find((s) => s.name === "Check host_sessions reach save budget (main / workflow_dispatch)")!;
+  const run = String(testStep.run ?? "");
+  const budget = String(budgetStep.run ?? "");
+  assert.match(run, /^set -euo pipefail$/m, "test step fails loudly on missing find paths");
+  assert.match(
+    run,
+    /\[ -s "\$reach_in" \] && \[ -s "\$ext_in" \] && \[ "\$\(cat "\$ext_in"\)" = "\$ext_now" \]/,
+    "affected-from requires both reach.json and matching ext.sha256",
+  );
+  assert.match(run, /reach_args\+=\(--affected-from "\$reach_in"\)\n\s+use_aff=1/, "use_aff is set only with matching ext.sha256");
+  assert.match(budget, /if \[ ! -s "\$reach_out" \] \|\| \[ ! -s "\$ext_out" \]; then/, "reach save requires ext.sha256");
+  assert.match(budget, /mv "\$ext_out" "\$reach_dir\/ext\.sha256"/, "reach save persists ext.sha256 beside reach.json");
+  const guardMatch = /if \[ "\$use_aff" -eq 1 \]; then\n([\s\S]*?)\nfi/.exec(run);
+  assert.ok(guardMatch, "host-sessions-guards block runs under use_aff == 1");
+  const filters = guardMatch[1]!.match(/--filter "/g) ?? [];
+  assert.equal(filters.length, 24, "all 24 static source scanner tests are guarded");
+  assert.match(guardMatch[1]!, /host-sessions-guards\.out/, "guard output writes host-sessions-guards.out");
+  assert.match(guardMatch[1]!, /assert d\.get\("ok"\) is True and d\.get\("total", 0\) >= 24/, "guard fails closed if fewer than 24 tests run");
+  assert.match(guardMatch[1]!, /assert found, "missing JSON summary line"/, "guard fails closed if JSON summary is missing");
+});
+
 test("put-*: each waits for its own part's chain alone, never for another part's", () => {
   assert.doesNotMatch(pipeline, /^  put:\n/m, "no one put for every part");
   assert.deepEqual([...pipeline.matchAll(/^  (put-[\w-]+):\n/gm)].map((m) => m[1]).sort(), Object.keys(PUTS).sort());
