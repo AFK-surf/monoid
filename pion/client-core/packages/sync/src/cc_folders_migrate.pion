@@ -47,14 +47,29 @@ fn ClientCore::migrate_presets(self : ClientCore,ws : String,folders : b::Json) 
   if updates.length() > 0 && self.pp_keep(ws,updates) { self.carry_all_preset_projects(ws,None) }
 }
 
+fn ClientCore::legacy_project_info(self : ClientCore,ws : String,name : String) -> b::Json {
+  guard self.projects_pref(ws,"choice:projectsInfo") is Some(Obj(items)) else { return b::json_obj([]) }
+  for pair in items {
+    if pair.0 == name && !j_opt_bool(pair.1,"deleted").unwrap_or(false) { return pair.1 }
+  }
+  b::json_obj([])
+}
+
 fn ClientCore::folder_upgrade(self : ClientCore,ws : String,doc : b::Json) -> Option[b::Json] {
   guard self.folder_orders_for_write(ws) is Ok(orders) && self.arc_top_for_write(ws) is Ok(keys) else { return None }
   let now = self.choose_now()
   let folders = shared_field(doc,"folders")
   let added : Array[(String,b::Json)] = []
+  let active : Map[String,Bool] = Map::new()
+  for k in keys {
+    if k.starts_with("project:") && k.length() > 8 { active.set(k.slice(8,k.length()),true) }
+  }
+  for pair in orders.pairs {
+    if pair.0 != "" && pair.1.length() > 0 { active.set(pair.0,true) }
+  }
   if self.projects_pref(ws,"choice:projectsInfo") is Some(Obj(items)) {
     for pair in items {
-      if !ws_records::folder_name(pair.0) { continue }
+      if !ws_records::folder_name(pair.0) || !active.contains(pair.0) { continue }
       let id = legacy_folder_id(pair.0)
       if !j_has(folders,id) && !j_opt_bool(pair.1,"deleted").unwrap_or(false) {
         added.push((id,legacy_folder(pair.0,pair.1,now)))
@@ -99,7 +114,7 @@ fn ClientCore::migrate_station_folders(self : ClientCore,ws : String,st : String
       if !ws_records::folder_name(name) { continue }
       let id = legacy_folder_id(name)
       if id != j_str(f,"id") { finish(); return }
-      if !j_has(current,id) { add.push((id,legacy_folder(name,b::json_obj([]),now))) }
+      if !j_has(current,id) { add.push((id,legacy_folder(name,self.legacy_project_info(ws,name),now))) }
     }
     let patch = b::json_obj([("folders",b::json_obj(add)),("migratedStations",b::json_obj([(sid,b::json_int64(now))]))])
     if let Some(next) = self.folder_take(ws,patch, defer_commit=true) {
