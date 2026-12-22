@@ -40,10 +40,10 @@ fn rig_short_code(id : String) -> String {
   sb.to_string()
 }
 
-fn roster_of_plane_strict(plane : host_mesh::PlaneInbox, ws : String) -> Result[base_codec::Json, String] {
+fn roster_of_plane_strict_timeout(plane : host_mesh::PlaneInbox, ws : String, timeout_ms : Int64) -> Result[base_codec::Json, String] {
   let q = host_mesh::ReplyQueue::new(1)
   let _ = plane.roster_to(Some(ws), host_mesh::Reply::{ queue: q, token: 0L, wake: 0L })
-  match q.recv_timeout(5000L) {
+  match q.recv_timeout(timeout_ms) {
     Ok(Some(r)) => match r.result {
       Ok(a) => match a.json() {
         Obj(fs) => Ok(base_codec::json_obj(fs))
@@ -56,11 +56,19 @@ fn roster_of_plane_strict(plane : host_mesh::PlaneInbox, ws : String) -> Result[
   }
 }
 
-fn roster_of_plane(plane : host_mesh::PlaneInbox, ws : String) -> base_codec::Json {
-  match roster_of_plane_strict(plane, ws) {
+fn roster_of_plane_strict(plane : host_mesh::PlaneInbox, ws : String) -> Result[base_codec::Json, String] {
+  roster_of_plane_strict_timeout(plane, ws, 5000L)
+}
+
+fn roster_of_plane_timeout(plane : host_mesh::PlaneInbox, ws : String, timeout_ms : Int64) -> base_codec::Json {
+  match roster_of_plane_strict_timeout(plane, ws, timeout_ms) {
     Ok(j) => j
     Err(_) => base_codec::json_null()
   }
+}
+
+fn roster_of_plane(plane : host_mesh::PlaneInbox, ws : String) -> base_codec::Json {
+  roster_of_plane_timeout(plane, ws, 5000L)
 }
 
 fn station_name_from_roster(roster_j : base_codec::Json, sid : String) -> String {
@@ -354,9 +362,17 @@ fn build_member_rigs_list_strict(plane : Option[host_mesh::PlaneInbox], devices 
 }
 
 pub fn build_member_rigs_list(plane : Option[host_mesh::PlaneInbox], devices : host_devices::DevicesService, ws : String) -> Result[String, String] {
+  let roster_j = match plane {
+    Some(p) => roster_of_plane(p, ws)
+    None => base_codec::json_null()
+  }
+  build_member_rigs_list_from_roster(plane, roster_j, devices, ws)
+}
+
+fn build_member_rigs_list_from_roster(plane : Option[host_mesh::PlaneInbox], roster_j : base_codec::Json, devices : host_devices::DevicesService, ws : String) -> Result[String, String] {
   match plane {
-    Some(p) => build_member_rigs_list_from(
-      roster_of_plane_strict(p, ws),
+    Some(_) => build_member_rigs_list_from(
+      Ok(roster_j),
       fn(ids : Array[String]) -> Result[String, String] { devices.rig_workspace_snapshot(ws, ids) },
       fn() -> Result[String, String] { devices.get_rigs(ws) },
       ws,

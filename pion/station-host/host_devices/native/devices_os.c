@@ -75,6 +75,30 @@ int hd_tcp_read_nb(int fd, void *buf, int cap) {
   return n >= 0 ? n : WSAGetLastError() == WSAEWOULDBLOCK ? -2 : -1;
 }
 
+int hd_serial_open(const char *path) {
+  (void)path;
+  return -1;
+}
+
+int hd_fd_read_nb(int fd, void *buf, int cap) {
+  (void)fd;
+  (void)buf;
+  (void)cap;
+  return -1;
+}
+
+int hd_fd_write_nb(int fd, const void *buf, int len) {
+  (void)fd;
+  (void)buf;
+  (void)len;
+  return -1;
+}
+
+int hd_fd_close(int fd) {
+  (void)fd;
+  return -1;
+}
+
 int hd_poll_write_broken(int fd) {
   WSAPOLLFD poll = { .fd = hd_socket(fd), .events = POLLWRNORM };
   return WSAPoll(&poll, 1, 0) < 0 || (poll.revents & (POLLERR | POLLHUP | POLLNVAL)) != 0;
@@ -522,6 +546,47 @@ int hd_tcp_read_nb(int fd, void *buf, int cap) {
     return -1;
   }
   return (int)n;
+}
+
+int hd_serial_open(const char *path) {
+  if (!path || !*path) return -1;
+  int fd = open(path, O_RDWR | O_NOCTTY | O_NONBLOCK | O_CLOEXEC);
+  if (fd >= 0 && !isatty(fd)) {
+    close(fd);
+    return -1;
+  }
+  return fd;
+}
+
+int hd_fd_read_nb(int fd, void *buf, int cap) {
+  if (cap <= 0) return 0;
+  ssize_t n;
+  do {
+    n = read(fd, buf, (size_t)cap);
+  } while (n < 0 && errno == EINTR);
+  if (n < 0) {
+    if (errno == EAGAIN || errno == EWOULDBLOCK) return -2;
+    return -1;
+  }
+  return (int)n;
+}
+
+int hd_fd_write_nb(int fd, const void *buf, int len) {
+  if (len <= 0) return 0;
+  ssize_t n;
+  do {
+    n = write(fd, buf, (size_t)len);
+  } while (n < 0 && errno == EINTR);
+  if (n < 0) {
+    if (errno == EAGAIN || errno == EWOULDBLOCK) return -2;
+    return -1;
+  }
+  return (int)n;
+}
+
+int hd_fd_close(int fd) {
+  if (fd < 0) return 0;
+  return close(fd);
 }
 
 // Returns 1 if POLLERR or POLLHUP (full hangup/reset) is asserted, 0 otherwise.
@@ -1209,6 +1274,30 @@ int hd_tcp_fd_pids(int accepted_fd, int *out_pids, int cap) {
   return pids_for_inodes(inodes, ninodes, out_pids, cap);
 }
 
+int hd_tcp_loopback_port_pids(int local_port, int peer_port, int is_v6, int *out_pids, int cap) {
+  if (local_port <= 0 || local_port > 65535 || peer_port <= 0 || peer_port > 65535 || !out_pids || cap <= 0) return -1;
+  char want_client_local[64];
+  char want_client_rem[64];
+  const char *table_path = NULL;
+  if (!is_v6) {
+    uint32_t loop4 = htonl(INADDR_LOOPBACK);
+    snprintf(want_client_local, sizeof(want_client_local), "%08X:%04X", loop4, (unsigned int)peer_port);
+    snprintf(want_client_rem, sizeof(want_client_rem), "%08X:%04X", loop4, (unsigned int)local_port);
+    table_path = "/proc/net/tcp";
+  } else {
+    struct in6_addr loop6 = in6addr_loopback;
+    uint32_t w[4];
+    memcpy(w, loop6.s6_addr, 16);
+    snprintf(want_client_local, sizeof(want_client_local), "%08X%08X%08X%08X:%04X", w[0], w[1], w[2], w[3], (unsigned int)peer_port);
+    snprintf(want_client_rem, sizeof(want_client_rem), "%08X%08X%08X%08X:%04X", w[0], w[1], w[2], w[3], (unsigned int)local_port);
+    table_path = "/proc/net/tcp6";
+  }
+  uint64_t inodes[32];
+  int ninodes = collect_inodes_exact(table_path, want_client_local, want_client_rem, inodes, 0, 32);
+  if (ninodes < 0) return -1;
+  return pids_for_inodes(inodes, ninodes, out_pids, cap);
+}
+
 #elif defined(__APPLE__)
 
 int hd_proc_ppid(int pid) {
@@ -1289,6 +1378,68 @@ int hd_tcp_fd_pids(int accepted_fd, int *out_pids, int cap) {
                 (uint16_t)ini->insi_fport == l6->sin6_port &&
                 memcmp(ini->insi_laddr.ina_6.s6_addr, p6->sin6_addr.s6_addr, 16) == 0 &&
                 memcmp(ini->insi_faddr.ina_6.s6_addr, l6->sin6_addr.s6_addr, 16) == 0;
+      }
+      if (match) {
+        out_pids[found++] = pid;
+        break;
+      }
+    }
+  }
+  free(fds);
+  free(pids);
+  return found;
+}
+
+int hd_tcp_loopback_port_pids(int local_port, int peer_port, int is_v6, int *out_pids, int cap) {
+  if (local_port <= 0 || local_port > 65535 || peer_port <= 0 || peer_port > 65535 || !out_pids || cap <= 0) return -1;
+  int est = proc_listallpids(NULL, 0);
+  if (est <= 0) return -1;
+  int pid_cap = est * 2 + 256;
+  pid_t *pids = (pid_t *)malloc((size_t)pid_cap * sizeof(pid_t));
+  if (!pids) return -1;
+  int npids = proc_listallpids(pids, pid_cap * (int)sizeof(pid_t));
+  if (npids <= 0) { free(pids); return -1; }
+  uint16_t lp_be = htons((uint16_t)local_port);
+  uint16_t pp_be = htons((uint16_t)peer_port);
+  uint32_t loop4 = htonl(INADDR_LOOPBACK);
+  struct in6_addr loop6 = in6addr_loopback;
+  struct proc_fdinfo *fds = NULL;
+  int fds_cap = 0;
+  int found = 0;
+  for (int i = 0; i < npids && found < cap; ++i) {
+    int pid = (int)pids[i];
+    if (pid <= 0) continue;
+    int need = proc_pidinfo(pid, PROC_PIDLISTFDS, 0, NULL, 0);
+    if (need <= 0) continue;
+    int want = need + 32 * (int)sizeof(struct proc_fdinfo);
+    if (want > fds_cap) {
+      struct proc_fdinfo *nf = (struct proc_fdinfo *)realloc(fds, (size_t)want);
+      if (!nf) { free(fds); free(pids); return -1; }
+      fds = nf;
+      fds_cap = want;
+    }
+    int got = proc_pidinfo(pid, PROC_PIDLISTFDS, 0, fds, fds_cap);
+    if (got <= 0) continue;
+    int nfds = got / (int)sizeof(struct proc_fdinfo);
+    for (int j = 0; j < nfds; ++j) {
+      if (fds[j].proc_fdtype != PROX_FDTYPE_SOCKET) continue;
+      struct socket_fdinfo si;
+      if (proc_pidfdinfo(pid, fds[j].proc_fd, PROC_PIDFDSOCKETINFO, &si, (int)sizeof(si)) != (int)sizeof(si)) continue;
+      if (si.psi.soi_kind != SOCKINFO_TCP) continue;
+      const struct in_sockinfo *ini = &si.psi.soi_proto.pri_tcp.tcpsi_ini;
+      int match = 0;
+      if (!is_v6) {
+        match = (ini->insi_vflag & INI_IPV4) != 0 &&
+                (uint16_t)ini->insi_lport == pp_be &&
+                (uint16_t)ini->insi_fport == lp_be &&
+                ini->insi_laddr.ina_46.i46a_addr4.s_addr == loop4 &&
+                ini->insi_faddr.ina_46.i46a_addr4.s_addr == loop4;
+      } else {
+        match = (ini->insi_vflag & INI_IPV6) != 0 &&
+                (uint16_t)ini->insi_lport == pp_be &&
+                (uint16_t)ini->insi_fport == lp_be &&
+                memcmp(ini->insi_laddr.ina_6.s6_addr, loop6.s6_addr, 16) == 0 &&
+                memcmp(ini->insi_faddr.ina_6.s6_addr, loop6.s6_addr, 16) == 0;
       }
       if (match) {
         out_pids[found++] = pid;
@@ -1480,6 +1631,15 @@ int hd_tcp_fd_pids(int accepted_fd, int *out_pids, int cap) {
   out_pids[0] = pid;
   return 1;
 }
+
+int hd_tcp_loopback_port_pids(int local_port, int peer_port, int is_v6, int *out_pids, int cap) {
+  (void)local_port;
+  (void)peer_port;
+  (void)is_v6;
+  (void)out_pids;
+  (void)cap;
+  return 0;
+}
 #else
 
 int hd_proc_ppid(int pid) { (void)pid; return -1; }
@@ -1487,6 +1647,14 @@ int hd_proc_pgid(int pid) { (void)pid; return -1; }
 int hd_proc_cwd(int pid, char *out_buf, int cap) { (void)pid; (void)out_buf; (void)cap; return -1; }
 int hd_tcp_fd_pids(int accepted_fd, int *out_pids, int cap) {
   (void)accepted_fd;
+  (void)out_pids;
+  (void)cap;
+  return -1;
+}
+int hd_tcp_loopback_port_pids(int local_port, int peer_port, int is_v6, int *out_pids, int cap) {
+  (void)local_port;
+  (void)peer_port;
+  (void)is_v6;
   (void)out_pids;
   (void)cap;
   return -1;

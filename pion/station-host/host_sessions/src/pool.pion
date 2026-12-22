@@ -223,6 +223,10 @@ enum Job {
   AirplayInstall(AirplayInstallJob)
   DeviceScan(DeviceScanJob)
   DeviceControl(DeviceControlJob)
+  DeviceControlResolve(DeviceControlResolveJob)
+  DeviceUse(DeviceUseJob)
+  PhoneAskPrep(PhoneAskPrepJob)
+  DeviceList(DeviceListJob)
   Permission(PermissionJob)
   ComputerTree(ComputerTreeJob)
   ComputerPixels(ComputerPixelsJob)
@@ -577,6 +581,10 @@ fn WaitPool::start(self : WaitPool, w : World, s : Scope, grants : Option[VaultR
           Some(AirplayInstall(job)) => job.run(w)
           Some(DeviceScan(job)) => job.run(w)
           Some(DeviceControl(job)) => job.run(w)
+          Some(DeviceControlResolve(job)) => job.run(w)
+          Some(DeviceUse(job)) => job.run(w, s)
+          Some(PhoneAskPrep(job)) => job.run()
+          Some(DeviceList(job)) => job.run(w)
           Some(Permission(job)) => job.run(w)
           Some(ComputerTree(job)) => job.run(w)
           Some(ComputerPixels(job)) => job.run(w)
@@ -816,6 +824,10 @@ fn refuse_wait_job(job : Job) -> Unit {
     CascadeSharedUploads(j) => j.refuse()
     StateWriteRetry(j) => answer(j.rid, Err("station stopping"), j.done)
     AccountLeaseFetch(j) => j.refuse()
+    DeviceControlResolve(j) => j.refuse()
+    DeviceUse(j) => j.refuse()
+    PhoneAskPrep(j) => j.refuse()
+    DeviceList(j) => j.refuse()
   }
 }
 

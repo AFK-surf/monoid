@@ -132,10 +132,10 @@ fn fb192_run_loop_case(mode : String) -> (Array[String], Array[Request]) {
         return Ok(Out("{\"id\":1,\"result\":{}}\n".to_bytes()))
       }
       if step == 2 {
-        return Ok(Out("{\"id\":2,\"result\":{\"thread\":{\"id\":\"thr-diag\",\"path\":\"\"}}}\n".to_bytes()))
+        return Ok(Out("{\"id\":2,\"result\":{\"thread\":{\"id\":\"thr-diag\",\"path\":\"\"}}}\n{\"id\":3,\"result\":{\"data\":[{\"name\":\"stillfail\",\"runtimeStatus\":\"connected\"}]}}\n".to_bytes()))
       }
       if step == 3 {
-        return Ok(Out("{\"id\":3,\"result\":{\"turn\":{\"id\":\"ct-1\"}}}\n".to_bytes()))
+        return Ok(Out("{\"id\":4,\"result\":{\"turn\":{\"id\":\"ct-1\"}}}\n".to_bytes()))
       }
       if mode == "five_retries_completed" {
         if step >= 4 && step <= 8 {

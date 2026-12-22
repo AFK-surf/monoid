@@ -91,6 +91,7 @@ pion_auth_core = { workspace = true }
 sqlite_ffi = { path = "../../station/packages/sqlite_ffi" }
 transcript_io = { path = "../../station/packages/transcript_io" }
 prop = { workspace = true }
+rig_proto = { path = "../host_devices/proto/rig_proto" }
 
 [link.linux]
 c_sources = ["native/runner_socket.c", "native/skill_file.c", "native/refresh_lock.c", "native/login_pty.c"]

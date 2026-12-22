@@ -259,9 +259,10 @@ fn prepare_actor_startup(
   owner : TurnOwner,
   data : String,
   connects : Option[host_connects::ConnectsHandle],
+  app~ : String = "",
 ) -> Unit {
   refresh_connect_bots(owner, data, connects)
-  sync_agent_home_skills(w, data, owner.assets)
+  sync_agent_home_skills(w, data, owner.assets, app=app)
   if station_sys::os_name() == "win32" {
     let _ = runner_binary(w, owner.assets, data=data)
   }

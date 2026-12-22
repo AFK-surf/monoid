@@ -88,20 +88,20 @@ fn flush(w : World, dest : Stream, source : Stream) -> Bool {
 enum Side { Left; Right }
 
 // Borrow two connected nonblocking streams for the copy. The caller closes both.
-pub fn io_copy_duplex(w : World, token : CancelToken, left : Stream, right : Stream, idle_timeout_ms : Int) -> Result[Unit, String] {
+pub fn io_copy_duplex(w : World, token : CancelToken, left : Stream, right : Stream, idle_timeout_ms : Int, close_on_right_eof~ : Bool = false) -> Result[Unit, String] {
   let reactor : Reactor[Side] = Reactor::open(w, token)?
-  let result = copy_loop(w, reactor, left, right, idle_timeout_ms)
+  let result = copy_loop(w, reactor, left, right, idle_timeout_ms, close_on_right_eof=close_on_right_eof)
   reactor.close(w)
   result
 }
 
-fn copy_loop(w : World, reactor : Reactor[Side], left : Stream, right : Stream, idle_timeout_ms : Int) -> Result[Unit, String] {
+fn copy_loop(w : World, reactor : Reactor[Side], left : Stream, right : Stream, idle_timeout_ms : Int, close_on_right_eof~ : Bool = false) -> Result[Unit, String] {
   if !tcp_set_nonblock(w, left.fd, true) || !tcp_set_nonblock(w, right.fd, true) ||
   !reactor.add(w, left.fd, Left, net::interest(!right.paused, left.pending() > 0)) || !reactor.add(w, right.fd, Right, net::interest(!left.paused, right.pending() > 0)) {
     return Err("cannot watch streams")
   }
   let mut deadline = clock_monotonic_us() + idle_timeout_ms.to_int64() * 1000L
-  while !left.finished || !right.finished {
+  while (!left.finished || !right.finished) && !(close_on_right_eof && left.finished) {
     let remaining = deadline - clock_monotonic_us()
     if idle_timeout_ms > 0 && remaining <= 0L { return Err("copy timed out") }
     let batch = reactor.wait(w, if idle_timeout_ms <= 0 { -1 } else { ((remaining + 999L) / 1000L).to_int() })?

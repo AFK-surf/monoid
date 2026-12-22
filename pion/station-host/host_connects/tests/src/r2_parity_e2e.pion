@@ -480,7 +480,7 @@ fn test_adb_grants_live_e2e(w : World, base : String) -> Result[Unit, String] {
       Err(e) => { err_msg = Some(e); tcp_close(w, ph_c1); tcp_close(w, ph_c2); tcp_close(w, ph_ln); db.close(); dev_svc.stop(); host_runtime::cancel(stop); return }
     }
     let rows_after_ambig = db.all("SELECT id FROM adb_requests WHERE session='chat:ag1' AND status='pending'", []).unwrap_or([])
-    if !r_ambig.body.contains("\"isError\":true") || !r_ambig.body.contains("Multiple devices") || rows_after_ambig.length() != 2 {
+    if !r_ambig.body.contains("\"isError\":true") || !r_ambig.body.contains("2 devices are named Pixel 9") || rows_after_ambig.length() != 2 {
       err_msg = Some("ambiguous same-name device_use done must refuse and keep 2 pending, got pending=" + rows_after_ambig.length().to_string() + " body=" + r_ambig.body)
       tcp_close(w, ph_c1); tcp_close(w, ph_c2); tcp_close(w, ph_ln); db.close(); dev_svc.stop(); host_runtime::cancel(stop); return
     }
