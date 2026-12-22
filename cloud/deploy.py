@@ -178,7 +178,9 @@ CLOUDS = {
         # admin.monoid.build letting in the AFK-surf GitHub organization's members.
         # Its bucket holds its own apps' builds alone: the station's releases, the same code's, read from still.fail's
         # (src/install.ts sharedRelease).
+        "api_routes": [{"pattern": "org.monoid.build/v1/*", "zone_name": "monoid.build"}],
         "api_vars": {
+            "ORG_ORIGIN": "https://org.monoid.build",
             "ACCESS_TEAM_DOMAIN": "https://afksurf.cloudflareaccess.com",
             "ACCESS_AUD": "53ffdc9eaf8c6827ad4081e898f4019d440e0de828643b995759a222c35f86e5",
             "OAUTH_EXTRA_ORIGINS": "https://pool.monoid.build",
@@ -186,7 +188,7 @@ CLOUDS = {
         },
         # Answered as still.fail too once still.fail's accounts moved in (src/guests.ts, src/move.ts; the user,
         # 2026-11-12): still.fail's hosts stay in its account, its API Worker forwarding here.
-        "guests": [{"origin": "https://app.still.fail", "org": "https://org.still.fail", "beta": "https://app.youdid.wtf"}],
+        "guests": [{"origin": "https://app.still.fail", "beta": "https://app.youdid.wtf"}],
     },
 }
 CLOUD = env_var("CLOUD") or ""
@@ -296,6 +298,10 @@ def for_cloud(config: dict, cloud: str = CLOUD) -> dict:
         config["vars"] = kept
     if "ADMIN_ORIGIN" in kept:
         config["vars"] |= CLOUDS[cloud].get("api_vars", {})
+        if "routes" in config:
+            for route in CLOUDS[cloud].get("api_routes", []):
+                if route not in config["routes"]:
+                    config["routes"].append(dict(route))
     return config
 
 
@@ -392,6 +398,117 @@ def _cf_request(token: str, path: str, data: bytes | None = None):
         if tries < 2:
             time.sleep(5 * (tries + 1))
     raise ValueError(f"Cloudflare {method} {path} failed ({reason})")
+
+
+def _cf_mgmt_request(token: str, path: str, method: str = "GET") -> tuple[int, dict]:
+    """Cloudflare management call returning (status, envelope). Keep credentials and response bodies out of errors."""
+    headers = {"user-agent": "stillfail-deploy", "authorization": f"Bearer {token}"}
+    request = urllib.request.Request("https://api.cloudflare.com/client/v4" + path, headers=headers, method=method)
+    for tries in range(3):
+        try:
+            try:
+                response = urllib.request.urlopen(request, timeout=30)
+            except urllib.error.HTTPError as error:
+                response = error
+            with response:
+                status = response.status
+                body = response.read()
+        except (OSError, http.client.HTTPException):
+            if tries < 2:
+                time.sleep(5 * (tries + 1))
+                continue
+            raise ValueError(f"Cloudflare {method} {path} failed (network error)") from None
+        except ValueError:
+            raise ValueError("Invalid Cloudflare request") from None
+        try:
+            value = json.loads(body) if body else {}
+        except ValueError:
+            value = {}
+        if 500 <= status < 600 and tries < 2:
+            time.sleep(5 * (tries + 1))
+            continue
+        return status, value if isinstance(value, dict) else {}
+    raise ValueError(f"Cloudflare {method} {path} failed")
+
+
+def retire_stillfail_org(dry_run: bool = False) -> None:
+    """Idempotently unbind org.still.fail, delete worker stillfail-org, and clean leftover DNS records."""
+    if CLOUD:
+        sys.exit("retire-stillfail-org is only for the still.fail cloud")
+    if dry_run:
+        print(
+            "dry-run: would unbind custom domain org.still.fail (service stillfail-org), "
+            "delete worker stillfail-org, and delete leftover A/AAAA/CNAME DNS records for org.still.fail in zone still.fail",
+            flush=True,
+        )
+        return
+    token = _cf_api_token()
+    if not token:
+        sys.exit("CLOUDFLARE_API_TOKEN is required")
+    account = account_id()
+
+    status, env = _cf_mgmt_request(token, f"/accounts/{account}/workers/domains?hostname=org.still.fail")
+    if status != 200 or env.get("success") is not True or not isinstance(env.get("result"), list):
+        sys.exit(f"failed to list custom domains for org.still.fail (HTTP {status})")
+    matched = [
+        d for d in env["result"]
+        if isinstance(d, dict) and d.get("hostname") == "org.still.fail" and d.get("service") == "stillfail-org"
+    ]
+    if not matched:
+        print("custom domain org.still.fail already unbound", flush=True)
+    for domain in matched:
+        domain_id = domain.get("id")
+        if not isinstance(domain_id, str) or not domain_id:
+            sys.exit("custom domain entry for org.still.fail is missing id")
+        quoted_id = urllib.parse.quote(domain_id, safe="")
+        del_status, del_env = _cf_mgmt_request(token, f"/accounts/{account}/workers/domains/{quoted_id}", method="DELETE")
+        if del_status not in (200, 204, 404) or (del_status == 200 and del_env.get("success") is False):
+            sys.exit(f"failed to unbind custom domain org.still.fail (HTTP {del_status})")
+        print(f"unbound custom domain org.still.fail ({domain_id})", flush=True)
+
+    status, env = _cf_mgmt_request(token, f"/accounts/{account}/workers/scripts/stillfail-org", method="DELETE")
+    errors = env.get("errors") if isinstance(env.get("errors"), list) else []
+    codes = {str(e.get("code")) for e in errors if isinstance(e, dict)}
+    if status in (200, 204) and env.get("success") is not False:
+        print("deleted worker stillfail-org", flush=True)
+    elif status == 404 or "10007" in codes:
+        print("worker stillfail-org already absent", flush=True)
+    else:
+        sys.exit(f"failed to delete worker stillfail-org (HTTP {status})")
+
+    status, env = _cf_mgmt_request(token, "/zones?name=still.fail")
+    if status == 403:
+        print("note: token cannot inspect still.fail DNS records (HTTP 403); custom domain unbind removes managed DNS automatically", flush=True)
+        return
+    if status != 200 or env.get("success") is not True or not isinstance(env.get("result"), list):
+        sys.exit(f"failed to look up zone still.fail (HTTP {status})")
+    zones = [z for z in env["result"] if isinstance(z, dict) and z.get("name") == "still.fail"]
+    if not zones:
+        return
+    zone_id = zones[0].get("id")
+    if not isinstance(zone_id, str) or not zone_id:
+        sys.exit("zone still.fail entry is missing id")
+    quoted_zone = urllib.parse.quote(zone_id, safe="")
+    status, env = _cf_mgmt_request(token, f"/zones/{quoted_zone}/dns_records?name=org.still.fail")
+    if status == 403:
+        print("note: token cannot inspect still.fail DNS records (HTTP 403); custom domain unbind removes managed DNS automatically", flush=True)
+        return
+    if status != 200 or env.get("success") is not True or not isinstance(env.get("result"), list):
+        sys.exit(f"failed to list DNS records for org.still.fail (HTTP {status})")
+    for rec in env["result"]:
+        if not isinstance(rec, dict):
+            continue
+        rec_type = rec.get("type")
+        if rec.get("name") != "org.still.fail" or rec_type not in ("A", "AAAA", "CNAME"):
+            continue
+        rec_id = rec.get("id")
+        if not isinstance(rec_id, str) or not rec_id:
+            sys.exit(f"DNS record org.still.fail ({rec_type}) is missing id")
+        quoted_rec = urllib.parse.quote(rec_id, safe="")
+        del_status, del_env = _cf_mgmt_request(token, f"/zones/{quoted_zone}/dns_records/{quoted_rec}", method="DELETE")
+        if del_status not in (200, 204, 404) or (del_status == 200 and del_env.get("success") is False):
+            sys.exit(f"failed to delete leftover DNS record org.still.fail ({rec_type}) (HTTP {del_status})")
+        print(f"deleted leftover DNS record org.still.fail ({rec_type})", flush=True)
 
 
 def account_id() -> str:
@@ -743,6 +860,11 @@ def say_web_build(build: Path, beta: bool, account: str, env=None) -> None:
 def main() -> None:
     if sys.argv[1:] == ["refresh-ci-r2-signer"]:
         return refresh_ci_r2_signer()
+    if sys.argv[1:2] == ["retire-stillfail-org"]:
+        rest = sys.argv[2:]
+        if rest not in ([], ["--dry-run"]):
+            sys.exit("usage: deploy.py retire-stillfail-org [--dry-run]")
+        return retire_stillfail_org(dry_run=rest == ["--dry-run"])
     if sys.argv[1:2] == ["promote-web"]:
         if len(sys.argv) != 3:
             sys.exit("usage: deploy.py promote-web <directory of a build, or a commit kept in <deploy>/builds>")
