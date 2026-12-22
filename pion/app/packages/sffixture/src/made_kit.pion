@@ -149,6 +149,7 @@ fn new_fix_mode(mode : String) -> Unit {
   }
   match mode {
     "newchat-station-console-only" => new_fix.station_console_only = true
+    "newchat-stations-folders" => { new_fix.station_many = true; new_fix.station_folders = true }
     "newchat-station-many" => new_fix.station_many = true
     "newchat-station-many-console-only" => {
       new_fix.station_many = true

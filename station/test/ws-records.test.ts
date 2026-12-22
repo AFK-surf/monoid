@@ -19,7 +19,7 @@ import { Ways } from "../src/mesh/ways.ts";
 import { WS_RECORDS_SCHEMA, WsRecords, answerRecords, followRecords, levelRecords, tellRecords } from "../src/mesh/ws-records.ts";
 import { recordsRoute } from "../src/mesh/ws-records-routes.ts";
 import {
-  RecordRefusal, WS_RECORDS_READ_MOST, organizeByRules, organizeCleaned, organizeInput, rankBetween, ranksBetween, recordFromWire, recordWins,
+  RecordRefusal, WS_RECORDS_BATCH_MOST, recordBody, WS_RECORDS_READ_MOST, organizeByRules, organizeCleaned, organizeInput, rankBetween, ranksBetween, recordFromWire, recordWins,
 } from "../../shared/ws-records.ts";
 import { MockHub, manualTimers, settle } from "./mock-hub.ts";
 
@@ -104,7 +104,7 @@ test("bookmarks: a sign-in waiting to end and a terminal's one-time id are never
   refused({ ...folder("f1", "x"), kind: "nope" }, "badKind");
   refused({ ...folder("f1", "x"), scope: "world" }, "badScope");
   refused({ ...folder("bad id", "x") }, "badId");
-  assert.throws(() => s.records.batch(WS, "ana@x", { ops: Array.from({ length: 201 }, (_, i) => folder(`f${i}`, "x")) }), (e: any) => e.code === "station.refused.records.tooMany");
+  assert.throws(() => s.records.batch(WS, "ana@x", { ops: Array.from({ length: WS_RECORDS_BATCH_MOST + 1 }, (_, i) => folder(`f${i}`, "x")) }), (e: any) => e.code === "station.refused.records.tooMany");
   // (nothing of a refused batch kept: checked whole before any is written)
   assert.throws(() => s.records.batch(WS, "ana@x", { ops: [folder("ok", "fine"), folder("bad", "")] }));
   assert.equal(s.records.rev(WS), 0);
@@ -317,6 +317,10 @@ test("through a hub that keeps records: one station's batch reaches the other by
   await settle(hub);
   assert.deepEqual(b.records.digest(WS), a.records.digest(WS));
   assert.equal(a.bridge!.mirror.puts.get("records"), 2, "one state.put a row");
+  a.records.batch(WS, "lin@example.com", { ops: stationRows("team", 1) });
+  await settle(hub);
+  assert.deepEqual(b.records.digest(WS), a.records.digest(WS));
+  assert.equal(b.records.read(WS, "lin@example.com", ["station_item"], null).rows.length, 1);
   b.records.batch(WS, "bo@x", { ops: [{ op: "delete", kind: "remote_folder", scope: "team", id: "t1" }] });
   await settle(hub);
   assert.deepEqual(a.records.read(WS, "ana@x", ["remote_folder"], null).rows.map((r) => r.id), ["f1"]);
@@ -460,4 +464,58 @@ test("a page cut at its limit says more, of changes its last row's rev, whatever
   assert.deepEqual([rest.rows.map((r) => r.id).sort(), rest.more], [["t1", "t2"], false], "the rest, more: false");
   assert.equal(s.records.read(WS, "bo@x", ["remote_folder"], null).more, true, "a first read cut says more");
   s.close();
+});
+
+const stationRows = (scope: "team" | "personal", n: number) => [
+  { op: "upsert", kind: "station_folder", scope, id: "sf", rank: "V", body: { icon: " 🚀 ", name: " GPU ", note: " fast " } },
+  ...Array.from({ length: n }, (_, i) => ({ op: "upsert", kind: "station_item", scope, id: `i${i}`, rank: "W", body: { station: `exec-${i}`, folderId: "sf" } })),
+];
+
+test("station records have canonical bodies and UTF-16 limits shared with Pion", () => {
+  for (const [kind, body, bodyJson] of [
+    ["station_folder", { icon: " 🚀 ", name: " GPU ", note: " fast " }, '{"name":"GPU","note":"fast","icon":"🚀"}'],
+    ["station_item", { station: "exec-0", folderId: "sf" }, '{"folderId":"sf","station":"exec-0"}'],
+  ] as const) {
+    assert.equal(JSON.stringify(recordBody(kind, "team", body)), bodyJson);
+    const wire = { kind, scope: "team", owner: "", id: "t1", rank: "V", bodyJson, updatedAt: 5, updatedBy: "a", deletedAt: null };
+    assert.deepEqual(recordFromWire(wire), wire);
+    assert.equal(recordFromWire({ ...wire, bodyJson: JSON.stringify(body) }), null);
+  }
+  assert.deepEqual(recordBody("station_folder", "team", { name: "a", icon: " ", note: "" }), { name: "a" });
+  for (const [key, n] of [["name", 80], ["note", 200], ["icon", 32]] as const) {
+    const text = "🚀".repeat(n / 2);
+    assert.equal(recordBody("station_folder", "team", { name: "a", [key]: text })[key], text);
+    for (const value of [text + "x", 1, null]) {
+      assert.throws(() => recordBody("station_folder", "team", { name: "a", [key]: value }), { code: "station.refused.records.badBody" });
+    }
+  }
+  for (const key of ["folderId", "station"]) for (const value of ["", "ws/st", "a".repeat(129), null]) {
+    assert.throws(() => recordBody("station_item", "personal", { station: "a", folderId: "sf", [key]: value }), { code: "station.refused.records.badBody" });
+  }
+});
+
+test("320 stations move across scopes, dissolve and return in one batch each", async (t) => {
+  const a = kept(A);
+  const b = kept(B);
+  t.after(() => { a.close(); b.close(); });
+  const who = "lin@example.com";
+  const team = stationRows("team", 320);
+  const mine = stationRows("personal", 320);
+  const remove = (rows: typeof team) => rows.map(({ kind, scope, id }) => ({ op: "delete", kind, scope, id }));
+  const read = (viewer: string) => a.records.read(WS, viewer, ["station_folder", "station_item"], null).rows;
+  a.records.batch(WS, who, { ops: team });
+  await levelRecords(a.records, callTo(b.records), B, WS, true);
+  assert.equal(read("sam@example.com").length, 321);
+  const move = [...remove(team), ...mine];
+  assert.throws(() => a.records.batch(WS, who, { ops: [...move, { ...mine[0], body: { name: " " } }] }));
+  assert.equal(read("sam@example.com").length, 321);
+  assert.equal(a.records.batch(WS, who, { ops: move }).rows.length, 642);
+  assert.equal(read("sam@example.com").length, 0);
+  assert.equal(read(who).length, 321);
+  a.records.batch(WS, who, { ops: remove(mine) });
+  await levelRecords(a.records, callTo(b.records), B, WS, true);
+  assert.equal(read(who).length, 0);
+  assert.deepEqual(b.records.digest(WS), a.records.digest(WS));
+  a.records.batch(WS, who, { ops: mine });
+  assert.equal(read(who).length, 321);
 });

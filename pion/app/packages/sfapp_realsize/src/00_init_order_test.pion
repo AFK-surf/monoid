@@ -419,7 +419,33 @@ let real_size_bindings_known : collections::OrderedMap[String, Int] = collection
 ("wide settings-station-move-paused station/quota", 1),
 ("wide settings-station-move-paused station/updating", 1),
 ("wide settings-vault-trusted profiles/down", 6), ("phone home chats groupBy=arc/down", 18), (// (2026-12-18: the changelog's card gone from Home's top; before it 73)
-  "wide home chats groupBy=arc/down", 25), ("wide home chats groupBy=arc/archived", 2)])
+  "wide home chats groupBy=arc/down", 25), ("wide home chats groupBy=arc/archived", 2),
+("phone newchat-stations-folders newChat/carried", 27),
+("phone newchat-stations-folders newChat/down", 27),
+("phone newchat-stations-folders newChat/host", 27),
+("phone newchat-stations-folders stationNet/sample", 1),
+("phone place-stations-folders stationNet/sample", 5),
+("phone place-stations-folders-40 stationNet/sample", 5),
+("phone settings-stations-folders stationNet/sample", 5),
+("wide newchat-stations-folders newChat/carried", 27),
+("wide newchat-stations-folders newChat/down", 27),
+("wide newchat-stations-folders newChat/host", 27),
+("wide newchat-stations-folders stationNet/sample", 1),
+("wide place-stations-folders resources/sample", 6),
+("wide place-stations-folders screens/screen", 31),
+("wide place-stations-folders station/host", 15),
+("wide place-stations-folders station/modelToggle", 17),
+("wide place-stations-folders stationMove to= module=/moving", 28),
+("wide place-stations-folders stationNet/sample", 13),
+("wide place-stations-folders-40 resources/sample", 6),
+("wide place-stations-folders-40 screens/screen", 31),
+("wide place-stations-folders-40 station/host", 15),
+("wide place-stations-folders-40 station/modelToggle", 17),
+("wide place-stations-folders-40 stationMove to= module=/moving", 28),
+("wide place-stations-folders-40 stationNet/sample", 13),
+("wide settings-stations-folders profiles/down", 6),
+("wide settings-stations-folders stationNet/sample", 5),
+])
 
 // origin: real_size_change_known_test.mbt:61:1:76:95
 let real_size_change_known : collections::OrderedMap[String, (Int, Int, Int, Int, Int, Int)] = collections::ordered_map_from_array([("phone board stations/host", (0, 0, 0, 0, 0, 0)), ("phone board stations/down", (0, 0, 0, 0, 0, 0)), ("phone board chats/thing", (0, 0, 0, 0, 0, 1)), ("phone board chats/renamed", (0, 0, 0, 0, 0, 1)), ("phone board boardDrafts/boardDraft", (0, 0, 0, 0, 0, 0)), ("phone board-side boardDrafts/boardDraft", (0, 0, 0, 0, 0, 0)), ("phone board chats/message", (0, 0, 0, 0, 0, 1)), ("phone board chats/member", (0, 0, 0, 0, 0, 1)), ("phone board chats/down", (5, 3, 12, 1, 0, 1)), ("phone board chats/card", (2, 0, 30, 2, 0, 1)), ("phone board chats/archived", (0, 0, 0, 0, 0, 1)), ("phone home lock/member", (0, 0, 0, 0, 0, 1)), ("phone home lock/approved", (0, 0, 0, 0, 0, 1)), ("phone home longJobs/job", (0, 0, 0, 0, 0, 0)), ("phone home chats/thing", (0, 0, 0, 0, 0, 1)), ("phone home chats/renamed", (0, 0, 0, 0, 0, 1)), ("phone home chats/message", (0, 0, 0, 0, 0, 1)), ("phone home chats/member", (0, 0, 0, 0, 0, 1)), ("phone home chats/down", (0, 0, 0, 0, 0, 0)), ("phone home chats/card", (1, 0, 4, 0, 0, 0)), ("phone home chats/archived", (0, 0, 1, 0, 0, 0)), ("phone home workspaceMarks summary/card", (0, 0, 0, 0, 0, 1)), ("phone home stationUpdates/down", (0, 8, 16, 1, 0, 0)), ("phone place workspace/member", (0, 0, 0, 0, 0, 1)), (// (written again, 2026-11-17: ⌘K's panel and the search page made once as nodes, sfpages switcher.mbt and search.mbt:
@@ -731,7 +757,54 @@ let real_size_change_known : collections::OrderedMap[String, (Int, Int, Int, Int
 ("wide settings-station-move-paused vaults/item", (0, 0, 0, 0, 0, 0)),
 ("wide settings-vault-trusted vaults/item", (0, 0, 0, 0, 0, 0)), ("phone home chats groupBy=arc/thing", (0, 0, 0, 0, 0, 0)), ("phone home chats groupBy=arc/renamed", (0, 0, 0, 0, 0, 0)), ("phone home chats groupBy=arc/message", (0, 0, 0, 0, 0, 0)), ("phone home chats groupBy=arc/member", (0, 0, 0, 0, 0, 0)), (// (raised once, 2026-12-18: the changelog's card gone from Home's top, the scroll down moves rows from its first
   // frame, where it first moved the card off; before it (2, 0, 11, 1, 0, 0))
-  "phone home chats groupBy=arc/down", (4, 0, 22, 2, 0, 0)), ("phone home chats groupBy=arc/card", (0, 0, 0, 0, 0, 0)), ("phone home chats groupBy=arc/archived", (0, 0, 0, 0, 0, 0)), ("wide home chats groupBy=arc/thing", (0, 0, 0, 0, 0, 0)), ("wide home chats groupBy=arc/renamed", (0, 0, 0, 0, 0, 0)), ("wide home chats groupBy=arc/message", (0, 0, 0, 0, 0, 0)), ("wide home chats groupBy=arc/member", (0, 0, 0, 0, 0, 0)), ("wide home chats groupBy=arc/down", (6, 0, 30, 3, 0, 0)), ("wide home chats groupBy=arc/card", (0, 0, 0, 0, 0, 0)), ("wide home chats groupBy=arc/archived", (0, 0, 0, 0, 0, 0))])
+  "phone home chats groupBy=arc/down", (4, 0, 22, 2, 0, 0)), ("phone home chats groupBy=arc/card", (0, 0, 0, 0, 0, 0)), ("phone home chats groupBy=arc/archived", (0, 0, 0, 0, 0, 0)), ("wide home chats groupBy=arc/thing", (0, 0, 0, 0, 0, 0)), ("wide home chats groupBy=arc/renamed", (0, 0, 0, 0, 0, 0)), ("wide home chats groupBy=arc/message", (0, 0, 0, 0, 0, 0)), ("wide home chats groupBy=arc/member", (0, 0, 0, 0, 0, 0)), ("wide home chats groupBy=arc/down", (6, 0, 30, 3, 0, 0)), ("wide home chats groupBy=arc/card", (0, 0, 0, 0, 0, 0)), ("wide home chats groupBy=arc/archived", (0, 0, 0, 0, 0, 0)),
+("phone newchat-stations-folders newChat/carried", (0, 0, 0, 0, 0, 0)),
+("phone newchat-stations-folders newChat/down", (0, 0, 0, 0, 0, 0)),
+("phone newchat-stations-folders newChat/host", (0, 0, 0, 0, 0, 0)),
+("phone newchat-stations-folders stationNet/sample", (0, 0, 17, 2, 0, 0)),
+("phone place-stations-folders stationNet/sample", (0, 0, 11, 1, 0, 0)),
+("phone place-stations-folders-40 stationNet/sample", (0, 0, 11, 1, 0, 0)),
+("phone settings-stations-folders connects/session", (0, 0, 0, 0, 0, 0)),
+("phone settings-stations-folders connects/telegramPaired", (0, 0, 0, 0, 0, 0)),
+("phone settings-stations-folders profiles/down", (0, 0, 0, 0, 0, 0)),
+("phone settings-stations-folders profiles/quota", (0, 0, 0, 0, 0, 0)),
+("phone settings-stations-folders stationNet/sample", (0, 0, 11, 1, 0, 0)),
+("phone settings-stations-folders vaults/item", (0, 0, 0, 0, 0, 0)),
+("wide newchat-stations-folders newChat/carried", (0, 0, 0, 0, 0, 0)),
+("wide newchat-stations-folders newChat/down", (0, 0, 0, 0, 0, 0)),
+("wide newchat-stations-folders newChat/host", (0, 0, 0, 0, 0, 0)),
+("wide newchat-stations-folders stationNet/sample", (0, 0, 12, 2, 0, 0)),
+("wide place-stations-folders resources/sample", (0, 0, 25, 7, 0, 0)),
+("wide place-stations-folders screens/screen", (0, 19, 44, 5, 0, 0)),
+("wide place-stations-folders station/archiving", (0, 0, 0, 0, 0, 0)),
+("wide place-stations-folders station/decided", (0, 0, 0, 0, 0, 0)),
+("wide place-stations-folders station/host", (0, 0, 15, 2, 0, 0)),
+("wide place-stations-folders station/machine", (0, 0, 0, 0, 0, 0)),
+("wide place-stations-folders station/modelToggle", (0, 0, 0, 0, 0, 0)),
+("wide place-stations-folders station/off", (0, 0, 0, 0, 0, 0)),
+("wide place-stations-folders station/quota", (0, 0, 0, 0, 0, 0)),
+("wide place-stations-folders station/updating", (0, 0, 0, 0, 0, 0)),
+("wide place-stations-folders stationMove to= module=/moving", (21, 0, 43, 2, 0, 0)),
+("wide place-stations-folders stationNet/sample", (0, 0, 33, 4, 0, 0)),
+("wide place-stations-folders-40 resources/sample", (0, 0, 25, 7, 0, 0)),
+("wide place-stations-folders-40 screens/screen", (0, 19, 44, 5, 0, 0)),
+("wide place-stations-folders-40 station/archiving", (0, 0, 0, 0, 0, 0)),
+("wide place-stations-folders-40 station/decided", (0, 0, 0, 0, 0, 0)),
+("wide place-stations-folders-40 station/host", (0, 0, 15, 2, 0, 0)),
+("wide place-stations-folders-40 station/machine", (0, 0, 0, 0, 0, 0)),
+("wide place-stations-folders-40 station/modelToggle", (0, 0, 0, 0, 0, 0)),
+("wide place-stations-folders-40 station/off", (0, 0, 0, 0, 0, 0)),
+("wide place-stations-folders-40 station/quota", (0, 0, 0, 0, 0, 0)),
+("wide place-stations-folders-40 station/updating", (0, 0, 0, 0, 0, 0)),
+("wide place-stations-folders-40 stationMove to= module=/moving", (21, 0, 43, 2, 0, 0)),
+("wide place-stations-folders-40 stationNet/sample", (0, 0, 33, 4, 0, 0)),
+("wide settings-stations-folders connects/session", (0, 0, 0, 0, 0, 0)),
+("wide settings-stations-folders connects/telegramPaired", (0, 0, 0, 0, 0, 0)),
+("wide settings-stations-folders profiles/down", (0, 0, 22, 2, 0, 0)),
+("wide settings-stations-folders profiles/quota", (0, 0, 0, 0, 0, 0)),
+("wide settings-stations-folders stationNet/sample", (0, 0, 13, 1, 0, 0)),
+("wide settings-stations-folders vaults/item", (0, 0, 0, 0, 0, 0)),
+])
 
 // origin: real_size_known_test.mbt:138:1:54:73
 let real_size_known : collections::OrderedMap[String, (Int, Int, Int)] = collections::ordered_map_from_array([("phone webdemo", (706, 457, 52)), ("phone board", (545, 357, 47)), ("phone board-side", (545, 357, 47)), (// (raised once, 2026-12-18: the changelog's card gone from Home's top, a row more of the list shows in its place;
@@ -875,7 +948,16 @@ let real_size_known : collections::OrderedMap[String, (Int, Int, Int)] = collect
 ("phone settings-station-move-paused", (643, 446, 74)),
 ("wide settings-station-move-held", (851, 631, 88)),
 ("wide settings-station-move-paused", (851, 631, 88)),
-("wide settings-vault-trusted", (767, 565, 84)), ("phone chat-publish", (1193, 790, 116)), ("wide newchat-preset-others", (1165, 730, 93)), ("wide screen-agent-driving", (1109, 716, 86))])
+("wide settings-vault-trusted", (767, 565, 84)), ("phone chat-publish", (1193, 790, 116)), ("wide newchat-preset-others", (1165, 730, 93)), ("wide screen-agent-driving", (1109, 716, 86)),
+("phone newchat-stations-folders", (797, 477, 70)),
+("phone place-stations-folders", (512, 376, 39)),
+("phone place-stations-folders-40", (544, 398, 40)),
+("phone settings-stations-folders", (802, 548, 78)),
+("wide newchat-stations-folders", (1171, 729, 93)),
+("wide place-stations-folders", (1004, 778, 126)),
+("wide place-stations-folders-40", (1017, 787, 126)),
+("wide settings-stations-folders", (932, 691, 94)),
+])
 
 // origin: real_size_new_chat_send_test.mbt:12:1:38:38
 let new_chat_send_rest_ms : Double = 500.0

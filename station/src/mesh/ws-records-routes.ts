@@ -3,7 +3,7 @@
 //
 // - `GET /ws-records?kinds=a,b[&sinceRev=n]`: the team's rows and the asker's own, live ones (all changed after `n`,
 //   deletions too, with `sinceRev`), with the workspace's rev and who the asker is for their own rows;
-// - `POST /ws-records/batch` `{ops}`: up to 200 upserts and deletions in one transaction, a personal row always the
+// - `POST /ws-records/batch` `{ops}`: up to 1000 upserts and deletions in one transaction, a personal row always the
 //   asker's (the station says whose, never the device), read-only members refused;
 // - `POST /ws-records/organize-remote` `{folders, items}`: a plan for the 远程 page, made by rules alone
 //   (shared/ws-records.ts `organizeByRules`), only ever into personal folders.

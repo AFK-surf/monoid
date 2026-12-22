@@ -14,10 +14,17 @@ import "view"
 /// Node `v`'s ground as nav_ground_by has it: the pointer's ground in and out (lit_in_node: over it or over what it holds,
 /// a chip with a tip in its foot among them, so that going across those parts never lets it go out and in again), the
 /// selected one's (`lit`, the selected grey by default) while `on()`, each over nav_fade from the moment it changes.
-pub fn nav_ground_node(v : view::View, on : () -> Bool, lit? : Int64) -> Unit {
+pub fn nav_ground_node(v : view::View, on : () -> Bool, lit? : Int64, hover_ok? : () -> Bool) -> Unit {
   let hover = motion::NodeWay::new(0.0)
   let chosen = motion::NodeWay::new(if signals::untracked(on) { 1.0 } else { 0.0 })
-  v.reacts(fn() { lit_in_node(v) }, fn(h) { hover.go_ms(v, if h { 1.0 } else { 0.0 }, dur_ms, loc="src/controls/side_rows_node.pion@ui") })
+  let hoverable = hover_ok.unwrap_or(fn() { true })
+  v.reacts(fn() { (hoverable(), lit_in_node(v)) }, fn(state) {
+    if !state.0 {
+      hover.put(0.0, loc="src/controls/side_rows_node.pion@ui")
+    } else {
+      hover.go_ms(v, if state.1 { 1.0 } else { 0.0 }, dur_ms, loc="src/controls/side_rows_node.pion@ui")
+    }
+  })
   v.reacts(on, fn(o) { chosen.go_ms(v, if o { 1.0 } else { 0.0 }, dur_ms, loc="src/controls/side_rows_node.pion@ui") })
   v
   .focus_ring_theme(loc="src/controls/side_rows_node.pion@ui")

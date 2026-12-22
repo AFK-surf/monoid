@@ -384,3 +384,44 @@ test "a page cut at its limit says more, of changes its last row's rev, whatever
   wsr_must(base_codec::json_get(wsr_parsed(bo), "more") is Some(Bool(true)), "a first read cut says more")
   p.hub.records.store.close()
 }
+
+test "station folder batch limit and atomic move, dissolve, undo with 320 members" (w : World) {
+  station_sys::set_world(w)
+  let p = wsr_plane(73, 74, "station-folders")
+  let viewer = wsr_viewer("member", "lin@example.com")
+  let send_ops = fn(ops : Array[String]) {
+    p.ws_records_route(viewer, "POST", "/ws-records/batch", "{\"ops\":[" + ops.join(",") + "]}")
+  }
+  let over : Array[String] = []
+  for _ in 0..<(ws_records::WS_RECORDS_BATCH_MOST + 1) { over.push("{}") }
+  let (status, error) = send_ops(over)
+  wsr_must(status == 400 && hub_text(wsr_parsed(error), "code") == "station.refused.records.tooMany", "limit")
+  let team : Array[String] = []
+  let migration_ops : Array[String] = []
+  let drop : Array[String] = []
+  let undo : Array[String] = []
+  for i in 0..<321 {
+    let id = "s" + i.to_string()
+    let kind = if i == 0 { "station_folder" } else { "station_item" }
+    let body = if i == 0 { "{\"name\":\"GPU\"}" } else { "{\"station\":\"" + id + "\",\"folderId\":\"s0\"}" }
+    let key = "\"kind\":\"" + kind + "\",\"id\":\"" + id + "\",\"scope\":"
+    let put = "{\"op\":\"upsert\",\"body\":" + body + "," + key
+    let del = "{\"op\":\"delete\"," + key
+    team.push(put + "\"team\"}")
+    migration_ops.push(del + "\"team\"}")
+    migration_ops.push(put + "\"personal\"}")
+    drop.push(del + "\"personal\"}")
+    undo.push(put + "\"personal\"}")
+  }
+  let mut rev = 0L
+  for ops in [team, migration_ops, drop, undo] {
+    let (code, reply) = send_ops(ops)
+    rev += ops.length().to_int64()
+    wsr_must(code == 200 && hub_number(wsr_parsed(reply), "rev") == rev, "one complete batch")
+  }
+  let (_, other) = p.ws_records_route(wsr_viewer("member", "sam@example.com"), "GET", "/ws-records", "")
+  wsr_must(wsr_ids(other) == "", "private after move")
+  let (_, mine) = p.ws_records_route(viewer, "GET", "/ws-records?kinds=station_folder,station_item", "")
+  wsr_must(wsr_ids(mine).split(",").length() == 321, "restored")
+  p.hub.records.store.close()
+}

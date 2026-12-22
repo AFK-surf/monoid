@@ -52,6 +52,11 @@ fn sidebar_reset() -> Unit {
   archived_n.v = 0
   flip_reset()
   fdrag_reset()
+  sdrag.opened = Option::None
+  sdrag_let_go(sdrag.win.untracked())
+  sdrag.folds.clear()
+  sdrag.targets.clear()
+  sdrag.scrolls.clear()
   organize_reset()
 }
 

@@ -2871,8 +2871,9 @@ pub fn fixture(mode : String) -> sfbase::Source {
   if mode == "newchat-station-console-only" {
     new_fix.station_console_only = true
   }
-  if mode == "newchat-station-many" || mode == "newchat-station-many-console-only" {
+  if mode == "newchat-stations-folders" || mode == "newchat-station-many" || mode == "newchat-station-many-console-only" {
     new_fix.station_many = true
+    new_fix.station_folders = mode == "newchat-stations-folders"
     if mode == "newchat-station-many-console-only" {
       new_fix.station_console_only = true
     }

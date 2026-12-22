@@ -454,7 +454,7 @@ fn pane_made(src : sfbase::Source, page : sfbase::Page, tips : sf::TipLayer) -> 
     // stations (sfpages' stations_list.mbt, profiles_list.mbt)
     .Setting(.Stations) =>
     made("stations", fn(a, core, here, _stint, frame, width) {
-      sfpages::stations_list_node(a, core, here, on_back=core.pop, frame=frame, width=width, tips=tips)
+      sfpages::stations_list_node(a, core, here, src=src, on_back=core.pop, frame=frame, width=width, tips=tips)
     })
     .Setting(.StationsOverview) =>
     made("stations-overview", fn(a, core, here, _stint, frame, width) {
