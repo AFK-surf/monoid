@@ -58,5 +58,13 @@ test "kind_row_node keeps long delivery summaries within narrow 320pt rows at 1.
     t.draw()
     if !(t.audit() == []) { panic("kind_row_node audit failed: " + t.audit().join(" | ")) }
     if !(t.squeeze_faults() == []) { panic("kind_row_node squeeze failed: " + t.squeeze_faults().join(" | ")) }
+    let title_r = collections::opt_unwrap(t.rect_of("Waiting for your reply"))
+    let sums = collections::arr_filter(t.words(), fn(w) { w.0.contains("Banner") && w.5 > 0.5 })
+    if sums.is_empty() { panic("kind_row_node summary text should be drawn") }
+    let (_, _, sy, sw, _, _) = sums[0]
+    if !(sw > 100.0) { panic("kind_row_node summary collapsed too narrow: width=" + sw.to_string()) }
+    if scale > 1.0 && !(sy >= title_r.1 + title_r.3 - 0.5) {
+      panic("kind_row_node summary should wrap below title at 320pt 1.6x")
+    }
   }
 }
