@@ -1,0 +1,37 @@
+import "skydive_client"
+
+test "sfskydive_native excludes all Monoid variant bundle IDs and titles" {
+  let bundles = skydive_exclude_bundles()
+  for b in [
+    "fail.still.mbui",
+    "fail.still.desktop",
+    "fail.still.desktop.beta",
+    "build.monoid.desktop",
+    "build.monoid.desktop.beta",
+  ] {
+    if !bundles.contains(b) {
+      panic("missing excluded bundle id: " + b)
+    }
+  }
+  let wins = skydive_exclude_windows()
+  for w in ["still.fail preview", "still.fail", "youdid.wtf", "monoid", "monoid.zone", "Skydive"] {
+    if !wins.contains(w) {
+      panic("missing excluded window title: " + w)
+    }
+  }
+}
+
+test "sfskydive_native maps UI confirm decisions to skydive_proto wire values" {
+  if confirm_review_wire("allow") != "continued" {
+    panic("allow must map to continued")
+  }
+  if confirm_review_wire("deny") != "cancelled" {
+    panic("deny must map to cancelled")
+  }
+  if confirm_review_wire("elapsed") != "elapsed" {
+    panic("elapsed must remain elapsed")
+  }
+  if skydive_client::SKYDIVE_SECRET_KEY != "skydive_chatgpt_oauth" {
+    panic("secret key mismatch")
+  }
+}

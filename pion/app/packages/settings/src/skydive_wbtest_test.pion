@@ -1,0 +1,170 @@
+import "codec"
+import "collections"
+import "signals"
+
+test "Route::Skydive round-trips via route_of and is made_once" {
+  reset()
+  match route_of("skydive") {
+    Some(.Skydive) => ()
+    _ => panic("route_of(\"skydive\") did not return Some(.Skydive)")
+  }
+  if !made_once(.Skydive) {
+    panic("Route::Skydive must be made_once")
+  }
+}
+
+test "skydive defaults to unrestricted_control off and blocks enabling without confirmation" {
+  reset()
+  let def = skydive_default_state()
+  if def.unrestricted_control {
+    panic("unrestricted_control must default to false")
+  }
+  let calls : signals::Ref[Array[Bool]] = signals::ref_new([])
+  skydive_set_actions(SkydiveUiActions::{
+    ..skydive_noop_actions(),
+    set_unrestricted: fn(next) { calls.v.push(next) },
+  })
+  // Dismissed confirmation dialog: must stay off and never invoke set_unrestricted(true).
+  skydive_request_unrestricted(true, fn(_approve) { })
+  if skydive_state_untracked().unrestricted_control {
+    panic("unrestricted_control enabled without confirmation")
+  }
+  if !calls.v.is_empty() {
+    panic("set_unrestricted must not be called before confirmation")
+  }
+  // Explicitly approved confirmation dialog: enables unrestricted_control.
+  skydive_request_unrestricted(true, fn(approve) { approve() })
+  if !skydive_state_untracked().unrestricted_control {
+    panic("unrestricted_control did not enable after approval")
+  }
+  if calls.v != [true] {
+    panic("expected set_unrestricted(true) after approval")
+  }
+  // Turning off applies immediately without prompting.
+  let prompted = signals::ref_new(false)
+  skydive_request_unrestricted(false, fn(_approve) { prompted.v = true })
+  if prompted.v {
+    panic("disabling unrestricted_control must not prompt")
+  }
+  if skydive_state_untracked().unrestricted_control {
+    panic("unrestricted_control did not turn off")
+  }
+  if calls.v != [true, false] {
+    panic("expected set_unrestricted(false) when turning off")
+  }
+  reset()
+}
+
+test "skydive_capsule_window_spec sets non-activating panel and platform capture exclusions" {
+  let mac_spec = skydive_capsule_window_spec(0)
+  if !skydive_is_capsule_window(mac_spec) {
+    panic("macOS capsule spec must match skydive_is_capsule_window")
+  }
+  if skydive_is_capsule_window("{\"role\":\"other\"}") {
+    panic("unrelated window spec must not match skydive_is_capsule_window")
+  }
+  match codec::parse_json(mac_spec) {
+    Ok(v) => {
+      if !flag(Some(v), "panel") || !flag(Some(v), "borderless") || !flag(Some(v), "clear") || !flag(Some(v), "noActivate") {
+        panic("macOS capsule spec missing non-activating panel flags")
+      }
+      if !flag(Some(v), "excludeFromOwnCapture") {
+        panic("macOS capsule spec must set excludeFromOwnCapture")
+      }
+      if text(Some(v), "level") != "status" {
+        panic("macOS capsule spec must use status window level")
+      }
+    }
+    Err(_) => panic("macOS capsule spec must be valid JSON")
+  }
+  let win_spec = skydive_capsule_window_spec(3)
+  match codec::parse_json(win_spec) {
+    Ok(v) => {
+      if !flag(Some(v), "excludeFromCapture") {
+        panic("Windows capsule spec must set excludeFromCapture")
+      }
+    }
+    Err(_) => panic("Windows capsule spec must be valid JSON")
+  }
+  let linux_spec = skydive_capsule_window_spec(5)
+  match codec::parse_json(linux_spec) {
+    Ok(v) => {
+      if flag(Some(v), "excludeFromOwnCapture") || flag(Some(v), "excludeFromCapture") {
+        panic("non-target platform spec should omit capture exclusion flags")
+      }
+    }
+    Err(_) => panic("Linux capsule spec must be valid JSON")
+  }
+}
+
+test "skydive capsule state reducer and command dispatch" {
+  reset()
+  let sent : signals::Ref[Array[String]] = signals::ref_new([])
+  skydive_set_actions(SkydiveUiActions::{
+    ..skydive_noop_actions(),
+    start_prompt: fn(p) { sent.v.push("start:" + p) },
+    send_text: fn(p) { sent.v.push("send:" + p) },
+    pause: fn() { sent.v.push("pause") },
+    resume: fn() { sent.v.push("resume") },
+    stop: fn() { sent.v.push("stop") },
+    confirm_reply: fn(id, review) { sent.v.push("confirm:" + id + ":" + review) },
+    close_capsule: fn() { sent.v.push("close") },
+  })
+  // Empty submit is ignored.
+  if skydive_capsule_submit("   \n\t ") {
+    panic("blank capsule submit must return false")
+  }
+  // Idle submit starts a new prompt.
+  if !skydive_capsule_submit("Open Notes") {
+    panic("idle capsule submit must return true")
+  }
+  let s1 = skydive_state_untracked()
+  if s1.phase != "connecting" || s1.activity != "Open Notes" {
+    panic("idle submit did not transition to connecting")
+  }
+  // Running submit sends follow-up text instead of restarting.
+  if !skydive_capsule_submit("Create a checklist") {
+    panic("running capsule submit must return true")
+  }
+  // Pause / resume / confirm / stop transitions.
+  skydive_capsule_dispatch("pause")
+  if !skydive_state_untracked().paused || !skydive_capsule_can_resume(skydive_state_untracked()) {
+    panic("pause did not enter paused state")
+  }
+  skydive_capsule_dispatch("resume")
+  if skydive_state_untracked().paused || !skydive_capsule_can_pause(skydive_state_untracked()) {
+    panic("resume did not clear paused state")
+  }
+  skydive_update_state(fn(s) {
+    SkydiveUiState::{ ..s, phase: "confirming", confirm_id: "cmd-7", confirm_action: "Delete file" }
+  })
+  skydive_capsule_dispatch("confirm_allow")
+  let after_allow = skydive_state_untracked()
+  if after_allow.phase != "working" || after_allow.confirm_id != "" {
+    panic("confirm_allow did not return to working and clear confirm_id")
+  }
+  skydive_update_state(fn(s) {
+    SkydiveUiState::{ ..s, phase: "confirming", confirm_id: "cmd-8", confirm_action: "Send email" }
+  })
+  skydive_capsule_dispatch("confirm_deny")
+  skydive_capsule_dispatch("stop")
+  let stopped = skydive_state_untracked()
+  if stopped.phase != "idle" || stopped.activity != "" || stopped.paused {
+    panic("stop did not reset capsule to idle")
+  }
+  skydive_capsule_dispatch("close")
+  let expected = [
+    "start:Open Notes",
+    "send:Create a checklist",
+    "pause",
+    "resume",
+    "confirm:cmd-7:allow",
+    "confirm:cmd-8:deny",
+    "stop",
+    "close",
+  ]
+  if sent.v != expected {
+    panic("unexpected capsule dispatch sequence")
+  }
+  reset()
+}

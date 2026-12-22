@@ -3334,7 +3334,7 @@ jobs:
         uses: actions/cache/restore@v6
         with:
           path: ~/.cache/pion-ui-toolchain/${{ steps.pin.outputs.pion_sha }}
-          key: pion-ui-toolchain-linux-x64-v8-${{ steps.pin.outputs.pion_sha }}
+          key: pion-ui-toolchain-linux-x64-v9-${{ steps.pin.outputs.pion_sha }}
       - name: The pure-Pion UI's pionc
         env:
           PION_TOKEN: ${{ secrets.PION_TOKEN }}
@@ -4386,7 +4386,7 @@ jobs:
         uses: actions/cache/restore@v6
         with:
           path: ~/.cache/pion-ui-toolchain/${{ steps.pin.outputs.pion_sha }}
-          key: pion-ui-toolchain-linux-x64-v8-${{ steps.pin.outputs.pion_sha }}
+          key: pion-ui-toolchain-linux-x64-v9-${{ steps.pin.outputs.pion_sha }}
       - name: The pure-Pion UI's pionc (cache miss / fallback only)
         if: steps.mq-web.outputs.hit != 'true' || steps.pdf-worker.outputs.cache-hit != 'true'
         env:
@@ -4421,7 +4421,7 @@ jobs:
         continue-on-error: true
         with:
           path: ~/.cache/pion-ui-toolchain/${{ steps.pin.outputs.pion_sha }}
-          key: pion-ui-toolchain-linux-x64-v8-${{ steps.pin.outputs.pion_sha }}
+          key: pion-ui-toolchain-linux-x64-v9-${{ steps.pin.outputs.pion_sha }}
       - if: steps.mq-web.outputs.hit != 'true' || steps.pdf-worker.outputs.cache-hit != 'true'
         uses: actions/cache/restore@v6
         with:

@@ -1,0 +1,293 @@
+import "settings"
+import "sf"
+import "signals"
+import "ui"
+import "view"
+
+// Desktop-only Skydive companion settings page (macOS / Windows).
+// All colors, typography, radii, and spacing come exclusively from `sf::*` / Comma Look tokens.
+
+///|
+pub fn skydive_node(v : view::View, _core : settings::Core, on_back~ : () -> Unit, frame~ : () -> sf::PageFrame, said? : (sf::PageSaid) -> Unit, width? : () -> Double) -> Unit {
+  let blocks = fn() { ["account", "shortcuts", "controls"] }
+  sf::page_node(
+    v,
+    fn() { sf::t("web-pages.skydive.title") },
+    on_back=on_back,
+    frame=frame,
+    said?=said,
+    width?=width,
+    lead=fn() { sf::t("web-pages.skydive.lead") },
+    blocks,
+    fn(b, key) {
+      match key {
+        "account" => skydive_account_section(b)
+        "shortcuts" => skydive_shortcuts_section(b)
+        _ => skydive_controls_section(b)
+      }
+    },
+  )
+}
+
+fn skydive_auth_badge_info(s : settings::SkydiveUiState) -> (String, sf::PillTone) {
+  match s.auth_status {
+    "signed_in" => (sf::t("web-pages.skydive.status.connected"), .Green)
+    "signing_in" => (sf::t("web-pages.skydive.status.connecting"), .Blue)
+    "error" => (sf::t("web-pages.skydive.status.error"), .Red)
+    _ => (sf::t("web-pages.skydive.status.signedOut"), .Neutral)
+  }
+}
+
+fn skydive_auth_line(s : settings::SkydiveUiState) -> String {
+  match s.auth_status {
+    "signed_in" => if s.auth_email != "" { s.auth_email } else { sf::t("web-pages.skydive.status.connected") }
+    "signing_in" => sf::t("web-pages.skydive.status.connecting")
+    "error" => if s.auth_error != "" { s.auth_error } else { sf::t("web-pages.skydive.status.error") }
+    _ => sf::t("web-pages.skydive.status.signedOut")
+  }
+}
+
+fn skydive_section_heading(parent : view::View, key : String) -> Unit {
+  sf::words_node(parent, fn() { sf::t(key) }, fn() { sf::theme().rows.note }, loc="src/sfpages/skydive.pion@stillfail") |> ignore
+}
+
+fn skydive_account_section(parent : view::View) -> Unit {
+  parent.box(fn(sec) {
+    sec.gap(.Is(8.0), loc="src/sfpages/skydive.pion@stillfail") |> ignore
+    skydive_section_heading(sec, "web-pages.skydive.section.account")
+    sf::page_card_node(sec, fn(card) {
+      card.gap(.Is(12.0), loc="src/sfpages/skydive.pion@stillfail") |> ignore
+      card.box(fn(head) {
+        head
+        .row(.Is(true), loc="src/sfpages/skydive.pion@stillfail")
+        .gap(.Is(10.0), loc="src/sfpages/skydive.pion@stillfail")
+        .lines_up(.Is(Some(.Middle)), loc="src/sfpages/skydive.pion@stillfail")
+        |> ignore
+        head.box(fn(lead_info) {
+          lead_info
+          .grow(.Is(1.0), loc="src/sfpages/skydive.pion@stillfail")
+          .min_width(.Is(Some(0.0)), loc="src/sfpages/skydive.pion@stillfail")
+          .row(.Is(true), loc="src/sfpages/skydive.pion@stillfail")
+          .gap(.Is(10.0), loc="src/sfpages/skydive.pion@stillfail")
+          .lines_up(.Is(Some(.Start)), loc="src/sfpages/skydive.pion@stillfail")
+          |> ignore
+          lead_info.box(fn(dw) {
+            dw
+            .row(.Is(true), loc="src/sfpages/skydive.pion@stillfail")
+            .height(.Is(Some(20.0)), loc="src/sfpages/skydive.pion@stillfail")
+            .lines_up(.Is(Some(.Middle)), loc="src/sfpages/skydive.pion@stillfail")
+            |> ignore
+            sf::state_dot_node(dw, fn() {
+              match settings::skydive_state().auth_status {
+                "signed_in" => "online"
+                "signing_in" => "busy"
+                "error" => "error"
+                _ => "offline"
+              }
+            }, size=8.0, loc="src/sfpages/skydive.pion@stillfail")
+          }, loc="src/sfpages/skydive.pion@stillfail")
+          |> ignore
+          lead_info.box(fn(info) {
+            info.grow(.Is(1.0), loc="src/sfpages/skydive.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/skydive.pion@stillfail").gap(.Is(2.0), loc="src/sfpages/skydive.pion@stillfail") |> ignore
+            sf::words_node(info, fn() { sf::t("web-pages.skydive.title") }, fn() { sf::pg_row_title }, loc="src/sfpages/skydive.pion@stillfail") |> ignore
+            sf::words_node(info, fn() { skydive_auth_line(settings::skydive_state()) }, fn() { sf::card_muted }, loc="src/sfpages/skydive.pion@stillfail") |> ignore
+          }, loc="src/sfpages/skydive.pion@stillfail")
+          |> ignore
+        }, loc="src/sfpages/skydive.pion@stillfail")
+        |> ignore
+        head.box(fn(tag) {
+          sf::state_tag_node(
+            tag,
+            fn() { skydive_auth_badge_info(settings::skydive_state()).0 },
+            fn() { skydive_auth_badge_info(settings::skydive_state()).1 },
+            loc="src/sfpages/skydive.pion@stillfail",
+          )
+        }, loc="src/sfpages/skydive.pion@stillfail")
+        |> ignore
+      }, loc="src/sfpages/skydive.pion@stillfail")
+      |> ignore
+      card.show(fn() {
+        let s = settings::skydive_state()
+        !s.available && s.auth_status != "signed_in"
+      }, fn(n) {
+        sf::words_node(n, fn() { sf::t("web-pages.skydive.account.unavailable") }, fn() { sf::card_muted }, loc="src/sfpages/skydive.pion@stillfail") |> ignore
+      }, loc="src/sfpages/skydive.pion@stillfail")
+      card.box(fn(acts) {
+        acts
+        .row(.Is(true), loc="src/sfpages/skydive.pion@stillfail")
+        .gap(.Is(8.0), loc="src/sfpages/skydive.pion@stillfail")
+        .wraps(.Is(Some(8.0)), loc="src/sfpages/skydive.pion@stillfail")
+        .lines_up(.Is(Some(.Middle)), loc="src/sfpages/skydive.pion@stillfail")
+        |> ignore
+        acts.pick(fn() { settings::skydive_state().auth_status }, fn(row, status) {
+          row
+          .row(.Is(true), loc="src/sfpages/skydive.pion@stillfail")
+          .gap(.Is(8.0), loc="src/sfpages/skydive.pion@stillfail")
+          .wraps(.Is(Some(8.0)), loc="src/sfpages/skydive.pion@stillfail")
+          .lines_up(.Is(Some(.Middle)), loc="src/sfpages/skydive.pion@stillfail")
+          |> ignore
+          let open_import = fn() {
+            sf::ask(
+              sf::t("web-pages.skydive.account.importTitle"),
+              sf::t("web-pages.skydive.account.importAction"),
+              fn(raw) { (settings::skydive_actions().auth_import_json)(raw) },
+              placeholder=sf::t("web-pages.skydive.account.importPlaceholder"),
+              hint=sf::t("web-pages.skydive.account.importHint"),
+              secret=true,
+            )
+          }
+          if status == "signed_in" {
+            sf::button_node(row, fn() { sf::t("web-pages.skydive.account.openCapsule") }, fn() { (settings::skydive_actions().open_capsule)() }, tone=.Primary, compact=true, loc="src/sfpages/skydive.pion@stillfail") |> ignore
+            sf::button_node(row, fn() { sf::t("web-pages.skydive.account.importJson") }, open_import, tone=.Plain, compact=true, loc="src/sfpages/skydive.pion@stillfail") |> ignore
+            sf::button_node(row, fn() { sf::t("web-pages.skydive.account.logout") }, fn() { (settings::skydive_actions().auth_logout)() }, tone=.GhostDanger, compact=true, loc="src/sfpages/skydive.pion@stillfail") |> ignore
+          } else if status == "signing_in" {
+            sf::button_node(row, fn() { sf::t("web-pages.skydive.account.cancelLogin") }, fn() { (settings::skydive_actions().auth_cancel)() }, tone=.Plain, compact=true, loc="src/sfpages/skydive.pion@stillfail") |> ignore
+          } else {
+            sf::button_node(row, fn() { sf::t("web-pages.skydive.account.login") }, fn() { (settings::skydive_actions().auth_login)() }, tone=.Primary, compact=true, loc="src/sfpages/skydive.pion@stillfail") |> ignore
+            sf::button_node(row, fn() { sf::t("web-pages.skydive.account.importJson") }, open_import, tone=.Plain, compact=true, loc="src/sfpages/skydive.pion@stillfail") |> ignore
+          }
+        }, loc="src/sfpages/skydive.pion@stillfail")
+      }, loc="src/sfpages/skydive.pion@stillfail")
+      |> ignore
+    }, loc="src/sfpages/skydive.pion@stillfail")
+  }, loc="src/sfpages/skydive.pion@stillfail")
+  |> ignore
+}
+
+fn skydive_shortcuts_section(parent : view::View) -> Unit {
+  parent.box(fn(sec) {
+    sec.gap(.Is(8.0), loc="src/sfpages/skydive.pion@stillfail") |> ignore
+    skydive_section_heading(sec, "web-pages.skydive.section.shortcuts")
+    sf::group_node(sec, fn(g) {
+      sf::card_setting_node(
+        g,
+        fn() { sf::t("web-pages.skydive.hotkey.title") + "  " + settings::skydive_default_hotkey_label() },
+        fn(ctrl) {
+          ctrl.box(fn(row) {
+            row
+            .row(.Is(true), loc="src/sfpages/skydive.pion@stillfail")
+            .gap(.Is(10.0), loc="src/sfpages/skydive.pion@stillfail")
+            .lines_up(.Is(Some(.Middle)), loc="src/sfpages/skydive.pion@stillfail")
+            |> ignore
+            row.box(fn(tag) {
+              sf::state_tag_node(
+                tag,
+                fn() {
+                  let s = settings::skydive_state()
+                  if s.hotkey_registered { sf::t("web-pages.skydive.hotkey.registered") } else { sf::t("web-pages.skydive.hotkey.unregistered") }
+                },
+                fn() {
+                  if settings::skydive_state().hotkey_registered { .Green } else { .Neutral }
+                },
+                loc="src/sfpages/skydive.pion@stillfail",
+              )
+            }, loc="src/sfpages/skydive.pion@stillfail")
+            |> ignore
+            sf::switch_node(
+              row,
+              fn() { settings::skydive_state().hotkey_enabled },
+              fn(next) { settings::skydive_set_hotkey_mode(next) },
+              fn() { sf::t("web-pages.skydive.hotkey.title") },
+              loc="src/sfpages/skydive.pion@stillfail",
+            )
+          }, loc="src/sfpages/skydive.pion@stillfail")
+          |> ignore
+        },
+        note=fn() {
+          sf::t("web-pages.skydive.hotkey.note", args=[("key", settings::skydive_default_hotkey_label())])
+        },
+        loc="src/sfpages/skydive.pion@stillfail",
+      )
+      sf::card_rule_node(g, loc="src/sfpages/skydive.pion@stillfail")
+      sf::card_setting_node(
+        g,
+        fn() { sf::t("web-pages.skydive.emergency.title") + "  " + settings::skydive_emergency_hotkey_label() },
+        fn(ctrl) {
+          ctrl.box(fn(tag) {
+            sf::state_tag_node(
+              tag,
+              fn() {
+                sf::t(if settings::skydive_state().emergency_stop_registered {
+                  "web-pages.skydive.emergency.ready"
+                } else {
+                  "web-pages.skydive.emergency.unsupported"
+                })
+              },
+              fn() {
+                if settings::skydive_state().emergency_stop_registered { .Green } else { .Amber }
+              },
+              loc="src/sfpages/skydive.pion@stillfail",
+            )
+          }, loc="src/sfpages/skydive.pion@stillfail")
+          |> ignore
+        },
+        note=fn() {
+          sf::t(
+            if settings::skydive_state().emergency_stop_registered {
+              "web-pages.skydive.emergency.noteReady"
+            } else {
+              "web-pages.skydive.emergency.note"
+            },
+            args=[("key", settings::skydive_emergency_hotkey_label())],
+          )
+        },
+        loc="src/sfpages/skydive.pion@stillfail",
+      )
+    }, loc="src/sfpages/skydive.pion@stillfail")
+  }, loc="src/sfpages/skydive.pion@stillfail")
+  |> ignore
+}
+
+fn skydive_controls_section(parent : view::View) -> Unit {
+  parent.box(fn(sec) {
+    sec.gap(.Is(8.0), loc="src/sfpages/skydive.pion@stillfail") |> ignore
+    skydive_section_heading(sec, "web-pages.skydive.section.controls")
+    sf::group_node(sec, fn(g) {
+      sf::card_switch_node(
+        g,
+        fn() { sf::t("web-pages.skydive.dryRun.title") },
+        fn() { settings::skydive_state().dry_run },
+        fn(next) { settings::skydive_set_dry_run_mode(next) },
+        note=fn() { sf::t("web-pages.skydive.dryRun.note") },
+        loc="src/sfpages/skydive.pion@stillfail",
+      )
+      sf::card_rule_node(g, loc="src/sfpages/skydive.pion@stillfail")
+      sf::card_choice_node(
+        g,
+        fn() { sf::t("web-pages.skydive.reasoning.title") },
+        fn() {
+          [
+            sf::t("web-pages.skydive.reasoning.low"),
+            sf::t("web-pages.skydive.reasoning.medium"),
+            sf::t("web-pages.skydive.reasoning.high"),
+          ]
+        },
+        fn() { settings::skydive_reasoning_index(settings::skydive_state().reasoning) },
+        fn(idx) { settings::skydive_set_reasoning_mode(settings::skydive_reasoning_of_index(idx)) },
+        note=fn() { sf::t("web-pages.skydive.reasoning.note") },
+        loc="src/sfpages/skydive.pion@stillfail",
+      )
+      sf::card_rule_node(g, loc="src/sfpages/skydive.pion@stillfail")
+      sf::card_switch_node(
+        g,
+        fn() { sf::t("web-pages.skydive.unrestricted.title") },
+        fn() { settings::skydive_state().unrestricted_control },
+        fn(next) {
+          settings::skydive_request_unrestricted(next, fn(approve) {
+            sf::confirm(
+              sf::t("web-pages.skydive.unrestricted.confirmTitle"),
+              sf::t("web-pages.skydive.unrestricted.confirmBody"),
+              sf::t("web-pages.skydive.unrestricted.confirmAction"),
+              approve,
+              danger=true,
+              warning=sf::t("web-pages.skydive.unrestricted.confirmWarning"),
+            )
+          })
+        },
+        note=fn() { sf::t("web-pages.skydive.unrestricted.note") },
+        loc="src/sfpages/skydive.pion@stillfail",
+      )
+    }, loc="src/sfpages/skydive.pion@stillfail")
+  }, loc="src/sfpages/skydive.pion@stillfail")
+  |> ignore
+}

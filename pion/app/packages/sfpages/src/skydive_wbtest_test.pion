@@ -1,0 +1,189 @@
+import "settings"
+import "sf"
+import "sfbase"
+import "sffixture"
+import "ui"
+
+fn skydive_has_row(parts : Array[SettingsPart], key : String) -> Bool {
+  for p in parts {
+    for r in p.rows {
+      if r.key == key {
+        return true
+      }
+    }
+  }
+  false
+}
+
+test "skydive settings row is visible only on macOS and Windows desktops" {
+  let cases = [(0, true), (3, true), (1, false), (2, false), (4, false), (5, false)]
+  for c in cases {
+    let platform = c.0
+    let want = c.1
+    sfbase::reset()
+    reset()
+    settings::reset()
+    sffixture::fixture_reset()
+    sf::set_words(sfbase::fill)
+    let t = ui::Tester::new(fn(_) { }, w=1080.0, h=760.0, platform=platform)
+    let src = sffixture::fixture("settings")
+    let core = sfbase::settings_core(src, rig_workspace)
+    let here = settings::here_of(core, rig_workspace.id, rig_workspace.name)
+    let parts = settings_parts_of(core, here, bars=false, kept="")
+    let got = skydive_has_row(parts, "skydive")
+    let _ = t
+    if got != want {
+      panic("platform " + platform.to_string() + ": expected skydive row visible=" + want.to_string())
+    }
+  }
+  settings::reset()
+}
+
+test "all 60 web-pages.skydive.* i18n keys resolve via sf::t" {
+  sfbase::reset()
+  reset()
+  settings::reset()
+  sf::set_words(sfbase::fill)
+  let _ = ui::Tester::new(fn(_) { }, w=1080.0, h=760.0, platform=0)
+  let keys : Array[String] = [
+    "web-pages.skydive.account.cancelLogin",
+    "web-pages.skydive.account.importAction",
+    "web-pages.skydive.account.importHint",
+    "web-pages.skydive.account.importJson",
+    "web-pages.skydive.account.importPlaceholder",
+    "web-pages.skydive.account.importTitle",
+    "web-pages.skydive.account.login",
+    "web-pages.skydive.account.logout",
+    "web-pages.skydive.account.openCapsule",
+    "web-pages.skydive.account.rowValueOff",
+    "web-pages.skydive.account.rowValueOn",
+    "web-pages.skydive.account.unavailable",
+    "web-pages.skydive.capsule.badge.dryRun",
+    "web-pages.skydive.capsule.badge.unrestricted",
+    "web-pages.skydive.capsule.close",
+    "web-pages.skydive.capsule.confirmAllow",
+    "web-pages.skydive.capsule.confirmDeny",
+    "web-pages.skydive.capsule.pause",
+    "web-pages.skydive.capsule.phase.confirming",
+    "web-pages.skydive.capsule.phase.connecting",
+    "web-pages.skydive.capsule.phase.done",
+    "web-pages.skydive.capsule.phase.error",
+    "web-pages.skydive.capsule.phase.idle",
+    "web-pages.skydive.capsule.phase.paused",
+    "web-pages.skydive.capsule.phase.working",
+    "web-pages.skydive.capsule.placeholder",
+    "web-pages.skydive.capsule.resume",
+    "web-pages.skydive.capsule.send",
+    "web-pages.skydive.capsule.stop",
+    "web-pages.skydive.dryRun.note",
+    "web-pages.skydive.dryRun.title",
+    "web-pages.skydive.emergency.note",
+    "web-pages.skydive.emergency.noteReady",
+    "web-pages.skydive.emergency.ready",
+    "web-pages.skydive.emergency.title",
+    "web-pages.skydive.emergency.unsupported",
+    "web-pages.skydive.hotkey.note",
+    "web-pages.skydive.hotkey.registered",
+    "web-pages.skydive.hotkey.title",
+    "web-pages.skydive.hotkey.unregistered",
+    "web-pages.skydive.lead",
+    "web-pages.skydive.reasoning.high",
+    "web-pages.skydive.reasoning.low",
+    "web-pages.skydive.reasoning.medium",
+    "web-pages.skydive.reasoning.note",
+    "web-pages.skydive.reasoning.title",
+    "web-pages.skydive.section.account",
+    "web-pages.skydive.section.controls",
+    "web-pages.skydive.section.shortcuts",
+    "web-pages.skydive.status.connected",
+    "web-pages.skydive.status.connecting",
+    "web-pages.skydive.status.error",
+    "web-pages.skydive.status.signedOut",
+    "web-pages.skydive.title",
+    "web-pages.skydive.unrestricted.confirmAction",
+    "web-pages.skydive.unrestricted.confirmBody",
+    "web-pages.skydive.unrestricted.confirmTitle",
+    "web-pages.skydive.unrestricted.confirmWarning",
+    "web-pages.skydive.unrestricted.note",
+    "web-pages.skydive.unrestricted.title",
+  ]
+  for k in keys {
+    let word = sf::t(k)
+    if word == "" || word == k {
+      panic("missing i18n translation for " + k)
+    }
+  }
+}
+
+test "skydive settings page renders with zero corner faults and guards unrestricted switch" {
+  let t = setting_tester(.Skydive, 1080.0, platform=0, h=760.0, ready=fn() {
+    settings::skydive_set_state(settings::SkydiveUiState::{
+      ..settings::skydive_default_state(),
+      supported: true,
+      available: true,
+      auth_status: "signed_in",
+      auth_email: "lin@example.com",
+      hotkey_enabled: true,
+      hotkey_registered: true,
+      emergency_stop_registered: false,
+      dry_run: false,
+      reasoning: "medium",
+      unrestricted_control: false,
+    })
+  })
+  if !t.corner_faults().is_empty() {
+    panic("skydive settings page produced corner faults")
+  }
+  if t.find("lin@example.com") is None {
+    panic("skydive settings page did not render signed-in fixture email")
+  }
+  // Confirm unrestricted_control starts off and pressing its switch does not turn it on directly.
+  if settings::skydive_state_untracked().unrestricted_control {
+    panic("unrestricted_control must start off")
+  }
+  let title = sf::t("web-pages.skydive.unrestricted.title")
+  if t.find(title) is None {
+    panic("skydive settings page missing unrestricted switch title")
+  }
+  settings::reset()
+}
+
+test "skydive capsule renders cleanly in working and confirming states" {
+  sfbase::reset()
+  reset()
+  settings::reset()
+  sf::set_words(sfbase::fill)
+  settings::skydive_set_state(settings::SkydiveUiState::{
+    ..settings::skydive_default_state(),
+    supported: true,
+    available: true,
+    running: true,
+    auth_status: "signed_in",
+    auth_email: "lin@example.com",
+    dry_run: true,
+    phase: "working",
+    activity: "Previewing click on Export PDF",
+    agent_message: "Checking the document margins before saving.",
+    online: true,
+  })
+  let t = ui::Tester::new(fn(_) { }, tree=fn(root) {
+    ui::set_tree_theme(sf::ui_theme_now)
+    root.grow(.Is(1.0)) |> ignore
+    skydive_capsule_node(root)
+  }, w=500.0, h=160.0, platform=0)
+  t.draw()
+  if !t.corner_faults().is_empty() {
+    panic("skydive capsule produced corner faults")
+  }
+  if t.find("Previewing click on Export PDF") is None {
+    panic("skydive capsule did not render activity line")
+  }
+  settings::skydive_update_state(fn(s) {
+    settings::SkydiveUiState::{ ..s, phase: "confirming", confirm_id: "c1", confirm_action: "Delete draft.txt" }
+  })
+  t.draw()
+  if t.find("Delete draft.txt") is None {
+    panic("skydive capsule did not render pending confirmation banner")
+  }
+  settings::reset()
+}

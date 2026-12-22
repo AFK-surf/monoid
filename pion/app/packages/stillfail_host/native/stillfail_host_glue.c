@@ -446,6 +446,17 @@ int64_t pion_sfnoel_spawn_recap_worker(void) {
 #endif
 }
 
+#if (defined(__APPLE__) && !TARGET_OS_IPHONE) || defined(_WIN32)
+typedef void (*pion_skydive_post_fn)(
+    const char *channel,
+    const char *json,
+    size_t len,
+    const uint8_t *bytes,
+    size_t blen);
+extern void pion_skydive_set_data_dir(const char *dir);
+extern void pion_skydive_set_post_fn(pion_skydive_post_fn fn);
+#endif
+
 void pion_stillfail_host_attach(void) {
 #if (defined(__APPLE__) && TARGET_OS_IPHONE) || defined(__ANDROID__)
     stillfail_speech_calls_use();
@@ -482,6 +493,10 @@ void pion_stillfail_host_attach(void) {
     stillfail_host_android_init();
 #endif
     pion_mbc_attach_pion_core(stillfail_host_data_dir, mb_post, mb_post_drop, SF_HOST_WEB_AUTH, SF_HOST_AUTH_SCHEME);
+#if (defined(__APPLE__) && !TARGET_OS_IPHONE) || defined(_WIN32)
+    pion_skydive_set_data_dir(stillfail_host_data_dir());
+    pion_skydive_set_post_fn(mb_post);
+#endif
 #if defined(__ANDROID__)
     g_pion_core_api_engine.start = stillfail_host_android_core_start;
     g_pion_core_api_engine.stop = stillfail_host_android_core_stop;

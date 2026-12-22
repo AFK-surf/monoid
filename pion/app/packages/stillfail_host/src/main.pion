@@ -18,6 +18,7 @@ import "sf_assets_native"
 import "sfapp_assets_native"
 import "sfnoel"
 import "sfnoel_threep"
+import "sfskydive_native"
 import "sql_native"
 import "stillfail"
 
@@ -25,7 +26,7 @@ extern "C" fn pion_stillfail_host_attach() -> Unit
 
 extern "C" fn pion_sfnoel_spawn_recap_worker() -> Int
 
-fn main() -> Unit {
+fn main(w : World) -> Unit {
   // Reference `core_runtime` so its package initializers and `pub extern "C"` driver
   // exports (`pion_core_runtime_*`) are linked into this executable.
   let _ = core_runtime::pion_core_runtime_on_wake
@@ -40,6 +41,7 @@ fn main() -> Unit {
   // installed it already, as Android's does, nothing more)
   sql_native::install()
   pion_stillfail_host_attach()
+  sfskydive_native::install(w)
   sfnoel::recap_register_3d_player(sfnoel_threep::recap_threep_async_player(fn() { pion_sfnoel_spawn_recap_worker() != 0 }))
   stillfail::set_core_kind("pion")
   stillfail::run_app()

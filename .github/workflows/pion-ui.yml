@@ -417,7 +417,7 @@ jobs:
         uses: actions/cache/restore@v6
         with:
           path: ~/.cache/pion-ui-toolchain/${{ steps.pin.outputs.pion_sha }}
-          key: pion-ui-toolchain-linux-x64-v8-${{ steps.pin.outputs.pion_sha }}
+          key: pion-ui-toolchain-linux-x64-v9-${{ steps.pin.outputs.pion_sha }}
 
       - name: Restore Pion git checkouts
         id: git-cache
@@ -797,7 +797,7 @@ jobs:
           PENDING=$((PENDING + 1))
 
           # On warm hit, start all $PIONC-dependent work immediately; on cold miss, wait for PID_BUILD first.
-          if [ -x "$PREFIX/bin/pionc" ]; then
+          if [ -x "$PREFIX/bin/pionc" ] && [ -d "$PREFIX/share/pion/std/proc" ]; then
             on_pionc_ready
           else
             if [ "${TC_CACHE_HIT:-}" = "true" ]; then
@@ -1153,7 +1153,7 @@ jobs:
         continue-on-error: true
         with:
           path: ~/.cache/pion-ui-toolchain/${{ steps.pin.outputs.pion_sha }}
-          key: pion-ui-toolchain-linux-x64-v8-${{ steps.pin.outputs.pion_sha }}
+          key: pion-ui-toolchain-linux-x64-v9-${{ steps.pin.outputs.pion_sha }}
 
       - name: Save Pion git checkouts (main / workflow_dispatch)
         if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || github.event_name == 'schedule') && steps.git-cache.outputs.cache-hit != 'true' && steps.git-prune.outputs.ok == 'true'
@@ -1299,7 +1299,7 @@ jobs:
         uses: actions/cache/restore@v6
         with:
           path: ~/.cache/pion-ui-toolchain/${{ steps.pin.outputs.pion_sha }}
-          key: pion-ui-toolchain-linux-x64-v8-${{ steps.pin.outputs.pion_sha }}
+          key: pion-ui-toolchain-linux-x64-v9-${{ steps.pin.outputs.pion_sha }}
 
       - name: Detect fast linker (lld/gold)
         run: |
@@ -1489,7 +1489,7 @@ jobs:
         uses: actions/cache/restore@v6
         with:
           path: ~/.cache/pion-ui-toolchain/${{ steps.pin.outputs.pion_sha }}
-          key: pion-ui-toolchain-linux-x64-v8-${{ steps.pin.outputs.pion_sha }}
+          key: pion-ui-toolchain-linux-x64-v9-${{ steps.pin.outputs.pion_sha }}
 
       - name: Detect fast linker (lld/gold)
         run: |
@@ -1738,7 +1738,7 @@ jobs:
         uses: actions/cache/restore@v6
         with:
           path: ~/.cache/pion-ui-toolchain/${{ steps.pin.outputs.pion_sha }}
-          key: pion-ui-toolchain-linux-x64-v8-${{ steps.pin.outputs.pion_sha }}
+          key: pion-ui-toolchain-linux-x64-v9-${{ steps.pin.outputs.pion_sha }}
 
       # The release wasm goes through binaryen's wasm-opt -Oz (pionc runs it when it finds one: PION_WASM_OPT) and the
       # JS glue through esbuild --minify, as invar's own web build ships them (invar#340). The runner has neither:
@@ -2083,7 +2083,7 @@ jobs:
         uses: actions/cache/restore@v6
         with:
           path: ~/.cache/pion-ui-toolchain/${{ steps.pin.outputs.pion_sha }}
-          key: pion-ui-toolchain-linux-x64-v8-${{ steps.pin.outputs.pion_sha }}
+          key: pion-ui-toolchain-linux-x64-v9-${{ steps.pin.outputs.pion_sha }}
 
       - name: Detect fast linker (lld/gold)
         run: |
@@ -2315,7 +2315,7 @@ jobs:
         uses: actions/cache/restore@v6
         with:
           path: ~/.cache/pion-ui-toolchain/${{ steps.pin.outputs.pion_sha }}
-          key: pion-ui-toolchain-linux-x64-v8-${{ steps.pin.outputs.pion_sha }}
+          key: pion-ui-toolchain-linux-x64-v9-${{ steps.pin.outputs.pion_sha }}
 
       - name: Detect fast linker (lld/gold)
         run: |
@@ -2574,7 +2574,7 @@ jobs:
         uses: actions/cache/restore@v6
         with:
           path: ~/.cache/pion-ui-toolchain/${{ steps.pin.outputs.pion_sha }}
-          key: pion-ui-toolchain-linux-x64-v8-${{ steps.pin.outputs.pion_sha }}
+          key: pion-ui-toolchain-linux-x64-v9-${{ steps.pin.outputs.pion_sha }}
 
       - name: Detect fast linker (lld/gold)
         run: |
@@ -2884,7 +2884,7 @@ jobs:
         uses: actions/cache/restore@v6
         with:
           path: ~/.cache/pion-ui-toolchain/${{ steps.pin.outputs.pion_sha }}
-          key: pion-ui-toolchain-linux-x64-v8-${{ steps.pin.outputs.pion_sha }}
+          key: pion-ui-toolchain-linux-x64-v9-${{ steps.pin.outputs.pion_sha }}
 
       - name: Detect fast linker (lld/gold)
         run: |
@@ -3132,7 +3132,7 @@ jobs:
         uses: actions/cache/restore@v6
         with:
           path: ~/.cache/pion-ui-toolchain/${{ steps.pin.outputs.pion_sha }}
-          key: pion-ui-toolchain-linux-x64-v8-${{ steps.pin.outputs.pion_sha }}
+          key: pion-ui-toolchain-linux-x64-v9-${{ steps.pin.outputs.pion_sha }}
 
       - name: Detect fast linker (lld/gold)
         run: |
@@ -3375,7 +3375,7 @@ jobs:
         uses: actions/cache/restore@v6
         with:
           path: ~/.cache/pion-ui-toolchain/${{ steps.pin.outputs.pion_sha }}
-          key: pion-ui-toolchain-linux-x64-v8-${{ steps.pin.outputs.pion_sha }}
+          key: pion-ui-toolchain-linux-x64-v9-${{ steps.pin.outputs.pion_sha }}
 
       - name: Detect fast linker (lld/gold)
         run: |
@@ -3624,7 +3624,7 @@ jobs:
         uses: actions/cache/restore@v6
         with:
           path: ~/.cache/pion-ui-toolchain/${{ steps.pin.outputs.pion_sha }}
-          key: pion-ui-toolchain-linux-x64-v8-${{ steps.pin.outputs.pion_sha }}
+          key: pion-ui-toolchain-linux-x64-v9-${{ steps.pin.outputs.pion_sha }}
 
       - name: Detect fast linker (lld/gold)
         run: |
@@ -3833,7 +3833,7 @@ jobs:
         uses: actions/cache/restore@v6
         with:
           path: ~/.cache/pion-ui-toolchain/${{ steps.pin.outputs.pion_sha }}
-          key: pion-ui-toolchain-linux-x64-v8-${{ steps.pin.outputs.pion_sha }}
+          key: pion-ui-toolchain-linux-x64-v9-${{ steps.pin.outputs.pion_sha }}
 
       - name: Detect fast linker (lld/gold)
         run: |
@@ -4068,7 +4068,7 @@ jobs:
         uses: actions/cache/restore@v6
         with:
           path: ~/.cache/pion-ui-toolchain/${{ steps.pin.outputs.pion_sha }}
-          key: pion-ui-toolchain-linux-x64-v8-${{ steps.pin.outputs.pion_sha }}
+          key: pion-ui-toolchain-linux-x64-v9-${{ steps.pin.outputs.pion_sha }}
 
       - name: Restore Pion git checkouts
         uses: actions/cache/restore@v6
@@ -4518,7 +4518,7 @@ jobs:
         uses: actions/cache/restore@v6
         with:
           path: ~/.cache/pion-ui-toolchain-win/${{ steps.pin.outputs.pion_sha }}
-          key: pion-ui-toolchain-win-x64-v1-${{ steps.pin.outputs.pion_sha }}
+          key: pion-ui-toolchain-win-x64-v2-${{ steps.pin.outputs.pion_sha }}
 
       - name: Restore Pion git checkouts
         id: git-cache
@@ -4623,7 +4623,7 @@ jobs:
         continue-on-error: true
         with:
           path: ~/.cache/pion-ui-toolchain-win/${{ steps.pin.outputs.pion_sha }}
-          key: pion-ui-toolchain-win-x64-v1-${{ steps.pin.outputs.pion_sha }}
+          key: pion-ui-toolchain-win-x64-v2-${{ steps.pin.outputs.pion_sha }}
 
       # (saved only once, pruned to the lockfiles' revs (no bare repos), `pionc fetch --locked --offline` resolves both
       # lockfiles from it: release jobs restore this key through actions/pion-ui; saved before the build, so a build cut
@@ -4975,7 +4975,7 @@ jobs:
         uses: actions/cache/restore@v6
         with:
           path: ~/.cache/pion-ui-toolchain-win/${{ steps.pin.outputs.pion_sha }}
-          key: pion-ui-toolchain-win-x64-v1-${{ steps.pin.outputs.pion_sha }}
+          key: pion-ui-toolchain-win-x64-v2-${{ steps.pin.outputs.pion_sha }}
 
       - name: Restore Pion git checkouts
         id: git-cache
@@ -5372,7 +5372,7 @@ jobs:
         uses: actions/cache/restore@v6
         with:
           path: ~/.cache/pion-ui-toolchain/${{ steps.pin.outputs.pion_sha }}
-          key: pion-ui-toolchain-linux-x64-v8-${{ steps.pin.outputs.pion_sha }}
+          key: pion-ui-toolchain-linux-x64-v9-${{ steps.pin.outputs.pion_sha }}
 
       - name: Configure git auth & build pinned pionc (cache miss only)
         env:
@@ -5939,7 +5939,7 @@ jobs:
         uses: actions/cache/restore@v6
         with:
           path: ~/.cache/pion-ui-toolchain/${{ steps.pin.outputs.pion_sha }}
-          key: pion-ui-toolchain-linux-x64-v8-${{ steps.pin.outputs.pion_sha }}
+          key: pion-ui-toolchain-linux-x64-v9-${{ steps.pin.outputs.pion_sha }}
 
       - name: Configure git auth & build pinned pionc (cache miss only)
         env:

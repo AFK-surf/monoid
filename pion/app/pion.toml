@@ -26,6 +26,7 @@ members = [
   "packages/sfreplay",
   "packages/sfreplay_flows",
   "packages/sfscreens",
+  "packages/sfskydive_native",
   "packages/sfstorybook",
   "packages/stillfail",
   "packages/stillfail_host",
@@ -124,3 +125,7 @@ vault_core = { path = "../client-core/packages/vault" }
 passwords_core = { path = "../client-core/packages/passwords" }
 plugin_proto = { path = "../plugin_sdk/packages/plugin_proto" }
 wasm_vm = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "wasm_vm-v0.1.6", subdir = "packages/wasm_vm" }
+
+# AFK-surf/skydive v0.1.0 (commit 19dd111bfc86b6f72f11a2d0c3c06096ec70a42f)
+skydive_proto = { git = "https://github.com/AFK-surf/skydive.git", tag = "v0.1.0", subdir = "packages/skydive_proto" }
+skydive_client = { git = "https://github.com/AFK-surf/skydive.git", tag = "v0.1.0", subdir = "packages/skydive_client" }
