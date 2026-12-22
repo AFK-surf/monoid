@@ -111,6 +111,39 @@ test "choose preset auto: one station's control answers a save with its account"
   ch_must(!present::cj_true(again, "saved") && !present::cj_in(again, "value"), "nothing new saved, none said")
 }
 
+test "choose preset: the model offered to a preset with none is no value till it is picked, and picked as offered it is saved" {
+  for of_name in [CPA_ONE, CPA_AUTO] {
+    let model = if of_name == CPA_ONE { "gpt-6-astra" } else { "gemini-4-neon" }
+    let core = cpa_core()
+    let _ = ch_ok(core, 1, "pick.set", cpa_params(of_name, ",\"clear\":true"))
+    let _ = ch_ok(core, 2, "pick.set", cpa_params(of_name, ",\"open\":true"))
+    let panel = ch_pick(core, 3, ch_st("st1"), of_name)
+    ch_must(ch_s(panel, "option") == model && ch_text(panel, ["draft", "model"]) == model, of_name + " lights the one offered: " + ch_s(panel, "option"))
+    ch_must(cpa_unset(panel, "model") && present::cj_true(panel, "changed"), of_name + " holds none: " + ch_s(panel, "value"))
+    // Closed with nothing picked, it still holds none.
+    let _ = ch_ok(core, 4, "pick.set", cpa_params(of_name, ",\"open\":false"))
+    ch_must(present::cj_none(cpa_slot(core)) && cpa_unset(ch_pick(core, 5, ch_st("st1"), of_name), "model"), of_name + " left as it was")
+    let _ = ch_ok(core, 6, "pick.set", cpa_params(of_name, ",\"open\":true"))
+    let edit = ch_ok(core, 7, "pick.set", cpa_params(of_name, ",\"canSave\":true,\"model\":\"" + model + "\""))
+    ch_must(present::cj_true(edit, "canSave"), of_name + " picked as offered can be saved")
+    let done = ch_ok(core, 8, "pick.save", cpa_params(of_name, ""))
+    ch_must(present::cj_true(done, "saved") && ch_text(done, ["value", "model"]) == model, of_name + " saved: " + base_codec::json_stringify(done))
+    let kept = ch_pick(core, 9, ch_st("st1"), of_name)
+    ch_must(ch_text(kept, ["value", "model"]) == model && !present::cj_true(kept, "changed"), of_name + " holds it: " + ch_s(kept, "value"))
+  }
+}
+
+test "choose: only a preset's control lights a model it does not hold" {
+  let core = ch_core(effect::Runtime::new(), ChStation::new())
+  ch_session(core)
+  for i, of_name in ["new", "board:b1", "session:s-1", "connect-new:f"] {
+    let _ = ch_ok(core, 10 + i * 2, "pick.set", cpa_params(of_name, ",\"open\":true"))
+    let panel = ch_pick(core, 11 + i * 2, ch_st("st1"), of_name)
+    ch_must(!cpa_unset(panel, "model"), of_name + " holds a model: " + ch_s(panel, "value"))
+    ch_must(ch_text(panel, ["value", "model"]) == ch_text(panel, ["draft", "model"]) && !present::cj_true(panel, "changed"), of_name + " lights the one it holds: " + ch_s(panel, "draft"))
+  }
+}
+
 test "choose preset auto: a pool of one other station, and none" {
   let core = cpa_core()
   ch_overview(core, "st3", "{\"profiles\":[]}")

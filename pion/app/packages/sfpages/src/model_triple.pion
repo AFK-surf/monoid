@@ -468,6 +468,16 @@ fn pick_model(src : sfbase::Source, station : String, of : String, contents : Tr
   pick_draft(src, station, of, contents, p)
 }
 
+/// Whether what is lit is only offered: a preset with no model lights the one it would take, which `value` does not name
+/// until it is saved. With no 确认 to save it (`modelInstant`), a press of the lit row must. Nothing is asked again while
+/// an edit or its save is on its way, whose answer the topic has yet to say, nor of a model to borrow first.
+fn pick_offered(contents : TriplePanel, v : () -> Option[codec::Json]) -> Bool {
+  guard (contents.instant_now)() && contents.edit_inflight == 0 && !contents.save_inflight && !contents.save_pending else { return false }
+  let pick = signals::untracked(v)
+  guard !(settings::field(pick, "borrow") is Some(codec::Json::Object(_))) else { return false }
+  settings::flag(pick, "changed") && settings::text(settings::field(pick, "value"), "model") == "" && settings::text(settings::field(pick, "draft"), "model") != ""
+}
+
 fn pick_double(r : view::View, contents : TriplePanel, key : String) -> Bool {
   guard !(contents.instant_now)() && contents.small && ui::pointing() != .Finger else { return false }
   let now = r.cause_at()
@@ -3481,7 +3491,7 @@ fn triple_model_row_node(r : view::View, src : sfbase::Source, station : String,
     let option = signals::untracked(o)
     if !settings::flag(option, "unrunnable") && settings::text(option, "availability") != "borrowable" && pick_double(r, contents, "model:" + id) {
       confirm_pick(src, station, of, contents, saved, close, allow_unchanged=true)
-    } else if !signals::untracked(picked) || settings::flag(option, "unrunnable") {
+    } else if !signals::untracked(picked) || settings::flag(option, "unrunnable") || pick_offered(contents, v) {
       contents.pressed.set(("model/" + id, id))
       pick_model(src, station, of, contents, option, close)
     }
@@ -3633,7 +3643,7 @@ fn triple_combo_row_node(r : view::View, src : sfbase::Source, station : String,
   let go = fn() {
     if pick_double(r, contents, "combo:" + triple_combo_key(x())) {
       confirm_pick(src, station, of, contents, saved, close, allow_unchanged=true)
-    } else if !signals::untracked(on) {
+    } else if !signals::untracked(on) || pick_offered(contents, v) {
       contents.pressed.set((key, settings::text(signals::untracked(x), "model")))
       pick_draft(src, station, of, contents, params())
     }

@@ -480,3 +480,93 @@ test "a model picked and its edit not answered yet: the preset waits for it, and
     }
   }
 }
+
+/// A new preset's dialog, its model panel open, as the core says it: a preset with no model lights the one offered to
+/// it, which it does not hold till it is saved. `row` is the lit one: a "combo" or its "model".
+fn pap_offered(instant : Bool, row : String, calls : Array[Made], late : Option[Array[() -> Unit]] = Option::None) -> ui::Tester {
+  let base = pap_gone_source(calls, signals::ref_new(""), late=late, mode="newchat-preset-new")
+  let src = sfbase::Source::{ ..base, topic_read: fn(name, params) {
+    let got = base.topic(name, params).get().snapshot()
+    match got.value {
+      Some(codec::Json::Object(m)) if name == "pick" => {
+        let c = m.copy()
+        // (a configuration of the model offered, as it is offered: the row lit is its own, not its model's)
+        c.set("combos", if row == "combo" { pap_json("[{\"model\":\"claude-opus-5-5\",\"runtime\":\"claude\",\"effort\":\"high\",\"fast\":null,\"context\":null,\"name\":\"Opus 5.5\",\"text\":\"High\",\"selected\":true}]") } else { codec::Json::Array([]) })
+        c.set("pins", codec::Json::Array([]))
+        c.set("liked", codec::Json::Array([]))
+        sfbase::Topic::{ ..got, value: Some(codec::Json::Object(c)) }
+      }
+      _ => got
+    }
+  } }
+  let t = pap_new_dialog(src)
+  if !instant {
+    (src.call)("prefs.set", pap_json("{\"classic\":{\"modelInstant\":false}}"), fn(_) { })
+    t.run_for(ui::move_most_ms)
+  }
+  pap_press(t, "不限模型")
+  t
+}
+
+fn pap_edits(calls : Array[Made]) -> Int {
+  collections::arr_filter(named(calls, "pick.set"), fn(c) { settings::field(Some(c.params), "model") is Some(codec::Json::String(_)) }).length()
+}
+
+fn pap_shut(t : ui::Tester) -> Unit {
+  t.key(ui::key_escape)
+  t.run_for(ui::move_most_ms)
+}
+
+test "the model a preset with none is offered is saved as its lit row is pressed, where a pick is saved as it is made" {
+  for row in ["combo", "model"] {
+    let lit = if row == "combo" { "Opus 5.5 · High" } else { "Opus 5.5" }
+    new_run()
+    let calls : Array[Made] = []
+    let late : Array[() -> Unit] = []
+    let t = pap_offered(true, row, calls, late=Some(late))
+    pap_must(pap_edits(calls) == 0 && named(calls, "pick.save").is_empty(), row + ": opening it picks nothing")
+    pap_press(t, lit)
+    pap_must(pap_edits(calls) == 1 && named(calls, "pick.save").length() == 1, row + ": picked and saved: " + runs(t))
+    pap_press(t, lit)
+    pap_must(pap_edits(calls) == 1, row + ": not asked again while its save is on its way")
+    for answer in late { answer() }
+    t.run_for(ui::move_most_ms)
+    pap_press(t, lit)
+    pap_must(pap_edits(calls) == 1 && named(calls, "pick.save").length() == 1, row + ": nor once the preset holds it")
+    pap_shut(t)
+    pap_must(settings::text(pap_made_model(t, calls), "model") == "claude-opus-5-5", row + ": made with it")
+  }
+}
+
+test "a model offered and not pressed is not the preset's" {
+  for instant in [true, false] {
+    new_run()
+    let calls : Array[Made] = []
+    let t = pap_offered(instant, "model", calls)
+    pap_shut(t)
+    pap_must(shows(t, "不限模型"), "none yet: " + runs(t))
+    pap_must(named(calls, "pick.save").is_empty() && settings::text(pap_made_model(t, calls), "model") == "", "made with none")
+  }
+}
+
+test "the model offered is confirmed with 确认 where a pick waits for it" {
+  new_run()
+  let calls : Array[Made] = []
+  let t = pap_offered(false, "model", calls)
+  pap_press(t, "Opus 5.5")
+  pap_must(pap_edits(calls) == 0 && named(calls, "pick.save").is_empty(), "lit already: nothing asked till 确认")
+  pap_press(t, "确认")
+  pap_must(named(calls, "pick.save").length() == 1, "confirmed")
+  pap_must(settings::text(pap_made_model(t, calls), "model") == "claude-opus-5-5", "made with it")
+}
+
+test "a new chat's own model pressed again is not saved again" {
+  new_run()
+  let calls : Array[Made] = []
+  let src = preset_calls("newchat-model", calls)
+  let t = match preset_mode("newchat-model", wide=true, src=src) { Ok(x) => x; Err(e) => panic((e).to_string()) }
+  (src.call)("prefs.set", pap_json("{\"classic\":{\"modelInstant\":true}}"), fn(_) { })
+  t.run_for(ui::move_most_ms)
+  pap_press(t, "Opus 5.5 · High")
+  pap_must(pap_edits(calls) == 0 && named(calls, "pick.save").is_empty(), "it runs on it already")
+}
