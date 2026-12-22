@@ -19,6 +19,9 @@ pub let HUB_TOKEN_REFRESH_MARGIN_SECS : Int64 = 600L
 /// Bounded retry backoff delays (ms) when proactive refresh fails or returns a non-newer grant.
 let HUB_TOKEN_REFRESH_RETRY_MS : Array[Int] = [5000, 15000, 30000, 60000]
 
+/// Maximum retry backoff delay (ms); any stored retry deadline further ahead implies a backward clock jump.
+let HUB_TOKEN_RETRY_MAX_MS : Int64 = 60000L
+
 /// Minimum interval (seconds) between consecutive completed rotations on a link.
 let HUB_TOKEN_MIN_ROTATE_SECS : Int64 = 300L
 
@@ -209,7 +212,13 @@ fn SharedHubLink::check_token_refresh_on_wake(self : SharedHubLink) -> Unit {
 }
 
 fn SharedHubLink::request_token_refresh(self : SharedHubLink, from_forbidden : Bool = false) -> Unit {
-  if self.closed || self.superseded || self.public_hash == "" || self.token_rotating {
+  if self.closed || self.superseded || self.public_hash == "" {
+    return
+  }
+  if self.token_rotating {
+    if from_forbidden {
+      self.token_pending_forbidden = true
+    }
     return
   }
   if self.token_cancel.is_some() {
@@ -220,12 +229,27 @@ fn SharedHubLink::request_token_refresh(self : SharedHubLink, from_forbidden : B
   }
   let now_ms = self.sh.rt.now()
   let now_secs = now_ms / 1000L
+  if self.last_rotate_at_secs >= 0L && now_secs < self.last_rotate_at_secs {
+    self.last_rotate_at_secs = -1L
+  }
   if self.last_rotate_at_secs >= 0L && now_secs - self.last_rotate_at_secs < HUB_TOKEN_MIN_ROTATE_SECS {
     return
   }
-  if self.token_retry_after_ms > 0L && now_ms < self.token_retry_after_ms {
+  let backoff_rem_ms = self.token_retry_after_ms - now_ms
+  if self.token_retry_after_ms > 0L && backoff_rem_ms > HUB_TOKEN_RETRY_MAX_MS {
+    self.token_retry_after_ms = 0L
+  } else if self.token_retry_after_ms > 0L && backoff_rem_ms > 0L {
     if from_forbidden {
       self.token_pending_forbidden = true
+      // Wake at the end of the current backoff window even if the fiber is in a long proactive sleep.
+      self.cancel_token_refresh()
+      let gen = self.token_refresh_gen
+      let public_hash = self.public_hash
+      let attempt = self.token_refresh_attempt
+      let wait_ms = backoff_rem_ms.to_int()
+      self.token_refresh = Some(self.sh.rt.fork_quiet_named("hub-token-refresh", fn(done : (effect::Exit[Unit]) -> Unit) -> Unit {
+        self.token_refresh_loop_k(public_hash, wait_ms, attempt, gen, done)
+      }))
     }
     return
   }
@@ -303,19 +327,21 @@ fn SharedHubLink::token_refresh_loop_k(
         }
         effect::Exit::Succeeded(Some(grant)) if hub_grant_valid_for(grant, self.url, self.workspaces) => {
           let from_forbidden = self.token_pending_forbidden
-          self.token_pending_forbidden = false
           let new_eff = hub_token_eff_secs(
             hub_grant_opt_secs(grant, "expires_at").unwrap_or(0L),
             hub_grant_opt_secs(grant, "org_exp"),
           )
           let now_ms = self.sh.rt.now()
           let now_secs = now_ms / 1000L
+          if self.last_rotate_at_secs >= 0L && now_secs < self.last_rotate_at_secs {
+            self.last_rotate_at_secs = -1L
+          }
           // P1-1 / R2-P1: never rotate into a grant whose effective expiry did not advance meaningfully
-          // (`>= 300s` proactively; strictly newer on `HUB_RST(HUB_FORBIDDEN)` so early revoke+re-add recovers),
-          // and enforce a 300s minimum interval between consecutive rotations (prevents 5s rotation loops).
+          // (`>= 300s` proactively; equal or newer on `HUB_RST(HUB_FORBIDDEN)` so IAM-capped early revoke+re-add
+          // recovers while the 300s cooldown still bounds rotation rate).
           let not_newer = match new_eff {
             Some(ne) => if from_forbidden {
-              self.token_eff_secs > 0L && ne <= self.token_eff_secs
+              self.token_eff_secs > 0L && ne < self.token_eff_secs
             } else {
               self.token_eff_secs > 0L && ne - self.token_eff_secs < HUB_TOKEN_MIN_GAIN_SECS
             }
@@ -323,22 +349,29 @@ fn SharedHubLink::token_refresh_loop_k(
           }
           let too_soon = self.last_rotate_at_secs >= 0L && now_secs - self.last_rotate_at_secs < HUB_TOKEN_MIN_ROTATE_SECS
           if not_newer || too_soon {
+            self.token_pending_forbidden = false
             if from_forbidden && not_newer && !too_soon && self.token_eff_secs > 0L
             && now_secs < self.token_eff_secs - HUB_TOKEN_REFRESH_MARGIN_SECS {
-              // Cloud still authorizes every workspace on the link with the same expiry before the
-              // proactive refresh window (e.g. station-side HUB_FORBIDDEN): apply the backoff floor
-              // against repeated RST(5) frames, then return to the proactive sleep instead of polling.
+              // Cloud still authorizes every workspace on the link with an older expiry before the
+              // proactive refresh window: apply the backoff floor against repeated RST(5) frames,
+              // then return to the proactive sleep instead of polling.
               self.token_sleep_until_proactive_k(public_hash, attempt, now_ms, gen, done)
               return
             }
             self.token_refresh_retry_k(public_hash, attempt, gen, done)
             return
           }
+          self.token_pending_forbidden = false
           self.clear_token_refresh_if(gen)
           self.token_rotating = true
           (self.rotate_granted)(self, grant, fn(ok : Bool) -> Unit {
             self.token_rotating = false
-            if !ok && !self.closed && !self.superseded && self.token_refresh_gen == gen {
+            if ok {
+              self.token_pending_forbidden = false
+              done(effect::Exit::Succeeded(()))
+            } else if !self.closed && !self.superseded && self.token_refresh_gen == gen {
+              // Keep the RST(5) intent across a failed rotation dial (and any RST(5) received mid-rotation).
+              self.token_pending_forbidden = self.token_pending_forbidden || from_forbidden
               self.token_refresh_retry_k(public_hash, attempt, gen, done)
             } else {
               done(effect::Exit::Succeeded(()))

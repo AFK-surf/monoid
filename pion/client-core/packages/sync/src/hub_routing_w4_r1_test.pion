@@ -715,13 +715,13 @@ test "w4 hub_rst:5 refused: HUB_TOKEN_REFUSED closes link and fails closed" {
   h.drain()
 }
 
-test "w4 hub_rst:5 early revoke: strictly newer grant (<300s gain) rotates while equal grant does not" {
+test "w4 hub_rst:5 early revoke: equal and +70s grants rotate once while older grant sleeps to proactive window" {
   let rt = effect::Runtime::new()
   let t0 = rt.now() / 1000L
   let token_calls = [0]
   let h = W4RefreshHub::new(fn(_hash, _may, _abort, k) -> Unit {
     token_calls[0] += 1
-    // Equal org_exp on refresh: MUST NOT rotate even on HUB_RST(5).
+    // Equal org_exp on refresh (e.g. IAM-capped grant): MUST rotate once on HUB_RST(5) and obey 300s cooldown.
     k(effect::Exit::Succeeded(w4_grant_json("grant-same", t0 + 43200L, Some(t0 + 1800L))))
   }, rt)
   h.pool.probe_connectors("ent")
@@ -731,9 +731,14 @@ test "w4 hub_rst:5 early revoke: strictly newer grant (<300s gain) rotates while
   let sid1 = w4_open_req_on(h, 10L, "ent", "st-ent", "/events", fn(_s) { () }, fn(_c) { () })
   h.frame(10L, w4_rst_forbidden(sid1))
   h.drain(auto_pong=true)
-  w4_must(token_calls[0] == 2 && h.opened.length() == 1, "equal org_exp grant did not rotate")
-  h.advance_secs(120)
-  w4_must(token_calls[0] == 2 && h.opened.length() == 1, "equal org_exp grant did not poll before proactive window")
+  w4_must(token_calls[0] == 2 && h.opened.length() == 2, "equal org_exp grant rotated once on HUB_RST(5)")
+  let tok_same = h.complete_handshake(11L)
+  w4_must(tok_same == "grant-same", "rotated to equal org_exp grant")
+  h.advance_secs(299)
+  let sid_cool = w4_open_req_on(h, 11L, "ent", "st-ent", "/events-cool", fn(_s) { () }, fn(_c) { () })
+  h.frame(11L, w4_rst_forbidden(sid_cool))
+  h.drain(auto_pong=true)
+  w4_must(token_calls[0] == 2 && h.opened.length() == 2, "equal org_exp rotation respects 300s cooldown")
   h.pool.close()
   h.drain()
 
@@ -761,10 +766,183 @@ test "w4 hub_rst:5 early revoke: strictly newer grant (<300s gain) rotates while
   w4_must(tok == "grant-70s", "rotated to re-added grant")
   h2.pool.close()
   h2.drain()
+
+  let rt3 = effect::Runtime::new()
+  let t2 = rt3.now() / 1000L
+  let token_calls3 = [0]
+  let h3 = W4RefreshHub::new(fn(_hash, _may, _abort, k) -> Unit {
+    token_calls3[0] += 1
+    if token_calls3[0] == 1 {
+      k(effect::Exit::Succeeded(w4_grant_json("grant-1", t2 + 43200L, Some(t2 + 1800L))))
+    } else {
+      // Strictly older org_exp (t2 + 1700 < t2 + 1800): MUST NOT rotate and MUST sleep until T+1200s.
+      k(effect::Exit::Succeeded(w4_grant_json("grant-old", t2 + 43200L, Some(t2 + 1700L))))
+    }
+  }, rt3)
+  h3.pool.probe_connectors("ent")
+  let _ = h3.complete_handshake(10L)
+
+  h3.advance_secs(70)
+  let sid3 = w4_open_req_on(h3, 10L, "ent", "st-ent", "/events-old", fn(_s) { () }, fn(_c) { () })
+  h3.frame(10L, w4_rst_forbidden(sid3))
+  h3.drain(auto_pong=true)
+  w4_must(token_calls3[0] == 2 && h3.opened.length() == 1, "strictly older org_exp grant did not rotate")
+  h3.advance_secs(120)
+  w4_must(token_calls3[0] == 2 && h3.opened.length() == 1, "older org_exp grant did not poll before proactive window")
+  h3.advance_secs(1009)
+  w4_must(token_calls3[0] == 2 && h3.opened.length() == 1, "proactive refresh still sleeping at T+1199s")
+  h3.advance_secs(1)
+  w4_must(token_calls3[0] == 3, "proactive refresh #3 fired at T+1200s after older grant sleep")
+  h3.pool.close()
+  h3.drain()
+}
+
+test "w4 hub_rst:5 P2-1: failed rotation dial preserves from_forbidden for +5s retry" {
+  let rt = effect::Runtime::new()
+  let t0 = rt.now() / 1000L
+  let token_calls = [0]
+  let h = W4RefreshHub::new(fn(_hash, _may, _abort, k) -> Unit {
+    token_calls[0] += 1
+    if token_calls[0] == 1 {
+      k(effect::Exit::Succeeded(w4_grant_json("grant-1", t0 + 43200L, Some(t0 + 1800L))))
+    } else if token_calls[0] == 2 {
+      k(effect::Exit::Succeeded(w4_grant_json("grant-70s-fail", t0 + 43270L, Some(t0 + 1870L))))
+    } else {
+      k(effect::Exit::Succeeded(w4_grant_json("grant-70s-ok", t0 + 43270L, Some(t0 + 1870L))))
+    }
+  }, rt)
+  h.pool.probe_connectors("ent")
+  let _ = h.complete_handshake(10L)
+
+  h.advance_secs(70)
+  let sid = w4_open_req_on(h, 10L, "ent", "st-ent", "/events", fn(_s) { () }, fn(_c) { () })
+  h.frame(10L, w4_rst_forbidden(sid))
+  h.drain(auto_pong=true)
+  w4_must(token_calls[0] == 2 && h.opened.length() == 2, "initial RST(5) dial opened handle 11")
+  h.control(11L, "{\"type\":\"error\",\"code\":\"internal\"}")
+  h.drain(auto_pong=true)
+  w4_must(h.closed.contains(11L) && !h.closed.contains(10L), "failed rotation closed handle 11 and kept handle 10")
+
+  h.advance_secs(5)
+  w4_must(token_calls[0] == 3 && h.opened.length() == 3, "retry #3 preserved from_forbidden and rotated on +70s gain")
+  let tok = h.complete_handshake(12L)
+  w4_must(tok == "grant-70s-ok", "rotated cleanly on retry after failed dial")
+  h.pool.close()
+  h.drain()
+}
+
+test "w4 hub_rst:5 P2-2: RST(5) during backoff after long proactive sleep wakes at retry deadline" {
+  let rt = effect::Runtime::new()
+  let t0 = rt.now() / 1000L
+  let token_calls = [0]
+  let h = W4RefreshHub::new(fn(_hash, _may, _abort, k) -> Unit {
+    token_calls[0] += 1
+    if token_calls[0] == 1 {
+      k(effect::Exit::Succeeded(w4_grant_json("grant-1", t0 + 43200L, Some(t0 + 1800L))))
+    } else if token_calls[0] == 2 {
+      k(effect::Exit::Succeeded(w4_grant_json("grant-old", t0 + 43200L, Some(t0 + 1700L))))
+    } else {
+      k(effect::Exit::Succeeded(w4_grant_json("grant-70s-wake", t0 + 43270L, Some(t0 + 1870L))))
+    }
+  }, rt)
+  h.pool.probe_connectors("ent")
+  let _ = h.complete_handshake(10L)
+
+  h.advance_secs(70)
+  let sid1 = w4_open_req_on(h, 10L, "ent", "st-ent", "/events-1", fn(_s) { () }, fn(_c) { () })
+  h.frame(10L, w4_rst_forbidden(sid1))
+  h.drain(auto_pong=true)
+  w4_must(token_calls[0] == 2 && h.opened.length() == 1, "older grant entered long proactive sleep with 5s backoff floor")
+
+  h.advance_secs(2)
+  let sid2 = w4_open_req_on(h, 10L, "ent", "st-ent", "/events-2", fn(_s) { () }, fn(_c) { () })
+  h.frame(10L, w4_rst_forbidden(sid2))
+  h.drain(auto_pong=true)
+  w4_must(token_calls[0] == 2, "RST(5) during backoff respected retry deadline")
+
+  h.advance_secs(2)
+  w4_must(token_calls[0] == 2, "still waiting at T+74s before retry deadline T+75s")
+  h.advance_secs(1)
+  w4_must(token_calls[0] == 3 && h.opened.length() == 2, "woke at T+75s and rotated on +70s gain")
+  let tok = h.complete_handshake(11L)
+  w4_must(tok == "grant-70s-wake", "rotated to grant fetched at backoff wake")
+  h.pool.close()
+  h.drain()
+}
+
+test "w4 hub_rst:5 P2-5: backward clock jump clears stale cooldown and retry deadline" {
+  let rt = effect::Runtime::new()
+  let t0 = rt.now() / 1000L
+  let token_calls = [0]
+  let h = W4RefreshHub::new(fn(_hash, _may, _abort, k) -> Unit {
+    token_calls[0] += 1
+    if token_calls[0] == 1 {
+      k(effect::Exit::Succeeded(w4_grant_json("grant-1", t0 + 43200L, Some(t0 + 1800L))))
+    } else {
+      k(effect::Exit::Succeeded(w4_grant_json("grant-2", t0 + 45000L, Some(t0 + 3600L))))
+    }
+  }, rt)
+  h.pool.probe_connectors("ent")
+  let _ = h.complete_handshake(10L)
+
+  match h.pool.active_link("ent") {
+    Some(l) => {
+      l.last_rotate_at_secs = (rt.now() / 1000L) + 3600L
+      l.token_retry_after_ms = rt.now() + 3600000L
+    }
+    None => panic("expected active ent link")
+  }
+  let sid = w4_open_req_on(h, 10L, "ent", "st-ent", "/events", fn(_s) { () }, fn(_c) { () })
+  h.frame(10L, w4_rst_forbidden(sid))
+  h.drain(auto_pong=true)
+  w4_must(token_calls[0] == 2 && h.opened.length() == 2, "backward clock jump cleared stale cooldown and retry deadline")
+  let tok = h.complete_handshake(11L)
+  w4_must(tok == "grant-2", "rotated cleanly after backward clock jump")
+  h.pool.close()
+  h.drain()
+}
+
+test "w4 hub_rst:5 coalescing: RST(5) during in-flight proactive fetch reuses it with from_forbidden" {
+  let rt = effect::Runtime::new()
+  let t0 = rt.now() / 1000L
+  let token_calls = [0]
+  let pending_k : Array[(effect::Exit[base_codec::Json]) -> Unit] = []
+  let h = W4RefreshHub::new(fn(_hash, _may, _abort, k) -> Unit {
+    token_calls[0] += 1
+    if token_calls[0] == 1 {
+      k(effect::Exit::Succeeded(w4_grant_json("grant-1", t0 + 43200L, Some(t0 + 1800L))))
+    } else {
+      pending_k.push(k)
+    }
+  }, rt)
+  h.pool.probe_connectors("ent")
+  let _ = h.complete_handshake(10L)
+
+  h.advance_secs(1200)
+  w4_must(token_calls[0] == 2 && pending_k.length() == 1, "proactive fetch #2 is in flight")
+  let sid1 = w4_open_req_on(h, 10L, "ent", "st-ent", "/events-1", fn(_s) { () }, fn(_c) { () })
+  let sid2 = w4_open_req_on(h, 10L, "ent", "st-ent", "/events-2", fn(_s) { () }, fn(_c) { () })
+  h.frame(10L, w4_rst_forbidden(sid1))
+  h.drain(auto_pong=true)
+  h.frame(10L, w4_rst_forbidden(sid2))
+  h.drain(auto_pong=true)
+  w4_must(token_calls[0] == 2 && h.opened.length() == 1, "burst RST(5) coalesced onto in-flight fetch")
+  match h.pool.active_link("ent") {
+    Some(l) => w4_must(l.token_pending_forbidden, "in-flight proactive fetch latched from_forbidden")
+    None => panic("expected active ent link")
+  }
+  (pending_k[0])(effect::Exit::Succeeded(w4_grant_json("grant-70s-inflight", t0 + 43270L, Some(t0 + 1870L))))
+  h.drain(auto_pong=true)
+  w4_must(h.opened.length() == 2, "in-flight fetch rotated on +70s gain after latching from_forbidden")
+  let tok = h.complete_handshake(11L)
+  w4_must(tok == "grant-70s-inflight", "rotated to coalesced in-flight grant")
+  h.pool.close()
+  h.drain()
 }
 
 test "w4 wake refresh and trace: note_wake refreshes overdue token and hub_rst:5 maps to forbidden" {
   w4_must(client_error_type_of(effect::EffectError::Custom("hub_rst:5")) == Some("forbidden"), "hub_rst:5 maps to forbidden")
+  w4_must(match hub_classify_failure_code("hub_rst:5") { HubFailureKind::Other => true; _ => false }, "hub_rst:5 classifies as Other (non-fallback)")
   let rt = effect::Runtime::new()
   let t0 = rt.now() / 1000L
   let token_calls = [0]
