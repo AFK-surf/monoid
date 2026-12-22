@@ -53,10 +53,10 @@ test("the queue reruns Linux checks and adds platform checks without changing th
   assert.ok(JSON.parse(queue.check_rust_matrix!).include.length > 0);
   const main = plan(files, { GITHUB_REF: "refs/heads/main", GITHUB_EVENT_NAME: "push" });
   const manual = plan(files, { GITHUB_REF: "refs/heads/main", GITHUB_EVENT_NAME: "workflow_dispatch" });
-  for (const flag of ["station_host_sessions", "station_host_macos"]) {
-    assert.equal(main[flag], "false", flag);
-    assert.equal(manual[flag], "true", flag);
-  }
+  assert.equal(main.station_host_sessions, "true", "station_host_sessions");
+  assert.equal(manual.station_host_sessions, "true", "station_host_sessions");
+  assert.equal(main.station_host_macos, "false", "station_host_macos");
+  assert.equal(manual.station_host_macos, "true", "station_host_macos");
   for (const p of [pr, queue, main, manual]) assert.equal(p.station, "true");
 });
 
