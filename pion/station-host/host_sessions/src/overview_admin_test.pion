@@ -50,7 +50,9 @@ fn overview_copies_round_trip(w : World) -> Unit {
         debug_assert(field(targets[0], "name") == "A" && version != "" && version != empty, "new version")
         debug_assert(prop(backup, "canCompact") is Bool(true), "can compact")
       }
-      debug_assert(base_codec::json_get(read(host_mesh::Viewer::{ ..admin, role: "member" }), "copies").is_none(), "member")
+      let member_copies = prop(read(host_mesh::Viewer::{ ..admin, role: "member" }), "copies")
+      debug_assert(prop(member_copies, "manage") is Bool(false), "member sees copies with manage=false")
+      debug_assert(base_codec::json_get(prop(member_copies, "backup"), "canCompact").is_none(), "member cannot compact")
       io_println(w, base_codec::json_stringify(section))
       if step == 3 { break }
       let body = base_codec::json_obj([

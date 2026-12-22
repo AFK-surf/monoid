@@ -8,8 +8,17 @@ import "host_runtime"
 import "host_upkeep"
 import "sql_db"
 import "station_drivers"
+import "station_sys"
 
 extern "C" fn host_disk_space(path : Ptr, out_free : Ptr, out_total : Ptr) -> Int
+
+fn disk_space_from_probe(rc : Int, free_b : Int64, total_b : Int64) -> base_codec::Json {
+  if rc != 0 { return base_codec::json_null() }
+  base_codec::json_obj([
+    ("freeBytes", base_codec::json_int64(if free_b >= 0L { free_b } else { 0L })),
+    ("totalBytes", base_codec::json_int64(if total_b >= 0L { total_b } else { 0L })),
+  ])
+}
 
 fn disk_space_json(data : String) -> base_codec::Json {
   let fptr = ptr_alloc(8L)
@@ -21,12 +30,64 @@ fn disk_space_json(data : String) -> base_codec::Json {
   let total_b = ptr_read_i64(tptr, 0L)
   ptr_free(fptr)
   ptr_free(tptr)
-  let fb = if rc == 0 && free_b > 0L { free_b } else { 1073741824L }
-  let tb = if rc == 0 && total_b > 0L { total_b } else { 10737418240L }
-  base_codec::json_obj([
-    ("freeBytes", base_codec::json_int64(fb)),
-    ("totalBytes", base_codec::json_int64(tb)),
-  ])
+  disk_space_from_probe(rc, free_b, total_b)
+}
+
+fn search_files_mode(os_name : String) -> String {
+  if os_name == "darwin" { "spotlight" } else { "walk" }
+}
+
+fn overview_opt_str(s : String) -> base_codec::Json {
+  if s == "" { base_codec::json_null() } else { base_codec::json_str(s) }
+}
+
+fn mesh_is_off(cloud : base_codec::Json) -> Bool {
+  field(cloud, "origin") == "" && field(cloud, "station") == "" && field(cloud, "workspace") == ""
+}
+
+fn mesh_status_json(cloud : base_codec::Json, sight : Option[OverviewScope], reached : Bool) -> base_codec::Json {
+  if mesh_is_off(cloud) {
+    return base_codec::json_obj([
+      ("state", base_codec::json_str("off")),
+      ("origin", base_codec::json_null()),
+      ("station", base_codec::json_null()),
+      ("workspace", base_codec::json_null()),
+      ("workspaceId", base_codec::json_null()),
+      ("workspaceName", base_codec::json_null()),
+      ("name", base_codec::json_null()),
+    ])
+  }
+  let (ws_id, ws_name) = scoped_mesh(cloud, sight)
+  let mut station_name = field(cloud, "name")
+  if let Some(s) = sight {
+    if s.ws != field(cloud, "workspace") {
+      if let Arr(js) = prop(cloud, "joined") {
+        for j in js {
+          if field(j, "workspace") == s.ws {
+            let jn = field(j, "name")
+            if jn != "" { station_name = jn }
+            break
+          }
+        }
+      }
+    }
+  }
+  let removed_at = prop(cloud, "removed_at")
+  let is_removed = base_codec::json_get(cloud, "removed_at").is_some()
+  let fields : Array[(String, base_codec::Json)] = [
+    ("state", base_codec::json_str(if is_removed { "removed" } else { "running" })),
+    ("origin", overview_opt_str(field(cloud, "origin"))),
+    ("station", overview_opt_str(field(cloud, "station"))),
+    ("workspace", overview_opt_str(ws_name)),
+    ("workspaceId", overview_opt_str(ws_id)),
+    ("workspaceName", overview_opt_str(ws_name)),
+    ("name", overview_opt_str(station_name)),
+    ("reached", base_codec::json_bool(reached)),
+  ]
+  if is_removed {
+    fields.push(("removedAt", removed_at))
+  }
+  base_codec::json_obj(fields)
 }
 
 fn read_cloud_doc(w : World, data : String) -> base_codec::Json {
@@ -221,8 +282,9 @@ fn build_overview_fields(
     None => ()
   }
   let cloud = match batch { Some(b) => b.cloud; None => read_cloud_doc(w, data) }
-  let (ws_id, ws_name) = scoped_mesh(cloud, sight)
+  let (ws_id, _) = scoped_mesh(cloud, sight)
   let reached = read_presence_online(w, data)
+  let app_dir = if owner.assets == "" { "" } else { nodepath::dirname("/", owner.assets) }
   let updates_arr : Array[base_codec::Json] = []
   let mut mar : Option[base_codec::Json] = None
   match updates_view(w, data) {
@@ -255,7 +317,7 @@ fn build_overview_fields(
       ("warm", base_codec::json_int(scoped_sessions(db, sight, owner.warm.keys()))),
     ])),
     // (graduated capabilities and beta station features, matching station/src/features.ts `stationFeatures`)
-    ("features", station_features_said(cfg, if owner.assets == "" { "" } else { nodepath::dirname("/", owner.assets) }, data)),
+    ("features", station_features_said(cfg, app_dir, data)),
     // (its managed third-party MCP servers, masked, as they are now: overview.ts `mcpServers`)
     ("mcpServers", base_codec::json_arr(match owner.mcp { Some(m) => m.managed.view(w); None => host_upkeep::managed_mcp_view(cfg) })),
     ("archiving", base_codec::json_obj(arch_fields)),
@@ -266,12 +328,7 @@ fn build_overview_fields(
     ])),
     // (runtimes turned off on this station, config.json `disabledRuntimes`; its managers change it: PUT /runtimes)
     ("disabledRuntimes", disabled_runtimes_view(cfg)),
-    ("mesh", base_codec::json_obj([
-      ("state", base_codec::json_str("running")),
-      ("workspaceId", base_codec::json_str(ws_id)),
-      ("workspaceName", base_codec::json_str(ws_name)),
-      ("reached", base_codec::json_bool(reached)),
-    ])),
+    ("mesh", mesh_status_json(cloud, sight, reached)),
     ("viewer", match viewer {
       Some(v) => base_codec::json_obj([("via", base_codec::json_str("mesh")), ("email", base_codec::json_str(v.email)), ("name", base_codec::json_str(v.name)), ("role", base_codec::json_str(v.role)), ("workspace", base_codec::json_str(v.workspace)), ("home", base_codec::json_bool(v.home))])
       None => base_codec::json_obj([("via", base_codec::json_str("mesh"))])
@@ -302,9 +359,12 @@ fn build_overview_fields(
     ("weixinRegistrations", weixin_registrations_shown(w, data, by, match viewer { Some(v) => v.workspace; None => match home_workspace(w, data) { Some(h) => h; None => "" } })),
     ("telegram", base_codec::json_bool(true)),
     ("telegramPairings", telegram_pairings_shown(w, data, by, match viewer { Some(v) => v.workspace; None => match home_workspace(w, data) { Some(h) => h; None => "" } })),
+    ("comma", base_codec::json_bool(true)),
+    ("group", base_codec::json_bool(true)),
     ("disk", disk_space_json(data)),
     ("logins", base_codec::json_arr(logins_arr)),
     ("apiProviders", base_codec::json_arr(api_providers_overview_json())),
+    ("profileServices", base_codec::json_arr([base_codec::json_str("colab")])),
     ("ultraRuntimes", {
       let ur : Array[base_codec::Json] = []
       for h in station_drivers::ultra_harnesses() { ur.push(base_codec::json_str(h.runtime)) }
@@ -353,10 +413,13 @@ fn build_overview_fields(
       Some(v) => host_connects::DriveViewer::member(v.workspace, v.home, !v.read_only(), v.manages(), v.email, "")
       None => host_connects::DriveViewer::local_home()
     }, drive_state=match connects { Some(c) => Some(c.drive); None => None }, cfg=Some(cfg))),
-    ("search", base_codec::json_obj([("ready", base_codec::json_bool(true)), ("files", base_codec::json_str("walk")), ("personal", base_codec::json_bool(prop(prop(cfg, "search"), "personal") is Bool(true)))])),
+    ("search", base_codec::json_obj([("ready", base_codec::json_bool(true)), ("files", base_codec::json_str(search_files_mode(station_sys::os_name()))), ("personal", base_codec::json_bool(prop(prop(cfg, "search"), "personal") is Bool(true)))])),
     // (whether it takes moves; the chats handing over from here, each a device's page shuts the composer of)
     ("move", move_overview(db, data, field(cloud, "workspace"), owner.moves, viewer)),
   ]
+  if feedback_offered(w, data, app_dir) {
+    overview.push(("feedback", base_codec::json_bool(!mesh_is_off(cloud))))
+  }
   if console_only {
     overview.push(("profileMode", base_codec::json_str("console_only")))
   }
@@ -364,12 +427,9 @@ fn build_overview_fields(
   if console_managed {
     overview.push(("consoleManaged", base_codec::json_bool(true)))
   }
-  if manages {
-    if let Some(copies) = owner.copies {
-      let workspace = match viewer { Some(v) => v.workspace; None => home_workspace(w, data).unwrap_or("") }
-      let backup = host_upkeep::compact_status(copies.s3_settings(w, data, workspace), true)
-      overview.push(("copies", base_codec::json_obj([("manage", base_codec::json_bool(true)), ("backup", backup), ("keepers", copies.keepers(workspace))])))
-    }
+  if let Some(copies) = owner.copies {
+    let workspace = match viewer { Some(v) => v.workspace; None => home_workspace(w, data).unwrap_or("") }
+    overview.push(("copies", copies.overview_json(w, data, workspace, manages)))
   }
   // (what the station says of itself to the scheduler, config.json `scheduling`, only where it is set; its home
   // workspace's managers change it: PUT /scheduling/station)
@@ -490,9 +550,10 @@ fn admin_get_overview_full(
   owner : TurnOwner,
   profile_logins : Option[ProfileLogins] = None,
   machine_logins : Option[host_upkeep::MachineLogins] = None,
+  elevation : Option[host_upkeep::ElevationDoor] = None,
 ) -> host_http::Reply {
   if is_rig_station(w, data) { return reply(404, "unknown path\n") }
-  match build_overview_json(w, db, data, ws, connects, owner, profile_logins=profile_logins, machine_logins=machine_logins) {
+  match build_overview_json(w, db, data, ws, connects, owner, profile_logins=profile_logins, machine_logins=machine_logins, elevation=elevation) {
     Ready(ov) => reply(200, base_codec::json_stringify(ov))
     NotReady => reply(503, base_codec::json_stringify(base_codec::json_obj([("error", base_codec::json_str("session counts are not ready"))])))
     Err(e) => reply(500, base_codec::json_stringify(base_codec::json_obj([("error", base_codec::json_str(e))])))
@@ -578,6 +639,7 @@ fn admin_post_machine_profile_finish(
   profile_logins : Option[ProfileLogins],
   machine_logins : Option[host_upkeep::MachineLogins],
   pending : Option[PendingOverviews] = None,
+  elevation : Option[host_upkeep::ElevationDoor] = None,
 ) -> host_http::Reply {
   let id = "machine-" + runtime
   let cfg = base_codec::json_obj(read_config_obj(w, data))
@@ -616,8 +678,8 @@ fn admin_post_machine_profile_finish(
     Ok(_) => ()
     Err((status, why)) => return said_json(status, why)
   }
-  publish_overview(w, db, data, connects, owner, admin, events, member_events=member_events, profile_logins=profile_logins, machine_logins=machine_logins)
-  match build_overview_json(w, db, data, None, connects, owner, profile_logins=profile_logins, machine_logins=machine_logins) {
+  publish_overview(w, db, data, connects, owner, admin, events, member_events=member_events, profile_logins=profile_logins, machine_logins=machine_logins, elevation=elevation)
+  match build_overview_json(w, db, data, None, connects, owner, profile_logins=profile_logins, machine_logins=machine_logins, elevation=elevation) {
     Ready(ov) => reply(200, base_codec::json_stringify(base_codec::json_obj([("id", base_codec::json_str(id)), ("overview", ov)])))
     Err(e) => reply(500, base_codec::json_stringify(base_codec::json_obj([("error", base_codec::json_str(e))])))
     NotReady => reply(503, "{\"error\":\"session counts backfill in progress\"}")

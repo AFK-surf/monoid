@@ -475,6 +475,7 @@ fn Copies::hand_out_of(self : Copies, roster : Array[String], peer : String, f :
   if refused {
     self.accepts.set(peer, false)
     self.refused_at.set(peer, self.next)
+    self.publish_overview_snapshot()
   }
   if !refused && f.why != host_mesh::NOT_LAN_WHY && f.why != host_mesh::NOT_DIRECT_WHY { return false }
   !station_common::str_array_contains(self.hand_eligible(roster), peer)

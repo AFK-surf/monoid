@@ -107,6 +107,7 @@ fn serve_replica_inner(data : String, root : String, req : host_mesh::PeerReques
     // (a hello saying no `heads` says nothing of them: one that asks only who is there)
     let peer_patch = match jget(request, "heads") { Arr(_) => Some(station_common::str_array_contains(json_strings(jget(request, "heads")), "patch")); _ => None }
     let peer_manifest = match jget(request, "heads") { Arr(_) => Some(station_common::str_array_contains(json_strings(jget(request, "heads")), "manifest")); _ => None }
+    let _ = h.overview_state.record_formerly(json_strings(jget(request, "formerly")))
     h.heard(req.peer, ws, accept, zstd=Some(peer_zstd), patch=peer_patch, manifest=peer_manifest, probe=jtrue(request,"probe"))
     let formerly : Array[base_codec::Json] = []
     for s in formerly_of(data) { formerly.push(base_codec::json_str(s)) }

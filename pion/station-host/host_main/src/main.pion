@@ -624,7 +624,25 @@ fn serve_doors(w : World, data : String, dir : String, ver : String, mcp : Int, 
       }
       tracker.leave(w, "copies_traces")
     })
-    spawn(owners, fn() -> Unit { tracker.enter("copies_restarts"); while restarts.recv().is_some() { if !request_launcher_handover(data) { io_eprintln(w, "copies: a copy brought is taken back as this station next starts") } }; tracker.leave(w, "copies_restarts") })
+    spawn(owners, fn() -> Unit {
+      tracker.enter("copies_changes")
+      host_sessions::forward_copies_changes(copies, sessions)
+      tracker.leave(w, "copies_changes")
+    })
+    spawn(owners, fn() -> Unit {
+      tracker.enter("copies_restarts")
+      while true {
+        match restarts.recv() {
+          Some(ask) => {
+            let ok = request_launcher_handover(data)
+            if !ok { io_eprintln(w, "copies: a copy brought is taken back as this station next starts") }
+            let _ = ask.reply.send(ok)
+          }
+          None => break
+        }
+      }
+      tracker.leave(w, "copies_restarts")
+    })
     // (other stations' reads of the drive with its grants, and the copies into it: drive/module.ts)
     let drives = host_connects::DriveService::start(w,owners,drive_state,plane)
     let resources = host_upkeep::ProcessWatchHandle::start(w,owners,data,token)
