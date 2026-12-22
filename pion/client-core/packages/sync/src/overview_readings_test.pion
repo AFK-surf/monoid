@@ -781,3 +781,247 @@ test "overview readings write telemetry counts incremental and split profile wri
   or_must(oph_station_writes(sh, at) == 0 && writes == "SP:profiles=1" && split == "0.1.16872=1/1/0", writes + " " + split)
   sh.dispose()
 }
+
+fn pd_ov(profiles : Array[base_codec::Json]) -> base_codec::Json {
+  base_codec::json_obj([("profiles", base_codec::json_arr(profiles))])
+}
+
+fn pd_prof(id : String, extra : Array[(String, base_codec::Json)], share : Option[base_codec::Json] = None) -> base_codec::Json {
+  let fs : Array[(String, base_codec::Json)] = [("id", base_codec::json_str(id))]
+  match share { Some(s) => fs.push(("share", s)); None => () }
+  for e in extra { fs.push(e) }
+  base_codec::json_obj(fs)
+}
+
+fn pd_user_share() -> base_codec::Json {
+  base_codec::json_obj([("role", base_codec::json_str("user")), ("host", base_codec::json_str("host-1"))])
+}
+
+test "overview readings profile_diff covers cold, ownership, quota/check subkeys, reorder, add/del, noid, and zero PII" {
+  let r = OverviewReadings::new()
+  // Zero slots written -> no-op
+  r.note_profile_diff(1, None, pd_ov([pd_prof("p1", [])]), 0)
+  or_must(r.take_profile_diffs() == "", "zero slots must be no-op")
+  // 1) Cold write (no prior_fields, or prior_fields lacking profiles)
+  r.note_profile_diff(1, None, pd_ov([pd_prof("p1", [])]), 3)
+  or_must(r.take_profile_diffs() == "cold=3", "cold write")
+  r.note_profile_diff(1, Some([("name", base_codec::json_str("a"))]), pd_ov([pd_prof("p1", [])]), 2)
+  or_must(r.take_profile_diffs() == "cold=2", "missing old profiles -> cold")
+  // 2) Owned vs borrowed (share.role == "user" and share.borrowed == true)
+  let o1 = pd_prof("o1", [("quota", base_codec::json_obj([("windows", base_codec::json_arr([base_codec::json_int(1)]))]))])
+  let o2 = pd_prof("o1", [("quota", base_codec::json_obj([("windows", base_codec::json_arr([base_codec::json_int(2)]))]))])
+  let b1 = pd_prof("b1", [("quota", base_codec::json_obj([("windows", base_codec::json_arr([base_codec::json_int(1)]))]))], share=Some(pd_user_share()))
+  let b2 = pd_prof("b1", [("quota", base_codec::json_obj([("windows", base_codec::json_arr([base_codec::json_int(2)]))]))], share=Some(pd_user_share()))
+  let bflag1 = pd_prof("bf1", [("quota", base_codec::json_obj([("seenAt", base_codec::json_int(1))]))], share=Some(base_codec::json_obj([("borrowed", base_codec::json_bool(true))])))
+  let bflag2 = pd_prof("bf1", [("quota", base_codec::json_obj([("seenAt", base_codec::json_int(2))]))], share=Some(base_codec::json_obj([("borrowed", base_codec::json_bool(true))])))
+  r.note_profile_diff(1, Some([("profiles", base_codec::json_arr([o1, b1, bflag1]))]), pd_ov([o2, b2, bflag2]), 3)
+  let own_got = r.take_profile_diffs()
+  or_must(own_got == "b:q.seenAt=1,b:q.win=1,o:q.win=1", "ownership split: " + own_got)
+  // 3) Quota subkeys, multi-key sorting, >3 truncation +.. and q.shape
+  let q_old = pd_prof("p1", [("quota", base_codec::json_obj([
+    ("windows", base_codec::json_int(1)),
+    ("checkedAt", base_codec::json_int(1)),
+    ("usedPercent", base_codec::json_int(10)),
+  ]))])
+  let q_new2 = pd_prof("p1", [("quota", base_codec::json_obj([
+    ("windows", base_codec::json_int(2)),
+    ("checkedAt", base_codec::json_int(2)),
+    ("usedPercent", base_codec::json_int(10)),
+  ]))])
+  r.note_profile_diff(1, Some([("profiles", base_codec::json_arr([q_old]))]), pd_ov([q_new2]), 1)
+  or_must(r.take_profile_diffs() == "o:q.chkAt+q.win=1", "multi-key sorted quota")
+  let q_new4 = pd_prof("p1", [("quota", base_codec::json_obj([
+    ("windows", base_codec::json_int(2)),
+    ("checkedAt", base_codec::json_int(2)),
+    ("usedPercent", base_codec::json_int(20)),
+    ("seenAt", base_codec::json_int(2)),
+  ]))])
+  r.note_profile_diff(1, Some([("profiles", base_codec::json_arr([q_old]))]), pd_ov([q_new4]), 1)
+  or_must(r.take_profile_diffs() == "o:q.chkAt+q.seenAt+q.used+..=1", "quota >3 truncation")
+  r.note_profile_diff(1, Some([("profiles", base_codec::json_arr([pd_prof("p1", [("quota", base_codec::json_null())])]))]), pd_ov([q_old]), 1)
+  or_must(r.take_profile_diffs() == "o:q.shape=1", "quota shape")
+  // 4) Check subkeys and c.shape
+  let c_old = pd_prof("p1", [("check", base_codec::json_obj([("state", base_codec::json_str("ok")), ("checkedAt", base_codec::json_int(1))]))])
+  let c_new = pd_prof("p1", [("check", base_codec::json_obj([("state", base_codec::json_str("err")), ("checkedAt", base_codec::json_int(2))]))])
+  r.note_profile_diff(1, Some([("profiles", base_codec::json_arr([c_old]))]), pd_ov([c_new]), 1)
+  or_must(r.take_profile_diffs() == "o:c.chkAt+c.st=1", "check subkeys")
+  r.note_profile_diff(1, Some([("profiles", base_codec::json_arr([pd_prof("p1", [])]))]), pd_ov([c_new]), 1)
+  or_must(r.take_profile_diffs() == "o:c.shape=1", "check shape")
+  // 5) Reorder, add, del, missing id and duplicate id -> noid
+  r.note_profile_diff(1, Some([("profiles", base_codec::json_arr([o1, b1]))]), pd_ov([b1, o1]), 2)
+  or_must(r.take_profile_diffs() == "", "pure reorder produces no diff")
+  let added = pd_prof("new1", [], share=Some(pd_user_share()))
+  r.note_profile_diff(1, Some([("profiles", base_codec::json_arr([o1, b1]))]), pd_ov([b2, added]), 2)
+  let ad_got = r.take_profile_diffs()
+  or_must(ad_got == "b:add=1,b:q.win=1,o:del=1", "add/del/reorder: " + ad_got)
+  let noid_old = base_codec::json_obj([("name", base_codec::json_str("a"))])
+  let noid_new = base_codec::json_obj([("name", base_codec::json_str("b"))])
+  r.note_profile_diff(1, Some([("profiles", base_codec::json_arr([noid_old]))]), pd_ov([noid_new]), 1)
+  or_must(r.take_profile_diffs() == "o:noid=1", "missing id -> noid")
+  let dup1 = pd_prof("dup", [("name", base_codec::json_str("a"))])
+  let dup2 = pd_prof("dup", [("name", base_codec::json_str("b"))])
+  r.note_profile_diff(1, Some([("profiles", base_codec::json_arr([dup1, dup2]))]), pd_ov([dup1]), 1)
+  or_must(r.take_profile_diffs() == "o:noid=1", "duplicate id -> noid")
+  // Duplicate-id residual pairing and net add/del cancellation
+  r.note_profile_diff(1, Some([("profiles", base_codec::json_arr([dup1, dup1, dup1]))]), pd_ov([dup1, dup1]), 1)
+  or_must(r.take_profile_diffs() == "o:noid=1", "[x,x,x] -> [x,x] net del")
+  r.note_profile_diff(1, Some([("profiles", base_codec::json_arr([dup1]))]), pd_ov([dup1, dup1]), 1)
+  or_must(r.take_profile_diffs() == "o:noid=1", "[x] -> [x,x] net add without del")
+  let b_dup = pd_prof("bdup", [("name", base_codec::json_str("a"))], share=Some(pd_user_share()))
+  r.note_profile_diff(1, Some([("profiles", base_codec::json_arr([b_dup]))]), pd_ov([b_dup, b_dup]), 1)
+  or_must(r.take_profile_diffs() == "b:noid=1", "[b_x] -> [b_x,b_x] borrowed net add")
+  r.note_profile_diff(1, Some([("profiles", base_codec::json_arr([dup1, dup2]))]), pd_ov([dup2, dup1]), 2)
+  or_must(r.take_profile_diffs() == "", "[dup1,dup2] -> [dup2,dup1] pure reorder")
+  // Cross-id duplicate groups preserve del/add ownership attribution
+  let dup_a = pd_prof("dupA", [("name", base_codec::json_str("a"))])
+  let dup_b = pd_prof("dupB", [("name", base_codec::json_str("b"))], share=Some(pd_user_share()))
+  r.note_profile_diff(1, Some([("profiles", base_codec::json_arr([dup_a, dup_a]))]), pd_ov([dup_b, dup_b]), 2)
+  let xdup_got = r.take_profile_diffs()
+  or_must(xdup_got == "b:add=2,o:del=2", "[A,A] -> [B,B] cross-id dup del/add: " + xdup_got)
+  // 65 unchanged noid profiles + 1 unique-id quota change -> only real quota diff (zero noid)
+  let mk_noid = fn(i : Int) -> base_codec::Json { base_codec::json_obj([("name", base_codec::json_str("n" + i.to_string()))]) }
+  let old_65_same : Array[base_codec::Json] = []
+  let new_65_same : Array[base_codec::Json] = []
+  for i in 0..<65 {
+    let x = mk_noid(i)
+    old_65_same.push(x)
+    new_65_same.push(x)
+  }
+  old_65_same.push(o1)
+  new_65_same.push(o2)
+  r.note_profile_diff(1, Some([("profiles", base_codec::json_arr(old_65_same))]), pd_ov(new_65_same), 1)
+  let n65_same_got = r.take_profile_diffs()
+  or_must(n65_same_got == "o:q.win=1", "65 unchanged noid + 1 quota diff: " + n65_same_got)
+  // 64 distinct noid profiles reversed (64*64=4096 within budget, no fixed point) -> ""
+  let old_64 : Array[base_codec::Json] = []
+  let new_64 : Array[base_codec::Json] = []
+  for i in 0..<64 {
+    old_64.push(mk_noid(i))
+    new_64.push(mk_noid(63 - i))
+  }
+  r.note_profile_diff(1, Some([("profiles", base_codec::json_arr(old_64))]), pd_ov(new_64), 64)
+  let n64_rev_got = r.take_profile_diffs()
+  or_must(n64_rev_got == "", "64 reversed noid within 4096 budget: " + n64_rev_got)
+  // 65 distinct noid profiles rotated by 1 (65*65=4225 > 4096, no fixed point) + 1 quota diff -> other=1 + real quota diff
+  let old_65_rot : Array[base_codec::Json] = []
+  let new_65_rot : Array[base_codec::Json] = []
+  for i in 0..<65 {
+    old_65_rot.push(mk_noid(i))
+    new_65_rot.push(mk_noid((i + 1) % 65))
+  }
+  old_65_rot.push(o1)
+  new_65_rot.push(o2)
+  r.note_profile_diff(1, Some([("profiles", base_codec::json_arr(old_65_rot))]), pd_ov(new_65_rot), 66)
+  let n65_rot_got = r.take_profile_diffs()
+  or_must(n65_rot_got == "o:q.win=1,other=1", "65 rotated noid over budget + 1 quota diff: " + n65_rot_got)
+  // 6) Unknown sensitive custom keys strictly map to oth / q.oth with zero PII leak
+  let sec_old = pd_prof("p1", [
+    ("secretEmail", base_codec::json_str("alice@example.com")),
+    ("quota", base_codec::json_obj([("customToken", base_codec::json_str("tok-1"))])),
+  ])
+  let sec_new = pd_prof("p1", [
+    ("secretEmail", base_codec::json_str("bob@example.com")),
+    ("quota", base_codec::json_obj([("customToken", base_codec::json_str("tok-2"))])),
+  ])
+  r.note_profile_diff(1, Some([("profiles", base_codec::json_arr([sec_old]))]), pd_ov([sec_new]), 1)
+  let sec_got = r.take_profile_diffs()
+  or_must(sec_got == "o:oth+q.oth=1" && !sec_got.contains("secret") && !sec_got.contains("Token") && !sec_got.contains("example"), "zero PII: " + sec_got)
+}
+
+test "overview readings profile_diff enforces top-8 sort, 32-bucket other cap, take clear, and db_id clear" {
+  let r = OverviewReadings::new()
+  // Emit 35 distinct buckets via known top-level single-key tags + quota/check combinations
+  let keys = [
+    "share", "access", "models", "named", "usedBy", "status", "enabled", "priority",
+    "name", "runtime", "provider", "account", "order", "fusion", "pace", "cooldown",
+    "machines", "defaults",
+  ]
+  let emit = fn(tag_key : String, reps : Int, borrowed : Bool, sub : Option[String]) -> Unit {
+    let sh = if borrowed { Some(pd_user_share()) } else { None }
+    let (op, np) = match sub {
+      Some(sk) => (
+        pd_prof("p1", [("quota", base_codec::json_obj([(sk, base_codec::json_int(1))]))], share=sh),
+        pd_prof("p1", [("quota", base_codec::json_obj([(sk, base_codec::json_int(2))]))], share=sh),
+      )
+      None => (
+        pd_prof("p1", [(tag_key, base_codec::json_int(1))], share=sh),
+        pd_prof("p1", [(tag_key, base_codec::json_int(2))], share=sh),
+      )
+    }
+    for _ in 0..<reps {
+      r.note_profile_diff(1, Some([("profiles", base_codec::json_arr([op]))]), pd_ov([np]), 1)
+    }
+  }
+  for i in 0..<keys.length() {
+    let reps = if i == 0 { 6 } else if i == 1 { 5 } else if i == 2 { 5 } else if i == 3 { 4 } else if i == 4 { 3 } else if i == 5 { 2 } else if i == 6 { 2 } else { 1 }
+    emit(keys[i], reps, false, None)
+  }
+  // 17 more distinct buckets (total 35 -> 31 individual + 4 folded into "other", total length strictly 32)
+  for i in 0..<17 {
+    emit(keys[i], 1, true, None)
+  }
+  or_must(r.profile_diffs.length() == 32, "bucket cap must be strictly 32, got " + r.profile_diffs.length().to_string())
+  let top8 = r.take_profile_diffs()
+  or_must(top8 == "o:share=6,o:access=5,o:models=5,o:named=4,other=4,o:usedBy=3,o:enabled=2,o:status=2", "top8 + 32-cap: " + top8)
+  or_must(r.take_profile_diffs() == "", "take clears")
+  // db_id switch clears via of() and note_write()
+  r.note_profile_diff(1, None, pd_ov([pd_prof("p1", [])]), 2)
+  let _ = r.of(2, OR_ST)
+  or_must(r.take_profile_diffs() == "", "of() db switch clears profile_diffs")
+  r.note_profile_diff(2, None, pd_ov([pd_prof("p1", [])]), 2)
+  r.note_write(3, "W", None)
+  or_must(r.take_profile_diffs() == "", "note_write() db switch clears profile_diffs")
+}
+
+test "overview readings profile_diff integrates with station_events_sse profilesPatch" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let (core, ps) = oph_station(rt, sh, "profile-diff-sse", 40, [])
+  let mk_borrowed = fn(used : Int) -> base_codec::Json {
+    let base = sab_profile(1, used, "ok")
+    match base {
+      base_codec::Json::Obj(fs) => {
+        let out : Array[(String, base_codec::Json)] = []
+        for f in fs {
+          if f.0 == "quota" {
+            let win = base_codec::json_arr([base_codec::json_obj([
+              ("label", base_codec::json_str("5h")),
+              ("minutes", base_codec::json_int(300)),
+              ("usedPercent", base_codec::json_int(used)),
+              ("resetsAt", base_codec::json_int64(1797300060000L)),
+            ])])
+            out.push(("quota", base_codec::json_obj([
+              ("state", base_codec::json_str("ok")),
+              ("checkedAt", base_codec::json_int64(1797225000000L)),
+              ("windows", win),
+            ])))
+          } else if f.0 == "check" {
+            out.push(("check", base_codec::json_obj([
+              ("state", base_codec::json_str("ok")),
+              ("checkedAt", base_codec::json_int64(1797225000000L)),
+            ])))
+          } else {
+            out.push(f)
+          }
+        }
+        out.push(("share", pd_user_share()))
+        base_codec::json_obj(out)
+      }
+      _ => base
+    }
+  }
+  ps[1] = mk_borrowed(10)
+  owf_event(core, "overview-patch", sab_profiles_patch(ps[1]))
+  let _ = core.take_overview_profile_diffs()
+  let _ = core.take_overview_writes()
+  let _ = core.take_overview_write_builds()
+  // Only quota.windows changes on borrowed profile 1
+  ps[1] = mk_borrowed(25)
+  oph_patch(core, Some(ps[1]), [])
+  let got = core.take_overview_profile_diffs()
+  or_must(got == "b:q.win=1", "profilesPatch borrowed quota.windows: " + got)
+  // Identical write produces empty diff
+  oph_patch(core, Some(ps[1]), [])
+  or_must(core.take_overview_profile_diffs() == "", "unchanged profiles write returns empty")
+  sh.dispose()
+}
