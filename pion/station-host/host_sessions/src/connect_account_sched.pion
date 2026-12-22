@@ -219,8 +219,7 @@ struct ConnectRefusedJob {
   thread_ts : String
   groups : Option[host_connects::GroupBridge]
   hub : Option[HubThread]
-  // Why the chat was refused where that is Node's "Couldn't create session: …" (an ACP connect with no account), else ""
-  // for the station-away words.
+  // Why the chat was refused (without `CONNECT_REFUSED`) for "Couldn't create session: …", else "" for station-away.
   error : String
   // A Telegram message's own ack (the worker holds its offset until it is answered): true once the notice went or
   // Telegram can never take it, false where it failed for now or the job was never run (the update comes again).
@@ -243,17 +242,42 @@ fn ConnectRefusedJob::refuse(self : ConnectRefusedJob) -> Unit {
   }
 }
 
+// Strips `CONNECT_REFUSED` from a refusal error and trims whitespace, or "" for non-refusal errors.
+fn refused_reason_of(error : String) -> String {
+  if error.starts_with(CONNECT_REFUSED) {
+    error.slice(CONNECT_REFUSED.length(), error.length()).trim() // cap: strip CONNECT_REFUSED prefix
+  } else {
+    ""
+  }
+}
+
+// Formats a session-creation refusal reason into a user-facing notice, mapping the bare internal
+// "no profile to run on" string to the localized `station.copies.handoff.noProfile` message.
+fn refused_error_notice(words : host_upkeep::Words, error : String) -> String {
+  let detail = if error == "no profile to run on" {
+    words.tr("station.copies.handoff.noProfile", [])
+  } else {
+    error
+  }
+  "⚠️ " + words.tr("station.slack.sessionFailed", [("error", detail)])
+}
+
+// Formats the notice posted in a thread when a connect chat is refused or skipped.
+fn refused_notice_text(words : host_upkeep::Words, cloud : base_codec::Json, here : String, passed : Bool, error : String) -> String {
+  if passed {
+    words.tr("station.telegram.passed", [("error", error)])
+  } else if error != "" {
+    refused_error_notice(words, error)
+  } else {
+    "⚠️ " + words.tr("station.connect.stationAway", [("station", local_device_station_name(cloud, here))])
+  }
+}
+
 fn ConnectRefusedJob::run(self : ConnectRefusedJob, w : World, stop : host_runtime::CancelToken) -> Unit {
   let (here, _) = sched_here(self.data)
   let cloud = disk_json(w, self.data + "/mesh/cloud.json").unwrap_or(base_codec::json_null())
   let words = host_upkeep::config_lang(w, self.data)
-  let notice = if self.passed {
-    words.tr("station.telegram.passed", [("error", self.error)])
-  } else if self.error != "" {
-    "⚠️ " + words.tr("station.slack.sessionFailed", [("error", self.error)])
-  } else {
-    "⚠️ " + words.tr("station.connect.stationAway", [("station", local_device_station_name(cloud, here))])
-  }
+  let notice = refused_notice_text(words, cloud, here, self.passed, self.error)
   match self.hub {
     Some(hub) => {
       let ask = fn(kind : String, request : base_codec::Json) -> Result[base_codec::Json, String] { hub.plane.connector_ask(hub.stop, self.ws, kind, request) }
@@ -306,7 +330,8 @@ fn hub_refused_post(ask : (String, base_codec::Json) -> Result[base_codec::Json,
 fn hub_refused_job(owner : TurnOwner, plane : Option[host_mesh::PlaneInbox], home : Option[String], ws : String, request : base_codec::Json, error : String) -> Option[ConnectRefusedJob] {
   let wire = field(request, "connect")
   let event = prop(request, "event")
-  if !error.starts_with(CONNECT_REFUSED) || field(event, "type") != "message" || !wire.ends_with("@hub") || wire.length() <= 4 { return None }
+  let acp = error.contains(ACP_REFUSED)
+  if (!error.starts_with(CONNECT_REFUSED) && !acp) || field(event, "type") != "message" || !wire.ends_with("@hub") || wire.length() <= 4 { return None }
   let message = prop(event, "message")
   let channel = field(message, "channel")
   let thread_ts = optional(field(message, "threadTs")).unwrap_or(field(message, "ts"))
@@ -316,7 +341,7 @@ fn hub_refused_job(owner : TurnOwner, plane : Option[host_mesh::PlaneInbox], hom
   if !away_told_should_post(away, prop(message, "addressed") is Bool(true)) { return None }
   Some(ConnectRefusedJob::{
     data: owner.data, home_ws: home.unwrap_or(""), ws, connect_id: hub.connect, kind: field(prop(request, "described"), "kind"),
-    channel, thread_ts, groups: None, hub: Some(hub), error: "", passed: false, ack: None, away: "",
+    channel, thread_ts, groups: None, hub: Some(hub), error: if acp { ACP_REFUSED } else { refused_reason_of(error) }, passed: false, ack: None, away: "",
   })
 }
 
@@ -352,7 +377,7 @@ fn connect_refused_told_ack(owner : TurnOwner, home : Option[String], ev : host_
   if !away_told_should_post(away, ev.is_mention) { return said(true) }
   let job = ConnectRefusedJob::{
     data: owner.data, home_ws, ws, connect_id: ev.connect_id, kind: ev.kind,
-    channel: ev.channel, thread_ts: ev.thread_ts, groups: Some(owner.group_bridge), hub: None, error: if acp { ACP_REFUSED } else { "" }, passed: false,
+    channel: ev.channel, thread_ts: ev.thread_ts, groups: Some(owner.group_bridge), hub: None, error: if acp { ACP_REFUSED } else { refused_reason_of(error) }, passed: false,
     ack, away,
   }
   let given = match owner.cmft.pool { Some(pool) => pool.submit(Job::ConnectRefused(job)); None => false }
@@ -424,7 +449,7 @@ fn group_refused_told(owner : TurnOwner, home : Option[String], gl : GroupLocalI
   if !error.starts_with(CONNECT_REFUSED) || !away_told_should_post(away, gl.addressed) { return }
   let job = ConnectRefusedJob::{
     data: owner.data, home_ws, ws, connect_id: gl.connect_id, kind: "group",
-    channel, thread_ts, groups: Some(owner.group_bridge), hub: None, error: "", passed: false, ack: None, away,
+    channel, thread_ts, groups: Some(owner.group_bridge), hub: None, error: refused_reason_of(error), passed: false, ack: None, away,
   }
   // (a job the pool could not take undoes its thread's mark, so the thread is told on its next message)
   let given = match owner.cmft.pool { Some(pool) => pool.submit(Job::ConnectRefused(job)); None => false }

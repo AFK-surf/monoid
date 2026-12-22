@@ -21,39 +21,52 @@ fn sanitize_path_segment(s : String) -> String {
   if out == "" || out == "." || out == ".." { "s" } else { out }
 }
 
-fn resolve_connect_profile(data : String, want_runtime : String, want_profile : String) -> (String, String, Option[String]) {
-  let rt = if want_runtime != "" { want_runtime } else { "claude" }
-  if rt == "acp" { return (rt,want_profile,None) }
+fn config_json_from_snapshot(data : String) -> base_codec::Json {
   match host_native::config_snapshot(data) {
     Ok(raw_bytes) => match base_codec::json_parse(raw_bytes.raw) {
-      Ok(cfg) => match base_codec::json_get(cfg, "profiles") {
-        Some(Arr(ps)) => {
-          if want_profile != "" {
-            for p in ps {
-              if field(p, "id") == want_profile {
-                if prop(p, "enabled") is Bool(false) { continue }
-                let prt = field(p, "runtime")
-                if prt == "acp" { continue }
-                let m = optional(field(p, "model"))
-                return (if prt != "" { prt } else { rt }, want_profile, m)
-              }
-            }
-          }
-          for p in ps {
+      Ok(cfg) => cfg
+      Err(_) => base_codec::json_null()
+    }
+    Err(_) => base_codec::json_null()
+  }
+}
+
+fn resolve_connect_profile(
+  data : String,
+  want_runtime : String,
+  want_profile : String,
+  ws : Option[String] = None,
+  home : Option[String] = None,
+  console_only : Bool = false,
+) -> (String, String, Option[String]) {
+  let rt = if want_runtime != "" { want_runtime } else { "claude" }
+  if rt == "acp" { return (rt,want_profile,None) }
+  match base_codec::json_get(config_json_from_snapshot(data), "profiles") {
+    Some(Arr(ps)) => {
+      if want_profile != "" {
+        for p in ps {
+          if field(p, "id") == want_profile {
             if prop(p, "enabled") is Bool(false) { continue }
             let prt = field(p, "runtime")
-            let runs_rt = prt == rt || has_name(string_items(prop(p, "runtimes")), rt) || resolved_profile_runtimes(p).contains(rt)
-            if runs_rt {
-              let pid = field(p, "id")
-              if pid != "" { return (rt, pid, optional(field(p, "model"))) }
-            }
+            if prt == "acp" { continue }
+            let m = optional(field(p, "model"))
+            return (if prt != "" { prt } else { rt }, want_profile, m)
           }
         }
-        _ => ()
       }
-      Err(_) => ()
+      for p in ps {
+        if prop(p, "enabled") is Bool(false) { continue }
+        if (ws.is_some() || home.is_some()) && (!profile_serves_ws(p, ws, home) || !copy_serves(p, ws, home)) { continue }
+        if console_only && !is_pool_borrowed_profile(p) { continue }
+        let prt = field(p, "runtime")
+        let runs_rt = prt == rt || has_name(string_items(prop(p, "runtimes")), rt) || resolved_profile_runtimes(p).contains(rt)
+        if runs_rt {
+          let pid = field(p, "id")
+          if pid != "" { return (rt, pid, optional(field(p, "model"))) }
+        }
+      }
     }
-    Err(_) => ()
+    _ => ()
   }
   // Never fabricate a nonexistent literal placeholder such as "cc" when no local profile exists.
   (rt, "", None)
@@ -415,6 +428,7 @@ fn handle_connect_inbound_in_db(
       Err(e) => return Err(e.message)
     }
   }
+  let console_only = workspace_pool_console_only(data)
   let mut moved_thread = 0L
   let fresh : Array[Int64] = []
   // (the sessions it was handed to: what they have to take changed, store.ts `addEntries`' sessions)
@@ -471,7 +485,9 @@ fn handle_connect_inbound_in_db(
           }
           None => {
             if refused != "" { return Err(reject(CONNECT_REFUSED + refused)) }
-            let run = inbound_run(data, ev, hub_bind, auto, picked=picked)
+            let target_ws_opt = optional(target_ws_str)
+            let home_ws_opt = optional(home_ws_str)
+            let run = inbound_run(data, ev, hub_bind, auto, picked=picked, ws=target_ws_opt, home=home_ws_opt, console_only=console_only)
             if run.runtime == "acp" && (picked.is_none() || !run.pinned || run.profile == "") {
               return Err(reject(ACP_REFUSED))
             }
@@ -487,13 +503,12 @@ fn handle_connect_inbound_in_db(
               // substituting another account; otherwise try another non-expired enabled profile of the same
               // runtime that is authorized to serve the target workspace.
               if run.pinned { return Err(reject(CONNECT_REFUSED + "no profile to run on")) }
-              let target_ws_opt = optional(target_ws_str)
-              let home_ws_opt = optional(home_ws_str)
               let mut replacement = ""
               for p in values(prop(cfg_json, "profiles")) {
                 let pid = field(p, "id")
                 if pid == "" || pid == run.profile || prop(p, "enabled") is Bool(false) || is_login_expired(pid) { continue }
                 if !profile_serves_ws(p, target_ws_opt, home_ws_opt) || !copy_serves(p, target_ws_opt, home_ws_opt) { continue }
+                if console_only && !is_pool_borrowed_profile(p) { continue }
                 let prt = field(p, "runtime")
                 if prt == run.runtime || has_name(string_items(prop(p, "runtimes")), run.runtime) || resolved_profile_runtimes(p).contains(run.runtime) {
                   replacement = pid
