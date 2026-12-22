@@ -680,3 +680,42 @@ test "organization consumer accepts completions from a compute node, and its sec
   for method in ["task.changed", "vault.used", "vault.done"] { debug_assert(accepts_rig_notification(store, "w1", peer, method, 1L), method) }
   for method in ["rig.hello", "rig.changed", "task.start", "file.get"] { debug_assert(!accepts_rig_notification(store, "w1", peer, method, 1L), method) }
 }
+
+test "member_accepted closes pure-rig stations with station_removed and keeps dual-mode or empty stores open" {
+  let st_id = times("a", 64)
+  let person = times("c", 64)
+  let rig_json = "{\"owner\":\"alice\",\"owner_email\":\"alice@example.com\",\"owner_name\":\"Alice\",\"person\":\"" + person + "\"}"
+  let make = fn(tag : String, cloud_json : Option[String]) -> (Plane, Array[(Int, Int, String)]) {
+    let (p, _) = ctp_make_plane(FaultFs::new(), "http://127.0.0.1:1", "", -980000L)
+    match cloud_json {
+      Some(doc) => {
+        let fs = MemFs::{ files: Map::new() }
+        fs.files.set(station_cloud::state_path("/ma-" + tag), doc)
+        p.client.store.state = station_cloud::CloudStore::open("/ma-" + tag, fs.as_fs()).state
+      }
+      None => p.client.store.state = None
+    }
+    let closed : Array[(Int, Int, String)] = []
+    p.gate.shell_tap = Some(fn(op : String, args : String, _bytes : Option[Bytes]) -> Unit {
+      if op == "conn.close" {
+        let j = decoded(args)
+        closed.push((le_int_field(j, "id").unwrap_or(0), le_int_field(j, "code").unwrap_or(-1), le_str_field(j, "reason").unwrap_or("")))
+      }
+    })
+    (p, closed)
+  }
+  let pure_rig = "{\"origin\":\"http://127.0.0.1:1\",\"station\":\"" + st_id + "\",\"workspace\":\"w1\",\"workspace_name\":\"W1\",\"name\":\"n1\",\"relay_url\":\"\",\"relay_urls\":[],\"grant_keys\":{\"keys\":[]},\"peers\":[],\"revocations\":[],\"rig\":" + rig_json + ",\"joined\":[]}"
+  let (p1, c1) = make("rig", Some(pure_rig))
+  p1.member_accepted(1001L, "dev-1", secs=1800000000L)
+  debug_assert(!p1.members.doors.contains(1001L), "pure-rig station does not open a member door")
+  debug_assert(c1.length() == 1 && c1[0] == (1001, 2, "station_removed"), "pure-rig station closes with (2, station_removed)")
+
+  let dual = "{\"origin\":\"http://127.0.0.1:1\",\"station\":\"" + st_id + "\",\"workspace\":\"w1\",\"workspace_name\":\"W1\",\"name\":\"n1\",\"relay_url\":\"\",\"relay_urls\":[],\"grant_keys\":{\"keys\":[]},\"peers\":[],\"revocations\":[],\"joined\":[{\"workspace\":\"w2\",\"workspace_name\":\"W2\",\"name\":\"n2\",\"peers\":[],\"revocations\":[],\"rig\":" + rig_json + "}]}"
+  let (p2, c2) = make("dual", Some(dual))
+  p2.member_accepted(1002L, "dev-2", secs=1800000000L)
+  debug_assert(p2.members.doors.contains(1002L) && c2.length() == 0, "dual-mode station accepts member connections")
+
+  let (p3, c3) = make("empty", None)
+  p3.member_accepted(1003L, "dev-3", secs=1800000000L)
+  debug_assert(p3.members.doors.contains(1003L) && c3.length() == 0, "empty store is not treated as pure-rig")
+}

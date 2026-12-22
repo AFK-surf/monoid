@@ -113,6 +113,8 @@ struct RuntimeSession {
   ws_detail_fetched : Map[String, Bool]
   /// Monotonic timestamp (ms) of the last Hub-triggered refresh for a workspace with an uncached online station, as `<session_gen>|<ws>`.
   hub_missing_station_refresh_at : Map[String, Int64]
+  /// Monotonic timestamp (ms) of the last `station_removed`-triggered refresh for a workspace whose station is still cached as full, as `<session_gen>|<ws>`.
+  station_removed_refresh_at : Map[String, Int64]
   /// The workspaces whose views committed in the background since their pages were last told and their stations last
   /// dialled (`cloud_ops.pion` `cloud_commit_told_soon`): a wave of reads told once, after it, in one task.
   cloud_told_soon : Map[String, Bool]
@@ -458,6 +460,7 @@ fn clear_runtime_ephemeral_caches(sess : RuntimeSession) -> Unit {
   sess.ws_detail_inflight.clear()
   sess.ws_detail_fetched.clear()
   sess.hub_missing_station_refresh_at.clear()
+  sess.station_removed_refresh_at.clear()
   ws_confirm_let_go(sess)
   clear_all_ws_confirm_401_state(sess)
   let mdks = sess.md_stores.keys()
@@ -581,6 +584,7 @@ fn stop_runtime_session(sess : RuntimeSession) -> Unit {
   sess.ws_detail_inflight.clear()
   sess.ws_detail_fetched.clear()
   sess.hub_missing_station_refresh_at.clear()
+  sess.station_removed_refresh_at.clear()
   ws_confirm_let_go(sess)
   clear_all_ws_confirm_401_state(sess)
   match sess.cloud {
@@ -679,6 +683,7 @@ fn new_runtime_session(
     ws_detail_inflight: Map::new(),
     ws_detail_fetched: Map::new(),
     hub_missing_station_refresh_at: Map::new(),
+    station_removed_refresh_at: Map::new(),
     cloud_told_soon: Map::new(),
     cloud_told_soon_gen: -1L,
     autodial_runs: 0,

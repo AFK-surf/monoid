@@ -286,6 +286,7 @@ fn new_slot_runtime_session(dev : RuntimeSession, db : sql::Sql, core : sync::Cl
     ws_detail_inflight: Map::new(),
     ws_detail_fetched: Map::new(),
     hub_missing_station_refresh_at: Map::new(),
+    station_removed_refresh_at: Map::new(),
     cloud_told_soon: Map::new(),
     cloud_told_soon_gen: -1L,
     autodial_runs: 0,
@@ -850,6 +851,7 @@ fn retire_slot(slot : RuntimeSession) -> Unit {
   slot.ws_detail_inflight.clear()
   slot.ws_detail_fetched.clear()
   slot.hub_missing_station_refresh_at.clear()
+  slot.station_removed_refresh_at.clear()
   ws_confirm_let_go(slot)
   clear_all_ws_confirm_401_state(slot)
   match slot.cloud {

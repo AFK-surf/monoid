@@ -408,14 +408,16 @@ fn short_device_id(device : String) -> String {
 }
 
 // A member's device connected (serve.ts `serve`).
-fn Plane::member_accepted(self : Plane, handle : Int64, device : String) -> Unit {
+fn Plane::member_accepted(self : Plane, handle : Int64, device : String, secs : Int64 = 0L) -> Unit {
   if self.inbox.is_dark_wake() {
     self.said.push("INFO mesh: member connection refused during macOS dark wake device=" + short_device_id(device))
     self.release_accepted_conn(handle)
     let _ = self.issue(mesh_door::direct_conn_close(handle, 0, "station_sleeping"))
     return
   }
-  if self.client.store.removed() || device == "" {
+  let store = self.client.store
+  let at_secs = (if secs > 0L { secs } else { clock_now_ms_host() / 1000L }).to_double()
+  if store.removed() || device == "" || (store.rig_memberships(at_secs).length() > 0 && store.full_memberships(at_secs).length() == 0) {
     self.release_accepted_conn(handle); let _ = self.issue(mesh_door::direct_conn_close(handle,2,"station_removed"))
     return
   }

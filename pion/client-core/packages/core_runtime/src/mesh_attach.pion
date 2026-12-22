@@ -409,6 +409,7 @@ fn runtime_attach_mesh_station(
   }
   let sm = station_mesh_of(sess)
   let (theirs, off) = station_dial_ways(sess, target_ws, relays)
+  let station = target_st.slice(target_ws.length() + 1, target_st.length())
   let cfg = sync::MeshStationConfig::new(
     target_ws,
     peer_id,
@@ -419,6 +420,9 @@ fn runtime_attach_mesh_station(
     off=Some(off),
     on_admission=Some(fn(adm : sync::MeshAdmission) -> Unit {
       if current() { runtime_mesh_admitted(sess, target_ws, target_st, adm) }
+    }),
+    on_station_removed=Some(fn() -> Unit {
+      if current() { note_station_removed(sess, target_ws, station) }
     }),
     get_lock_carry=Some(fn() -> sync::MeshLockCarry {
       if current() { sync::mesh_lock_carry_for_core(core_ref, workspace=target_ws, station=target_st) } else { sync::MeshLockCarry::new() }
@@ -448,7 +452,6 @@ fn runtime_attach_mesh_station(
   let (ctrl, tr) = sync::shell_mesh_transport(sess.sh, cfg)
   core_ref.bind_mesh_reporting(ctrl)
   sess.mesh_transports.set(target_st, ctrl)
-  let station = target_st.slice(target_ws.length() + 1, target_st.length())
   let endpoint = station_transport_for(sess, sm, ctrl, target_ws, target_st, station, tr, get_cred)
   sess.core.attach_station_transport(
     target_st,
