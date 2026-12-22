@@ -301,15 +301,16 @@ test("selectBlackboxShard partitions suites disjointly with LPT weight balance a
   );
 
   // 2-shard LPT separates heavy suites that previously landed on even indices (a, c, e) into opposite shards.
+  // With the default weight (9190 ms), b lands on s0 (39190 > 35000), so d goes to s1 and f to s0.
   const s0 = selectBlackboxShard(suites, { index: 0, total: 2 }, weights);
   const s1 = selectBlackboxShard(suites, { index: 1, total: 2 }, weights);
   assert.deepEqual(
     s0.map((p) => basename(p)),
-    ["blackbox-http-a.test.ts", "blackbox-http-b.test.ts", "blackbox-http-d.test.ts"],
+    ["blackbox-http-a.test.ts", "blackbox-http-b.test.ts", "blackbox-http-f.test.ts"],
   );
   assert.deepEqual(
     s1.map((p) => basename(p)),
-    ["blackbox-http-c.test.ts", "blackbox-http-e.test.ts", "blackbox-http-f.test.ts"],
+    ["blackbox-http-c.test.ts", "blackbox-http-e.test.ts", "blackbox-http-d.test.ts"],
   );
 
   // 3-shard partition is also complete and disjoint.
