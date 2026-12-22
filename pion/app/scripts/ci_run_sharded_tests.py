@@ -41,10 +41,159 @@ import os
 import re
 import secrets
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
+import threading
 import time
+
+
+_ACTIVE_LOCK = threading.Lock()
+_ACTIVE_PROCS: set[subprocess.Popen[str]] = set()
+_ACTIVE_SNAPSHOT: tuple[subprocess.Popen[str], ...] = ()
+_CANCEL_EVENT = threading.Event()
+_FORCE_KILLED = False
+
+
+class _CancelledError(Exception):
+    pass
+
+
+class _SignalCancel(BaseException):
+    def __init__(self, signum: int) -> None:
+        super().__init__(f"cancelled by signal {signum}")
+        self.signum = signum
+
+
+def _close_proc_pipes(proc: subprocess.Popen[str]) -> None:
+    for stream in (proc.stdout, proc.stderr):
+        if stream is not None:
+            try:
+                stream.close()
+            except Exception:
+                pass
+
+
+def _add_active_proc_locked(proc: subprocess.Popen[str]) -> None:
+    global _ACTIVE_SNAPSHOT
+    _ACTIVE_PROCS.add(proc)
+    _ACTIVE_SNAPSHOT = tuple(_ACTIVE_PROCS)
+
+
+def _discard_active_proc_locked(proc: subprocess.Popen[str]) -> None:
+    global _ACTIVE_SNAPSHOT
+    _ACTIVE_PROCS.discard(proc)
+    _ACTIVE_SNAPSHOT = tuple(_ACTIVE_PROCS)
+
+
+def _signal_proc_group(proc: subprocess.Popen[str], sig: int) -> bool:
+    pid = proc.pid
+    if not pid or pid <= 0:
+        return False
+    try:
+        if os.name == "posix":
+            os.killpg(pid, sig)
+        elif sig == signal.SIGTERM:
+            proc.terminate()
+        else:
+            proc.kill()
+        return True
+    except (ProcessLookupError, PermissionError, OSError):
+        return False
+
+
+def _force_kill_snapshot() -> None:
+    # Lock-free escalation so a repeated signal never deadlocks if the main thread holds _ACTIVE_LOCK.
+    global _FORCE_KILLED
+    _FORCE_KILLED = True
+    for proc in _ACTIVE_SNAPSHOT:
+        if proc.returncode is None and proc.pid and proc.pid > 0:
+            _signal_proc_group(proc, signal.SIGKILL)
+
+
+def _terminate_procs(procs: list[subprocess.Popen[str]], grace_s: float = 0.5) -> None:
+    if not procs:
+        return
+    targets: list[subprocess.Popen[str]] = []
+    first_sig = signal.SIGKILL if _FORCE_KILLED else signal.SIGTERM
+    for proc in procs:
+        if proc.returncode is None and proc.pid and proc.pid > 0:
+            if _signal_proc_group(proc, first_sig):
+                targets.append(proc)
+    if not targets:
+        return
+    interrupted: _SignalCancel | None = None
+    if first_sig != signal.SIGKILL:
+        deadline = time.monotonic() + max(0.0, grace_s)
+        try:
+            while time.monotonic() < deadline:
+                alive = [p for p in targets if p.returncode is None]
+                if not alive:
+                    return
+                targets = alive
+                time.sleep(0.05)
+        except _SignalCancel as exc:
+            interrupted = exc
+        for proc in targets:
+            if proc.returncode is None and proc.pid and proc.pid > 0:
+                _signal_proc_group(proc, signal.SIGKILL)
+    for proc in targets:
+        if proc.returncode is None:
+            try:
+                proc.wait(timeout=1.0)
+            except (subprocess.TimeoutExpired, OSError):
+                pass
+    if interrupted is not None:
+        raise interrupted
+
+
+def _terminate_active_procs(grace_s: float = 0.5) -> None:
+    with _ACTIVE_LOCK:
+        procs = list(_ACTIVE_PROCS)
+    _terminate_procs(procs, grace_s=grace_s)
+
+
+def _run_managed(
+    cmd: list[str],
+    *,
+    env: dict[str, str] | None = None,
+) -> subprocess.CompletedProcess[str]:
+    proc: subprocess.Popen[str] | None = None
+    try:
+        with _ACTIVE_LOCK:
+            if _CANCEL_EVENT.is_set():
+                raise _CancelledError("cancelled")
+            proc = subprocess.Popen(
+                cmd,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+                env=env,
+                start_new_session=(os.name == "posix"),
+            )
+            _add_active_proc_locked(proc)
+        stdout, stderr = proc.communicate()
+    except BaseException:
+        if proc is not None:
+            _terminate_procs([proc])
+        raise
+    finally:
+        if proc is not None:
+            with _ACTIVE_LOCK:
+                _discard_active_proc_locked(proc)
+            _close_proc_pipes(proc)
+    if _CANCEL_EVENT.is_set():
+        raise _CancelledError("cancelled")
+    return subprocess.CompletedProcess(cmd, proc.returncode, stdout, stderr)
+
+
+def _handle_signal(signum: int, _frame) -> None:
+    already = _CANCEL_EVENT.is_set()
+    _CANCEL_EVENT.set()
+    if already:
+        _force_kill_snapshot()
+    raise _SignalCancel(signum)
 
 
 TEST_RE = re.compile(r'^test\s+"((?:\\.|[^"\\])*)"\s*\{', re.M)
@@ -204,10 +353,8 @@ def build_and_find_testbin(
     define_args: list[str] = []
     for key, val in sorted((defines or {}).items()):
         define_args += ["-D", f"{key}={val}"]
-    r = subprocess.run(
+    r = _run_managed(
         [pionc, "test", "--release", "--no-run", "--json", *define_args, "-o", out_bin, pkg_dir],
-        capture_output=True,
-        text=True,
         env=env,
     )
     if r.returncode != 0:
@@ -287,7 +434,7 @@ def run_chunk(
     k = len(chunk)
     if k > 1:
         cmd = [testbin, "-2", tok] + [str(idx) for idx, _ in chunk]
-        r = subprocess.run(cmd, capture_output=True, text=True, env=env)
+        r = _run_managed(cmd, env=env)
         cnt, ended, _ = parse_batch_tokens(r.stdout or "", tok)
         if r.returncode == 0 and cnt == k + 1 and ended:
             return [(name, True, 0, "") for _, name in chunk]
@@ -295,7 +442,7 @@ def run_chunk(
     out: list[tuple[str, bool, int, str]] = []
     for idx, name in chunk:
         tok1 = f"__PION_SHARD_DONE_{secrets.token_hex(12)}__"
-        r2 = subprocess.run([testbin, "-2", tok1, str(idx)], capture_output=True, text=True, env=env)
+        r2 = _run_managed([testbin, "-2", tok1, str(idx)], env=env)
         cnt, ended, clean_out = parse_batch_tokens(r2.stdout or "", tok1)
         if r2.returncode == 0 and cnt == 2 and ended:
             out.append((name, True, 0, ""))
@@ -577,7 +724,7 @@ def select_tests(
     return selected
 
 
-def main() -> int:
+def _main_impl() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("pkg_dir")
     ap.add_argument("--shard", required=True, help="1-indexed shard(s), e.g. 1/4 or 1,2/3")
@@ -825,10 +972,19 @@ def main() -> int:
 
         if to_build:
             built[to_build[0][0]] = link(0, to_build[0][1])
-        with concurrent.futures.ThreadPoolExecutor(max_workers=max(1, len(to_build) - 1)) as bex:
-            futs = {key: bex.submit(link, i, d) for i, (key, d) in enumerate(to_build) if i > 0}
-            for key, fut in futs.items():
-                built[key] = fut.result()
+        if len(to_build) > 1:
+            bex = concurrent.futures.ThreadPoolExecutor(max_workers=len(to_build) - 1)
+            try:
+                futs = {key: bex.submit(link, i, d) for i, (key, d) in enumerate(to_build) if i > 0}
+                for key, fut in futs.items():
+                    built[key] = fut.result()
+            except BaseException:
+                _CANCEL_EVENT.set()
+                _terminate_active_procs()
+                bex.shutdown(wait=True, cancel_futures=True)
+                raise
+            else:
+                bex.shutdown(wait=True)
         if to_build:
             print(
                 f"Linked {len(to_build)} testbin(s) for {args.pkg_dir} in {time.monotonic() - t_build:.1f}s: "
@@ -919,7 +1075,8 @@ def main() -> int:
         }
         pass_elapsed: dict[int, float] = {}
         t_exec = time.monotonic()
-        with concurrent.futures.ThreadPoolExecutor(max_workers=args.jobs) as ex:
+        ex = concurrent.futures.ThreadPoolExecutor(max_workers=args.jobs)
+        try:
             fut_meta = {
                 ex.submit(run_chunk, passes[pass_idx][2], chunk, passes[pass_idx][3]): (pass_idx, chunk_idx)
                 for _, pass_idx, chunk_idx, chunk in work_items
@@ -930,6 +1087,13 @@ def main() -> int:
                 pass_remaining[pass_idx] -= 1
                 if pass_remaining[pass_idx] == 0:
                     pass_elapsed[pass_idx] = time.monotonic() - t_exec
+        except BaseException:
+            _CANCEL_EVENT.set()
+            _terminate_active_procs()
+            ex.shutdown(wait=True, cancel_futures=True)
+            raise
+        else:
+            ex.shutdown(wait=True)
         exec_elapsed = time.monotonic() - t_exec
 
         for pass_idx, (shard_str, pass_tag, _, _, _, p_known_fails, _) in enumerate(passes):
@@ -984,6 +1148,34 @@ def main() -> int:
             flush=True,
         )
     return 1 if any_failed else 0
+
+
+def main() -> int:
+    global _FORCE_KILLED
+    prev_handlers: dict[int, object] = {}
+    try:
+        if threading.current_thread() is threading.main_thread():
+            for sig in (signal.SIGTERM, signal.SIGINT):
+                prev_handlers[sig] = signal.getsignal(sig)
+                signal.signal(sig, _handle_signal)
+        return _main_impl()
+    except _SignalCancel as exc:
+        _CANCEL_EVENT.set()
+        _terminate_active_procs(grace_s=0.0 if _FORCE_KILLED else 0.5)
+        return 128 + exc.signum
+    except KeyboardInterrupt:
+        _CANCEL_EVENT.set()
+        _terminate_active_procs(grace_s=0.0 if _FORCE_KILLED else 0.5)
+        return 130
+    except _CancelledError:
+        _CANCEL_EVENT.set()
+        _terminate_active_procs(grace_s=0.0 if _FORCE_KILLED else 0.5)
+        return 143
+    finally:
+        _CANCEL_EVENT.clear()
+        _FORCE_KILLED = False
+        for sig, prev in prev_handlers.items():
+            signal.signal(sig, prev)
 
 
 if __name__ == "__main__":
