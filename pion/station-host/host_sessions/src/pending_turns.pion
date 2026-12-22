@@ -1148,7 +1148,7 @@ fn deliver_pending(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, own
     // (a thread's command done on the actor's next round, where the station's jobs are: thread_command.pion)
     on_command=Some(fn(key : String, cmd : ThreadCommand, mark : InputMark) -> Unit {
       let at = match (station_store::json_i64(mark.thread), station_store::json_i64(mark.n)) { (Some(t), Some(n)) => (t, n); _ => (0L, 0L) }
-      if owner.box.send(Request::ThreadCommandAsked(key, cmd, at.0, at.1)) { wake() }
+      owner.rooms.schedule_thread_command(key, cmd, at.0, at.1)
     }),
   )
 }
