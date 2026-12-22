@@ -215,8 +215,8 @@ fn screen_ui(key : String) -> ScreenUi {
 }
 
 ///|
-/// The phases a view is over in (said in the screen's place, gone dark); `here`: this machine's own display, never
-/// opened.
+/// The phases a view is over in (said in the screen's place, on the page's ground); `here`: this machine's own display,
+/// never opened.
 fn phase_over(p : String) -> Bool {
   p == "ended" || p == "outdated" || p == "gone" || p == "denied" || p == "failed" || p == "here"
 }
@@ -498,9 +498,9 @@ pub fn screen_pane_node(v : view::View, src : sfbase::Source, at : sfbase::Scree
       u.leave_page = leave
     }
     root.grow(.Is(1.0), loc="src/sfpages/screen_view.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfpages/screen_view.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/screen_view.pion@stillfail").clips(.Is(true), loc="src/sfpages/screen_view.pion@stillfail") |> ignore
-    // (its ground under all of it, a box of its own: the page's, 全屏 the theater's dark)
+    // (its ground under all of it, a box of its own: the page's, 全屏 the theater's dark while not over)
     root.box(fn(g) {
-      g.over(.Is(true), loc="src/sfpages/screen_view.pion@stillfail").ground(.By(fn() { ui::tree_theme().color(if u.full.get() { .Theater } else { .Bg }) }), loc="src/sfpages/screen_view.pion@stillfail") |> ignore
+      g.over(.Is(true), loc="src/sfpages/screen_view.pion@stillfail").ground(.By(fn() { ui::tree_theme().color(if u.full.get() && !phase_over(s.phase_now()) { .Theater } else { .Bg }) }), loc="src/sfpages/screen_view.pion@stillfail") |> ignore
     }, loc="src/sfpages/screen_view.pion@stillfail")
     |> ignore
     let tips_at : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
