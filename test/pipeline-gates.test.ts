@@ -3318,3 +3318,68 @@ test("monoid.yml default parts exist in cloud/deploy.py and its parts step rejec
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("deploy-enterprise.yml deploys org only to monoid and rejects org on stillfail", () => {
+  const doc = docs[".github/workflows/deploy-enterprise.yml"]!;
+  const inputs = (doc.on ?? doc.true)?.workflow_dispatch?.inputs;
+  assert.match(inputs?.target?.description ?? "", /\borg\b.*\bmonoid\b/i);
+  assert.match(inputs?.cloud?.description ?? "", /\borg\b.*\bmonoid\b/i);
+
+  const steps = doc.jobs!.deploy!.steps!;
+  assert.ok(!steps.some((s) => s.name === "Deploy org to stillfail"));
+  for (const name of [
+    "Deploy api to stillfail",
+    "Deploy admin to stillfail",
+    "Deploy api to monoid",
+    "Deploy admin to monoid",
+  ]) {
+    assert.ok(steps.some((s) => s.name === name), name);
+  }
+
+  const orgSteps = steps.filter((s) => /deploy-enterprise\.sh[^\n]*\borg\b/.test(s.run ?? ""));
+  assert.equal(orgSteps.length, 1);
+  const org = orgSteps[0]!;
+  assert.equal(org.name, "Deploy org to monoid");
+  assert.equal(org.env?.STILLFAIL_CLOUD, "monoid");
+
+  const guard = steps.find((s) => s.if?.includes("inputs.target == 'org'") && s.if?.includes("inputs.cloud == 'stillfail'"));
+  assert.ok(guard, "missing fail-fast guard for target=org and cloud=stillfail");
+  assert.ok(guard.run, "fail-fast guard must define run");
+  const checkoutIdx = steps.findIndex((s) => s.uses?.startsWith("actions/checkout"));
+  assert.ok(checkoutIdx >= 0 && steps.indexOf(guard) < checkoutIdx);
+
+  const targets = ["all", "api-admin", "api", "admin", "org"];
+  const clouds = ["both", "stillfail", "monoid"];
+  for (const target of targets) {
+    for (const cloud of clouds) {
+      const evalCtx = (monoidCi: string): Ctx => {
+        const values: Record<string, string> = {
+          "inputs.target": target,
+          "inputs.cloud": cloud,
+          "vars.MONOID_CI": monoidCi,
+        };
+        return { cancelled: false, needs: [], lookup: (path) => values[path] };
+      };
+      assert.equal(
+        runs(guard.if, evalCtx("on")),
+        target === "org" && cloud === "stillfail",
+        `guard mismatch for target=${target} cloud=${cloud}`,
+      );
+      for (const monoidCi of ["on", "off", ""]) {
+        const wantOrg = (target === "all" || target === "org") && (cloud === "monoid" || (cloud === "both" && monoidCi === "on"));
+        assert.equal(
+          runs(org.if, evalCtx(monoidCi)),
+          wantOrg,
+          `org mismatch for target=${target} cloud=${cloud} MONOID_CI=${monoidCi}`,
+        );
+      }
+    }
+  }
+
+  const res = spawnSync("bash", ["--noprofile", "--norc", "-eu", "-c", guard.run], {
+    encoding: "utf8",
+    env: { ...process.env, BASH_ENV: "", ENV: "" },
+  });
+  assert.equal(res.status, 1);
+  assert.equal(res.stderr.trim(), "::error::org console only deploys to monoid (org.monoid.build)");
+});
