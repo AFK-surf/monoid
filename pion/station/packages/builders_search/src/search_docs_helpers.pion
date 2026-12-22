@@ -773,7 +773,7 @@ fn init_session_jobs(
 
 /// `?, ?, …` for `ids` padded with NULL up to the next power of two, so each batched read keeps a handful of cached
 /// statements however many ids a window holds (NULL never matches `IN`).
-fn in_list(ids : Array[base_codec::Json]) -> (String, Array[base_codec::Json]) {
+fn in_list(ids : Array[base_codec::Json], numbered~ : Bool = false) -> (String, Array[base_codec::Json]) {
   let mut size = 1
   while size < ids.length() {
     size = size * 2
@@ -781,7 +781,7 @@ fn in_list(ids : Array[base_codec::Json]) -> (String, Array[base_codec::Json]) {
   let marks : Array[String] = []
   let params : Array[base_codec::Json] = []
   for i in 0..<size {
-    marks.push("?")
+    marks.push(if numbered { "?" + (i + 1).to_string() } else { "?" })
     params.push(if i < ids.length() { ids[i] } else { base_codec::json_null() })
   }
   (host_shim::join_strings(marks, ", "), params)
@@ -1492,8 +1492,10 @@ fn ReadingStepper::read_candidates(
   said~ : Bool = false,
 ) -> Result[Unit, String] {
   if ids.length() == 0 { return Ok(()) }
-  let (marks, params) = in_list(ids)
-  let scan = message_scan(self.words, marks, params.length(), edited, desc=self.bounded, said~)
+  let use_edits_index = edited && self.edits_index
+  let (marks, params) = in_list(ids, numbered=use_edits_index)
+  let scan = message_scan(self.words, marks, params.length(), edited, desc=self.bounded, said~, edits_index=use_edits_index)
+  if scan.sql == "" { return Ok(()) }
   params.push(sql_db::int64_to_json(end))
   for arg in scan.args { params.push(arg) }
   let hits : Map[String, Array[MatchedMessage]] = Map::new()
@@ -1522,6 +1524,9 @@ fn ReadingStepper::read_candidates(
   }) {
     Ok(_) => ()
     Err(e) => {
+      if self.edits_index_gone(use_edits_index, count, e) {
+        return self.read_candidates(db, win, ids, edited, end, said~)
+      }
       if !said || count != 0 || !e.message.contains("no such index: entries_said") { return Err(e.message) }
       self.said_index = false
       return self.read_candidates(db, win, ids, edited, end, said=false)
