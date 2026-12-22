@@ -29,42 +29,15 @@ fn StationEvents::cancel_marks_retry(self : StationEvents) -> Unit {
 }
 
 fn StationEvents::read_sync_tag(self : StationEvents, kind : String) -> Option[(String, String)] {
-  if !self.db.verified_tables.contains("sync_tag") {
-    return None
-  }
-  match store::row_typed(self.db, "SELECT etag, scope FROM sync_tag WHERE station = ? AND kind = ?", [sql::SqlParam::Text(self.station), sql::SqlParam::Text(kind)], fn(r : sql::SqlRow) -> (String, String) {
-    (r.col_text(0), r.col_text(1))
-  }) {
-    sql::SqlResult::Ok(Some((etag, tag_scope))) => if etag.length() > 0 { Some((etag, tag_scope)) } else { None }
-    _ => None
-  }
+  store::read_sync_tag(self.db, self.station, kind)
 }
 
-fn write_sync_tag_in_burst(b : sql::Burst, station : String, kind : String, tag_opt : Option[(String, String)]) -> sql::SqlResult[Unit] {
-  if !b.db.verified_tables.contains("sync_tag") {
-    return sql::SqlResult::Ok(())
-  }
-  match tag_opt {
-    None =>
-    match b.run_typed("DELETE FROM sync_tag WHERE station = ? AND kind = ?", params=[sql::SqlParam::Text(station), sql::SqlParam::Text(kind)]) {
-      sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
-      sql::SqlResult::Ok(_) => sql::SqlResult::Ok(())
-    }
-    Some((etag, tag_scope)) =>
-    match b.run_typed(
-      store::sql_sync_tag_put(),
-      params=[sql::SqlParam::Text(station), sql::SqlParam::Text(kind), sql::SqlParam::Text(etag), sql::SqlParam::Text(tag_scope)]) {
-      sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
-      sql::SqlResult::Ok(_) => sql::SqlResult::Ok(())
-    }
-  }
+fn write_sync_tag_in_burst(b : sql::Burst, station : String, kind : String, tag_opt : Option[(String, String)], keep_soon : Bool = false) -> sql::SqlResult[Unit] {
+  store::write_sync_tag_in_burst(b, station, kind, tag_opt, keep_soon=keep_soon)
 }
 
 fn StationEvents::has_overview_doc(self : StationEvents) -> Bool {
-  match shared_any(self.db, "SELECT 1 FROM station WHERE address = ? AND kind = 'overview' AND json_valid(json) LIMIT 1", self.station) {
-    sql::SqlResult::Ok(found) => found
-    _ => false
-  }
+  store::station_has_overview_doc(self.db, self.station)
 }
 
 fn StationEvents::read_shared_meta_selves(self : StationEvents, viewer_email : String) -> Option[Array[String]] {

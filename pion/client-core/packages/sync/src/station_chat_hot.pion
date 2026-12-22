@@ -1,7 +1,6 @@
 // What a station's live bursts read again of what they themselves wrote, held across bursts in memory alone and let go
 // of with each write or rollback of its source (`table_generation`, the deferred commit's losses): the `chat` rows a
-// `chat-shared` writes over (`HotChatRows`), the viewer's marks its rows are made with (`SharedMarksMemo`) and the
-// `shared` sync tag it lets go of (`StationEvents::drop_shared_tag_in_burst`). Each is read where it is not held, as
+// `chat-shared` writes over (`HotChatRows`) and the viewer's marks its rows are made with (`SharedMarksMemo`). Each is read where it is not held, as
 // it is read with none held, so a burst answers, tells and writes what it would of SQLite alone. Another station's
 // burst writes only its own rows and marks: where all its writes of `chat` or `shared_mark` are known as its own, what
 // is held here is carried over them (`advance_other_station`); a held row's opened flags are read again alone as
@@ -562,29 +561,11 @@ fn StationReadings::clear_hot(self : StationReadings) -> Unit {
   self.hot_chats.clear()
   self.hot_sessions.clear()
   self.marks_memo.clear()
-  self.shared_tag_gone = None
 }
 
-/// The `shared` sync tag let go of (`write_sync_tag_in_burst` of none), not written again where it is gone already
-/// as it stands: nothing written of `sync_tag` since, by this burst or another.
+/// The `shared` sync tag let go of via the DB-level `sync_tag` cache so other stations' writes never cause a repeat delete.
 fn StationEvents::drop_shared_tag_in_burst(self : StationEvents, b : sql::Burst) -> sql::SqlResult[Unit] {
-  let db = b.db
-  let on = !db.is_read_only() && db.verified_tables.contains("sync_tag")
-  match self.rd.shared_tag_gone {
-    Some((id, gen, losses)) if on && id == db.id && gen == db.table_generation("sync_tag") && losses == db.soon_rollback_count() =>
-    return sql::SqlResult::Ok(())
-    _ => ()
-  }
-  self.rd.shared_tag_gone = None
-  match write_sync_tag_in_burst(b, self.station, "shared", None) {
-    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
-    sql::SqlResult::Ok(_) => {
-      if on {
-        self.rd.shared_tag_gone = Some((db.id, db.table_generation("sync_tag"), db.soon_rollback_count()))
-      }
-      sql::SqlResult::Ok(())
-    }
-  }
+  write_sync_tag_in_burst(b, self.station, "shared", None, keep_soon=self.mirror.commit_timer.is_some())
 }
 
 // chat_tag_put deletes orphans on insert. chat_tag_set is conditional even

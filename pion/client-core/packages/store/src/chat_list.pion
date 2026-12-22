@@ -981,21 +981,9 @@ pub fn upsert_station_doc_with_tag(
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
       _ => ()
     }
-    if db.verified_tables.contains("sync_tag") {
-      match tag {
-        Some((etag, tag_scope)) => b.run_typed(sql_sync_tag_put(), [
-          sql::SqlParam::Text(address),
-          sql::SqlParam::Text(kind),
-          sql::SqlParam::Text(etag),
-          sql::SqlParam::Text(tag_scope),
-        ])
-        None => b.run_typed("DELETE FROM sync_tag WHERE station = ? AND kind = ?", [
-          sql::SqlParam::Text(address),
-          sql::SqlParam::Text(kind),
-        ])
-      }
-    } else {
-      sql::SqlResult::Ok(0)
+    match write_sync_tag_in_burst(b, address, kind, tag) {
+      sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(_) => sql::SqlResult::Ok(0)
     }
   })
   match res {
@@ -1021,13 +1009,9 @@ pub fn delete_station_doc_with_tag(db : sql::Sql, address : String, kind : Strin
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
       _ => ()
     }
-    if db.verified_tables.contains("sync_tag") {
-      b.run_typed("DELETE FROM sync_tag WHERE station = ? AND kind = ?", [
-        sql::SqlParam::Text(address),
-        sql::SqlParam::Text(kind),
-      ])
-    } else {
-      sql::SqlResult::Ok(0)
+    match write_sync_tag_in_burst(b, address, kind, None) {
+      sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(_) => sql::SqlResult::Ok(0)
     }
   })
   match res {
