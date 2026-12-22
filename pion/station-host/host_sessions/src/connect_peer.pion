@@ -404,6 +404,9 @@ fn execute_connect_call(
       Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([("result", base_codec::json_str(ts))]), None))
     }
     "begin" => {
+      if prop(request, "routed") is Bool(true) && !connect_is_routed(entry) {
+        return Err("connect_refused: single-session connect cannot be used as a relay target")
+      }
       let target = if args.length() > 0 { match args[0] { Str(s) => s; v => base_codec::json_stringify(v) } } else { "" }
       let text = if args.length() > 1 { match args[1] { Str(s) => s; v => base_codec::json_stringify(v) } } else { "" }
       let title = if args.length() > 2 { field_or_str(args[2]) } else { "" }
@@ -422,7 +425,8 @@ fn execute_connect_call(
         }
         (Some(w), "feishu") => match host_connects::feishu_begin_message_checked(w, data, local, workspace, home_str, target, text, kept_paths, card_opt, base_override=feishu_base) {
           Ok(v) => Ok(v)
-          Err(host_connects::FeishuBeginBeforePost(e)) => Err(e)
+          Err(host_connects::FeishuBeginBeforePost(e)) => Err("connect_refused: " + e)
+          Err(host_connects::FeishuBeginUnknown(e)) => Err(e)
           Err(host_connects::FeishuBeginAfterPost(ch, tts, msg_id, e)) => Err(encode_relay_route_failed_err(ch, tts, msg_id, e))
         }
         (Some(w), "group") => group_call_begin(w, groups, local, workspace, target, text, title, kept, card_opt)

@@ -860,7 +860,7 @@ test "T14 relay_remote: bidirectional mutual exclusion between native-chat hando
   let claims : Map[String, (String, String)] = Map::new()
   // Ordering A: new-thread relay claims session (key == "") -> handoff_check_native_chat_eligibility rejects.
   debug_assert(
-    claim_relay_slot(db, owner, claims, "", "tok-new", AtomicInt::new(0), "slack:T1", "slack:T1@ws_1", "C1", "", "sl-1", key).is_ok(),
+    claim_relay_slot(db, owner, claims, "", "tok-new", AtomicInt::new(0), "slack:T1", "ws_1", "ws_1", "C1", "", "sl-1", key).is_ok(),
     "new-thread relay claim succeeds",
   )
   debug_assert(
@@ -876,7 +876,7 @@ test "T14 relay_remote: bidirectional mutual exclusion between native-chat hando
   // Ordering B: handoff_in_flight is set -> claim_relay_slot rejects.
   owner.failover.handoff_in_flight.set(key, 1000L)
   debug_assert(
-    match claim_relay_slot(db, owner, claims, "", "tok-new-2", AtomicInt::new(0), "slack:T1", "slack:T1@ws_1", "C1", "", "sl-1", key) {
+    match claim_relay_slot(db, owner, claims, "", "tok-new-2", AtomicInt::new(0), "slack:T1", "ws_1", "ws_1", "C1", "", "sl-1", key) {
       Err(e) => e.contains("moving to another station")
       Ok(_) => false
     },
@@ -937,4 +937,232 @@ test "T15 relay_remote: filter_id skips unrelated hub describe, P2-1 link fallba
     base_codec::json_obj([("connect", base_codec::json_str("sl-rem@st-2")), ("link", base_codec::json_str("https://other.slack.com/archives/C1/p1700000000000100"))]),
   )
   debug_assert(match same_host { Err(e) => e.contains("not yet supported"); Ok(_) => false }, "same-host remote Slack link rejected")
+}
+
+// T16 (R2 P1-1 & P1-2): Scoped Hub idempotency key uniqueness, Hub channel mismatch -> RemoteFailUnknown,
+// keep_relay_target active-session collision rollback, and RelayCommitTargetReq.gate timeout abort barrier.
+test "T16 relay_remote: scoped hub idempotency key, channel mismatch, target collision, and commit gate barrier" (w : World) {
+  station_sys::set_world(w)
+  let data = rr_test_dir("t16")
+  let db = rr_test_db(data)
+  let owner = wt_test_owner(data)
+
+  // R2 P1-1: two distinct source sessions with identical client idempotency-key derive different fixed-length keys.
+  let k_a = relay_hub_idempotency_key("a@example.com", "sub-a", "ws_1", 10L, "s-a", "sl-hub", "C1", "client-idem-1")
+  let k_b = relay_hub_idempotency_key("a@example.com", "sub-a", "ws_1", 11L, "s-b", "sl-hub", "C1", "client-idem-1")
+  let k_a2 = relay_hub_idempotency_key("a@example.com", "sub-a", "ws_1", 10L, "s-a", "sl-hub", "C1", "client-idem-1")
+  debug_assert(k_a == k_a2 && k_a.length() == 70, "same inputs produce deterministic 70-char key")
+  debug_assert(k_a != k_b, "different source sessions/threads must not collide on Hub idempotency key")
+
+  // Hub returning a different channel than requested for non-DM channel -> RemoteFailUnknown.
+  let stop = host_runtime::CancelToken::new()
+  let mismatch = hub_connect_begin_and_route_checked(
+    fn(_kind : String, _req : base_codec::Json) -> Result[base_codec::Json, String] {
+      Ok(base_codec::json_obj([
+        ("result", base_codec::json_obj([
+          ("thread", base_codec::json_obj([("channel", base_codec::json_str("C_OTHER")), ("threadTs", base_codec::json_str("1700.9"))])),
+          ("ts", base_codec::json_str("1700.9")),
+        ])),
+      ]))
+    },
+    "st-here", "hc_1", "C_WANT", "hello", [], base_codec::json_null(), stop=Some(stop), idempotency_key=k_a,
+  )
+  debug_assert(match mismatch { Err(RemotePostFail::RemoteFailUnknown(e)) => e.contains("different channel"); _ => false }, "channel mismatch -> RemoteFailUnknown")
+
+  // keep_relay_target rejects when target thread already has another active session on the same connect.
+  let _ = db.run("INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws) VALUES('s1','chat','thread','claude','cc','/w1','t1',1,1,'ws_1')", [])
+  let _ = db.run("INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws) VALUES('s2','chat','thread','claude','cc','/w2','t2',1,1,'ws_1')", [])
+  let existing_tid = match station_store::open_thread(db, "slack:T16", "C16", "1600.1", Some("Other"), 100L) { Ok(id) => id; Err(e) => panic(e.message) }
+  let _ = db.run("INSERT INTO thread_sessions(thread,session,connect,joined_at,left_at) VALUES(?1,'s1','sl-hub',100,NULL)", [sql_db::int64_to_json(existing_tid)])
+  let rw_coll = RelayWrite::{
+    session: "s2", connect: "sl-hub", surface: "slack:T16", channel: "C16", thread_ts: "1600.1", begun_ts: "1600.1",
+    by: "Lin", opening: "hi", opening_code: "{}", from_thread: 0L, from_posted: false, from_ts: "", from_text: "",
+    from_code: "{}", origin_error: "", notify: "n", to: "C16/1600.1", place: "#c16", link: "", claim_key: "", claim_token: "tok-c",
+  }
+  debug_assert(match keep_relay_target(w, db, owner, "ws_1", rw_coll) { Err(e) => e.contains("another chat's agent"); Ok(_) => false }, "active session collision rejected")
+
+  // R2 P1-2: RelayCommitTargetReq.gate == 1 (caller timed out) -> actor aborts without DB write or notice.
+  let claims : Map[String, (String, String)] = Map::new()
+  let rw_gate = RelayWrite::{
+    session: "s2", connect: "sl-hub", surface: "slack:T16", channel: "C16_NEW", thread_ts: "1600.2", begun_ts: "1600.2",
+    by: "Lin", opening: "hi", opening_code: "{}", from_thread: 0L, from_posted: false, from_ts: "", from_text: "",
+    from_code: "{}", origin_error: "", notify: "n", to: "C16_NEW/1600.2", place: "#new", link: "", claim_key: "", claim_token: "tok-g",
+  }
+  let gate_aborted : Mutex[Array[Int]] = Mutex::new([1])
+  let reply_ch : Channel[Result[Int64, String]] = Channel::new(1)
+  let req = RelayCommitTargetReq::{ write: rw_gate, gate: gate_aborted, reply: reply_ch }
+  let gate_res = handle_relay_commit_target_req(w, db, owner, claims, "ws_1", req)
+  debug_assert(match gate_res { Err(e) => e.contains("aborted after timeout"); Ok(_) => false }, "gate=1 aborts commit")
+  let new_cnt = match db.first("SELECT COUNT(*) AS n FROM threads WHERE channel='C16_NEW'", []) {
+    Ok(Some(r)) => match sql_db::row_val(r, "n") { Num(n, _) => n.to_int(); _ => -1 }
+    _ => -1
+  }
+  debug_assert(new_cnt == 0, "gate=1 must not write target thread to DB")
+  // Unconfirmed 504 JSON shape when gate was already 2 (actor committing):
+  let j_unc = relay_local_commit_unconfirmed_json(rw_gate, "timed out while committing")
+  debug_assert(field(j_unc, "code") == "outcome_unknown" && field(j_unc, "stage") == "local_commit_unconfirmed" && prop(j_unc, "doNotRetry") is Bool(true), "504 local_commit_unconfirmed shape")
+
+  db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(data)
+}
+
+// T17 (R2 P1-3, P1-4, P1-6, P1-7, P2-3): Queue drain preserves already-arrived fast peer replies;
+// fail-closed begin classification; CAS refresh on legacy empty connectId & drift rejection;
+// connect_peer rejects routed=true single-session; claim_relay_slot matches @ws:connect; P2-3 origin semantics.
+test "T17 relay_remote: queue drain, fail-closed begin, drift guard, single-session peer reject, @ws:connect claim, origin semantics" (w : World) {
+  station_sys::set_world(w)
+  let data = rr_test_dir("t17")
+  let db = rr_test_db(data)
+  let owner = wt_test_owner(data)
+
+  // R2 P1-3: relay_drain_places_queue consumes already-arrived remote reply even after deadline.
+  let q = host_mesh::ReplyQueue::new()
+  let places_payload = base_codec::json_obj([("result", base_codec::json_arr([base_codec::json_obj([("id", base_codec::json_str("C_FAST")), ("name", base_codec::json_str("fast"))])]))])
+  let _ = q.try_send(host_mesh::PeerReply::{ token: 0L, result: Ok(host_mesh::PeerAnswer::of(places_payload, None)), refused: false, unreached: false, stopped: false, stopping: false, no_bytes: false })
+  let pending : Map[Int, Bool] = Map::new()
+  pending.set(0, true)
+  let out : Array[Result[Array[base_codec::Json], String]] = [Err("not fetched")]
+  debug_assert(relay_drain_places_queue(q, pending, out), "drain succeeds")
+  debug_assert(pending.length() == 0, "pending cleared")
+  debug_assert(match out[0] { Ok(xs) => xs.length() == 1 && field(xs[0], "id") == "C_FAST"; Err(_) => false }, "already-arrived fast remote reply consumed")
+
+  // R2 P1-4: fail-closed classify_peer_begin_reply on ambiguous errors vs explicit connect_refused.
+  let ambig_slack = host_mesh::PeerReply::{ token: 0L, result: Err("Slack post failed"), refused: true, unreached: false, stopped: false, stopping: false, no_bytes: false }
+  debug_assert(match classify_peer_begin_reply(ambig_slack, "C1") { Err(RemotePostFail::RemoteFailUnknown(_)) => true; _ => false }, "ambiguous Slack post failed -> RemoteFailUnknown")
+  let ambig_hub = host_mesh::PeerReply::{ token: 0L, result: Err("connector call failed"), refused: true, unreached: false, stopped: false, stopping: false, no_bytes: false }
+  debug_assert(match classify_peer_begin_reply(ambig_hub, "C1") { Err(RemotePostFail::RemoteFailUnknown(_)) => true; _ => false }, "ambiguous connector call failed -> RemoteFailUnknown")
+  let def_refused = host_mesh::PeerReply::{ token: 0L, result: Err("connect_refused: single-session connect cannot be used as a relay target"), refused: true, unreached: false, stopped: false, stopping: false, no_bytes: false }
+  debug_assert(match classify_peer_begin_reply(def_refused, "C1") { Err(RemotePostFail::RemoteFailRefused(_)) => true; _ => false }, "explicit connect_refused -> RemoteFailRefused")
+
+  // R2 P1-6: remote_connect_learn_if_unchanged supports legacy record with connectId == "" and drift check rejects stale station.
+  let legacy_kept = base_codec::json_obj([
+    ("hub-leg", base_codec::json_obj([
+      ("station", base_codec::json_str(station_mesh::HUB_PEER)),
+      ("described", base_codec::json_obj([("kind", base_codec::json_str("slack")), ("workspace", base_codec::json_str("ws_1"))])),
+    ])),
+  ])
+  debug_assert(station_sys::write_file_atomic(data + "/" + REMOTE_FILE, (base_codec::json_stringify(legacy_kept) + "\n").to_bytes(), mode=384), "write legacy remote-connects")
+  let raw_leg = base_codec::json_stringify(prop(remote_connects_kept(data), "hub-leg"))
+  let fresh_leg = rr_slack_desc("ws_1", "T_LEG", "Legacy", "https://leg.slack.com/")
+  debug_assert(remote_connect_learn_if_unchanged(data, "hub-leg", station_mesh::HUB_PEER, "hub-leg", raw_leg, fresh_leg) == Ok(true), "CAS refresh succeeds on legacy empty connectId")
+  // Drift guard in remote_connect_begin_checked rejects mismatched expected_station before RPC.
+  let stop = host_runtime::CancelToken::new()
+  let drift = remote_connect_begin_checked(stop, None, data, "ws_1", "hub-leg", "C1", "hi", expected_station="st-old-peer")
+  debug_assert(match drift { Some(Err(RemotePostFail::RemoteFailRefused(e))) => e.contains("changed concurrently"); _ => false }, "station drift rejected before begin")
+
+  // R2 P1-6: execute_connect_call rejects routed=true on a single-session local connect before posting.
+  let ss_cfg = "{\"connects\":[{\"id\":\"ss-sl\",\"kind\":\"slack\",\"workspace\":\"ws_1\",\"mode\":\"single-session\",\"slack\":{\"botToken\":\"xoxb-fake\"}}]}"
+  debug_assert(station_sys::write_file_atomic(data + "/config.json", ss_cfg.to_bytes(), mode=384), "write single-session config")
+  let ss_req = base_codec::json_obj([
+    ("method", base_codec::json_str("connect.call")),
+    ("workspace", base_codec::json_str("ws_1")),
+    ("connect", base_codec::json_obj([("id", base_codec::json_str("ss-sl")), ("origin", base_codec::json_str("st-holder"))])),
+    ("op", base_codec::json_str("begin")),
+    ("routed", base_codec::json_bool(true)),
+    ("args", base_codec::json_arr([base_codec::json_str("C1"), base_codec::json_str("hi")])),
+  ])
+  let ss_res = execute_connect_call(Some(w), data, "st-holder", Some("ws_1"), "st-req", "ws_1", None, None, Mutex::new(Map::new()), ss_req)
+  debug_assert(match ss_res { Err(e) => e.contains("connect_refused:") && e.contains("single-session"); Ok(_) => false }, "connect_peer rejects routed=true single-session before posting")
+
+  // R2 P1-7: claim_relay_slot catches existing thread stored under `@ws:connect`.
+  let _ = db.run("INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws) VALUES('s_a','chat','thread','claude','cc','/wa','ta',1,1,'w2')", [])
+  let _ = db.run("INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws) VALUES('s_b','chat','thread','claude','cc','/wb','tb',1,1,'w2')", [])
+  let _ = db.run("INSERT INTO threads(id,surface,channel,thread_ts,created_at) VALUES(77,'slack:T77@w2:c77','C77','1700.77',1)", [])
+  let _ = db.run("INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(77,'s_a','c77',1)", [])
+  let claims : Map[String, (String, String)] = Map::new()
+  let k77 = relay_claim_key("w2", "slack:T77", "C77", "1700.77", "c77")
+  debug_assert(claim_relay_slot(db, owner, claims, k77, "t1", AtomicInt::new(0), "slack:T77", "w2", "w1", "C77", "1700.77", "c77", "s_a") == Err("this chat's agent is in that thread already"), "@ws:connect blocks same session")
+  debug_assert(claim_relay_slot(db, owner, claims, k77, "t2", AtomicInt::new(0), "slack:T77", "w2", "w1", "C77", "1700.77", "c77", "s_b") == Err("another chat's agent is in that thread: it cannot be relayed there"), "@ws:connect blocks other session")
+
+  // R2 P2-3: separate originNotified=true + originRecorded=false + originRecordError when platform post succeeded but DB write failed.
+  let rw_p23 = RelayWrite::{
+    session: "s_a", connect: "c77", surface: "slack:T77", channel: "C77", thread_ts: "1700.77", begun_ts: "1700.77",
+    by: "Lin", opening: "hi", opening_code: "{}", from_thread: 1L, from_posted: true, from_ts: "99.1", from_text: "t",
+    from_code: "{}", origin_error: "", notify: "n", to: "C77/1700.77", place: "#c77", link: "", claim_key: "", claim_token: "",
+  }
+  let j_rec_fail = relay_post_response_json(77L, rw_p23, "", "db busy")
+  debug_assert(prop(j_rec_fail, "originNotified") is Bool(true), "platform post succeeded -> originNotified=true")
+  debug_assert(prop(j_rec_fail, "originRecorded") is Bool(false), "DB persist failed -> originRecorded=false")
+  debug_assert(field(j_rec_fail, "originRecordError") == "db busy", "originRecordError populated")
+  let j_post_fail = relay_post_response_json(77L, rw_p23, "slack 500", "")
+  debug_assert(prop(j_post_fail, "originNotified") is Bool(false) && field(j_post_fail, "originError") == "slack 500", "platform post failed -> originNotified=false + originError")
+
+  db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(data)
+}
+
+// T18 (Online two-station contract chain): discovery -> holder records connect_threads route -> requester commits
+// target -> inbound connect.event with addressed=false (no bot mention) routes into exact same thread & session.
+test "T18 relay_remote: end-to-end two-station discovery, route install, and unmentioned inbound connect.event reply" (w : World) {
+  station_sys::set_world(w)
+  let holder_dir = rr_test_dir("t18-holder")
+  let holder_db = rr_test_db(holder_dir)
+  let req_dir = rr_test_dir("t18-req")
+  let req_db = rr_test_db(req_dir)
+  let req_owner = wt_test_owner(req_dir)
+  let groups = host_connects::GroupBridge::new()
+  let stop = host_runtime::CancelToken::new()
+
+  // 1. Requester discovers peer Slack connect owned by `st-holder` (with identity.teamId only, no top-level team).
+  let desc = base_codec::json_obj([
+    ("kind", base_codec::json_str("slack")),
+    ("workspace", base_codec::json_str("ws_1")),
+    ("has", base_codec::json_arr([base_codec::json_str("places"), base_codec::json_str("begin"), base_codec::json_str("post")])),
+    ("identity", base_codec::json_obj([("teamId", base_codec::json_str("T_CHAIN")), ("team", base_codec::json_str("Chain Team")), ("url", base_codec::json_str("https://chain.slack.com/"))])),
+  ])
+  debug_assert(remote_connect_learn(req_dir, "sl-peer@st-holder", "st-holder", desc).is_ok(), "learn peer connect")
+  let vias = relay_connects_with(base_codec::json_obj([]), remote_connects_kept(req_dir), req_dir, "st-req", "ws_1", "ws_1", groups, stop, rr_noop_rpc())
+  debug_assert(vias.length() == 1 && vias[0].id == "sl-peer@st-holder", "requester discovered peer connect")
+
+  // 2. Holder installs return route (`connect_threads`) on begin, requester commits target via `keep_relay_target`.
+  debug_assert(record_connect_call_route(holder_dir, "st-holder", "sl-peer", "C_CHAIN", "1800.1", "st-req", false).is_ok(), "holder installed return route")
+  let route_peer = match holder_db.first("SELECT station FROM connect_threads WHERE connect=?1 AND channel=?2 AND thread_ts=?3", [base_codec::json_str("sl-peer"), base_codec::json_str("C_CHAIN"), base_codec::json_str("1800.1")]) {
+    Ok(Some(r)) => match sql_db::row_val(r, "station") { Str(s) => s; _ => "" }
+    _ => ""
+  }
+  debug_assert(route_peer == "st-req", "holder connect_threads points back to requester station")
+  let _ = req_db.run("INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws) VALUES('c-chain','chat','thread','claude','cc','/w','tok',100,100,'ws_1')", [])
+  let rw = RelayWrite::{
+    session: "c-chain", connect: vias[0].id, surface: relay_surface(vias[0]), channel: "C_CHAIN", thread_ts: "1800.1", begun_ts: "1800.1",
+    by: "Lin", opening: "relayed here", opening_code: "{}", from_thread: 0L, from_posted: false, from_ts: "", from_text: "",
+    from_code: "{}", origin_error: "", notify: "relayed", to: "C_CHAIN/1800.1", place: "#chain", link: "", claim_key: "", claim_token: "",
+  }
+  let target_tid = match keep_relay_target(w, req_db, req_owner, "ws_1", rw) { Ok(id) => id; Err(e) => panic(e) }
+
+  // 3. Inbound reply arrives on requester with `addressed: false` (user did NOT @mention the bot).
+  let ev = base_codec::json_obj([
+    ("connect", base_codec::json_obj([("id", base_codec::json_str("sl-peer")), ("origin", base_codec::json_str("st-holder"))])),
+    ("described", desc),
+    ("event", base_codec::json_obj([
+      ("type", base_codec::json_str("message")),
+      ("message", base_codec::json_obj([
+        ("channel", base_codec::json_str("C_CHAIN")),
+        ("ts", base_codec::json_str("1800.2")),
+        ("threadTs", base_codec::json_str("1800.1")),
+        ("user", base_codec::json_str("U_MEMBER")),
+        ("userName", base_codec::json_str("Member")),
+        ("text", base_codec::json_str("unmentioned follow-up reply")),
+        ("addressed", base_codec::json_bool(false)),
+      ])),
+    ])),
+  ])
+  let ev_res = handle_connect_event_db(req_db, req_dir, "st-req", Some("ws_1"), 1800002000000L, "st-holder", "ws_1", ev)
+  debug_assert(ev_res == Ok(true), "unmentioned inbound connect.event must be accepted")
+
+  // 4. Verify the unmentioned reply landed in the exact same `target_tid` and `c-chain` session (zero extra sessions).
+  let sess_cnt = match req_db.first("SELECT COUNT(*) AS n FROM sessions", []) {
+    Ok(Some(r)) => match sql_db::row_val(r, "n") { Num(n, _) => n.to_int(); _ => -1 }
+    _ => -1
+  }
+  let entry_cnt = match req_db.first("SELECT COUNT(*) AS n FROM entries WHERE thread=?1 AND text='unmentioned follow-up reply'", [sql_db::int64_to_json(target_tid)]) {
+    Ok(Some(r)) => match sql_db::row_val(r, "n") { Num(n, _) => n.to_int(); _ => -1 }
+    _ => -1
+  }
+  debug_assert(sess_cnt == 1, "must reuse relayed session without creating a new session")
+  debug_assert(entry_cnt == 1, "unmentioned inbound reply must land in the relayed target thread")
+
+  holder_db.close()
+  req_db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(holder_dir)
+  let _ = (station_jobs::sys_fs().remove_dir_all)(req_dir)
 }

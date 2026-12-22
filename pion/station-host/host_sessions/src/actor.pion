@@ -1138,12 +1138,10 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
               Some(SharesChanged(raw)) => actor_handle_shares_changed(w, db, data, owner, remoting, admin, raw)
               Some(ConnectsChanged) => { let _ = connects_reload.send(host_connects::ConnectsCtl::Reload) }
               Some(ConnectsDone(done)) => { directory_soon(moves); if connects_door.done(w,s,engine,db,owner,done,overview_for,connects_reload,publish,profiles.pending_overviews) { match deliver_pending(w,s,engine,db,owner) { Err(e) => io_eprintln(w,e); _ => () } } }
-              Some(RelayClaim(req)) => { let _ = req.reply.send(claim_relay_slot(db,owner,connects_door.relay_claims,req.key,req.token,req.cancelled,req.surface,req.scoped_surface,req.channel,req.thread_ts,req.connect,req.session)) }
+              Some(RelayClaim(req)) => { let _ = req.reply.send(claim_relay_slot(db,owner,connects_door.relay_claims,req.key,req.token,req.cancelled,req.surface,req.ws_scope,req.home,req.channel,req.thread_ts,req.connect,req.session)) }
               Some(RelayRelease(session,key,token)) => release_relay_slot(owner,connects_door.relay_claims,session,key,token)
               Some(RelayCommitTarget(req)) => {
-                let res = keep_relay_target(w,db,owner,home_workspace(w,data).unwrap_or(""),req.write)
-                release_relay_slot(owner,connects_door.relay_claims,req.write.session,req.write.claim_key,req.write.claim_token)
-                let _ = req.reply.send(res)
+                let res = handle_relay_commit_target_req(w,db,owner,connects_door.relay_claims,home_workspace(w,data).unwrap_or(""),req)
                 if res.is_ok() { match deliver_pending(w,s,engine,db,owner) { Err(e) => io_eprintln(w,e); _ => () } }
               }
               Some(RelayOriginPosted(req)) => { let _ = req.reply.send(keep_relay_origin(w,db,req)) }

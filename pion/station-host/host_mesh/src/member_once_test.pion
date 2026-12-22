@@ -233,6 +233,19 @@ test "member_once: caches relay 504 outcome_unknown and 500 route_failed/local_c
   once.keep(s500_lc, host_http::Reply::{ status: 500, body: b500_lc }, 1000L)
   debug_assert(match once.live(s500_lc, 1500L) { Some(k) => k.status == 500 && k.body == b500_lc; None => false }, "500 local_commit_failed cached")
 
+  let s504_unc = once_slot_of("lin@example.com", "w1", "POST", "{\"idempotency-key\":\"relay-504-unc\"}", "/threads/10/relay")
+  let b504_unc = "{\"error\":\"commit unconfirmed\",\"code\":\"outcome_unknown\",\"stage\":\"local_commit_unconfirmed\",\"doNotRetry\":true}"
+  once.keep(s504_unc, host_http::Reply::{ status: 504, body: b504_unc }, 1000L)
+  debug_assert(match once.live(s504_unc, 1500L) { Some(k) => k.status == 504 && k.body == b504_unc; None => false }, "504 local_commit_unconfirmed cached on /relay")
+
+  // Negative case: identical 504/500 relay payloads on a non-relay path (/threads/10/messages) must NOT be cached.
+  let s_msg_504 = once_slot_of("lin@example.com", "w1", "POST", "{\"idempotency-key\":\"msg-504\"}", "/threads/10/messages")
+  once.keep(s_msg_504, host_http::Reply::{ status: 504, body: b504 }, 1000L)
+  debug_assert(once.live(s_msg_504, 1500L) is None, "504 payload on /messages must NOT be cached")
+  let s_msg_500 = once_slot_of("lin@example.com", "w1", "POST", "{\"idempotency-key\":\"msg-500\"}", "/threads/10/messages")
+  once.keep(s_msg_500, host_http::Reply::{ status: 500, body: b500_rf }, 1000L)
+  debug_assert(once.live(s_msg_500, 1500L) is None, "500 route_failed payload on /messages must NOT be cached")
+
   // Generic 500 / 503 must remain uncached so transient failures can be retried.
   let s500_gen = once_slot_of("lin@example.com", "w1", "POST", "{\"idempotency-key\":\"gen-500\"}", "/threads/10/relay")
   once.keep(s500_gen, host_http::Reply::{ status: 500, body: "{\"error\":\"internal error\"}" }, 1000L)

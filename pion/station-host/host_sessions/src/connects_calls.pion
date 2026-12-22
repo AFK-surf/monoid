@@ -30,6 +30,7 @@ fn MemberConnects::relay_post_run(self : MemberConnects, w : World, asker : Aske
     Err(RelayPostFail::RelayOutcomeUnknown(e)) => { self.told(504,relay_outcome_unknown_json(e),"",false,""); Err(refusal(0,"")) }
     Err(RelayPostFail::RelayRouteFailed(ch,tts,ts,e)) => { self.told(500,relay_route_failed_json(ch,tts,ts,e),"",false,""); Err(refusal(0,"")) }
     Err(RelayPostFail::RelayLocalCommitFailed(r,e)) => { self.told(500,relay_local_commit_failed_json(r,e),"",false,""); Err(refusal(0,"")) }
+    Err(RelayPostFail::RelayLocalCommitUnconfirmed(r,e)) => { self.told(504,relay_local_commit_unconfirmed_json(r,e),"",false,""); Err(refusal(0,"")) }
   }
 }
 

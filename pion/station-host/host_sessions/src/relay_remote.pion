@@ -1,4 +1,5 @@
 import "base_codec"
+import "crypto"
 import "host_connects"
 import "host_mesh"
 import "host_runtime"
@@ -101,6 +102,101 @@ fn relay_remote_connect_ref(local_id : String, here : String) -> base_codec::Jso
   base_codec::json_obj([("id", base_codec::json_str(id)), ("origin", base_codec::json_str(origin))])
 }
 
+/// Deterministically derives a fixed-length (70-char) Hub idempotency key scoped to viewer, workspace,
+/// source thread, session, target connect, target channel, and caller request `idempotency-key` so
+/// distinct viewers/source threads/targets never collide even when they reuse the same client key.
+fn relay_hub_idempotency_key(
+  email : String,
+  sub : String,
+  ws : String,
+  from_thread_id : Int64,
+  session : String,
+  connect_id : String,
+  channel : String,
+  req_idem_key : String,
+) -> String {
+  let seed = email + "\u{0}" + sub + "\u{0}" + ws + "\u{0}" + from_thread_id.to_string() + "\u{0}" + session + "\u{0}" + connect_id + "\u{0}" + channel + "\u{0}" + req_idem_key
+  "relay:" + crypto::sha256_hex(seed.to_bytes())
+}
+
+/// Drains all already-arrived Hub `describe` replies from `queue` without blocking.
+fn relay_drain_describe_queue(
+  queue : host_mesh::ReplyQueue,
+  pending : Map[Int, Bool],
+  out : Map[Int, Result[base_codec::Json, String]],
+) -> Bool {
+  while pending.length() > 0 {
+    match queue.try_recv() {
+      Ok(Some(r)) => {
+        let idx = r.token.to_int()
+        if pending.contains(idx) {
+          let _ = pending.remove(idx)
+          out.set(idx, match r.result { Ok(a) => Ok(a.json()); Err(e) => Err(e) })
+        }
+      }
+      Ok(None) => return false
+      Err(_) => return true
+    }
+  }
+  true
+}
+
+/// Concurrently refreshes multiple incomplete Hub connect descriptions using one shared `ReplyQueue`
+/// and one shared `RELAY_READ_TIMEOUT_MS` deadline (zero spawned threads).
+fn relay_describe_hub_batch_async(
+  plane : host_mesh::PlaneInbox,
+  ws : String,
+  stop : host_runtime::CancelToken,
+  items : Array[(Int, String)],
+  timeout_ms~ : Int64 = RELAY_READ_TIMEOUT_MS,
+) -> Map[Int, Result[base_codec::Json, String]] {
+  let out : Map[Int, Result[base_codec::Json, String]] = Map::new()
+  let queue = host_mesh::ReplyQueue::new()
+  let pending : Map[Int, Bool] = Map::new()
+  let eff = if timeout_ms > 0L { timeout_ms } else { RELAY_READ_TIMEOUT_MS }
+  let deadline = clock_monotonic_us() + eff * 1000L
+  for item in items {
+    let (idx, wire_id) = item
+    if host_runtime::cancelled(stop) {
+      out.set(idx, Err("station stopping"))
+      continue
+    }
+    let reply = host_mesh::Reply::{ queue: queue, token: idx.to_int64(), wake: 0L }
+    let req = hub_surface_request(wire_id, "describe", base_codec::json_arr([]))
+    if plane.connector_ask_to(ws, "connect.call", req, reply) {
+      pending.set(idx, true)
+    } else {
+      out.set(idx, Err("station mesh stopped"))
+    }
+  }
+  while pending.length() > 0 {
+    if !relay_drain_describe_queue(queue, pending, out) { break }
+    if pending.length() == 0 || host_runtime::cancelled(stop) { break }
+    let rem_ms = (deadline - clock_monotonic_us() + 999L) / 1000L
+    if rem_ms <= 0L { break }
+    let step = if rem_ms > 50L { 50L } else { rem_ms }
+    match queue.recv_timeout(step) {
+      Ok(Some(r)) => {
+        let idx = r.token.to_int()
+        if pending.contains(idx) {
+          let _ = pending.remove(idx)
+          out.set(idx, match r.result { Ok(a) => Ok(a.json()); Err(e) => Err(e) })
+        }
+      }
+      Ok(None) => break
+      Err(_) => ()
+    }
+  }
+  let _ = relay_drain_describe_queue(queue, pending, out)
+  if pending.length() > 0 {
+    let reason = if host_runtime::cancelled(stop) { "station stopping" } else { "hub describe timed out" }
+    for idx in pending.keys() {
+      out.set(idx, Err(reason))
+    }
+  }
+  out
+}
+
 /// Discovers all connects eligible as relay targets in workspace `ws`:
 /// `remote-connects.json` (strictly same workspace, skipping self-pointing stale entries, refreshing
 /// incomplete Hub fallback records via `describe`) union local `config.json`, deduplicated by connect id
@@ -116,6 +212,7 @@ fn relay_connects_with(
   stop : host_runtime::CancelToken,
   rpc : RelayRpc,
   w~ : Option[World] = None,
+  plane~ : Option[host_mesh::PlaneInbox] = None,
   filter_id~ : String = "",
   filter_kind~ : String = "",
 ) -> Array[RelayVia] {
@@ -123,7 +220,31 @@ fn relay_connects_with(
   let remote_ids : Map[String, Bool] = Map::new()
   match kept {
     Obj(fs) => {
+      // Pre-scan incomplete Hub connects so GET discovery fans out multiple `describe` calls concurrently.
+      let hub_refresh_items : Array[(Int, String)] = []
+      let mut fi = 0
       for kv in fs {
+        let local_id = kv.0
+        let rec = kv.1
+        let st = field(rec, "station")
+        let desc = prop(rec, "described")
+        if local_id != "" && st == station_mesh::HUB_PEER && (here == "" || st != here) && ws != "" && field(desc, "workspace") == ws {
+          let kind = relay_connect_kind_of_described(desc)
+          if kind != "" && (filter_id == "" || local_id == filter_id) && (filter_kind == "" || kind == filter_kind) && relay_hub_desc_needs_refresh(desc) {
+            let wire_id = optional(field(rec, "connectId")).unwrap_or(connect_known_of(local_id, here).0)
+            hub_refresh_items.push((fi, wire_id))
+          }
+        }
+        fi = fi + 1
+      }
+      let batch_described : Map[Int, Result[base_codec::Json, String]] = match plane {
+        Some(p) if hub_refresh_items.length() > 1 => relay_describe_hub_batch_async(p, ws, stop, hub_refresh_items)
+        _ => Map::new()
+      }
+      let mut idx = 0
+      for kv in fs {
+        let cur_idx = idx
+        idx = idx + 1
         let local_id = kv.0
         let rec = kv.1
         if local_id == "" { continue }
@@ -144,7 +265,11 @@ fn relay_connects_with(
           let rec_raw = base_codec::json_stringify(rec)
           let mut remote_err = ""
           if relay_hub_desc_needs_refresh(desc) {
-            match (rpc.hub_ask)(stop, ws, wire_id, "describe", base_codec::json_arr([]), RELAY_READ_TIMEOUT_MS) {
+            let described_res = match batch_described.get(cur_idx) {
+              Some(r) => r
+              None => (rpc.hub_ask)(stop, ws, wire_id, "describe", base_codec::json_arr([]), RELAY_READ_TIMEOUT_MS)
+            }
+            match described_res {
               Ok(ans) => {
                 let fresh = if is_obj(prop(ans, "result")) { prop(ans, "result") } else { ans }
                 if !is_obj(fresh) || field(fresh, "workspace") != ws {
@@ -155,7 +280,8 @@ fn relay_connects_with(
                   if k2 != "" { kind = k2 }
                   if data != "" {
                     match remote_connect_learn_if_unchanged(data, local_id, station_mesh::HUB_PEER, wire_id, rec_raw, desc) {
-                      Ok(_) => ()
+                      Ok(true) => ()
+                      Ok(false) => { remote_err = "remote connect changed concurrently; retry" }
                       Err(e) => match w {
                         Some(world) => io_eprintln(world, "relay: failed to persist refreshed hub connect " + local_id + ": " + e)
                         None => ()
@@ -367,10 +493,39 @@ fn relay_places_collect(
   out
 }
 
+/// Drains all already-arrived remote `places` replies from `queue` without blocking.
+/// Returns `false` if the queue was closed.
+fn relay_drain_places_queue(
+  queue : host_mesh::ReplyQueue,
+  pending : Map[Int, Bool],
+  out : Array[Result[Array[base_codec::Json], String]],
+) -> Bool {
+  while pending.length() > 0 {
+    match queue.try_recv() {
+      Ok(Some(r)) => {
+        let idx = r.token.to_int()
+        if pending.contains(idx) {
+          let _ = pending.remove(idx)
+          out[idx] = match r.result {
+            Ok(a) => match prop(a.json(), "result") {
+              Arr(xs) => Ok(xs)
+              _ => Err("remote connect places returned invalid list")
+            }
+            Err(e) => Err(e)
+          }
+        }
+      }
+      Ok(None) => return false
+      Err(_) => return true
+    }
+  }
+  true
+}
+
 /// Fetches places for all candidate connects with zero-thread async fan-out for peer/Hub RPCs
 /// (dispatched concurrently via `PlaneInbox::ask_to` / `PlaneInbox::connector_ask_to` into one shared
 /// `ReplyQueue` drained under a single `RELAY_READ_TIMEOUT_MS` deadline), isolating per-connect failures/timeouts
-/// while running local connects directly on the caller's wait-pool worker.
+/// while running local connects directly on the caller's wait-pool worker with remaining budget.
 fn relay_places_collect_async(
   w : World,
   groups : host_connects::GroupBridge,
@@ -380,6 +535,7 @@ fn relay_places_collect_async(
   stop : host_runtime::CancelToken,
   plane : Option[host_mesh::PlaneInbox],
   timeout_ms~ : Int64 = RELAY_READ_TIMEOUT_MS,
+  cancel~ : Option[host_runtime::CancelToken] = None,
 ) -> Array[Result[Array[base_codec::Json], String]] {
   let n = vias.length()
   if n == 0 { return [] }
@@ -389,6 +545,9 @@ fn relay_places_collect_async(
   let pending : Map[Int, Bool] = Map::new()
   let eff_timeout = if timeout_ms > 0L { timeout_ms } else { RELAY_READ_TIMEOUT_MS }
   let deadline = clock_monotonic_us() + eff_timeout * 1000L
+  let is_cancelled = fn() -> Bool {
+    host_runtime::cancelled(stop) || match cancel { Some(c) => host_runtime::cancelled(c); None => false }
+  }
   // 1. Dispatch all remote/Hub `places` RPCs concurrently without spawning threads.
   for i in 0..<n {
     let v = vias[i]
@@ -397,7 +556,7 @@ fn relay_places_collect_async(
       out[i] = Err(v.remote_error)
       continue
     }
-    if host_runtime::cancelled(stop) {
+    if is_cancelled() {
       out[i] = Err("station stopping")
       continue
     }
@@ -426,19 +585,24 @@ fn relay_places_collect_async(
       }
     }
   }
-  // 2. While remote RPCs are in flight, fetch local connects directly on this worker.
+  // 2. While remote RPCs are in flight, fetch local connects directly with remaining budget.
   for i in 0..<n {
     let v = vias[i]
     if v.route.is_remote() { continue }
     if v.remote_error != "" {
       out[i] = Err(v.remote_error)
+    } else if is_cancelled() {
+      out[i] = Err("station stopping")
     } else {
-      out[i] = relay_places_of(w, groups, v, stop=Some(stop))
+      let rem_ms = (deadline - clock_monotonic_us() + 999L) / 1000L
+      let budget = if rem_ms > 0L { rem_ms } else { 1L }
+      out[i] = relay_places_of(w, groups, v, stop=Some(stop), budget_ms=budget)
     }
   }
-  // 3. Drain remote/Hub replies until all arrive, station stops, or shared deadline expires.
+  // 3. Always drain all already-arrived remote/Hub replies BEFORE checking deadline expiry.
   while pending.length() > 0 {
-    if host_runtime::cancelled(stop) { break }
+    if !relay_drain_places_queue(queue, pending, out) { break }
+    if pending.length() == 0 || is_cancelled() { break }
     let rem_ms = (deadline - clock_monotonic_us() + 999L) / 1000L
     if rem_ms <= 0L { break }
     let step = if rem_ms > 50L { 50L } else { rem_ms }
@@ -460,8 +624,9 @@ fn relay_places_collect_async(
       Err(_) => ()
     }
   }
+  let _ = relay_drain_places_queue(queue, pending, out)
   if pending.length() > 0 {
-    let reason = if host_runtime::cancelled(stop) { "station stopping" } else { "remote connect places timed out" }
+    let reason = if is_cancelled() { "station stopping" } else { "remote connect places timed out" }
     for idx in pending.keys() {
       out[idx] = Err(reason)
     }
@@ -517,6 +682,31 @@ fn is_relay_outcome_unknown_err(err : String) -> Bool {
   low.contains("reset by peer")
 }
 
+/// Fail-closed classifier for `begin` errors: returns `true` ONLY when the error is a definite pre-send
+/// or business refusal (so returning `400` is safe). Unknown/ambiguous errors (including generic `"Slack post failed"`,
+/// `"connector call failed"`, transport drops, or unparsed responses) return `false` -> `504 outcome_unknown`.
+fn is_relay_definite_refusal_err(err : String) -> Bool {
+  if is_relay_outcome_unknown_err(err) { return false }
+  let low = station_common::ascii_lower(err)
+  low.starts_with("connect_refused:") ||
+  low.starts_with("forbidden:") ||
+  low.starts_with("invalid:") ||
+  low.starts_with("unsupported:") ||
+  low.contains("connect_refused:") ||
+  low.contains("that connect has no such call") ||
+  low.contains("that connect does not run on this station") ||
+  low.contains("workspace mismatch") ||
+  low.contains("single-session") ||
+  low.contains("not_in_channel") ||
+  low.contains("channel_not_found") ||
+  low.contains("is_archived") ||
+  low.contains("nothing to post") ||
+  low.contains("missing app credentials") ||
+  low.contains("cannot attach an interactive card") ||
+  low.contains("no longer supports begin") ||
+  low.contains("changed concurrently")
+}
+
 /// JSON body for `504` when target `begin` outcome is unknown (no blind retry).
 fn relay_outcome_unknown_json(err : String) -> base_codec::Json {
   base_codec::json_obj([
@@ -540,7 +730,8 @@ fn relay_route_failed_json(channel : String, thread_ts : String, ts : String, er
   ])
 }
 
-/// JSON body for `500` when external `begin` succeeded but local `keep_relay_target` DB commit failed.
+/// JSON body for `500` when external `begin` succeeded but local `keep_relay_target` DB commit failed
+/// (or was cleanly aborted before the actor started committing).
 fn relay_local_commit_failed_json(r : RelayWrite, err : String) -> base_codec::Json {
   base_codec::json_obj([
     ("error", base_codec::json_str(err)),
@@ -550,5 +741,21 @@ fn relay_local_commit_failed_json(r : RelayWrite, err : String) -> base_codec::J
     ("to", base_codec::json_str(r.to)),
     ("place", base_codec::json_str(r.place)),
     ("link", if r.link == "" { base_codec::json_null() } else { base_codec::json_str(r.link) }),
+    ("doNotRetry", base_codec::json_bool(true)),
+  ])
+}
+
+/// JSON body for `504` when waiting for `RelayCommitTarget` timed out after the actor already started committing.
+fn relay_local_commit_unconfirmed_json(r : RelayWrite, err : String) -> base_codec::Json {
+  base_codec::json_obj([
+    ("error", base_codec::json_str(err)),
+    ("code", base_codec::json_str("outcome_unknown")),
+    ("stage", base_codec::json_str("local_commit_unconfirmed")),
+    ("channel", base_codec::json_str(r.channel)),
+    ("threadTs", base_codec::json_str(r.thread_ts)),
+    ("to", base_codec::json_str(r.to)),
+    ("place", base_codec::json_str(r.place)),
+    ("link", if r.link == "" { base_codec::json_null() } else { base_codec::json_str(r.link) }),
+    ("doNotRetry", base_codec::json_bool(true)),
   ])
 }

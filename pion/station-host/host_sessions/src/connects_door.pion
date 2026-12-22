@@ -61,12 +61,17 @@ struct MemberConnects {
   call : ConnectsCall
   data : String
   stop : host_runtime::CancelToken
+  cancel : Option[host_runtime::CancelToken]
   box : host_runtime::Mailbox[Request]
   plane : Option[host_mesh::PlaneInbox]
   regs : Registrations
   weixin_regs : WeixinRegistrations
   groups : host_connects::GroupBridge
   token : Int64
+}
+
+fn MemberConnects::is_cancelled(self : MemberConnects) -> Bool {
+  host_runtime::cancelled(self.stop) || match self.cancel { Some(c) => host_runtime::cancelled(c); None => false }
 }
 
 fn MemberConnects::told(self : MemberConnects, status : Int, body : base_codec::Json, overview : String, changed : Bool, reconnect : String, clear_binding : String = "") -> Unit {
@@ -357,7 +362,8 @@ fn ConnectsDoor::on_pool(self : ConnectsDoor, db : sql_db::Db, pending : Pending
   }
   self.next = self.next + 1L
   self.asks.set(self.next,(asker,call,reserved))
-  let job = MemberConnects::{call:call,data:self.data,stop:self.stop,box:self.box,plane:self.plane,regs:self.regs,weixin_regs:self.weixin_regs,groups:self.groups.clone(),token:self.next}
+  let cancel = match asker { ByMember(a) => Some(a.cancel); ByStation(_) => None }
+  let job = MemberConnects::{call:call,data:self.data,stop:self.stop,cancel:cancel,box:self.box,plane:self.plane,regs:self.regs,weixin_regs:self.weixin_regs,groups:self.groups.clone(),token:self.next}
   if self.pool.submit(ConnectsAsked(job)) { return None }
   if reserved { match asker { ByMember(a) => { let _ = pending.finish_reserved(a.token()) }; _ => () } }
   let _ = self.asks.remove(self.next)
@@ -743,5 +749,5 @@ fn answered_now(ask : host_mesh::MemberAsk, taken : Option[Option[host_http::Rep
 // The registrar's own job: what it saves a scanned app's connect with (nobody waits on it by a token).
 fn ConnectsDoor::registrar_job(self : ConnectsDoor) -> MemberConnects {
   let none = host_mesh::Viewer::{ managed_by_org: false, org_mode: "",sub:"",email:"",name:"",role:"",workspace:"",device:"",home:true,lock_base:None,lock_proof:None}
-  MemberConnects::{call:ConnectsCall::{method:"",path:"",query:"",body:"",viewer:none,lang:"",local:true,hub_enable:"",decision_models:"",idempotency_key:""},data:self.data,stop:self.stop,box:self.box,plane:self.plane,regs:self.regs,weixin_regs:self.weixin_regs,groups:self.groups.clone(),token:0L}
+  MemberConnects::{call:ConnectsCall::{method:"",path:"",query:"",body:"",viewer:none,lang:"",local:true,hub_enable:"",decision_models:"",idempotency_key:""},data:self.data,stop:self.stop,cancel:None,box:self.box,plane:self.plane,regs:self.regs,weixin_regs:self.weixin_regs,groups:self.groups.clone(),token:0L}
 }

@@ -190,16 +190,28 @@ fn MemberOnce::kept_write(self : MemberOnce, slot : String, now : Int64) -> Opti
   self.live(slot, now)
 }
 
-fn is_relay_keepable_error(status : Int, body : String) -> Bool {
-  (status == 504 && body.contains("\"code\":\"outcome_unknown\"") && body.contains("\"stage\":\"begin\"")) ||
-  (status == 500 && (body.contains("\"stage\":\"route_failed\"") || body.contains("\"stage\":\"local_commit_failed\"")))
+fn is_relay_post_slot(slot : String) -> Bool {
+  let segs = slot.split("\u{0}")
+  if segs.length() < 5 || segs[2] != "POST" { return false }
+  let p = segs[3].split("/")
+  if p.length() != 4 || p[0] != "" || p[1] != "threads" || p[3] != "relay" { return false }
+  match sql_db::parse_int64_strict(p[2]) { Some(n) if n > 0L => true; _ => false }
+}
+
+fn is_relay_keepable_error(slot : String, status : Int, body : String) -> Bool {
+  if (status != 504 && status != 500) || !is_relay_post_slot(slot) { return false }
+  let parsed = match base_codec::json_parse(body) { Ok(j) => j; Err(_) => return false }
+  let code = match base_codec::json_get(parsed, "code") { Some(Str(s)) => s; _ => "" }
+  let stage = match base_codec::json_get(parsed, "stage") { Some(Str(s)) => s; _ => "" }
+  (status == 504 && code == "outcome_unknown" && (stage == "begin" || stage == "local_commit_unconfirmed")) ||
+  (status == 500 && (stage == "route_failed" || stage == "local_commit_failed"))
 }
 
 // An answer kept, in memory alone: a message's is in the store already, kept with it (`OnceReceipt`, the same answer
 // at the same time, left as it is here), and goes to the next process's file only as this one hands over.
 fn MemberOnce::keep(self : MemberOnce, slot : String, r : host_http::Reply, now : Int64, kind : String = "application/json", body_hash : String = "", no_cache : Bool = false) -> Unit {
   let partial_peers = r.body.contains("\"peers\":[") && (r.body.contains("\"status\":\"offline\"") || r.body.contains("\"status\":\"error\"") || r.body.contains("\"status\":\"unsupported\""))
-  if slot == "" || no_cache || (r.status >= 500 && !is_relay_keepable_error(r.status, r.body)) || (r.status == 200 && (r.body.contains("\"infoError\":") || r.body.contains("\"rosterError\":") || partial_peers)) { return }
+  if slot == "" || no_cache || (r.status >= 500 && !is_relay_keepable_error(slot, r.status, r.body)) || (r.status == 200 && (r.body.contains("\"infoError\":") || r.body.contains("\"rosterError\":") || partial_peers)) { return }
   match self.slots.get(slot) { Some(k) if k.status == r.status && k.body == r.body && k.kind == kind && now - k.at < ONCE_KEEP_MS => return; _ => () }
   self.slots.set(slot, KeptWrite::{ at: now, status: r.status, kind: kind, body: r.body, body_hash: body_hash })
   self.ages.push(now, slot)

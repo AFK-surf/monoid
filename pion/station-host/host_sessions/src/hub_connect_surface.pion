@@ -248,8 +248,8 @@ fn hub_connect_begin_and_route_checked(
   let call_ans = match hub_connect_call_idempotent_with(ask, tok, connect, "begin", args, idem, session_key=session, now_ms~, sleep_ms~) {
     Ok(a) => a
     Err(e) => {
-      if is_relay_outcome_unknown_err(e) { return Err(RemoteFailUnknown(e)) }
-      return Err(RemoteFailRefused(e))
+      if is_relay_definite_refusal_err(e) { return Err(RemoteFailRefused(e)) }
+      return Err(RemoteFailUnknown(e))
     }
   }
   let begun = prop(call_ans, "result")
@@ -259,6 +259,11 @@ fn hub_connect_begin_and_route_checked(
   let ts = field(begun, "ts")
   if ts == "" || begun_ch == "" || begun_tts == "" || owner == "" {
     return Err(RemoteFailUnknown("The Hub connector returned no thread after posting"))
+  }
+  // For non-DM targets (Slack channels / Feishu group chats), reject mismatched channel returned by Hub.
+  let is_dm_target = channel.starts_with("ou_") || channel.contains("@") || channel.starts_with("U") || channel.starts_with("D")
+  if !is_dm_target && channel != "" && begun_ch != channel {
+    return Err(RemoteFailUnknown("hub connector returned a different channel than requested"))
   }
   let joined = if channel.starts_with("oc_") {
     true
