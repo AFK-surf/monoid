@@ -11,7 +11,7 @@ Narrower rules:
 - `station/src/ops/AGENTS.md`: storage manifest, logs, background yielding, bounded walks, self-memory, stdin backpressure, agents' cgroup scopes
 - `station/src/move/AGENTS.md`, `station/src/replica/AGENTS.md`: migration, chat handovers, backups, retirement (off)
 - `station/docker/AGENTS.md`: Docker
-- `station/src/screens/AGENTS.md`: clipboard privacy marks, pointer lock, gamepads
+- `station/src/screens/AGENTS.md`: clipboard privacy marks, pointer lock, gamepads, Android presence
 
 ## Its shape
 

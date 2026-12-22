@@ -36,6 +36,8 @@ struct EventFollowers {
   running : EventTokens
   live : Map[String, EventTokens]
   local_live : Map[String, EventTokens]
+  // A stream was resumed since the screens were last looked at for who is told them (`ScreenUpdates::publish`).
+  mut resumed : Bool
 }
 
 fn EventFollowers::new() -> EventFollowers {
@@ -43,7 +45,7 @@ fn EventFollowers::new() -> EventFollowers {
     ping: EventTokens::new(), local_ping: EventTokens::new(),
     host: EventTokens::new(), logs: EventTokens::new(), logins: EventTokens::new(),
     running: EventTokens::new(), rates: EventTokens::new(),
-    live: Map::new(), local_live: Map::new(),
+    live: Map::new(), local_live: Map::new(), resumed: false,
   }
 }
 

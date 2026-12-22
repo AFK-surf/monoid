@@ -273,6 +273,7 @@ test "peer rig duplex: forbidden on member door, single-stream reclaim preserves
   let o1 = match q.recv() { Some(o) => o; None => { debug_assert(false, "expected open 1"); return } }
   let o2 = match q.recv() { Some(o) => o; None => { debug_assert(false, "expected open 2"); return } }
   debug_assert(o1.kind is MemberDuplexKind::PeerRig && o1.viewer.device == peer_id && o1.viewer.workspace == "ws-1", "authenticated peer identity preserved")
+  debug_assert(o1.asked_at > 0L && o1.asked_at <= o2.asked_at && o2.asked_at <= clock_monotonic_us(), "each says when it was asked")
   // Reclaim stream 1 cleanly -> control connection `conn` and stream 2 MUST stay alive!
   match plane.members.duplex.get(o1.token) {
     Some(d1) => { d1.out_finished = true }

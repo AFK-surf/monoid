@@ -250,6 +250,7 @@ fn MemberEvents::open_ready(self : MemberEvents, ask : host_mesh::MemberAsk, had
   }
   let tok = ask.token()
   self.register_member(tok, client)
+  if resumes { self.samples.followers.resumed = true }
   self.listened = events_now()
   if let Some(lh) = live_host { attach_member_live_subs(self, tok, client, ask, lh) }
   true
@@ -323,6 +324,7 @@ fn MemberEvents::open_local(self : MemberEvents, query : String, last_id : Optio
   self.local_clients.set(token,LocalEventClient::{out:out,lang:lang,noping:noping,live:live})
   if !noping { self.samples.followers.local_ping.add(token) }
   follow_keys(self.samples.followers.local_live, token, live)
+  if resumes { self.samples.followers.resumed = true }
   self.listened = events_now()
   self.local_listened = true
   token

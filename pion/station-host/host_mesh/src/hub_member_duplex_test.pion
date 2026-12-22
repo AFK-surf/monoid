@@ -446,9 +446,12 @@ test "hub member duplex: head_json strips credential/sse/duplex envelope keys" (
     true,
     [("screen", base_codec::json_obj([("fps", base_codec::json_int(30))]))],
   )
+  let asked = clock_monotonic_us()
   p.hub_member_open(32L, 0, ws, st_id, meta_scr, Bytes::new(0), 0L, now)
+  let heard = clock_monotonic_us()
   debug_assert(p.hub.streams.contains(32L), "screen duplex stream opened")
   let open_scr = match q.recv() { Some(m) => m; None => panic("expected MemberDuplexOpen for screen") }
+  debug_assert(open_scr.asked_at >= asked && open_scr.asked_at <= heard, "it says when it was asked, however late it is served")
   let hj_scr = match base_codec::json_parse(open_scr.head_json) {
     Ok(v) => v
     Err(e) => panic("invalid screen head_json: " + e)
