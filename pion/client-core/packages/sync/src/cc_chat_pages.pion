@@ -771,7 +771,7 @@ fn ClientCore::evaluate_chat_letters_topic(self : ClientCore, id : Int64, topic 
     self.page_md(st, th),
     self.lang,
     self.cloud_origin,
-    preload_md=Some(fn(texts : Array[String]) -> Unit { views::md_preload_texts(self.md_store_for(st), texts, older=false) }),
+    preload_md=Some(fn(texts : Array[String]) -> Unit { views::md_preload_texts(self.md_store_for(st), texts) }),
   )
   Some(protocol::CoreEvent::Value(id, self.page_shaped(topic, "ChatLettersView", v), None))
 }
@@ -823,7 +823,7 @@ fn ClientCore::evaluate_chat_things_topic(self : ClientCore, id : Int64, topic :
   for pr in things.values().3 {
     if base_codec::json_get(pr, "url") is Some(base_codec::Json::Str(u)) && u.length() > 0 {
       let kept_key = link_preview_key(u)
-      if self.card_held_in_mem(st, kept_key).is_none() && link_preview_tkey(st, kept_key) is Some(tkey) && !self.chat_page_reads.saw_things_card(id, tkey, gen) { need_cards.push(kept_key) }
+      if self.card_held_in_mem(st, kept_key).is_none() && !self.card_held_stale(st, kept_key) && link_preview_tkey(st, kept_key) is Some(tkey) && !self.chat_page_reads.saw_things_card(id, tkey, gen) { need_cards.push(kept_key) }
     }
   }
   let batch_disk = if need_cards.length() > 0 { self.read_kept_station_memories(st, need_cards) } else { Some(Map::new()) }
@@ -843,7 +843,7 @@ fn ClientCore::evaluate_chat_things_topic(self : ClientCore, id : Int64, topic :
     self.chat_page_reads.deps.read("cards:" + self.page_station(st))
     let live_opt = match self.card_held_in_mem(st, kept_key) {
       Some(c) => Some(c)
-      None => if self.chat_page_reads.saw_things_card(id, lp_tkey, gen) { None } else { match batch_disk { Some(m) => m.get(kept_key); None => self.card_now(st, kept_key) } }
+      None => if self.card_held_stale(st, kept_key) || self.chat_page_reads.saw_things_card(id, lp_tkey, gen) { None } else { match batch_disk { Some(m) => m.get(kept_key); None => self.card_now(st, kept_key) } }
     }
     let card_opt = match live_opt {
       Some(c) => {

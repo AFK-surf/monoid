@@ -13,12 +13,13 @@ fn w183_must(cond : Bool, msg : String) -> Unit {
   if !cond { panic("w183: " + msg) }
 }
 
-fn w183_open_existing(rt : effect::Runtime, s : sqlite_shell::SqliteShell, name : String) -> ClientCore {
+fn w183_open_existing(rt : effect::Runtime, s : sqlite_shell::SqliteShell, name : String, net : Option[ChStation] = None) -> ClientCore {
   let h = match store::open_account_db(s.sh, name) {
     sql::SqlResult::Ok(h) => h
     sql::SqlResult::Err(e) => panic("w183: open: " + e.message)
   }
-  let core = ClientCore::new(CO_WS, CO_ST, rt, h.db, SimStation::new(rt).transport(), fn() -> Unit {})
+  let tr = match net { Some(n) => n.transport(); None => SimStation::new(rt).transport() }
+  let core = ClientCore::new(CO_WS, CO_ST, rt, h.db, tr, fn() -> Unit {})
   core.set_viewer("lin@example.com", sub="u-lin")
   core.membership.set_unauthenticated(false)
   let _ = core.membership.bind_station(CO_WS, CO_ST)
@@ -179,10 +180,10 @@ test "w183 1: cold chatThings with 250 md+PR messages batches md_kept and statio
   let actual = w183_sub_things(cold, 10L, "")
   let md_point = co_ran(s, start, "SELECT used, json FROM md_kept WHERE station = ? AND key = ?")
   let st_point = co_ran(s, start, "SELECT address, kind, json, confirmed FROM station WHERE address = ? AND kind = ?")
-  let st_batch = co_ran(s, start, "SELECT station.kind, station.json FROM json_each(?1) AS k CROSS JOIN station")
+  let st_batch = co_ran(s, start, "FROM json_each(?1) AS k CROSS JOIN station AS s")
   w183_must(md_point == 0, "expected 0 md_kept point reads, got " + md_point.to_string())
   w183_must(st_point == 0, "expected 0 station point reads, got " + st_point.to_string())
-  w183_must(st_batch <= 2 && st_batch >= 1, "expected 1..2 station json_each reads, got " + st_batch.to_string())
+  w183_must(st_batch == 1, "expected 1 station get_station_docs_many read for 250 PRs, got " + st_batch.to_string())
   w183_must(present::cj_arr(actual, "pulls").length() == 250, "expected 250 pulls")
   cold.stop()
 
@@ -371,5 +372,135 @@ test "w183 5: chatLetters preloads md_kept in batch with 0 point reads and ident
   w183_must(base_codec::json_stringify(actual) == base_codec::json_stringify(expected), "chatLetters output differs from baseline")
   w183_must(base_codec::json_stringify(actual).contains("\"md\":"), "chatLetters rendered markdown AST missing")
   base.stop()
+  s.dispose()
+}
+
+test "w183 6: stale-gen held card without fence skips disk batch and fires card_shown" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let db_name = "w183-stale-gen-card"
+  w183_seed_things_db(rt, s, db_name, 3, 3)
+
+  let net = ChStation::new()
+  let cold = w183_open_existing(rt, s, db_name, net=Some(net))
+  cold.note_station_link(CO_ST, ConnectionState::Connected)
+  cold.set_choose_host(fn(_ : String) -> Bool { true }, fn() -> Int64 { 1_790_000_500_000L })
+  let k0 = link_preview_key(w183_pr_url(0))
+  let stale_gen = cold.station_gen(CO_ST) - 1
+  cold.link_cards.held.set(CO_ST + "\n" + k0, CardSaid::{ said: w183_pr_card("stale-mem-0"), gen: stale_gen, shown: None })
+  w183_must(cold.station_observation_fences.length() == 0, "precondition: no observation fence")
+
+  let start = s.ran.length()
+  let got = w183_sub_things(cold, 60L, "")
+  let _ = rt.run_ready()
+  let got_s = base_codec::json_stringify(got)
+  w183_must(!got_s.contains("stale-mem-0") && !got_s.contains("pr-title-0"), "stale-gen card must return None, got " + got_s)
+  w183_must(got_s.contains("pr-title-1") && got_s.contains("pr-title-2"), "fresh disk cards must still batch-load")
+  let st_batch = co_ran(s, start, "FROM json_each(?1) AS k CROSS JOIN station AS s")
+  let st_point = co_ran(s, start, "SELECT address, kind, json, confirmed FROM station WHERE address = ? AND kind = ?")
+  w183_must(st_batch == 1 && st_point == 0, "expected 1 batch and 0 point reads, got " + st_batch.to_string() + "/" + st_point.to_string())
+  for i in start..<s.ran.length() {
+    if s.ran[i].contains("FROM json_each(?1) AS k CROSS JOIN station AS s") {
+      w183_must(!s.ran[i].contains(w183_pr_url(0)), "stale-gen key must not be queried from disk")
+    }
+  }
+  w183_must(net.count("GET", "/link-preview?url=" + encode_uri_component(w183_pr_url(0))) == 1, "stale-gen card must fire card_shown once")
+  w183_must(net.count("GET", "/link-preview?url=" + encode_uri_component(w183_pr_url(1))) == 0, "hit card 1 must not fire card_shown")
+  w183_must(net.count("GET", "/link-preview?url=" + encode_uri_component(w183_pr_url(2))) == 0, "hit card 2 must not fire card_shown")
+  cold.stop()
+  s.dispose()
+}
+
+test "w183 7: chatLetters with only older MD_READING rows batch-preloads with 0 point reads" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let db_name = "w183-letters-older-md"
+  let core0 = ms_core(rt, s, db_name)
+  core0.set_viewer("lin@example.com", sub="u-lin")
+  let _ = store::upsert_workspace(core0.db, CO_WS, co_workspace(), confirmed=Some(1000L))
+  let a = present::cj_with(co_agent("parent-0"), "workspace", base_codec::json_str(CO_WS))
+  let row = present::cj_with(co_parent("parent-0", 7, []), "agents", base_codec::json_arr([a]))
+  w183_must(core0.events.apply_snapshot(base_codec::json_arr([row])) is sql::SqlResult::Ok(_), "snapshot")
+  co_thread(core0, 7, "parent-0", 6)
+  w183_must(store::ensure_md_kept(core0.db) is sql::SqlResult::Ok(_), "ensure_md_kept")
+  for i in 0..<6 {
+    let n = i + 1
+    let body = "Older letter **" + i.to_string() + "** `x" + i.to_string() + "`"
+    let entry = base_codec::json_stringify(base_codec::json_obj([
+      ("thread", base_codec::json_int(7)),
+      ("n", base_codec::json_int(n)),
+      ("kind", base_codec::json_str("message")),
+      ("authorKind", base_codec::json_str("agent")),
+      ("author", base_codec::json_str("peer-" + (i % 2).to_string())),
+      ("ts", base_codec::json_str(n.to_string() + ".0")),
+      ("text", base_codec::json_str("Heading\n\n" + body)),
+      ("letter", base_codec::json_obj([("way", base_codec::json_str("in")), ("title", base_codec::json_str("Peer " + (i % 2).to_string())), ("link", base_codec::json_str("chat:peer-" + (i % 2).to_string()))])),
+      ("at", base_codec::json_int64(1_790_000_000_000L + i.to_int64() * 1000L)),
+    ]))
+    mt_run(core0.db, "INSERT INTO entry(station,thread,n,json) VALUES (?,7,?,?)",
+      params=[base_codec::json_str(CO_ST), base_codec::json_int(n), base_codec::json_str(entry)])
+    let cur_key = store::md_key(body)
+    let older_keys = store::older_md_keys(cur_key)
+    w183_must(older_keys.length() > 0, "expected older md reading key")
+    let ast = "[[\"p\",[\"OLD_MD_" + i.to_string() + "\"]]]"
+    mt_run(core0.db, "INSERT OR REPLACE INTO md_kept (station, key, of, size, used, json) VALUES (?, ?, 't:7', ?, 1, ?)",
+      params=[base_codec::json_str(CO_ST), base_codec::json_str(older_keys[0]), base_codec::json_int(ast.length()), base_codec::json_str(ast)])
+  }
+  let _ = core0.db.flush_soon()
+  core0.stop()
+
+  let cold = w183_open_existing(rt, s, db_name)
+  cold.set_choose_host(fn(_ : String) -> Bool { true }, fn() -> Int64 { 1_790_000_500_000L })
+  let topic = protocol::Topic::{ name: "chatLetters", params: [("station", base_codec::json_str(CO_ST)), ("thread", base_codec::json_int(7))] }
+  let start = s.ran.length()
+  let actual = match cold.evaluate_view_topic(65L, topic) {
+    Some(protocol::CoreEvent::Value(_, v, _)) => v
+    _ => panic("w183: chatLetters older missing value")
+  }
+  let md_point = co_ran(s, start, "SELECT used, json FROM md_kept WHERE station = ? AND key = ?")
+  let md_batch = co_ran(s, start, "FROM md_kept")
+  w183_must(md_point == 0, "expected 0 md_kept point reads for older MD_READING rows, got " + md_point.to_string())
+  w183_must(md_batch >= 1, "expected md_kept batch preload for older MD_READING rows")
+  w183_must(base_codec::json_stringify(actual).contains("OLD_MD_0"), "expected preloaded older md AST in chatLetters")
+  cold.stop()
+  s.dispose()
+}
+
+test "w183 8: partial disk card hit fires card_shown once per missing PR and zero times on re-eval" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let db_name = "w183-partial-hit"
+  w183_seed_things_db(rt, s, db_name, 4, 0)
+  let core_seed = w183_open_existing(rt, s, db_name)
+  for i in [0, 2] {
+    let key = "memory\n" + link_preview_key(w183_pr_url(i))
+    let card = base_codec::json_stringify(w183_pr_card("pr-title-" + i.to_string()))
+    mt_run(core_seed.db, "INSERT OR REPLACE INTO station(address,kind,json,confirmed) VALUES (?,?,?,?)",
+      params=[base_codec::json_str(CO_ST), base_codec::json_str(key), base_codec::json_str(card), base_codec::json_int64(1000L)])
+  }
+  let _ = core_seed.db.flush_soon()
+  core_seed.stop()
+
+  let net = ChStation::new()
+  let cold = w183_open_existing(rt, s, db_name, net=Some(net))
+  cold.note_station_link(CO_ST, ConnectionState::Connected)
+  cold.set_choose_host(fn(_ : String) -> Bool { true }, fn() -> Int64 { 1_790_000_500_000L })
+
+  let first = base_codec::json_stringify(w183_sub_things(cold, 70L, ""))
+  let _ = rt.run_ready()
+  w183_must(first.contains("pr-title-0") && first.contains("pr-title-2"), "disk hits missing")
+  w183_must(!first.contains("pr-title-1") && !first.contains("pr-title-3"), "missing cards unexpectedly populated")
+  w183_must(net.count("GET", "/link-preview?url=" + encode_uri_component(w183_pr_url(0))) == 0, "hit 0 sent request")
+  w183_must(net.count("GET", "/link-preview?url=" + encode_uri_component(w183_pr_url(1))) == 1, "missing 1 expected 1 request")
+  w183_must(net.count("GET", "/link-preview?url=" + encode_uri_component(w183_pr_url(2))) == 0, "hit 2 sent request")
+  w183_must(net.count("GET", "/link-preview?url=" + encode_uri_component(w183_pr_url(3))) == 1, "missing 3 expected 1 request")
+
+  let before_re = s.ran.length()
+  let _ = w183_eval_things(cold, 70L, "")
+  let _ = rt.run_ready()
+  w183_must(w183_station_table_sql(s, before_re).length() == 0, "re-eval ran station SQL")
+  w183_must(net.count("GET", "/link-preview?url=" + encode_uri_component(w183_pr_url(1))) == 1, "missing 1 refired on re-eval")
+  w183_must(net.count("GET", "/link-preview?url=" + encode_uri_component(w183_pr_url(3))) == 1, "missing 3 refired on re-eval")
+  cold.stop()
   s.dispose()
 }

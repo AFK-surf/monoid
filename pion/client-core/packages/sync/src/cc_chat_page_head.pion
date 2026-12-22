@@ -33,6 +33,9 @@ fn ClientCore::page_chat_head(self : ClientCore, id : Int64, station : String, t
     // A move to a session with no thread has its own unchatted projection.
     None => return self.page_chat_view(id, st, th)
   }
+  if images && delivered_out is Some(out) && self.chat_pages.get(chat_page_key(target, n)) is Some(page) {
+    page.messages.copy_delivered(out)
+  }
   if images && self.page_needs_delivery(target, n) { return self.page_chat_view(id, st, th) }
   let tracking = self.chat_page_reads.deps.reading.is_some()
   if tracking {
@@ -60,9 +63,6 @@ fn ClientCore::page_chat_head(self : ClientCore, id : Int64, station : String, t
   if tracking && row is base_codec::Json::Obj(_) {
     self.page_read_target(target, None, cj_string(row, "id"))
     self.page_read_target(target, None, cj_string(row, "session"))
-  }
-  if images && delivered_out is Some(out) && self.chat_pages.get(chat_page_key(target, n)) is Some(page) {
-    page.messages.copy_delivered(out)
   }
   Some(present::chat_known_runtime_agents(head))
 }
