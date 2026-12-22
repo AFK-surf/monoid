@@ -405,6 +405,11 @@ fn handle_connect_inbound_in_db(
   let ws_json = match target_ws { Some(s) => base_codec::json_str(s); None => base_codec::json_null() }
   if ev.kind == "slack-edit" { return edit_inbound_in_db(db, now, ev, target_ws_str, home_ws_str, on_rows~, hub_inbox_key~, hub_relay_key~, hub_dup~) }
   if ev.kind == "slack-own-notice" || ev.kind == "slack-bot-notice" { return reconcile_inbound_own_notice(db, ev, now, own_bots, cfg_json) }
+  let ev = if !ev.from_bot && (ev.kind == "slack" || ev.kind == "feishu") && is_known_remote_bot(data, target_ws_str, ev.kind, ev.author) {
+    host_connects::ConnectInboundEvent::{ ..ev, from_bot: true }
+  } else {
+    ev
+  }
   if ev.from_bot && ev.text.trim().ends_with(station_connects::NOTICE_MARK) {
     if hub_inbox_key.is_some() || hub_relay_key.is_some() { hub_dup.push(hub_inbox_commit_noop(db, hub_inbox_key, now, relay_key=hub_relay_key)?) }
     return Ok(false)

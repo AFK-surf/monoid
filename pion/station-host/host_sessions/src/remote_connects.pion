@@ -879,13 +879,73 @@ fn local_connect_surface(db : sql_db::Db, local : String, kind : String, team_hi
   kind
 }
 
+/// Whether `author` is a known bot user or bot id of any remote/Hub connect in `workspace` (matching `kind`),
+/// Slackbot (`USLACKBOT`), or a peer station's connect bot reported via `connect.bots`.
+fn is_known_remote_bot(
+  data : String,
+  workspace : String,
+  kind : String,
+  author : String,
+  told_bots~ : Option[Mutex[Map[String, Array[String]]]] = None,
+) -> Bool {
+  if author == "" { return false }
+  if kind == "slack" && author == "USLACKBOT" { return true }
+  match told_bots {
+    Some(tb) => {
+      let found = tb.with_lock(fn(m) {
+        let mut matched = false
+        for peer in m.keys() {
+          match m.get(peer) {
+            Some(bots) if bots.contains(author) => { matched = true; break }
+            _ => ()
+          }
+        }
+        matched
+      })
+      if found { return true }
+    }
+    None => ()
+  }
+  if data == "" { return false }
+  match remote_connects_kept(data) {
+    Obj(records) => {
+      for row in records {
+        let d = prop(row.1, "described")
+        if workspace != "" && field(d, "workspace") != workspace { continue }
+        if kind != "" && field(d, "kind") != kind { continue }
+        let id_obj = prop(d, "identity")
+        if field(d, "botUserId") == author ||
+        field(d, "botId") == author ||
+        field(id_obj, "botUserId") == author ||
+        field(id_obj, "botId") == author {
+          return true
+        }
+      }
+    }
+    _ => ()
+  }
+  false
+}
+
 /// A platform's event as the sessions actor takes a connect's (live_connects.pion `ConnectInboundEvent`), or why it is
 /// none (an event this station does not take for any connect of its own either).
-fn remote_inbound(local : String, workspace : String, surface : String, kind : String, require_mention : Bool, bind_runtime : String, bind_profile : String, event : base_codec::Json) -> Result[Option[host_connects::ConnectInboundEvent], String] {
+fn remote_inbound(
+  local : String,
+  workspace : String,
+  surface : String,
+  kind : String,
+  require_mention : Bool,
+  bind_runtime : String,
+  bind_profile : String,
+  event : base_codec::Json,
+  data~ : String = "",
+  told_bots~ : Option[Mutex[Map[String, Array[String]]]] = None,
+) -> Result[Option[host_connects::ConnectInboundEvent], String] {
   match field(event, "type") {
     "message" => {
       let m = prop(event, "message")
-      let from_bot = prop(m, "fromBot") is Bool(true)
+      let author = field(m, "user")
+      let from_bot = prop(m, "fromBot") is Bool(true) || is_known_remote_bot(data, workspace, kind, author, told_bots~)
       if from_bot && field(m, "text").trim().ends_with(station_connects::NOTICE_MARK) { return Ok(None) }
       let addressed = prop(m, "addressed") is Bool(true) || (!require_mention && !from_bot)
       let files_json = match prop(m, "files") {
@@ -896,7 +956,7 @@ fn remote_inbound(local : String, workspace : String, surface : String, kind : S
       let explicit_m = field(prop(m, "model"), "model")
       Ok(Some(host_connects::ConnectInboundEvent::{
         kind, connect_id: local, workspace, surface, channel: field(m, "channel"),
-        thread_ts: optional(field(m, "threadTs")).unwrap_or(field(m, "ts")), message_ts: field(m, "ts"), author: field(m, "user"),
+        thread_ts: optional(field(m, "threadTs")).unwrap_or(field(m, "ts")), message_ts: field(m, "ts"), author,
         text: field(m, "text"), is_mention: addressed, bind_runtime, bind_profile, explicit_runtime: explicit_rt, explicit_model: explicit_m, attachments: None, ack: None, files_json,
         quoted: field(m, "quoted"),
         from_bot,
@@ -929,7 +989,7 @@ fn decode_remote_post_ts(v : base_codec::Json) -> Result[String, String] {
 /// `account`: a new chat's run and why it is refused where the workspace's scheduling policy is in force
 /// (connect_account_sched.pion `connect_run`, of the event and the connect's bind as its station said it: the hub's
 /// description's, else the one the forwarding station sent), none given: as with no policy.
-fn handle_connect_event_db(db : sql_db::Db, data : String, here : String, home_ws : Option[String], now : Int64, peer : String, workspace : String, request : base_codec::Json, imported : Option[String] = None, account : Option[(host_connects::ConnectInboundEvent, base_codec::Json) -> (Option[InboundRun], String)] = None, made~ : Array[String] = [], on_rows~ : Option[(Array[base_codec::Json]) -> Unit] = None, hub_inbox_key : Option[station_store::HubInboxScope] = None, hub_relay_key : Option[station_store::HubRelayDedupKey] = None, hub_dup~ : Array[Bool] = []) -> Result[Bool, String] {
+fn handle_connect_event_db(db : sql_db::Db, data : String, here : String, home_ws : Option[String], now : Int64, peer : String, workspace : String, request : base_codec::Json, imported : Option[String] = None, account : Option[(host_connects::ConnectInboundEvent, base_codec::Json) -> (Option[InboundRun], String)] = None, made~ : Array[String] = [], on_rows~ : Option[(Array[base_codec::Json]) -> Unit] = None, hub_inbox_key : Option[station_store::HubInboxScope] = None, hub_relay_key : Option[station_store::HubRelayDedupKey] = None, hub_dup~ : Array[Bool] = [], told_bots~ : Option[Mutex[Map[String, Array[String]]]] = None) -> Result[Bool, String] {
   if hub_inbox_precheck(db, hub_inbox_key, relay_key=hub_relay_key, now~)? {
     hub_dup.push(true)
     return Ok(false)
@@ -977,7 +1037,7 @@ fn handle_connect_event_db(db : sql_db::Db, data : String, here : String, home_w
     let event = prop(request,"event")
     let team = field(prop(request,"described"),"team")
     let surface = local_connect_surface(db,local,c.kind,team)
-    remote_inbound(local,workspace,surface,c.kind,c.require_mention,c.bind_runtime,c.bind_profile,event)?
+    remote_inbound(local,workspace,surface,c.kind,c.require_mention,c.bind_runtime,c.bind_profile,event,data~,told_bots~)?
   } else if prop(request,"hubRelay") is Bool(true) && from_hub {
     let (_,desc) = match remote_connect_of(data,local) {
       Some(pair) if pair.0 == station_mesh::HUB_PEER && field(pair.1,"workspace") == workspace => pair
@@ -987,7 +1047,7 @@ fn handle_connect_event_db(db : sql_db::Db, data : String, here : String, home_w
     let team = field(desc,"team")
     let surface = if kind == "slack" || team != "" { kind + ":" + team } else { kind }
     let bind = prop(desc,"bind")
-    remote_inbound(local,workspace,surface,kind,!(prop(desc,"requireMention") is Bool(false)),field(bind,"runtime"),"",prop(request,"event"))?
+    remote_inbound(local,workspace,surface,kind,!(prop(desc,"requireMention") is Bool(false)),field(bind,"runtime"),"",prop(request,"event"),data~,told_bots~)?
   } else if prop(request, "kept") is Bool(true) {
     let c = match local_connect_entry(data, local) { Some(c) => c; None => return Err("no such connect") }
     let eff_ws = if c.workspace != "" { c.workspace } else { home_ws.unwrap_or("") }
@@ -995,7 +1055,7 @@ fn handle_connect_event_db(db : sql_db::Db, data : String, here : String, home_w
     let event = prop(request, "event")
     let team_hint = optional(field(prop(request, "described"), "team")).unwrap_or(field(prop(event, "message"), "team"))
     let surface = local_connect_surface(db, local, c.kind, team_hint)
-    remote_inbound(local, workspace, surface, c.kind, c.require_mention, c.bind_runtime, c.bind_profile, event)?
+    remote_inbound(local, workspace, surface, c.kind, c.require_mention, c.bind_runtime, c.bind_profile, event, data~, told_bots~)?
   } else {
     let d = prop(request, "described")
     let kind = field(d, "kind")
@@ -1015,7 +1075,7 @@ fn handle_connect_event_db(db : sql_db::Db, data : String, here : String, home_w
     let surface = if kind == "slack" { "slack:" + team } else if team != "" { kind + ":" + team } else { kind }
     let bind = prop(d, "bind")
     let req_mention = !(prop(d, "requireMention") is Bool(false))
-    remote_inbound(local, workspace, surface, kind, req_mention, field(bind, "runtime"), field(bind, "profile"), prop(request, "event"))?
+    remote_inbound(local, workspace, surface, kind, req_mention, field(bind, "runtime"), field(bind, "profile"), prop(request, "event"), data~, told_bots~)?
   }
   let m = prop(prop(request, "event"), "message")
   let quoted = field(m, "quoted")
@@ -1386,7 +1446,7 @@ fn Remoting::connect_event(self : Remoting, w : World, s : Scope, engine : Sessi
   let made : Array[String] = []
   let hub_dup : Array[Bool] = []
   let now = clock_now_ms(w)
-  match handle_connect_event_db(self.db, self.data, here, home, now, author, req.workspace, request, imported=imported, account=Some(account), made~, on_rows=events_rows_sink(self.events), hub_inbox_key=hub_key, hub_relay_key~, hub_dup~) {
+  match handle_connect_event_db(self.db, self.data, here, home, now, author, req.workspace, request, imported=imported, account=Some(account), made~, on_rows=events_rows_sink(self.events), hub_inbox_key=hub_key, hub_relay_key~, hub_dup~, told_bots=Some(self.told_bots)) {
     Ok(deliver) => {
       let is_dup = hub_dup.length() > 0 && hub_dup[0]
       if !is_dup {
