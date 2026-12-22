@@ -351,7 +351,7 @@ export function latestRelease(root = here("..")) {
 
 /** A locale's page with the release in its changelog: the version on the cover, the date in the locale's own words, how
  *  many of each kind (the bars and the headline's numbers), and its first three new things: in Chinese, which the notes
- *  are written in, each up to its first "；"; in another language its highlights for that language, else the English
+ *  are written in, its highlights or else the notes' lines, each up to its first "；"; in another language its highlights for that language, else the English
  *  ones (latestRelease), else none (the list is left out rather than shown in a language the page is not in). */
 export function withRelease(html, loc, release) {
   if (!release) return html;
@@ -359,7 +359,7 @@ export function withRelease(html, loc, release) {
   const [y, m, d] = release.date.split("-").map(Number);
   const date = new Intl.DateTimeFormat(loc.htmlLang, { year: "numeric", month: "long", day: "numeric", timeZone: "UTC" }).format(Date.UTC(y, m - 1, d));
   const said = release.highlights?.[loc.code] ?? release.highlights?.en ?? [];
-  const shown = (loc.code === "zh-CN" ? [...release.lines.new, ...release.lines.improved].map((l) => l.split("；")[0]) : said).slice(0, 3).map(esc);
+  const shown = (loc.code === "zh-CN" && !release.highlights?.["zh-CN"] ? [...release.lines.new, ...release.lines.improved].map((l) => l.split("；")[0]) : said).slice(0, 3).map(esc);
   return html
     .replace(/(<(?:text|b)\b[^>]*data-release="version"[^>]*>)[^<]*/, `$1${"0.1." + release.version}`)
     .replace(/(data-release="date">)[^<]*/, `$1${date}`)
