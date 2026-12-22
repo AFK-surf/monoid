@@ -219,7 +219,7 @@ fn list_day_or_group_heading_node(line : view::View, src : sfbase::Source, ws : 
             dot.shrink(.Is(0.0), loc="src/sfpages/folder_heading_node.pion@stillfail") |> ignore
             dot.pick(at_once=true, fn() { collections::opt_map_or(day_of(), false, sfbase::day_waits) }, fn(k, waits) {
               if waits {
-                waiting_ring_node(k, dot_side, ring)
+                task_status_or_legacy(k, "waiting", comma_dot_side, fn(w) { waiting_ring_node(w, dot_side, ring) })
               } else {
                 task_busy_mark_node(k, comma_dot_side, if touch { 13.0 } else { 10.0 }, loc="src/sfpages/folder_heading_node.pion@stillfail")
               }
@@ -270,7 +270,7 @@ fn list_day_or_group_heading_node(line : view::View, src : sfbase::Source, ws : 
             let busy_w = if is_comma { comma_dot_side } else { 10.0 }
             let dot_w = if is_comma { comma_dot_side } else { 6.0 }
             collections::opt_map_or(day_of(), 0.0, fn(d) {
-              (if d.running_count > 0 { (if sfbase::day_waits(d) { dot_side } else { busy_w }) + folder_head_gap } else { 0.0 }) +
+              (if d.running_count > 0 { (if !is_comma && sfbase::day_waits(d) { dot_side } else { busy_w }) + folder_head_gap } else { 0.0 }) +
               (if d.alert_count > 0 { dot_w + folder_head_gap } else { 0.0 }) +
               (if d.asking_count > 0 || d.unread_count > 0 { dot_w + folder_head_gap } else { 0.0 }) +
               (if d.chat_count > 0 { folder_count_w + folder_head_gap } else { 0.0 })
