@@ -485,6 +485,19 @@ fn skydive_qcc_card(parent : view::View, layer : comma_ui::Layer, dialog_open : 
             )
           }
           if st == "signed_in" {
+            comma_ui::button_node(
+              acts,
+              fn() {
+                if settings::skydive_is_open(settings::skydive_state()) {
+                  sf::t("web-pages.skydive.launch.hide")
+                } else {
+                  sf::t("web-pages.skydive.launch.start")
+                }
+              },
+              fn() { (settings::skydive_actions().toggle_capsule)() },
+              hierarchy=comma_ui::Hierarchy::SecondaryGray,
+              size=comma_ui::Size::Md,
+            ) |> ignore
             comma_ui::button_node(acts, fn() { sf::t("web-pages.skydive.account.disconnect") }, fn() { (settings::skydive_actions().auth_logout)() }, hierarchy=comma_ui::Hierarchy::Destructive, size=comma_ui::Size::Md) |> ignore
           } else if st == "signing_in" || st == "pending" {
             comma_ui::button_node(acts, fn() { sf::t("web-pages.skydive.account.cancelLogin") }, fn() { (settings::skydive_actions().auth_cancel)() }, hierarchy=comma_ui::Hierarchy::SecondaryGray, size=comma_ui::Size::Md) |> ignore

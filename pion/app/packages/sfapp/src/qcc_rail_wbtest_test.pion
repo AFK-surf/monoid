@@ -1,0 +1,94 @@
+import "collections"
+import "settings"
+import "sfbase"
+import "signals"
+
+///|
+test "QCC rail button is mounted only on macOS and Windows desktops" {
+  let cases = [
+    (0, Some("QCC · \u{2325}Space")),
+    (3, Some("QCC · Alt+Space")),
+    (1, Option::None),
+    (2, Option::None),
+    (4, Option::None),
+    (5, Option::None),
+  ]
+  for c in cases {
+    let platform = c.0
+    let want_label = c.1
+    let t = wide_tester([], platform=platform)
+    match want_label {
+      Some(label) => {
+        let qcc = collections::opt_unwrap(t.query(.Button, label=label))
+        let gear = collections::opt_unwrap(t.query(.Button, label="设置"))
+        if !(qcc.rect.1 + qcc.rect.3 <= gear.rect.1 + 0.5) {
+          panic("platform " + platform.to_string() + ": QCC rail button must sit above settings gear")
+        }
+      }
+      Option::None => {
+        for forbidden in ["QCC", "QCC · \u{2325}Space", "QCC · Alt+Space"] {
+          if t.query(.Button, label=forbidden) is Some(_) {
+            panic("platform " + platform.to_string() + ": QCC rail button must be absent")
+          }
+        }
+      }
+    }
+  }
+  settings::reset()
+}
+
+///|
+test "QCC rail button navigates to Route::Skydive when signed out and toggles capsule when signed in" {
+  let toggles : signals::Ref[Int] = signals::ref_new(0)
+  // Signed out: navigates to Settings -> QCC.
+  let t_out = wide_tester([], platform=0, before=fn(_src) {
+    settings::skydive_set_state(settings::SkydiveUiState::{
+      ..settings::skydive_default_state(),
+      supported: true,
+      available: true,
+      auth_status: "signed_out",
+      hotkey_enabled: true,
+      hotkey_accel: "Alt+Space",
+    })
+    settings::skydive_set_actions(settings::SkydiveUiActions::{
+      ..settings::skydive_noop_actions(),
+      toggle_capsule: fn() { toggles.v += 1 },
+    })
+  })
+  t_out.click(.Button, label="QCC · \u{2325}Space")
+  t_out.draw()
+  match sfbase::app.nav.top() {
+    sfbase::Page::Setting(.Skydive) => ()
+    _ => panic("signed-out QCC rail click must open Route::Skydive")
+  }
+  if toggles.v != 0 {
+    panic("signed-out QCC rail click must not invoke toggle_capsule")
+  }
+
+  // Signed in: invokes toggle_capsule without navigating away from home.
+  let t_in = wide_tester([], platform=0, before=fn(_src) {
+    settings::skydive_set_state(settings::SkydiveUiState::{
+      ..settings::skydive_default_state(),
+      supported: true,
+      available: true,
+      auth_status: "signed_in",
+      auth_email: "lin@example.com",
+      hotkey_enabled: true,
+      hotkey_accel: "Ctrl+Shift+K",
+    })
+    settings::skydive_set_actions(settings::SkydiveUiActions::{
+      ..settings::skydive_noop_actions(),
+      toggle_capsule: fn() { toggles.v += 1 },
+    })
+  })
+  t_in.click(.Button, label="QCC · \u{2303}\u{21E7}K")
+  t_in.draw()
+  if toggles.v != 1 {
+    panic("signed-in QCC rail click must invoke toggle_capsule once, got " + toggles.v.to_string())
+  }
+  match sfbase::app.nav.top() {
+    sfbase::Page::NewChat => ()
+    _ => panic("signed-in QCC rail click must keep NewChat active")
+  }
+  settings::reset()
+}

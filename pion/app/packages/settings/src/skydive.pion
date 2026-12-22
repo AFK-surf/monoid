@@ -291,6 +291,42 @@ pub fn skydive_default_hotkey_label() -> String {
 }
 
 ///|
+/// Format an accelerator string for tooltips (`⌥Space` on macOS, `Alt+Space` on Windows).
+/// Returns `""` when `accel` is blank.
+pub fn skydive_hotkey_label(accel : String, platform : Int) -> String {
+  let trimmed = utf16::trim(accel, chars=" \t\r\n")
+  if trimmed == "" {
+    return ""
+  }
+  let parts : Array[String] = []
+  for part in trimmed.split("+") {
+    let p = utf16::trim(part.to_string(), chars=" \t")
+    if p == "" { continue }
+    let label = match p {
+      "Alt" | "Option" => if platform == 0 { "\u{2325}" } else { "Alt" }
+      "Meta" | "Command" | "Cmd" | "Super" => if platform == 0 { "\u{2318}" } else { "Win" }
+      "Ctrl" | "Control" => if platform == 0 { "\u{2303}" } else { "Ctrl" }
+      "Shift" => if platform == 0 { "\u{21E7}" } else { "Shift" }
+      _ => p
+    }
+    parts.push(label)
+  }
+  if parts.is_empty() {
+    ""
+  } else if platform == 0 {
+    parts.join("")
+  } else {
+    parts.join("+")
+  }
+}
+
+///|
+/// Whether the QCC floating capsule is open or a session is currently active.
+pub fn skydive_is_open(s : SkydiveUiState) -> Bool {
+  s.capsule_open || (s.phase != "idle" && s.phase != "")
+}
+
+///|
 /// Keycap symbols for the shortcut recorder, matching Comma's `keycap_symbol` (`Space` -> `␣`).
 pub fn skydive_accel_caps(accel : String, platform : Int) -> Array[String] {
   let raw = if accel != "" { accel } else { "Alt+Space" }
@@ -371,7 +407,7 @@ pub fn skydive_capsule_window_spec(
   let pairs : Array[(String, codec::Json)] = [
     ("role", codec::Json::String("skydive-capsule")),
     ("skydiveCapsule", codec::Json::True),
-    ("title", codec::Json::String("Skydive")),
+    ("title", codec::Json::String("QCC")),
     ("panel", codec::Json::True),
     ("borderless", codec::Json::True),
     ("clear", codec::Json::True),

@@ -80,6 +80,9 @@ test "skydive_capsule_window_spec sets non-activating panel and platform capture
       if !flag(Some(v), "excludeFromOwnCapture") {
         panic("macOS capsule spec must set excludeFromOwnCapture")
       }
+      if text(Some(v), "title") != "QCC" {
+        panic("capsule spec title must be QCC")
+      }
       if text(Some(v), "level") != "status" {
         panic("macOS capsule spec must use status window level")
       }
@@ -267,6 +270,15 @@ test "skydive_format_hotkey_accel and skydive_set_hotkey_accel validate and pers
   let s2 = skydive_state_untracked()
   if s2.hotkey_recording || s2.hotkey_accel != "" || calls.v != ["Ctrl+Shift+K", ""] {
     panic("skydive_set_hotkey_accel reset did not clear accel")
+  }
+  if skydive_hotkey_label("", 0) != "" || skydive_hotkey_label("   ", 3) != "" {
+    panic("skydive_hotkey_label must return empty string for blank accel")
+  }
+  if skydive_hotkey_label("Alt+Space", 0) != "\u{2325}Space" || skydive_hotkey_label("Alt+Space", 3) != "Alt+Space" {
+    panic("skydive_hotkey_label Alt+Space mismatch")
+  }
+  if skydive_hotkey_label("Ctrl+Shift+K", 0) != "\u{2303}\u{21E7}K" || skydive_hotkey_label("Ctrl+Shift+K", 3) != "Ctrl+Shift+K" {
+    panic("skydive_hotkey_label Ctrl+Shift+K mismatch")
   }
   reset()
 }

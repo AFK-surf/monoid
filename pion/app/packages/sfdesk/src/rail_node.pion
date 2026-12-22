@@ -305,6 +305,38 @@ fn rail_node(n : view::View, src : sfbase::Source, tips : sf::TipLayer, at : () 
       })
       |> ignore
     }, loc="src/sfdesk/rail_node.pion@stillfail")
+    // QCC quick-control shortcut (macOS / Windows desktop only: 0 nodes on mobile/web/Linux)
+    r.show(at_once=true, fn() { settings::skydive_desktop_here() }, fn(qcc) {
+      rail_key_node(
+        qcc,
+        tips,
+        at,
+        fn() { settings::skydive_is_open(settings::skydive_state()) },
+        fn() {
+          let title = sf::t("web-pages.skydive.title")
+          let s = settings::skydive_state()
+          if !s.hotkey_enabled {
+            title
+          } else {
+            let effective = if s.hotkey_accel != "" { s.hotkey_accel } else { "Alt+Space" }
+            let hk = settings::skydive_hotkey_label(effective, ui::platform())
+            if hk == "" { title } else { title + " · " + hk }
+          }
+        },
+        fn() {
+          let s = settings::skydive_state_untracked()
+          if s.auth_status == "signed_in" {
+            (settings::skydive_actions().toggle_capsule)()
+          } else {
+            open_settings_at(settings::Route::Skydive)
+          }
+        },
+        fn(k) {
+          sf::icon_node(k.sq, "cursor", rail_icon_size, .By(k.ink), loc="src/sfdesk/rail_node.pion@stillfail") |> ignore
+        },
+      )
+      |> ignore
+    }, loc="src/sfdesk/rail_node.pion@stillfail")
     // settings
     rail_key_node(r, tips, at, fn() { lit_place() == "settings" }, fn() { sf::t("web-pages.settings.title") }, rail_gear, fn(k) {
       sf::icon_node(k.sq, "settings", rail_icon_size, .By(k.ink), loc="src/sfdesk/rail_node.pion@stillfail") |> ignore
