@@ -45,9 +45,11 @@ import os
 from pathlib import Path
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from unittest.mock import patch
 
@@ -802,6 +804,254 @@ class ShardedRunnerTests(unittest.TestCase):
 
     def test_runner(self) -> None:
         self.assertEqual(main(), 0)
+
+
+def _pid_alive(pid: int) -> bool:
+    if pid <= 0:
+        return False
+    try:
+        os.kill(pid, 0)
+        return True
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+
+
+def _wait_for_marker(path: str, proc: subprocess.Popen[str], timeout_s: float = 5.0) -> dict[str, int]:
+    deadline = time.monotonic() + timeout_s
+    while time.monotonic() < deadline:
+        if os.path.isfile(path):
+            try:
+                with open(path, encoding="utf-8") as f:
+                    data = json.load(f)
+                if (
+                    isinstance(data, dict)
+                    and isinstance(data.get("child_pid"), int)
+                    and data["child_pid"] > 0
+                    and isinstance(data.get("grand_pid"), int)
+                    and data["grand_pid"] > 0
+                ):
+                    return data
+            except (OSError, json.JSONDecodeError):
+                pass
+        if proc.poll() is not None:
+            out, err = proc.communicate()
+            raise AssertionError(
+                f"runner exited early (rc={proc.returncode}) before marker {path}\nstdout:\n{out}\nstderr:\n{err}"
+            )
+        time.sleep(0.02)
+    raise AssertionError(f"timed out waiting for marker {path}")
+
+
+def _wait_pid_dead(pid: int, timeout_s: float = 1.5) -> bool:
+    deadline = time.monotonic() + timeout_s
+    while time.monotonic() < deadline:
+        if not _pid_alive(pid):
+            return True
+        time.sleep(0.02)
+    return not _pid_alive(pid)
+
+
+def _force_kill_exact_pid(pid: int | None) -> None:
+    if isinstance(pid, int) and pid > 0 and _pid_alive(pid):
+        try:
+            os.kill(pid, signal.SIGKILL)
+        except (ProcessLookupError, PermissionError):
+            pass
+
+
+def _make_stub_pkg(tmp: str) -> str:
+    pkg = os.path.join(tmp, "sig_pkg")
+    os.makedirs(os.path.join(pkg, "src"))
+    Path(pkg, "pion.toml").write_text('[package]\nname = "sig_selftest"\nversion = "0.1.0"\n')
+    Path(pkg, "src", "alpha_test.pion").write_text('test "sig_alpha" { () }\n')
+    Path(pkg, "src", "beta_test.pion").write_text('test "sig_beta" { () }\n')
+    return pkg
+
+
+class ShardedRunnerSignalTests(unittest.TestCase):
+    def _run_cancel_scenario(
+        self,
+        *,
+        stage: str,
+        sig: int,
+        expected_rc: int,
+        grand_ignore_sigterm: bool = False,
+    ) -> None:
+        with tempfile.TemporaryDirectory(prefix="test-sharded-sig-") as tmp:
+            pkg = _make_stub_pkg(tmp)
+            marker = os.path.join(tmp, "pids.json")
+            invocations = os.path.join(tmp, "invocations.log")
+            stub_pionc = os.path.join(tmp, "stub_pionc.py")
+
+            grand_code = (
+                "import signal, time; signal.signal(signal.SIGTERM, signal.SIG_IGN); time.sleep(60)"
+                if grand_ignore_sigterm
+                else "import time; time.sleep(60)"
+            )
+            child_helper = [
+                "def spawn_and_block():",
+                "    import json, os, subprocess, sys, time",
+                f"    grand = subprocess.Popen([sys.executable, '-c', {grand_code!r}])",
+                "    tmp_marker = os.environ['STUB_MARKER'] + '.tmp'",
+                "    with open(tmp_marker, 'w', encoding='utf-8') as f:",
+                "        json.dump({'child_pid': os.getpid(), 'grand_pid': grand.pid}, f)",
+                "    os.replace(tmp_marker, os.environ['STUB_MARKER'])",
+                "    grand.wait()",
+            ]
+
+            if stage == "build":
+                Path(stub_pionc).write_text("\n".join([
+                    "#!/usr/bin/env python3",
+                    *child_helper,
+                    "spawn_and_block()",
+                ]) + "\n")
+            elif stage == "build_parallel":
+                Path(stub_pionc).write_text("\n".join([
+                    "#!/usr/bin/env python3",
+                    "import json, os, sys",
+                    "args = sys.argv[1:]",
+                    "out = args[args.index('-o') + 1]",
+                    "if 'INVAR_TEST_FPS=120' in args:",
+                    *("    " + ln for ln in child_helper),
+                    "    spawn_and_block()",
+                    "with open(out, 'w', encoding='utf-8') as f:",
+                    "    f.write('#!/usr/bin/env python3\\nimport sys\\nprint(sys.argv[2])\\nfor _ in sys.argv[3:]: print(sys.argv[2])\\n')",
+                    "os.chmod(out, 0o755)",
+                    "entry = {'package': 'sig_selftest', 'binary': out, 'env': {}, 'tests': ['sig_alpha', 'sig_beta'], 'selected': [0, 1]}",
+                    "print(json.dumps({'ok': True, 'no_run': True, 'binaries': [entry]}))",
+                ]) + "\n")
+            else:
+                testbin_body = "\n".join([
+                    "#!/usr/bin/env python3",
+                    "import os, sys",
+                    "with open(os.environ['STUB_INVOCATIONS'], 'a', encoding='utf-8') as f:",
+                    "    f.write(f'{os.getpid()} {sys.argv[3:]}\\n')",
+                    *child_helper,
+                    "spawn_and_block()",
+                ]) + "\n"
+                Path(stub_pionc).write_text("\n".join([
+                    "#!/usr/bin/env python3",
+                    "import json, os, sys",
+                    "args = sys.argv[1:]",
+                    "out = args[args.index('-o') + 1]",
+                    f"with open(out, 'w', encoding='utf-8') as f: f.write({testbin_body!r})",
+                    "os.chmod(out, 0o755)",
+                    "entry = {'package': 'sig_selftest', 'binary': out, 'env': {}, 'tests': ['sig_alpha', 'sig_beta'], 'selected': [0, 1]}",
+                    "print(json.dumps({'ok': True, 'no_run': True, 'binaries': [entry]}))",
+                ]) + "\n")
+            os.chmod(stub_pionc, 0o755)
+
+            env = os.environ.copy()
+            env.update({
+                "PIONC": stub_pionc,
+                "STUB_MARKER": marker,
+                "STUB_INVOCATIONS": invocations,
+            })
+
+            proc: subprocess.Popen[str] | None = None
+            marker_data: dict[str, int] | None = None
+            timed_out = False
+            elapsed = -1.0
+            rc: int | None = None
+            stdout = ""
+            stderr = ""
+            try:
+                cmd = [sys.executable, RUNNER, pkg, "--shard", "1/1", "--chunk-size", "2", "--jobs", "1"]
+                if stage == "build_parallel":
+                    cmd.extend(["--fps", "60,120"])
+                proc = subprocess.Popen(
+                    cmd,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                    text=True,
+                    env=env,
+                )
+                marker_data = _wait_for_marker(marker, proc, timeout_s=5.0)
+                self.assertTrue(_pid_alive(marker_data["child_pid"]))
+                self.assertTrue(_pid_alive(marker_data["grand_pid"]))
+                t0 = time.monotonic()
+                if proc.pid and proc.pid > 0:
+                    os.kill(proc.pid, sig)
+                try:
+                    rc = proc.wait(timeout=5.0)
+                except subprocess.TimeoutExpired:
+                    timed_out = True
+                elapsed = time.monotonic() - t0
+            finally:
+                if timed_out and proc is not None and proc.poll() is None and proc.pid and proc.pid > 0:
+                    _force_kill_exact_pid(proc.pid)
+                    try:
+                        proc.wait(timeout=2.0)
+                    except subprocess.TimeoutExpired:
+                        pass
+                if marker_data is None and os.path.isfile(marker):
+                    try:
+                        with open(marker, encoding="utf-8") as f:
+                            marker_data = json.load(f)
+                    except (OSError, json.JSONDecodeError):
+                        marker_data = None
+                child_alive_after = _wait_pid_dead(marker_data["child_pid"], 1.0) is False if marker_data else False
+                grand_alive_after = _wait_pid_dead(marker_data["grand_pid"], 1.0) is False if marker_data else False
+                if marker_data:
+                    _force_kill_exact_pid(marker_data.get("grand_pid"))
+                    _force_kill_exact_pid(marker_data.get("child_pid"))
+                    _wait_pid_dead(marker_data.get("grand_pid", 0), 1.0)
+                    _wait_pid_dead(marker_data.get("child_pid", 0), 1.0)
+                if proc is not None:
+                    try:
+                        if proc.stdout is not None:
+                            stdout = proc.stdout.read()
+                            proc.stdout.close()
+                        if proc.stderr is not None:
+                            stderr = proc.stderr.read()
+                            proc.stderr.close()
+                    except Exception:
+                        pass
+
+            self.assertFalse(timed_out, f"{stage} {sig} hung past 5.0s\nstdout:\n{stdout}\nstderr:\n{stderr}")
+            self.assertLess(elapsed, 5.0, f"{stage} {sig} took {elapsed:.2f}s")
+            self.assertEqual(rc, expected_rc, f"{stage} {sig} rc={rc} want={expected_rc}\nstdout:\n{stdout}\nstderr:\n{stderr}")
+            self.assertIsNotNone(marker_data)
+            self.assertFalse(child_alive_after, f"{stage} {sig} left child pid {marker_data['child_pid']} alive")
+            self.assertFalse(grand_alive_after, f"{stage} {sig} left grandchild pid {marker_data['grand_pid']} alive")
+            if stage == "chunk":
+                self.assertNotIn("::error::FAIL", stdout)
+                with open(invocations, encoding="utf-8") as f:
+                    lines = [ln.strip() for ln in f if ln.strip()]
+                self.assertEqual(len(lines), 1, f"expected no single-test isolation retry, got invocations={lines}")
+            else:
+                self.assertNotIn("FAIL: pionc test --no-run failed", stderr)
+
+    def test_chunk_sigterm_cleans_process_group_without_retry(self) -> None:
+        self._run_cancel_scenario(stage="chunk", sig=signal.SIGTERM, expected_rc=143)
+
+    def test_chunk_sigint_cleans_sigterm_ignoring_grandchild(self) -> None:
+        self._run_cancel_scenario(stage="chunk", sig=signal.SIGINT, expected_rc=130, grand_ignore_sigterm=True)
+
+    def test_build_sigterm_cleans_pionc_process_group(self) -> None:
+        self._run_cancel_scenario(stage="build", sig=signal.SIGTERM, expected_rc=143)
+
+    def test_parallel_build_sigterm_cleans_pionc_process_group(self) -> None:
+        self._run_cancel_scenario(stage="build_parallel", sig=signal.SIGTERM, expected_rc=143)
+
+    def test_in_process_run_runner_restores_signal_handlers(self) -> None:
+        orig_term = signal.getsignal(signal.SIGTERM)
+        orig_int = signal.getsignal(signal.SIGINT)
+        sentinel_term = lambda _s, _f: None
+        sentinel_int = lambda _s, _f: None
+        signal.signal(signal.SIGTERM, sentinel_term)
+        signal.signal(signal.SIGINT, sentinel_int)
+        try:
+            with tempfile.TemporaryDirectory(prefix="test-sharded-restore-") as tmp:
+                r = run_runner([os.path.join(tmp, "missing_pkg"), "--shard", "1/1"], os.environ.copy())
+                self.assertEqual(r.returncode, 2)
+                self.assertIs(signal.getsignal(signal.SIGTERM), sentinel_term)
+                self.assertIs(signal.getsignal(signal.SIGINT), sentinel_int)
+        finally:
+            signal.signal(signal.SIGTERM, orig_term)
+            signal.signal(signal.SIGINT, orig_int)
 
 
 if __name__ == "__main__":
