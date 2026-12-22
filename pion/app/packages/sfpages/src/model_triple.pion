@@ -1329,6 +1329,8 @@ fn triple_body_node(b : view::View, src : sfbase::Source, station : String, of :
     pick_draft(src, station, of, contents, ({ let pairs : Array[(String, codec::Json)] = [("context", if k == "" { codec::Json::Null } else { codec::Json::String(k) })]; collections::ordered_map_from_array(pairs) }))
   }
   let has_params = fn() { !all_efforts().is_empty() || has_speed() || !all_contexts().is_empty() }
+  // (more than a few: one row saying the one picked, the rest in a menu beside it, triple_choice_menu_node)
+  let contexts_folded = fn() { all_contexts().length() > triple_contexts_flat }
   let search_step = fn(delta : Int) {
     guard signals::untracked(searching) else { return }
     let n = signals::untracked(listed).length()
@@ -2305,7 +2307,9 @@ fn triple_body_node(b : view::View, src : sfbase::Source, station : String, of :
           side
           .shrink(.Is(1.0), loc="src/sfpages/model_triple.pion@stillfail")
           .min_height(.Is(Some(0.0)), loc="src/sfpages/model_triple.pion@stillfail")
-          .max_width(.By(fn() { Some(if browsing_makers() { room_w() } else { beside_w() }) }), loc="src/sfpages/model_triple.pion@stillfail")
+          // (never short of the panel: where its foot, or a level it was at, holds it wider, the models take the rest
+          // rather than an empty strip beside the parameters, 2026-12-22 「右边为啥空了一块」)
+          .max_width(.By(fn() { Some(if browsing_makers() { room_w() } else { sf::dmax(beside_w(), under_w.get()) }) }), loc="src/sfpages/model_triple.pion@stillfail")
           // Size all three columns together before any of their contents have to wrap.
           .width(.By(fn() {
             if !browsing_makers() {
@@ -2363,7 +2367,7 @@ fn triple_body_node(b : view::View, src : sfbase::Source, station : String, of :
             // (its sections end to end: the room round each line its box's own, as far over it as under it)
             let param_cap = fn() {
               let scale = col.words_scale()
-              let rows = all_efforts().length() + (if has_speed() { all_speeds().length() } else { 0 }) + all_contexts().length()
+              let rows = all_efforts().length() + (if has_speed() { all_speeds().length() } else { 0 }) + (if contexts_folded() { 1 } else { all_contexts().length() })
               let sections = (if !all_efforts().is_empty() { 1 } else { 0 }) + (if has_speed() { 1 } else { 0 }) + (if !all_contexts().is_empty() { 1 } else { 0 })
               let line = sf::theme().t.ui_line
               let row_pad = 2.0 * ui::Space::px(.S1)
@@ -2391,7 +2395,11 @@ fn triple_body_node(b : view::View, src : sfbase::Source, station : String, of :
               }, loc="src/sfpages/model_triple.pion@stillfail")
               sc.show(at_once=true, fn() { !all_contexts().is_empty() }, fn(sec) {
                 param_section(sec, h_context, fn() { all_efforts().is_empty() && !has_speed() }, fn(sec) {
-                  triple_choices_node(sec, h_context, all_contexts, context_now, pick_context)
+                  if contexts_folded() {
+                    triple_choice_menu_node(sec, h_context, all_contexts, context_now, pick_context)
+                  } else {
+                    triple_choices_node(sec, h_context, all_contexts, context_now, pick_context)
+                  }
                 })
               }, loc="src/sfpages/model_triple.pion@stillfail")
             }, loc="src/sfpages/model_triple.pion@stillfail")
@@ -2695,6 +2703,9 @@ fn triple_run_chips(row : view::View, src : sfbase::Source, station : String, of
           _ => if sheet { triple_cell_name } else { triple_who_name }
         }
       })
+      // (beside what opened it, a long account's name cut short in its chip rather than the panel held wider than its
+      // columns over an empty strip, 2026-12-22 「右边为啥空了一块」; whole in the accounts' menu it opens)
+      if !sheet { who.max_width(.Is(Some(triple_who_most)), loc="src/sfpages/model_triple.pion@stillfail") |> ignore }
       // (asked from elsewhere: opened as it is seen)
       if triple.accounts_asked {
         who.at_moment(who.cause_at(), fn() { accounts(.Node(who)) }, loc="src/sfpages/model_triple.pion@stillfail") |> ignore
@@ -3830,6 +3841,42 @@ fn triple_choices_node(parent : view::View, label : String, choices : () -> Arra
         Option::None => ()
       }
     }
+  }, loc="src/sfpages/model_triple.pion@stillfail")
+  |> ignore
+}
+
+///|
+/// Many choices of a rarely changed setting (how much context) in node `parent`, called `label`: one row saying the one
+/// picked, its chevron pointing where the rest open, a menu of all of them beside it at a press, so the column of how it
+/// runs is never taller than the panel and never scrolls under its other choices (2026-12-22 「右边为啥空了一块」).
+fn triple_choice_menu_node(parent : view::View, label : String, choices : () -> Array[(String, String)], now : () -> String, pick : (String) -> Unit) -> Unit {
+  let said = fn() {
+    let k = now()
+    let mut w = ""
+    for c in choices() {
+      if c.0 == k {
+        w = c.1
+        break
+      }
+    }
+    w
+  }
+  sf::action_box_node(parent, fn() { label + " " + said() }, fn(n) {
+    let k = signals::untracked(now)
+    let items = collections::arr_map(signals::untracked(choices), fn(c) { Some(sf::menu_item_of(c.1, fn() { pick(c.0) }, chosen=c.0 == k)) })
+    sf::menu(items, from=.Node(n), title=label, side=.Right, along=.Start)
+  }, fn(b) {
+    sf::style_node(b, fn() { triple_option_look() }, loc="src/sfpages/model_triple.pion@stillfail")
+    b.min_width(.Is(Some(0.0)), loc="src/sfpages/model_triple.pion@stillfail") |> ignore
+    sf::hover_ground_node(b, extra=fn() { true }, lit=Some(fn() { sf::lit_node(b) }))
+    motion::press_feel(b, hovers=false, loc="src/sfpages/model_triple.pion@stillfail") |> ignore
+    sf::words_node(b, said, fn() { triple_picked }, loc="src/sfpages/model_triple.pion@stillfail").cuts(.Is(true), loc="src/sfpages/model_triple.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/model_triple.pion@stillfail").allow_ellipsis(.Is(true), loc="src/sfpages/model_triple.pion@stillfail") |> ignore
+    b.box(fn(e) {
+      sf::style_node(e, fn() { triple_end() }, in_row=true, loc="src/sfpages/model_triple.pion@stillfail")
+      e.basis(.Is(Option::None), loc="src/sfpages/model_triple.pion@stillfail").shrink(.Is(0.0), loc="src/sfpages/model_triple.pion@stillfail") |> ignore
+      sf::icon_node(e, "chevron-right", 14.0, .By(fn() { sf::theme().p.muted }), loc="src/sfpages/model_triple.pion@stillfail") |> ignore
+    }, loc="src/sfpages/model_triple.pion@stillfail")
+    |> ignore
   }, loc="src/sfpages/model_triple.pion@stillfail")
   |> ignore
 }

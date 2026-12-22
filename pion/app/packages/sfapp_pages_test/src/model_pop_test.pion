@@ -1322,6 +1322,63 @@ test "wide: the model panel's lines meet each other and its edges, at its first 
 }
 
 ///|
+/// `newchat-model` beside its control with its pick as the core says it, then `change` made to it.
+fn model_pop_with(change : (collections::OrderedMap[String, codec::Json]) -> Unit) -> ui::Tester {
+  let base = sfapp::fixture_app("newchat-model")
+  let src : sfbase::Source = sfbase::Source::{ ..base, topic_read: fn(name, params) {
+    settings::fixture_followed()
+    let snap = base.topic(name, params).get().snapshot()
+    match (name, snap.value) {
+      ("pick", Some(codec::Json::Object(o))) => {
+        let m = o.copy()
+        change(m)
+        sfbase::Topic::{ ..snap, value: Some(codec::Json::Object(m)) }
+      }
+      _ => snap
+    }
+  } }
+  let t = ui::Tester::new(fn(c) { sfapp::view(c, src) }, tree=sfapp::app_tree(src), w=1280.0, h=800.0, platform=0, loc="src/sfapp_pages_test/model_pop_test.pion:1330@stillfail")
+  t.run_for(sfapptest::squeeze_opening)
+  t
+}
+
+///|
+fn many_contexts(m : collections::OrderedMap[String, codec::Json]) -> Unit {
+  m.set("contexts", codec::Json::Array(collections::arr_map([("", "完整 · 1M"), ("200000", "200K"), ("300000", "300K"), ("400000", "400K"), ("500000", "500K"), ("600000", "600K"), ("800000", "800K")], fn(c) {
+    codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String(c.0)), ("text", codec::Json::String(c.1))]))
+  })))
+  m.set("efforts", codec::Json::Array(collections::arr_map(["low", "medium", "high", "xhigh", "max"], fn(e) { codec::Json::String(e) })))
+}
+
+///|
+test "wide: many contexts are one row beside how hard it thinks, the rest in a menu beside it; the column never scrolls" {
+  let t = model_pop_with(many_contexts)
+  first_level_lines_meet(t, "many contexts")
+  if t.query(.Radio, label="400K").is_some() { panic("many contexts laid out flat") }
+  let (px, py, pw, ph) = t.get(view::Role::Dialog).rect
+  let row = t.get(.Button, label="上下文 完整 · 1M").rect
+  if !(row.1 + row.3 <= py + ph && row.0 + row.2 <= px + pw) { panic("the context row outside the panel") }
+  t.click(.Button, label="上下文 完整 · 1M")
+  t.run_for(ui::move_most_ms)
+  t.click(.MenuItemRadio, label="400K")
+  t.run_for(sfapptest::squeeze_opening)
+  if !(sffixture::new_fix.d_context == "400000") { panic("assert_eq failed: picked from the menu \{sffixture::new_fix.d_context}") }
+  if t.query(.Dialog).is_none() { panic("the panel shut as a context was picked") }
+}
+
+///|
+test "wide: a long account's name at the foot never holds the panel wider than its columns" {
+  let w0 = model_pop_with(many_contexts).get(view::Role::Dialog).rect.2
+  let t = model_pop_with(fn(m) {
+    many_contexts(m)
+    m.set("who", codec::Json::String("Claude Max 订阅 · lin 的个人账号 · 备用 · 团队共享 · 每周额度 84% · 5 小时窗口 100%"))
+  })
+  let w1 = t.get(view::Role::Dialog).rect.2
+  if !near(w1, w0) { panic("assert_eq failed: the panel \{dmath::format_double_shortest(w1)} wide, \{dmath::format_double_shortest(w0)} with a short name") }
+  first_level_lines_meet(t, "long account")
+}
+
+///|
 test "small: in the model sheet the line under its models runs as far as the sheet foot's line, side to side" {
   for lang in ["zh", "en"] {
     for scale in [1.0, 1.3] {
