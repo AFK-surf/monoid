@@ -115,25 +115,25 @@ struct SourceKeptOne[T] {
 
 ///|
 fn SourceKept::read[T](self : SourceKept[T], source : Source, key : String, getter : (Option[T]) -> T, same~ : (T, T) -> Bool) -> T {
-  let entries = match collections::ordered_map_get_mapkey(self.kept, key) {
-    Some(entries) => entries
-    Option::None => {
-      let entries = []
-      self.kept.set(key, entries)
-      entries
-    }
-  }
-  let one = match collections::arr_search_by(entries, fn(entry) { physical_equal(entry.source, source) }) {
-    Some(i) => {
-      let found = entries[i]
-      if i != entries.length() - 1 {
-        collections::arr_remove(entries, i) |> ignore
+  let existing = match collections::ordered_map_get_mapkey(self.kept, key) {
+    Some(entries) =>
+    match collections::arr_search_by(entries, fn(entry) { physical_equal(entry.source, source) }) {
+      Some(i) => {
+        let found = entries[i]
+        if i != entries.length() - 1 {
+          collections::arr_remove(entries, i) |> ignore
 
-        entries.push(found)
+          entries.push(found)
+        }
+        Some(found)
       }
-      found
+      None => Option::None
     }
-    None => {
+    Option::None => Option::None
+  }
+  let one = match existing {
+    Some(found) => found
+    Option::None => {
       // (those nothing follows let go once there are twice as many as were left the last time, so making n costs O(n) in
       // all; where no getter is working one out, whose own is not followed yet)
       if kept_working.v == 0 && kept_count.made >= 2 * kept_count.left &&
@@ -157,7 +157,16 @@ fn SourceKept::read[T](self : SourceKept[T], source : Source, key : String, gett
         epoch: epoch,
         stale: stale,
       }
-      entries.push(made)
+      // Look up or recreate the bucket after sweep, since sweeping an unwatched entry removes `key` from `self.kept`.
+      let target = match collections::ordered_map_get_mapkey(self.kept, key) {
+        Some(entries) => entries
+        Option::None => {
+          let entries = []
+          self.kept.set(key, entries)
+          entries
+        }
+      }
+      target.push(made)
       kept_count.made += 1
       if !self.listed {
         self.listed = true

@@ -262,35 +262,70 @@ pub fn subchats_summary_mark_node(parent : view::View, tone : () -> String) -> U
 }
 
 ///|
+#derive(Eq)
+struct SubchatsCounts {
+  total : Int
+  running : Int
+  show_done : Bool
+  done : Int
+  need : Int
+}
+
+///|
+fn subchats_counts_of(opened : Array[sfbase::OpenedChat]) -> SubchatsCounts {
+  let mut total = 0
+  let mut running = 0
+  let mut done = 0
+  let mut need = 0
+  let mut has_active = false
+  for o in opened {
+    if !o.led {
+      continue
+    }
+    total += 1
+    if !o.archived {
+      match sfbase::opened_tone(o) {
+        "busy" | "waiting" => running += 1
+        "wait" => need += 1
+        _ => ()
+      }
+      if subchat_is_done(o) {
+        done += 1
+      } else {
+        has_active = true
+      }
+    }
+  }
+  SubchatsCounts::{ total, running, show_done: !has_active && done > 0, done, need }
+}
+
+///|
 /// Live running / waiting counts as separate nodes (never `·`-joined), shared by the popover header, side panel, and
 /// Small sheet `head_end`. Uses the top-level chat mark palette's contrast-safe inks (`warn_ink` for busy/yellow,
 /// `blue` for wait/blue) so counts match the row marks below them.
 pub fn subchats_counts_node(parent : view::View, opened : () -> Array[sfbase::OpenedChat]) -> Unit {
-  let subchats = fn() { led_subchats(opened()) }
-  let running_count = fn() { subchats_running_count(subchats()) }
-  let need_count = fn() { subchats_need_count(subchats()) }
-  parent.box(fn(counts) {
-    sf::style_node(counts, fn() { subchats_counts() }, in_row=true, loc="src/sfpages/subchats_node.pion@stillfail")
+  let counts = signals::computed(fn(_) { subchats_counts_of(opened()) }, loc="src/sfpages/subchats_node.pion@stillfail")
+  parent.box(fn(counts_v) {
+    sf::style_node(counts_v, fn() { subchats_counts() }, in_row=true, loc="src/sfpages/subchats_node.pion@stillfail")
     // (how many it leads in all, first: what the counts after it are of)
-    counts.show(at_once=true, fn() { subchats().length() > 1 }, fn(all) {
-      sf::words_node(all, fn() { sf::t("web-pages.chat.subchatsTotal", args=[("n", subchats().length().to_string())]) }, fn() { subchats_count_words }, loc="src/sfpages/subchats_node.pion@stillfail")
+    counts_v.show(at_once=true, fn() { counts.get().total > 1 }, fn(all) {
+      sf::words_node(all, fn() { sf::t("web-pages.chat.subchatsTotal", args=[("n", counts.get().total.to_string())]) }, fn() { subchats_count_words }, loc="src/sfpages/subchats_node.pion@stillfail")
       .ink(.By(fn() { sf::theme().p.muted }), loc="src/sfpages/subchats_node.pion@stillfail")
       |> ignore
     }, loc="src/sfpages/subchats_node.pion@stillfail")
-    counts.show(at_once=true, fn() { running_count() > 0 }, fn(rn) {
-      sf::words_node(rn, fn() { sf::t("web-pages.chat.subchatsRunning", args=[("n", running_count().to_string())]) }, fn() { subchats_count_words }, loc="src/sfpages/subchats_node.pion@stillfail")
+    counts_v.show(at_once=true, fn() { counts.get().running > 0 }, fn(rn) {
+      sf::words_node(rn, fn() { sf::t("web-pages.chat.subchatsRunning", args=[("n", counts.get().running.to_string())]) }, fn() { subchats_count_words }, loc="src/sfpages/subchats_node.pion@stillfail")
       .ink(.By(fn() { sf::theme().p.warn_ink }), loc="src/sfpages/subchats_node.pion@stillfail")
       |> ignore
     }, loc="src/sfpages/subchats_node.pion@stillfail")
     // (none at work: how many are done, quietly)
-    let done_count = fn() { collections::arr_filter(subchats(), fn(o) { subchat_is_done(o) }).length() }
-    counts.show(at_once=true, fn() { subchats_lead_kind(subchats()) != 0 && done_count() > 0 }, fn(idle) {
-      sf::words_node(idle, fn() { sf::t("web-pages.chat.subchatsDoneCount", args=[("n", done_count().to_string())]) }, fn() { subchats_count_words }, loc="src/sfpages/subchats_node.pion@stillfail")
+    counts_v.show(at_once=true, fn() { counts.get().show_done }, fn(idle) {
+      sf::words_node(idle, fn() { sf::t("web-pages.chat.subchatsDoneCount", args=[("n", counts.get().done.to_string())]) }, fn() { subchats_count_words }, loc="src/sfpages/subchats_node.pion@stillfail")
       .ink(.By(fn() { sf::theme().p.muted }), loc="src/sfpages/subchats_node.pion@stillfail")
       |> ignore
     }, loc="src/sfpages/subchats_node.pion@stillfail")
-    counts.show(at_once=true, fn() { need_count() > 0 }, fn(nn) {
-      sf::words_node(nn, fn() { sf::t("web-pages.chat.subchatsNeed", args=[("n", need_count().to_string())]) }, fn() { subchats_count_words }, loc="src/sfpages/subchats_node.pion@stillfail")
+    counts_v.show(at_once=true, fn() { counts.get().need > 0 }, fn(nn) {
+      sf::words_node(nn, fn() { sf::t("web-pages.chat.subchatsNeed", args=[("n", counts.get().need.to_string())]) }, fn() { subchats_count_words }, loc="src/sfpages/subchats_node.pion@stillfail")
       .ink(.By(fn() { sf::theme().p.blue }), loc="src/sfpages/subchats_node.pion@stillfail")
       |> ignore
     }, loc="src/sfpages/subchats_node.pion@stillfail")
@@ -310,33 +345,33 @@ pub fn subchats_list_node(v : view::View, opened : () -> Array[sfbase::OpenedCha
   let fills = match fills { Some(x) => x, None => false }
   let include_opened = match include_opened { Some(x) => x, None => false }
 
-  let led = fn() { led_subchats(opened()) }
+  let led = signals::computed(fn(_) { led_subchats(opened()) }, loc="src/sfpages/subchats_node.pion@stillfail")
   // (the station this chat runs on: a sub-chat on it shows no station mark)
   let here = match chat { Some(c) => c.station, None => "" }
   let now = match src { Some(s) => Some(s.now), Option::None => Option::None }
-  let other = fn() { if include_opened { collections::arr_filter(opened(), fn(o) { !o.led }) } else { [] } }
-  let subchats = fn() {
-    let l = led()
+  let other = signals::computed(fn(_) { if include_opened { collections::arr_filter(opened(), fn(o) { !o.led }) } else { [] } }, loc="src/sfpages/subchats_node.pion@stillfail")
+  let subchats = signals::computed(fn(_) {
+    let l = led.get()
     if include_opened && l.is_empty() {
-      other()
+      other.get()
     } else {
       l
     }
-  }
-  let extra_other = fn() { if include_opened && !led().is_empty() { other() } else { [] } }
-  let all_items = fn() { if include_opened { opened() } else { led() } }
-  let done = fn() { collections::arr_filter(subchats(), fn(o) { subchat_is_done(o) }) }
-  let archived = fn() { collections::arr_filter(subchats(), fn(o) { o.archived }) }
+  }, loc="src/sfpages/subchats_node.pion@stillfail")
+  let extra_other = signals::computed(fn(_) { if include_opened && !led.get().is_empty() { other.get() } else { [] } }, loc="src/sfpages/subchats_node.pion@stillfail")
+  let all_items = signals::computed(fn(_) { if include_opened { opened() } else { led.get() } }, loc="src/sfpages/subchats_node.pion@stillfail")
+  let done = signals::computed(fn(_) { collections::arr_filter(subchats.get(), fn(o) { subchat_is_done(o) }) }, loc="src/sfpages/subchats_node.pion@stillfail")
+  let archived = signals::computed(fn(_) { collections::arr_filter(subchats.get(), fn(o) { o.archived }) }, loc="src/sfpages/subchats_node.pion@stillfail")
   // Folded until pressed; the finished ones led with, the latest until pressed
   let done_open : signals::Signal[Bool] = signals::signal(false)
   let archived_open : signals::Signal[Bool] = signals::signal(false)
   let other_open : signals::Signal[Bool] = signals::signal(false)
   let done_more : signals::Signal[Bool] = signals::signal(false)
   let archived_more : signals::Signal[Bool] = signals::signal(false)
-  let lead_kind = fn() { subchats_lead_kind(subchats()) }
+  let lead_kind = signals::computed(fn(_) { subchats_lead_kind(subchats.get()) }, loc="src/sfpages/subchats_node.pion@stillfail")
   let more_of = fn(kind : Int) { if kind == 2 { archived_more } else { done_more } }
-  let more_open = fn() { lead_kind() != 0 && more_of(lead_kind()).get() }
-  let lead = fn() { subchats_lead(subchats(), more_open()) }
+  let more_open = fn() { lead_kind.get() != 0 && more_of(lead_kind.get()).get() }
+  let lead = signals::computed(fn(_) { subchats_lead(subchats.get(), more_open()) }, loc="src/sfpages/subchats_node.pion@stillfail")
   let scroll : Option[view::Scroll] = if scroll_most is Some(_) || fills {
     Some(view::Scroll::new())
   } else {
@@ -351,7 +386,7 @@ pub fn subchats_list_node(v : view::View, opened : () -> Array[sfbase::OpenedCha
     v.box(fn(head) {
       sf::style_node(head, fn() { subchats_head() }, loc="src/sfpages/subchats_node.pion@stillfail")
       sf::words_node(head, fn() { sf::t("web-pages.chat.subchats") }, fn() { subchats_head_title }, loc="src/sfpages/subchats_node.pion@stillfail") |> ignore
-      subchats_counts_node(head, opened)
+      subchats_counts_node(head, fn() { all_items.get() })
     }, loc="src/sfpages/subchats_node.pion@stillfail")
     |> ignore
     match scroll {
@@ -367,7 +402,7 @@ pub fn subchats_list_node(v : view::View, opened : () -> Array[sfbase::OpenedCha
   let render_body = fn(host : view::View) {
     match scroll {
       Some(sc) =>
-      host.show(at_once=true, fn() { all_items().length() > 0 }, fn(sw) {
+      host.show(at_once=true, fn() { all_items.get().length() > 0 }, fn(sw) {
         sf::style_node(sw, fn() { subchats_search_wrap() }, loc="src/sfpages/subchats_node.pion@stillfail")
         let field_view = sf::search_input_node(sw, search_field, fn() { sf::t("web-pages.chat.subchatsSearch") }, at=sf::ListAt::Side, edited=fn(s) { query.set(s) }, cleared=fn() { query.set("") }, escape=fn() {
           if search_field.text() != "" {
@@ -386,7 +421,7 @@ pub fn subchats_list_node(v : view::View, opened : () -> Array[sfbase::OpenedCha
     host.pick(at_once=true, fn() { query_trimmed() != "" }, fn(zone, filtering) {
       if filtering {
         let hit_key = fn(h : sfbase::SubchatHit) { h.opened.chat.station + "\u{1}" + h.opened.chat.session }
-        let res = signals::computed(fn(_) { subchats_search_results(src, chat, all_items, include_opened, query_trimmed()) }, loc="src/sfpages/subchats_node.pion@stillfail")
+        let res = signals::computed(fn(_) { subchats_search_results(src, chat, fn() { all_items.get() }, include_opened, query_trimmed()) }, loc="src/sfpages/subchats_node.pion@stillfail")
         let hits = fn() { res.get().0 }
         let reading = fn() { res.get().1 }
         let by_hit = zone.keyed_by(hits, hit_key)
@@ -417,7 +452,7 @@ pub fn subchats_list_node(v : view::View, opened : () -> Array[sfbase::OpenedCha
         }, loc="src/sfpages/subchats_node.pion@stillfail")
         return
       }
-      zone.pick(at_once=true, fn() { subchats().length() == 0 }, fn(body, empty) {
+      zone.pick(at_once=true, fn() { subchats.get().length() == 0 }, fn(body, empty) {
         if empty {
           body.box(fn(e) {
             sf::style_node(e, fn() { subchats_empty() }, loc="src/sfpages/subchats_node.pion@stillfail")
@@ -427,19 +462,19 @@ pub fn subchats_list_node(v : view::View, opened : () -> Array[sfbase::OpenedCha
           return
         }
         let key_of = fn(o : sfbase::OpenedChat) { o.chat.station + "\u{1}" + o.chat.session }
-        let by_key = body.keyed_by(all_items, key_of)
+        let by_key = body.keyed_by(fn() { all_items.get() }, key_of)
         body.box(fn(list) {
           sf::style_node(list, fn() { subchats_list() }, loc="src/sfpages/subchats_node.pion@stillfail")
           list.box(fn(g) {
             sf::style_node(g, fn() { subchats_group() }, loc="src/sfpages/subchats_node.pion@stillfail")
-            g.each(fn() { collections::arr_map(lead().0, key_of) }, fn(k) { k }, fn(row, k) {
+            g.each(fn() { collections::arr_map(lead.get().0, key_of) }, fn(k) { k }, fn(row, k) {
               let id = k.untracked()
               subchat_row_node(row, fn() { by_key.get(id) }, here=here, now?=now, close?=close)
             }, loc="src/sfpages/subchats_node.pion@stillfail")
             // (the finished ones past the latest, shown or folded back in place)
-            g.show(at_once=true, fn() { lead().1 > 0 }, fn(m) {
-              subchats_more_node(m, fn() { lead().1 }, more_open, fn() {
-                let more = more_of(signals::untracked(lead_kind))
+            g.show(at_once=true, fn() { lead.get().1 > 0 }, fn(m) {
+              subchats_more_node(m, fn() { lead.get().1 }, more_open, fn() {
+                let more = more_of(signals::untracked(fn() { lead_kind.get() }))
                 let folding = more.untracked()
                 more.set(!folding)
                 // (folded back, what it shows is the latest again, from the top: the press, under the last of all of
@@ -453,10 +488,10 @@ pub fn subchats_list_node(v : view::View, opened : () -> Array[sfbase::OpenedCha
           }, loc="src/sfpages/subchats_node.pion@stillfail")
           |> ignore
           // (what it does not lead with, folded under it: 6 under what it leads with, the heads 2 apart as its rows are)
-          let folds_done = fn() { if lead_kind() == 0 { done() } else { [] } }
-          let folds_archived = fn() { if lead_kind() != 2 { archived() } else { [] } }
+          let folds_done = fn() { if lead_kind.get() == 0 { done.get() } else { [] } }
+          let folds_archived = fn() { if lead_kind.get() != 2 { archived.get() } else { [] } }
           // (a hairline between what it leads with and what folds under it, only while something folds there)
-          list.show(at_once=true, fn() { folds_done().length() > 0 || folds_archived().length() > 0 || extra_other().length() > 0 }, fn(sec) {
+          list.show(at_once=true, fn() { folds_done().length() > 0 || folds_archived().length() > 0 || extra_other.get().length() > 0 }, fn(sec) {
             sf::style_node(sec, fn() { subchats_list() }, loc="src/sfpages/subchats_node.pion@stillfail")
             sec.box(fn(l) { sf::style_node(l, fn() { subchats_sec_line() }, loc="src/sfpages/subchats_node.pion@stillfail") }, loc="src/sfpages/subchats_node.pion@stillfail") |> ignore
             sec.box(fn(heads) {
@@ -464,7 +499,7 @@ pub fn subchats_list_node(v : view::View, opened : () -> Array[sfbase::OpenedCha
               subchats_collapsible_group_node(heads, fn() { sf::t("web-pages.chat.subchatsDone") }, "check", folds_done, done_open, fn() { false }, key_of, by_key, here, now?=now, close?=close)
               subchats_collapsible_group_node(heads, fn() { sf::t("web-pages.chat.subchatsArchived") }, "archive", folds_archived, archived_open, // (spaced only from an open 已完成 above it: under a folded one the two heads stand as rows of one list)
                 fn() { folds_done().length() > 0 && done_open.get() }, key_of, by_key, here, now?=now, close?=close)
-              subchats_collapsible_group_node(heads, fn() { sf::t("web-pages.chat.subchatsOther") }, "spawned", extra_other, other_open, fn() {
+              subchats_collapsible_group_node(heads, fn() { sf::t("web-pages.chat.subchatsOther") }, "spawned", fn() { extra_other.get() }, other_open, fn() {
                 (folds_done().length() > 0 && done_open.get()) ||
                 (folds_archived().length() > 0 && archived_open.get())
               }, key_of, by_key, here, now?=now, close?=close)
@@ -504,7 +539,7 @@ pub fn subchats_list_node(v : view::View, opened : () -> Array[sfbase::OpenedCha
   }
   match in_panel {
     Some(open_panel) =>
-    v.show(at_once=true, fn() { subchats().length() > 0 }, fn(foot) {
+    v.show(at_once=true, fn() { subchats.get().length() > 0 }, fn(foot) {
       sf::style_node(foot, fn() { subchats_foot() }, loc="src/sfpages/subchats_node.pion@stillfail")
       foot.box(fn(l) { sf::style_node(l, fn() { subchats_divider() }, loc="src/sfpages/subchats_node.pion@stillfail") }, loc="src/sfpages/subchats_node.pion@stillfail") |> ignore
       let words = fn() { sf::t("web-main.jobs.inPanel") }

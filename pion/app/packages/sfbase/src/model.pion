@@ -236,10 +236,57 @@ pub fn subchats_all_params(r : ChatRef) -> collections::OrderedMap[String, codec
 }
 
 ///|
+struct SubchatsAllRead {
+  raw : codec::Json
+  read : Array[(codec::Json, OpenedChat)]
+  opened : Array[OpenedChat]
+}
+
+fn subchat_item_key(j : codec::Json) -> String {
+  settings::text(Some(j), "station") + "\u{1}" + settings::text(Some(j), "session")
+}
+
+fn subchats_all_read_work(v : codec::Json, was : Option[SubchatsAllRead]) -> SubchatsAllRead {
+  match was {
+    Some(prev) if physical_equal(prev.raw, v) => return prev
+    _ => ()
+  }
+  match v {
+    codec::Json::Object(_) => ()
+    _ => {
+      return SubchatsAllRead::{ raw: v, read: [], opened: [] }
+    }
+  }
+  let jsons = settings::items(Some(v), "items")
+  let prev_read = match was {
+    Some(prev) => prev.read
+    Option::None => []
+  }
+  let read = made_again(jsons, prev_read, subchat_item_key, fn(j) { opened_item_of(Some(j)) })
+  match was {
+    Some(prev) if read.length() == prev.read.length() => {
+      let mut same = true
+      for i in 0..<read.length() {
+        if !physical_equal(read[i].0, prev.read[i].0) {
+          same = false
+          break
+        }
+      }
+      if same {
+        return prev
+      }
+    }
+    _ => ()
+  }
+  let opened = collections::arr_map(read, fn(p) { p.1 })
+  SubchatsAllRead::{ raw: v, read, opened }
+}
+
+///|
 pub fn opened_list_now(src : Source, r : ChatRef, fallback : Array[OpenedChat]) -> Array[OpenedChat] {
   if fallback.length() > 0 { return fallback }
-  match subchats_search_view(src.topic("chatSubchats", subchats_all_params(r)).get().value) {
-    Some(sv) => collections::arr_map(sv.items, fn(h) { h.opened })
+  match subchats_all_read.value(src, subchats_all_params(r)) {
+    Some(sr) => sr.opened
     None => []
   }
 }
