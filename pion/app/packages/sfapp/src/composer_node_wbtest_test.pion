@@ -1122,3 +1122,92 @@ test "made as nodes: composer.focus action and mounted shows toggle leave neithe
     panic("stale cn.focus_waits expanded or focused remounted composer: focused=\{w2.field.focused()} shut=\{dmath::format_double_shortest(shut.3)} remounted=\{dmath::format_double_shortest(remounted.3)}")
   }
 }
+
+///|
+test "made as nodes: side_pane composer collapses after resting and waking unfocused" {
+  let composer_boxes = fn(tr : ui::Tester) -> Array[(Double, Double, Double, Double, Double)] {
+    let out : Array[(Double, Double, Double, Double, Double)] = []
+    let rs = tr.drawn_rects()
+    for s in tr.semantics() {
+      if s.role == view::Role::TextField && !s.hidden && s.rect.1 > 400.0 {
+        let (x, y, w, h) = s.rect
+        let cx = x + w / 2.0
+        let cy = y + h / 2.0
+        let mut best_h = 0.0
+        for r in rs {
+          if r.0 <= cx && cx <= r.0 + r.2 && r.1 <= cy && cy <= r.1 + r.3 && r.2 >= w && r.3 >= 30.0 && r.3 < 260.0 {
+            best_h = r.3
+          }
+        }
+        if best_h > 0.0 {
+          out.push((x, y, w, h, best_h))
+        }
+      }
+    }
+    out
+  }
+  let wait_settle = sfpages::let_go_ms + sfpages::composer_shape_ms + 120.0
+  let r1 = side_parent()
+  let r2 : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c2", title: "首页的列表改成按天分组", station_name: "Willow" }
+  new_run()
+  let base = sffixture::fixture("chat")
+  let src : sfbase::Source = sfbase::Source::{ ..base, topic_read: fn(name, params) {
+    let tp = (base.topic_read)(name, params)
+    comma_prefs(name, tp)
+  } }
+  sfbase::open_chat(r1)
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1280.0, h=800.0, platform=0, pointing=.Mouse, loc="src/sfapp/composer_node_wbtest.mbt:1:1-1:1@stillfail")
+  t.run_for(ui::move_most_ms)
+  sfdesk::side_chat_became(r1, r1)
+  t.run_for(ui::move_most_ms)
+  let both0 = composer_boxes(t)
+  if both0.length() != 2 {
+    panic("expected main and side composers for s-c1, got \{both0.length()}")
+  }
+  // Pick the rightmost field (the side pane composer).
+  let side0 = if both0[1].0 > both0[0].0 { both0[1] } else { both0[0] }
+  // Case 1: focus side composer, switch main chat away past let_go_ms so side rests while held=true, switch back, click list.
+  t.tap(side0.0 + side0.2 / 2.0, side0.1 + side0.3 / 2.0)
+  t.run_for(wait_settle)
+  let open1 = composer_boxes(t)
+  let side_open1 = if open1[1].0 > open1[0].0 { open1[1].4 } else { open1[0].4 }
+  if !(side_open1 > 62.0) {
+    panic("expected side composer expanded after focus: h=\{dmath::format_double_shortest(side_open1)}")
+  }
+  sfbase::open_chat(r2)
+  t.run_for(wait_settle)
+  sfbase::open_chat(r1)
+  t.run_for(wait_settle)
+  t.tap(560.0, 260.0)
+  t.run_for(wait_settle)
+  let after1 = composer_boxes(t)
+  if after1.length() != 2 {
+    panic("expected main and side composers after return, got \{after1.length()}")
+  }
+  for b in after1 {
+    if b.4 > 62.0 {
+      panic("composer stuck open after rest/wake (case 1): x=\{dmath::format_double_shortest(b.0)} h=\{dmath::format_double_shortest(b.4)}")
+    }
+  }
+  // Case 2: focus side composer, blur onto list (arms let_go), switch away BEFORE let_go fires, switch back, click list.
+  let side1 = if after1[1].0 > after1[0].0 { after1[1] } else { after1[0] }
+  t.tap(side1.0 + side1.2 / 2.0, side1.1 + side1.3 / 2.0)
+  t.run_for(wait_settle)
+  t.tap(560.0, 260.0)
+  t.run_for(sfpages::let_go_ms * 0.3)
+  sfbase::open_chat(r2)
+  t.run_for(wait_settle)
+  sfbase::open_chat(r1)
+  t.run_for(wait_settle)
+  t.tap(560.0, 260.0)
+  t.run_for(wait_settle)
+  let after2 = composer_boxes(t)
+  if after2.length() != 2 {
+    panic("expected main and side composers after return (case 2), got \{after2.length()}")
+  }
+  for b in after2 {
+    if b.4 > 62.0 {
+      panic("composer stuck open after mid-let_go rest/wake (case 2): x=\{dmath::format_double_shortest(b.0)} h=\{dmath::format_double_shortest(b.4)}")
+    }
+  }
+}

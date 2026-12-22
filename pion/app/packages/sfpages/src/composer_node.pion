@@ -2133,7 +2133,19 @@ fn composer_box_node(foot : view::View, src : sfbase::Source, r : sfbase::ChatRe
     }, loc="src/sfpages/composer_node.pion@stillfail")
     shape_state.let_go_cancel.v = Some(stop)
   }
-  foot.owns(fn() { shape_state.cancel_let_go() }) |> ignore
+  // Cancel pending let_go on rest/disposal; if focus left before or during rest, release held quietly on wake
+  // instead of stranding the composer open when returning with focused=false.
+  foot.on_rest(fn() { shape_state.cancel_let_go() }, wake=fn() {
+    if !signals::untracked(fn() { w.field.focused() }) &&
+    !signals::untracked(fn() { w.field.parked() }) &&
+    signals::untracked(held) &&
+    !signals::untracked(held_behind) {
+      shape_state.cancel_let_go()
+      shape_state.set_intent(.QuietFocus)
+      shape_state.held.set(false)
+    }
+  })
+  |> ignore
   foot.reacts(held_behind, fn(open) { if !open && signals::untracked(held) && !w.field.focused() { let_go() } }, at_start=false)
   // Registered before the morph reaction below so focus changes set next_intent and held before multiline() reacts.
   // (from what it comes to: as it is made unfocused, nothing to let go of, no wake asked)
