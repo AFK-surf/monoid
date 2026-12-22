@@ -134,15 +134,34 @@ fn resolve_api_connect(
     }
   }
   let named_id = if to_connect != "" { to_connect } else { explicit_id }
-  let id = if is_slack {
-    let c = host_connects::find_slack_connect_cfg(data, named_id, bot_arg, session_connect, session_runtime, want_ws, home_ws)?
-    c.id
+  let local_res = if is_slack {
+    match host_connects::find_slack_connect_cfg(data, named_id, bot_arg, session_connect, session_runtime, want_ws, home_ws) {
+      Ok(c) => Ok(c.id)
+      Err(e) => Err(e)
+    }
   } else {
     let wanted = if named_id != "" { named_id } else if own != "chat" { own } else { "" }
-    let c = host_connects::find_connect_cfg_in_data(data, "feishu", wanted, want_ws, home_ws)?
-    c.id
+    match host_connects::find_connect_cfg_in_data(data, "feishu", wanted, want_ws, home_ws) {
+      Ok(c) => Ok(c.id)
+      Err(e) => Err(e)
+    }
   }
-  Ok(ApiConnect::{id,station:"",plane:None})
+  match local_res {
+    Ok(id) => Ok(ApiConnect::{id,station:"",plane:None})
+    Err(e) => {
+      // Off-actor Hub fallback: if a named/session connect was removed or disabled locally and this
+      // workspace has Hub connectors, defer resolution to `connect_pool` (`run_connect_api_job`) so
+      // the sessions actor never blocks on `connect.list`.
+      let fallback_id = if selected != "" && selected != "chat" && selected != "ember" { selected } else { "" }
+      if fallback_id != "" && want_ws != "" && !e.contains("belongs to another workspace") && !is_active_local_connect_in_ws(data, fallback_id, want_ws, home_ws) {
+        match plane {
+          Some(p) if p.has_hub_connectors() => return Ok(ApiConnect::{id:fallback_id,station:"",plane})
+          _ => ()
+        }
+      }
+      Err(e)
+    }
+  }
 }
 
 /// remote.ts `api` (connect.call `api`): the request a call of `connect_id` sends the station serving it.

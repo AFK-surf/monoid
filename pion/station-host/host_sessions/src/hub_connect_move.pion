@@ -768,5 +768,79 @@ fn remote_hub_resolve_alias(
   if tier1.length() == 1 { return Some(tier1[0]) }
   if tier1.length() > 1 { return None }
   if tier2.length() == 1 { return Some(tier2[0]) }
+  if tier2.length() > 1 { return None }
+  // Tier 3: adopt a unique retired/disabled local connect already bound to `(channel, thread_ts)` in
+  // SQLite within the same workspace and platform kind (never hijacks an enabled local connect).
+  if channel != "" && thread_ts != "" {
+    let want_team = hub_described_team(desc)
+    let desc_fp = field(desc, "fingerprint")
+    let kind_norm = hub_kind_norm(kind)
+    let surface_alt = if kind_norm == "feishu" { "lark" } else { kind_norm }
+    match db.all(
+      "SELECT DISTINCT m.connect, t.surface FROM threads t INDEXED BY threads_at JOIN thread_sessions m ON m.thread=t.id JOIN sessions s ON s.key=m.session WHERE t.channel=?1 AND t.thread_ts=?2 AND m.connect<>'' AND (t.surface=?3 OR t.surface LIKE ?4 OR t.surface LIKE ?5 OR t.surface=?6 OR t.surface LIKE ?7 OR t.surface LIKE ?8) AND COALESCE(s.ws,?9)=?10 AND (s.ws IS NULL OR (s.ws NOT LIKE 'handed:%' AND s.ws NOT LIKE 'coming:%')) LIMIT 16",
+      [
+        base_codec::json_str(channel),
+        base_codec::json_str(thread_ts),
+        base_codec::json_str(kind_norm),
+        base_codec::json_str(kind_norm + ":%"),
+        base_codec::json_str(kind_norm + "@%"),
+        base_codec::json_str(surface_alt),
+        base_codec::json_str(surface_alt + ":%"),
+        base_codec::json_str(surface_alt + "@%"),
+        base_codec::json_str(home_ws),
+        base_codec::json_str(ws),
+      ],
+    ) {
+      Ok(rows) => {
+        let tier3 : Array[String] = []
+        let kept_map = remote_connects_kept(data)
+        for r in rows {
+          let cand = text_column(r, "connect")
+          let surf = text_column(r, "surface")
+          if cand == "" || cand == "chat" || cand == "ember" || cand.starts_with("plugin:") || tier3.contains(cand) { continue }
+          if is_active_local_connect_in_ws(data, cand, ws, home_ws) { continue }
+          match base_codec::json_get(kept_map, cand) {
+            Some(rec) => {
+              let rws = field(prop(rec, "described"), "workspace")
+              if rws != "" && rws != ws { continue }
+              if field(rec, "station") == station_mesh::HUB_PEER {
+                let rcid = field(rec, "connectId")
+                if is_hub_connect_id(rcid) && rcid != connect { continue }
+              }
+            }
+            None => ()
+          }
+          if want_team != "" {
+            if kind_norm == "feishu" {
+              match feishu_real_tenant_of(surf, cand) {
+                Some(tk) if tk != want_team => continue
+                _ => ()
+              }
+            } else if kind_norm == "slack" && surf.starts_with("slack:") {
+              let rest = surf.slice(6, surf.length())
+              let at = rest.index_of("@")
+              let head = if at >= 0 { rest.slice(0, at) } else { rest }
+              if head != "" && head != cand && head != connect_id_head(cand) && head != want_team { continue }
+            }
+          }
+          let (known_id, known_origin) = connect_known_of(cand, here)
+          let id_match = cand == connect || known_id == connect || hub_connect_id_for(cand) == connect || hub_connect_id_for(known_id) == connect
+          let fp_match = if !id_match && desc_fp != "" {
+            match host_upkeep::directory_claim_of(data, ws, known_id, known_origin) {
+              Some(c) => field(c, "fingerprint") == desc_fp
+              None => false
+            }
+          } else {
+            false
+          }
+          if id_match || fp_match {
+            tier3.push(cand)
+          }
+        }
+        if tier3.length() == 1 { return Some(tier3[0]) }
+      }
+      Err(_) => ()
+    }
+  }
   None
 }

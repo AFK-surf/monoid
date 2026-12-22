@@ -4,6 +4,7 @@ import "crypto"
 import "host_connects"
 import "host_mesh"
 import "host_runtime"
+import "host_upkeep"
 import "sql_db"
 import "station_connects"
 import "station_mesh"
@@ -368,28 +369,117 @@ fn remote_connect_moved_locked(data : String, local : String, workspace : String
   }
 }
 
-/// Matches a live Hub `connect.list` row against a connect's `(local, known_id, fingerprint)` and returns its `connectId`.
-fn match_hub_connector_id(hub_rows : Array[base_codec::Json], local : String, known_id : String, fp : String) -> String {
+fn hub_kind_norm(k : String) -> String {
+  if k == "lark" { "feishu" } else { k }
+}
+
+fn hub_kind_matches(row_kind : String, want_kind : String) -> Bool {
+  if row_kind == "" || want_kind == "" { return true }
+  hub_kind_norm(row_kind) == hub_kind_norm(want_kind)
+}
+
+/// Matches a live Hub `connect.list` row against `(want_ws, want_kind, local, known_id, fingerprint)`.
+/// Enforces workspace and platform-kind boundaries whenever present on the Hub row.
+fn match_hub_connector_row(
+  hub_rows : Array[base_codec::Json],
+  want_ws : String,
+  want_kind : String,
+  local : String,
+  known_id : String,
+  fp : String,
+) -> Option[base_codec::Json] {
   let hid_local = hub_connect_id_for(local)
   let hid_known = hub_connect_id_for(known_id)
   for row in hub_rows {
     let cid = field(row, "connectId")
     if !is_hub_connect_id(cid) { continue }
     if !hub_row_enabled(row) && !(prop(row, "leaseHeld") is Bool(true)) { continue }
-    if fp != "" && field(row, "fingerprint") == fp { return cid }
-    if cid == local || cid == known_id || cid == hid_local || cid == hid_known { return cid }
+    let row_ws = field(row, "workspace")
+    if want_ws != "" && row_ws != "" && row_ws != want_ws { continue }
+    if !hub_kind_matches(field(row, "kind"), want_kind) { continue }
+    if fp != "" && field(row, "fingerprint") == fp { return Some(row) }
+    if cid == local || cid == known_id || cid == hid_local || cid == hid_known { return Some(row) }
   }
-  ""
+  None
+}
+
+/// Matches a live Hub `connect.list` row against a connect's `(local, known_id, fingerprint)` and returns its `connectId`.
+fn match_hub_connector_id(
+  hub_rows : Array[base_codec::Json],
+  local : String,
+  known_id : String,
+  fp : String,
+  want_ws~ : String = "",
+  want_kind~ : String = "",
+) -> String {
+  match match_hub_connector_row(hub_rows, want_ws, want_kind, local, known_id, fp) {
+    Some(row) => field(row, "connectId")
+    None => ""
+  }
+}
+
+fn build_hub_fallback_described(
+  want_ws : String,
+  want_kind : String,
+  hub_row : base_codec::Json,
+  claim : Option[base_codec::Json],
+  existing_desc : Option[base_codec::Json],
+) -> base_codec::Json {
+  match existing_desc {
+    Some(d) if is_obj(d) && (field(d, "workspace") == "" || field(d, "workspace") == want_ws) => {
+      if field(d, "workspace") == "" {
+        return with_key(d, "workspace", base_codec::json_str(want_ws))
+      }
+      return d
+    }
+    _ => ()
+  }
+  let claim_j = claim.unwrap_or(base_codec::json_null())
+  let row_kind = hub_kind_norm(field(hub_row, "kind"))
+  let claim_kind = hub_kind_norm(field(claim_j, "kind"))
+  let kind = if row_kind != "" { row_kind } else if want_kind != "" { hub_kind_norm(want_kind) } else { claim_kind }
+  let mode = if field(hub_row, "mode") != "" {
+    field(hub_row, "mode")
+  } else if field(claim_j, "mode") != "" {
+    field(claim_j, "mode")
+  } else {
+    "multi-session"
+  }
+  let team = if field(hub_row, "team") != "" { field(hub_row, "team") } else { field(claim_j, "team") }
+  let bot_name = if field(hub_row, "name") != "" { field(hub_row, "name") } else { field(claim_j, "name") }
+  let has = match prop(hub_row, "has") { Arr(_) => prop(hub_row, "has"); _ => base_codec::json_arr([]) }
+  let fields : Array[(String, base_codec::Json)] = [
+    ("kind", base_codec::json_str(kind)),
+    ("workspace", base_codec::json_str(want_ws)),
+    ("mode", base_codec::json_str(mode)),
+    ("has", has),
+  ]
+  if team != "" { fields.push(("team", base_codec::json_str(team))) }
+  if bot_name != "" { fields.push(("botName", base_codec::json_str(bot_name))) }
+  match prop(hub_row, "bind") { Obj(_) => fields.push(("bind", prop(hub_row, "bind"))); _ => () }
+  base_codec::json_obj(fields)
+}
+
+fn is_active_local_connect_in_ws(data : String, local : String, want_ws : String, home_ws : String) -> Bool {
+  match local_connect_entry(data, local) {
+    Some(c) if c.enabled => {
+      let eff_ws = connect_effective_ws(c, home_ws_opt(home_ws))
+      want_ws == "" || eff_ws == "" || eff_ws == want_ws
+    }
+    _ => false
+  }
 }
 
 /// Converges `remote-connects.json` when `connects-directory.json` claims update (e.g. a connect moved to another
 /// station or migrated to Hub and its old host marked `removed: true`). Replaces stale `@<retired-station>` pointers
-/// with the authoritative holder or `station: "hub"` + `connectId`.
+/// with the authoritative holder or `station: "hub"` + `connectId`, and also converges removed/Hub-hosted local
+/// connects that were not yet present in `remote-connects.json`.
 fn reconcile_remote_connects_from_claims(
   data : String,
   here : String,
   claims : Array[base_codec::Json],
   hub_rows : Array[base_codec::Json] = [],
+  home_ws~ : String = "",
 ) -> Int {
   if claims.length() == 0 { return 0 }
   let _ = REMOTE_CONNECTS_LOCK.lock()
@@ -421,40 +511,66 @@ fn reconcile_remote_connects_from_claims(
         let holder = field(c, "holder")
         let removed = prop(c, "removed") is Bool(true)
         let fp = field(c, "fingerprint")
+        let claim_kind = field(c, "kind")
         if cid == "" || origin == "" || origin == PLUGIN_ORIGIN { continue }
         let local = connect_local_of(cid, origin, here)
-        let had = match base_codec::json_get(kept, local) { Some(r) => r; None => continue }
-        let had_ws = field(prop(had, "described"), "workspace")
-        if had_ws != "" && ws != "" && had_ws != ws { continue }
-        let cur_station = field(had, "station")
-        if !removed && holder != "" && holder != station_mesh::HUB_PEER {
-          if holder == here {
-            let next_fs : Array[(String, base_codec::Json)] = []
-            for kv in fs { if kv.0 != local { next_fs.push(kv) } }
-            fs.clear()
-            for kv in next_fs { fs.push(kv) }
-            dirty_keys.push(local)
-            changed = changed + 1
-          } else if cur_station != holder {
-            let updated = base_codec::json_obj([("station", base_codec::json_str(holder)), ("described", prop(had, "described"))])
-            base_codec::json_obj_set(fs, local, updated)
-            dirty_keys.push(local)
-            changed = changed + 1
+        match base_codec::json_get(kept, local) {
+          Some(had) => {
+            let had_ws = field(prop(had, "described"), "workspace")
+            if had_ws != "" && ws != "" && had_ws != ws { continue }
+            let cur_station = field(had, "station")
+            if !removed && holder != "" && holder != station_mesh::HUB_PEER {
+              if holder == here {
+                let next_fs : Array[(String, base_codec::Json)] = []
+                for kv in fs { if kv.0 != local { next_fs.push(kv) } }
+                fs.clear()
+                for kv in next_fs { fs.push(kv) }
+                dirty_keys.push(local)
+                changed = changed + 1
+              } else if cur_station != holder {
+                let updated = base_codec::json_obj([("station", base_codec::json_str(holder)), ("described", prop(had, "described"))])
+                base_codec::json_obj_set(fs, local, updated)
+                dirty_keys.push(local)
+                changed = changed + 1
+              }
+            } else if removed || holder == station_mesh::HUB_PEER {
+              let matched_hub = {
+                let live = match_hub_connector_id(hub_rows, local, cid, fp, want_ws=ws, want_kind=claim_kind)
+                if live != "" { live } else { find_existing_hub_cid(ws, local, cid) }
+              }
+              if matched_hub != "" && (cur_station != station_mesh::HUB_PEER || field(had, "connectId") != matched_hub) {
+                let updated = base_codec::json_obj([
+                  ("station", base_codec::json_str(station_mesh::HUB_PEER)),
+                  ("described", prop(had, "described")),
+                  ("connectId", base_codec::json_str(matched_hub)),
+                ])
+                base_codec::json_obj_set(fs, local, updated)
+                dirty_keys.push(local)
+                changed = changed + 1
+              }
+            }
           }
-        } else if removed || holder == station_mesh::HUB_PEER {
-          let matched_hub = {
-            let live = match_hub_connector_id(hub_rows, local, cid, fp)
-            if live != "" { live } else { find_existing_hub_cid(ws, local, cid) }
-          }
-          if matched_hub != "" && (cur_station != station_mesh::HUB_PEER || field(had, "connectId") != matched_hub) {
-            let updated = base_codec::json_obj([
-              ("station", base_codec::json_str(station_mesh::HUB_PEER)),
-              ("described", prop(had, "described")),
-              ("connectId", base_codec::json_str(matched_hub)),
-            ])
-            base_codec::json_obj_set(fs, local, updated)
-            dirty_keys.push(local)
-            changed = changed + 1
+          None => {
+            // A formerly local connect removed from `config.json` (or marked Hub-held) has no prior
+            // `remote-connects.json` row; converge it when a matching active Hub connector exists in the same workspace.
+            if (removed || holder == station_mesh::HUB_PEER) && ws != "" && (claim_kind == "" || claim_kind == "slack" || claim_kind == "feishu" || claim_kind == "lark") {
+              if is_active_local_connect_in_ws(data, local, ws, home_ws) { continue }
+              match match_hub_connector_row(hub_rows, ws, claim_kind, local, cid, fp) {
+                Some(hrow) => {
+                  let matched_hub = field(hrow, "connectId")
+                  let described = build_hub_fallback_described(ws, claim_kind, hrow, Some(c), None)
+                  let updated = base_codec::json_obj([
+                    ("station", base_codec::json_str(station_mesh::HUB_PEER)),
+                    ("described", described),
+                    ("connectId", base_codec::json_str(matched_hub)),
+                  ])
+                  base_codec::json_obj_set(fs, local, updated)
+                  dirty_keys.push(local)
+                  changed = changed + 1
+                }
+                None => ()
+              }
+            }
           }
         }
       }
@@ -473,6 +589,148 @@ fn reconcile_remote_connects_from_claims(
   }
   REMOTE_CONNECTS_LOCK.unlock()
   changed
+}
+
+/// Resolves a missing/retired local or stale-peer connect to a matching active Hub connector in the same workspace,
+/// converging `remote-connects.json` to `station: "hub"` + `connectId`.
+/// Never hijacks an active enabled local connect in `config.json` and never crosses workspace or platform boundaries.
+fn resolve_hub_fallback_connect(
+  data : String,
+  here : String,
+  home_ws : String,
+  want_ws : String,
+  want_kind : String,
+  local : String,
+  hub_rows : Array[base_codec::Json],
+  allow_replace_peer~ : Bool = false,
+) -> Option[(String, base_codec::Json)] {
+  if want_ws == "" || local == "" || local == "chat" || local == "ember" || local.starts_with("plugin:") || hub_rows.length() == 0 {
+    return None
+  }
+  // Never hijack an enabled local connect in `config.json` for this workspace.
+  if is_active_local_connect_in_ws(data, local, want_ws, home_ws) {
+    return None
+  }
+  let (known_id, known_origin) = connect_known_of(local, here)
+  let claim_opt = match host_upkeep::directory_claim_of(data, want_ws, known_id, known_origin) {
+    Some(c) => Some(c)
+    None => if !local.contains("@") && here == "" {
+      // Fallback lookup when caller has no local station id yet: accept only a unique match in `want_ws`.
+      let mut found : Option[base_codec::Json] = None
+      let mut count = 0
+      match station_sys::read_file_strict_capped(data + "/connects-directory.json", 4194304L) {
+        Ok(b) => match base_codec::json_parse(b.to_string()) {
+          Ok(j) => match prop(j, "claims") {
+            Arr(cs) => {
+              for raw in cs {
+                match host_upkeep::claim_in(raw) {
+                  Some(c) if field(c, "workspace") == want_ws && field(prop(c, "known"), "id") == known_id => {
+                    found = Some(c)
+                    count = count + 1
+                  }
+                  _ => ()
+                }
+              }
+            }
+            _ => ()
+          }
+          Err(_) => ()
+        }
+        Err(_) => ()
+      }
+      if count == 1 { found } else { None }
+    } else {
+      None
+    }
+  }
+  let existing_remote = remote_connect_of(data, local)
+  match existing_remote {
+    Some((st, d)) => {
+      let rws = field(d, "workspace")
+      if rws != "" && rws != want_ws { return None }
+      if st == station_mesh::HUB_PEER {
+        let wid = remote_hub_wire_id(data, local)
+        if is_hub_connect_id(wid) { return Some((wid, d)) }
+      } else if !allow_replace_peer {
+        let dir_gone = match claim_opt {
+          Some(c) => prop(c, "removed") is Bool(true) || field(c, "holder") == station_mesh::HUB_PEER
+          None => false
+        }
+        if !dir_gone { return None }
+      }
+    }
+    None => ()
+  }
+  let fp = match claim_opt { Some(c) => field(c, "fingerprint"); None => "" }
+  let claim_kind = match claim_opt { Some(c) => field(c, "kind"); None => "" }
+  let existing_kind = match existing_remote { Some((_, d)) => field(d, "kind"); None => "" }
+  let eff_kind = if want_kind != "" { want_kind } else if claim_kind != "" { claim_kind } else { existing_kind }
+  let matched = match match_hub_connector_row(hub_rows, want_ws, eff_kind, local, known_id, fp) {
+    Some(r) => r
+    None => return None
+  }
+  let hub_cid = field(matched, "connectId")
+  let existing_desc = match existing_remote { Some((_, d)) => Some(d); None => None }
+  let described = build_hub_fallback_described(want_ws, eff_kind, matched, claim_opt, existing_desc)
+  let _ = remote_connect_learn(data, local, station_mesh::HUB_PEER, described, wire_id=hub_cid)
+  Some((hub_cid, described))
+}
+
+fn can_try_hub_fallback_local(
+  data : String,
+  home_ws : String,
+  want_ws : String,
+  want_kind : String,
+  local : String,
+) -> Bool {
+  if want_ws == "" || local == "" || local == "chat" || local == "ember" || local.starts_with("plugin:") {
+    return false
+  }
+  if want_kind != "" {
+    let nk = hub_kind_norm(want_kind)
+    if nk != "slack" && nk != "feishu" {
+      return false
+    }
+  }
+  if is_active_local_connect_in_ws(data, local, want_ws, home_ws) {
+    return false
+  }
+  true
+}
+
+fn try_fallback_connect_to_hub_live(
+  plane : Option[host_mesh::PlaneInbox],
+  data : String,
+  home_ws : String,
+  want_ws : String,
+  want_kind : String,
+  local : String,
+  allow_replace_peer~ : Bool = false,
+) -> Option[(String, base_codec::Json)] {
+  match plane {
+    Some(p) if p.has_hub_connectors() && want_ws != "" => {
+      let (here, home) = here_of(p)
+      let eff_home = if home_ws != "" { home_ws } else { home }
+      if !can_try_hub_fallback_local(data, eff_home, want_ws, want_kind, local) {
+        return None
+      }
+      let hub_rows = hub_active_connectors_in(p, want_ws)
+      resolve_hub_fallback_connect(data, here, eff_home, want_ws, want_kind, local, hub_rows, allow_replace_peer~)
+    }
+    _ => None
+  }
+}
+
+fn is_missing_connect_peer_err(e : String) -> Bool {
+  e == "that connect does not run on this station" || e == "no such connect"
+}
+
+fn format_missing_connect_user_error(local : String, raw_err : String) -> String {
+  if local == "" { return raw_err }
+  if raw_err == "that connect does not run on this station" {
+    return "that connect does not run on this station: connect " + local + " is no longer active on its previous station and no matching active Hub connector was found in this workspace"
+  }
+  "connect " + local + " is not active on this station and no matching active Hub connector was found in this workspace (" + raw_err + ")"
 }
 
 // Reconciles enabled local Slack/Feishu connects in `config.json` against live Hub active connectors:
@@ -499,10 +757,10 @@ fn reconcile_local_connects_against_live_hub(
     let cid = field(c, "id")
     if cid == "" { continue }
     let fp = connect_print(kind, prop(c, kind))
-    let hub_cid = match_hub_connector_id(hub_rows, cid, cid, fp)
+    let ws = if field(c, "workspace") != "" { field(c, "workspace") } else { home }
+    let hub_cid = match_hub_connector_id(hub_rows, cid, cid, fp, want_ws=ws, want_kind=kind)
     if hub_cid == "" { continue }
     matched.push(cid)
-    let ws = if field(c, "workspace") != "" { field(c, "workspace") } else { home }
     let described = base_codec::json_obj([
       ("kind", base_codec::json_str(kind)),
       ("workspace", base_codec::json_str(ws)),
@@ -702,7 +960,8 @@ fn handle_connect_event_db(db : sql_db::Db, data : String, here : String, home_w
         let ev_obj = prop(request, "event")
         let ev_kind = field(ev_obj, "type")
         let ev_item = if ev_kind == "message" || ev_kind == "ownNotice" { prop(ev_obj, "message") } else { ev_obj }
-        remote_hub_resolve_alias(db, data, here, home_ws.unwrap_or(""), workspace, id, prop(request, "described"), field(ev_item, "channel"), field(ev_item, "threadTs")).unwrap_or(connect_local_of(id, origin, here))
+        let ev_thread = optional(field(ev_item, "threadTs")).unwrap_or(field(ev_item, "ts"))
+        remote_hub_resolve_alias(db, data, here, home_ws.unwrap_or(""), workspace, id, prop(request, "described"), field(ev_item, "channel"), ev_thread).unwrap_or(connect_local_of(id, origin, here))
       }
     }
   } else {
@@ -1198,9 +1457,19 @@ fn decode_remote_begin_result(target_channel : String, res : base_codec::Json) -
 
 /// remote.ts `RemoteSurface.post`/`begin`/`edit`: a chat's post, begin, or edit in a thread of another station's connect,
 /// made by that station (`connect.call` `post`, `begin`, or `edit` with Node's arguments). Refuses before sending any RPC if workspace mismatches.
-fn remote_connect_post_out(stop : host_runtime::CancelToken, plane : Option[host_mesh::PlaneInbox], data : String, want_ws : String, local : String, channel : String, thread_ts : String, text : String, card_raw : Option[String], files : Array[String], edit_ts : Option[String] = None, session : String = "", reply_to : Option[String] = None, held_by : String = "", title : String = "") -> Option[Result[RemotePostOut, String]] {
+fn remote_connect_post_out(stop : host_runtime::CancelToken, plane : Option[host_mesh::PlaneInbox], data : String, want_ws : String, local : String, channel : String, thread_ts : String, text : String, card_raw : Option[String], files : Array[String], edit_ts : Option[String] = None, session : String = "", reply_to : Option[String] = None, held_by : String = "", title : String = "", want_kind~ : String = "", home_ws~ : String = "") -> Option[Result[RemotePostOut, String]] {
   // (`held_by`: a connect plugin's holder, as the directory says)
-  let (station, d) = if held_by != "" { (held_by, base_codec::json_obj([("workspace", base_codec::json_str(want_ws))])) } else { match remote_connect_of(data, local) { Some(r) => r; None => return None } }
+  let (station, d) = if held_by != "" {
+    (held_by, base_codec::json_obj([("workspace", base_codec::json_str(want_ws))]))
+  } else {
+    match remote_connect_of(data, local) {
+      Some(r) => r
+      None => match try_fallback_connect_to_hub_live(plane, data, home_ws, want_ws, want_kind, local, allow_replace_peer=false) {
+        Some((_, desc)) => (station_mesh::HUB_PEER, desc)
+        None => return None
+      }
+    }
+  }
   let route_ws = field(d, "workspace")
   if route_ws == "" || want_ws == "" || route_ws != want_ws { return Some(Err("remote connect workspace mismatch")) }
   let p = match plane { Some(p) => p; None => return Some(Err("station mesh unavailable")) }
@@ -1228,6 +1497,16 @@ fn remote_connect_post_out(stop : host_runtime::CancelToken, plane : Option[host
       ])
       return Some(match p.ask_cancel(stop, Some(route_ws), station, edit_req, None) {
         Ok(a) => match prop(a.json(), "result") { Bool(false) => Err("remote connect edit refused"); _ => Ok(RemotePostOut::{ ts: ets, begun: None }) }
+        Err(e) if held_by == "" && is_missing_connect_peer_err(e) => match try_fallback_connect_to_hub_live(plane, data, home_ws, route_ws, if want_kind != "" { want_kind } else { field(d, "kind") }, local, allow_replace_peer=true) {
+          Some((hub_cid, _)) => {
+            let args = base_codec::json_arr([thread, base_codec::json_str(ets), base_codec::json_str(text)])
+            match hub_surface_call(stop, p, route_ws, hub_cid, "edit", args) {
+              Ok(a) => match prop(a, "result") { Bool(false) => Err("remote connect edit refused"); _ => Ok(RemotePostOut::{ ts: ets, begun: None }) }
+              Err(he) => Err(he)
+            }
+          }
+          None => Err(format_missing_connect_user_error(local, e))
+        }
         Err(e) => Err(e)
       })
     }
@@ -1279,6 +1558,10 @@ fn remote_connect_post_out(stop : host_runtime::CancelToken, plane : Option[host
     ])
     let staged_path = match p.ask_file(Some(route_ws), station, up_req, file).result {
       Ok(a) => field(prop(a.json(), "result"), "path")
+      Err(e) if held_by == "" && is_missing_connect_peer_err(e) => match try_fallback_connect_to_hub_live(plane, data, home_ws, route_ws, if want_kind != "" { want_kind } else { field(d, "kind") }, local, allow_replace_peer=true) {
+        Some((_, hdesc)) => return Some(hub_connect_post(stop, p, data, route_ws, local, channel, thread_ts, text, card, root_dir, rel_files, field(hdesc, "kind"), title=title, session~))
+        None => return Some(Err(format_missing_connect_user_error(local, e)))
+      }
       Err(e) => return Some(Err(e))
     }
     if staged_path == "" { return Some(Err("remote connect upload returned no path")) }
@@ -1292,6 +1575,10 @@ fn remote_connect_post_out(stop : host_runtime::CancelToken, plane : Option[host
     ])
     return Some(match p.ask_cancel(stop, Some(route_ws), station, begin_req, None) {
       Ok(a) => decode_remote_begin_result(channel, prop(a.json(), "result"))
+      Err(e) if is_missing_connect_peer_err(e) => match try_fallback_connect_to_hub_live(plane, data, home_ws, route_ws, if want_kind != "" { want_kind } else { field(d, "kind") }, local, allow_replace_peer=true) {
+        Some((_, hdesc)) => hub_connect_post(stop, p, data, route_ws, local, channel, thread_ts, text, card, root_dir, rel_files, field(hdesc, "kind"), title=title, session~)
+        None => Err(format_missing_connect_user_error(local, e))
+      }
       Err(e) => Err(e)
     })
   }
@@ -1304,6 +1591,10 @@ fn remote_connect_post_out(stop : host_runtime::CancelToken, plane : Option[host
     // (a plugin's connect gives its posts no id)
     Ok(a) if held_by != "" => match prop(a.json(), "result") { Str(ts) => Ok(RemotePostOut::{ ts, begun: None }); _ => Err("the station holding the connect did not say it was sent") }
     Ok(a) => match decode_remote_post_ts(a.json()) { Ok(ts) => Ok(RemotePostOut::{ ts, begun: None }); Err(e) => Err(e) }
+    Err(e) if held_by == "" && is_missing_connect_peer_err(e) => match try_fallback_connect_to_hub_live(plane, data, home_ws, route_ws, if want_kind != "" { want_kind } else { field(d, "kind") }, local, allow_replace_peer=true) {
+      Some((_, hdesc)) => hub_connect_post(stop, p, data, route_ws, local, channel, thread_ts, text, card, root_dir, rel_files, field(hdesc, "kind"), title=title, session~)
+      None => Err(format_missing_connect_user_error(local, e))
+    }
     Err(e) => Err(e)
   })
 }

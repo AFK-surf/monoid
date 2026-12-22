@@ -22,7 +22,22 @@ fn post_to_connect_thread(w : World, job : ConnectPostJob, staged_files : Array[
   let parsed_args = match base_codec::json_parse(job.args_str) { Ok(v) => v; Err(_) => base_codec::json_obj([]) }
   let title = clean_title(field(parsed_args, "title"))
   let res : Result[String, String] = {
-    let remote = if job.is_plugin { None } else { remote_connect_post_out(job.stop, job.plane, job.data, job.want_ws, job.connect_id, job.channel, job.reply_ts_opt.unwrap_or(""), job.text, if job.is_slack && job.slack_card_raw.is_some() { job.slack_card_raw } else { job.card_raw }, staged_files, edit_ts=job.edit_ts_opt, session=job.session, reply_to=job.explicit_reply_to, title=title) }
+    let want_kind = if job.is_slack {
+      "slack"
+    } else if job.is_group {
+      "group"
+    } else if job.is_comma {
+      "comma"
+    } else if job.is_weixin {
+      "weixin"
+    } else if job.is_telegram {
+      "telegram"
+    } else if job.is_plugin {
+      "plugin"
+    } else {
+      "feishu"
+    }
+    let remote = if job.is_plugin { None } else { remote_connect_post_out(job.stop, job.plane, job.data, job.want_ws, job.connect_id, job.channel, job.reply_ts_opt.unwrap_or(""), job.text, if job.is_slack && job.slack_card_raw.is_some() { job.slack_card_raw } else { job.card_raw }, staged_files, edit_ts=job.edit_ts_opt, session=job.session, reply_to=job.explicit_reply_to, title=title, want_kind~, home_ws=job.home_ws) }
     match remote {
       Some(Ok(out)) => {
         begun = out.begun
@@ -52,7 +67,11 @@ fn post_to_connect_thread(w : World, job : ConnectPostJob, staged_files : Array[
       } else if job.is_telegram {
         telegram_post_job_message(w, job, staged_files)
       } else if job.is_slack {
-        slack_post_with_files(w, job, staged_files)
+        match slack_post_with_files(w, job, staged_files) {
+          Ok(ts) => Ok(ts)
+          Err(e) if job.connect_id != "" && e.starts_with("no matching enabled ") => Err(format_missing_connect_user_error(job.connect_id, e))
+          Err(e) => Err(e)
+        }
       } else {
         let card_opt = match job.card_raw {
           Some(cr) => match base_codec::json_parse(cr) { Ok(v) => Some(v); Err(_) => None }
@@ -64,11 +83,16 @@ fn post_to_connect_thread(w : World, job : ConnectPostJob, staged_files : Array[
               begun = Some(BegunThread::{ channel: ch, thread_ts: tts, joined })
               Ok(ts)
             }
+            Err(e) if job.connect_id != "" && e.starts_with("no matching enabled ") => Err(format_missing_connect_user_error(job.connect_id, e))
             Err(e) => Err(e)
           }
         } else {
           let (feishu_reply_ts, feishu_in_thread, feishu_card_ts) = resolve_feishu_reply_target(job.data, job.connect_id, job.reply_ts_opt, job.explicit_reply_to)
-          host_connects::feishu_post_message(w, job.data, job.connect_id, job.want_ws, job.home_ws, job.channel, feishu_reply_ts, job.text, staged_files, card_opt, reply_in_thread=feishu_in_thread, card_thread_ts=feishu_card_ts, base_override=feishu_base)
+          match host_connects::feishu_post_message(w, job.data, job.connect_id, job.want_ws, job.home_ws, job.channel, feishu_reply_ts, job.text, staged_files, card_opt, reply_in_thread=feishu_in_thread, card_thread_ts=feishu_card_ts, base_override=feishu_base) {
+            Ok(ts) => Ok(ts)
+            Err(e) if job.connect_id != "" && e.starts_with("no matching enabled ") => Err(format_missing_connect_user_error(job.connect_id, e))
+            Err(e) => Err(e)
+          }
         }
       }
     }
