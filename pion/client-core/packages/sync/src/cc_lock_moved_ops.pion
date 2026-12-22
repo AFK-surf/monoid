@@ -228,6 +228,7 @@ fn ClientCore::protect_again_k(self : ClientCore, ws : String, station : String,
         return
       }
     }
+    p.unreachable.remove(station)
     p.heads.set(station, theirs)
     match theirs {
       Some(t) => {
@@ -235,6 +236,16 @@ fn ClientCore::protect_again_k(self : ClientCore, ws : String, station : String,
           k(Err(lock_err("lock_other", i18n::tr_branded(self.lang, "core-misc.lock.otherLock", self.cloud_origin, [("name", name)]))))
           return
         }
+        let _ = self.lock_read_begins(ws + "/" + station)
+        p.unreachable.remove(station)
+        let had_ref = p.refusals.get(station).is_some()
+        p.refusals.remove(station)
+        if had_ref {
+          self.pair_lock_moved(ws)
+          self.pair_changed()
+        }
+        p.heads.set(station, theirs)
+        let _ = self.record_station_lock_serves(ws, station, j)
         self.keep_pinned(ws, held.genesis, [station])
         self.refresh_moved_effective(ws, view_changed=true)
         k(Ok(base_codec::json_null()))
@@ -283,6 +294,22 @@ fn ClientCore::protect_again_k(self : ClientCore, ws : String, station : String,
                 let now = match classify_station_lock_reply(bj) {
                   StationLockReply::Head(h) => lock_head_said_of(h)
                   _ => Some(held)
+                }
+                let same_root = match now {
+                  Some(h) => h.genesis == held.genesis
+                  None => false
+                }
+                if same_root {
+                  let _ = self.lock_read_begins(ws + "/" + station)
+                  p.unreachable.remove(station)
+                  let had_ref = p.refusals.get(station).is_some()
+                  p.refusals.remove(station)
+                  if had_ref {
+                    self.pair_lock_moved(ws)
+                    self.pair_changed()
+                  }
+                  let serves_src = if base_codec::json_get(bj, "serves") is Some(base_codec::Json::Arr(_)) { bj } else { j }
+                  let _ = self.record_station_lock_serves(ws, station, serves_src)
                 }
                 p.heads.set(station, now)
                 self.keep_pinned(ws, held.genesis, [station])
@@ -750,6 +777,39 @@ fn ClientCore::unnote(self : ClientCore, ws : String, sub : String, said : Optio
   }
 }
 
+/// `lock.removeStation` on a moved workspace: remove `station` from safe mode's roster without deleting it from the
+/// cloud (ghost or removed stations are already gone there). Owner/admin signing device only; idempotent when absent.
+fn ClientCore::remove_station_moved_k(self : ClientCore, ws : String, station : String, k : (Result[base_codec::Json, protocol::CoreError]) -> Unit) -> Unit {
+  if station.length() == 0 {
+    k(Err(protocol::CoreError::{ code: "invalid_params", message: "station: expected a string" }))
+    return
+  }
+  let sub = self.membership.effective_sub()
+  let (force, _) = match self.roster_managed(sub, ws) {
+    Ok(_) => match self.moved_force(ws) {
+      Some(x) => x
+      None => {
+        k(Err(self.moved_not_trusted_err()))
+        return
+      }
+    }
+    Err(e) => {
+      k(Err(e))
+      return
+    }
+  }
+  if force.on != "on" || force.state.disabled {
+    k(Err(self.moved_not_allowed_err()))
+    return
+  }
+  if force.state.stations.get(station).is_none() {
+    k(Ok(base_codec::json_null()))
+    return
+  }
+  let name = self.moved_what_of(ws, "station", "key", station)
+  self.say_moved_k(ws, [MovedSaid::StationRemove(station)], "removeStation", name, "", self.moved_act_text("removeStation", name, ""), k)
+}
+
 /// A `lock.*` call of a moved workspace (`run`'s moved branches); None where it is not one this core answers there.
 fn ClientCore::call_lock_moved(self : ClientCore, id : Int64, call_name : String, ws : String, params : base_codec::Json) -> Option[protocol::CoreEvent] {
   let param = fn(k : String) -> String {
@@ -786,6 +846,7 @@ fn ClientCore::call_lock_moved(self : ClientCore, id : Int64, call_name : String
       self.station_moved_k(ws, station, answer)
     }
     "lock.joinStation" => self.station_moved_k(ws, param("station"), answer)
+    "lock.removeStation" => self.remove_station_moved_k(ws, param("station"), answer)
     "lock.addStation" => {
       let station = param("station")
       if lock_short_code(station) != ascii_upper(param("code").trim()) {

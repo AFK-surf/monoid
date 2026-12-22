@@ -1,0 +1,732 @@
+// Tests for W84: safe mode upgrade wait states, moved-return serving capture, event-driven lock.state refresh,
+// ghost/removed station classification, and owner-signed `lock.removeStation` cleanup.
+
+import "base_codec"
+import "effect"
+import "form"
+import "lock"
+import "mesh"
+import "protocol"
+import "sql"
+import "store"
+
+fn rws_must(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("check failed: " + msg)
+  }
+}
+
+fn rws_flag(j : base_codec::Json, k : String) -> Bool {
+  base_codec::json_get(j, k) is Some(base_codec::Json::Bool(true))
+}
+
+fn rws_view(stations_json : String) -> String {
+  "{\"id\":\"" + LW_WS + "\",\"name\":\"Core\",\"role\":\"owner\",\"members\":[{\"sub\":\"u-alice\",\"email\":\"alice@example.com\",\"name\":\"Alice\",\"role\":\"owner\"},{\"sub\":\"u-bob\",\"email\":\"bob@example.com\",\"role\":\"member\"}],\"stations\":[" + stations_json + "]}"
+}
+
+test "w84: protect_again_k records moved-return from GET /lock so station leaves waited" {
+  let w = rl_world("rws-protect-again", false)
+  rws_must(!w.core.moved_return_held(LW_WS).contains(mv_st2()), "st2 initially lacks moved-return")
+  w.st2.routes.set("GET /lock", (200, "{\"head\":null,\"serves\":" + RL_SERVES + "}"))
+  w.st2.routes.set("POST /lock", (200, "{\"taken\":2}"))
+  let _ = w.call(1, "lock.joinStation", "\"station\":\"" + mv_st2() + "\"")
+  rl_pump(w, fn(_b : String) -> (Int, base_codec::Json) { (503, base_codec::json_obj([])) })
+  rws_must(lw_ok(w.frame(1)), "protect_again ok: " + lw_err(w.frame(1)))
+  rws_must(w.core.moved_return_held(LW_WS).contains(mv_st2()), "protect_again recorded moved-return")
+  match rl_upgrade(w) {
+    Some(u) => rws_must(proto_str(u, "askText").is_some(), "upgrade now ready after protect_again")
+    None => panic("expected ready upgrade")
+  }
+}
+
+test "w84: station_moved_k + lock_bring_moved triggers lock read to record moved-return" {
+  let w = mw_world("rws-bring-moved", [mv_st()], [mv_st(), mv_st2()], confirm_signer=true)
+  let k = lw_keys()
+  w.core.set_lock_signer(Some(fn(b : Bytes) -> Option[Bytes] {
+    let (_, sig) = mesh::ed25519_sign(k.a1_sign, b)
+    Some(sig)
+  }))
+  w.st1.routes.set("GET /lock?after=1", (200, base_codec::json_stringify(mv_lock_answer(w.fx.chain, RL_SERVES))))
+  w.st2.routes.set("GET /lock?after=1", (200, "{\"head\":null,\"serves\":" + RL_SERVES + "}"))
+  w.st2.routes.set("POST /lock", (200, "{\"taken\":2}"))
+  w.core.read_lock_k(LW_WS, fn(_o : LockReadOut) -> Unit { () })
+  let _ = w.rt.run_ready()
+  rl_pump(w, fn(_b : String) -> (Int, base_codec::Json) { (503, base_codec::json_obj([])) })
+  // Simulate a station whose served capabilities were cleared before joining, and whose GET /lock reflects the accepted chain after POST /lock.
+  let _ = store::put_workspace_pref(w.core.db, LW_WS, "lockServes", "{}")
+  w.st2.routes.set("GET /lock?after=1", (200, base_codec::json_stringify(mv_lock_answer(w.fx.chain, RL_SERVES))))
+  rws_must(!w.core.moved_return_held(LW_WS).contains(mv_st2()), "st2 lacks moved-return before join")
+  let before_gets = w.st2.count("GET /lock?after=1")
+  let _ = w.call(1, "lock.joinStation", "\"station\":\"" + mv_st2() + "\"")
+  rl_pump(w, fn(_b : String) -> (Int, base_codec::Json) { (503, base_codec::json_obj([])) })
+  rws_must(lw_ok(w.frame(1)), "join ok: " + lw_err(w.frame(1)))
+  rws_must(w.st2.count("POST /lock {\"entries\":") >= 1, "POST /lock brought chain to st2")
+  rws_must(w.st2.count("GET /lock?after=1") > before_gets, "post-bring lock read ran")
+  rws_must(w.core.moved_return_held(LW_WS).contains(mv_st2()), "moved-return recorded after lock_bring_moved")
+}
+
+test "w84: lock.state refreshes only on explicit refresh:true and honors p.reading" {
+  let w = rl_world("rws-state-refresh", false)
+  w.st2.routes.set("GET /lock?after=1", (200, base_codec::json_stringify(mv_lock_answer(w.fx.chain, RL_SERVES))))
+  let before = w.st2.count("GET /lock?after=1")
+  // Anti-reentrancy: when p.reading is already true, no duplicate GET /lock starts.
+  w.core.lock_read_part(LW_WS).reading = true
+  let _ = w.call(1, "lock.state", "\"refresh\":true")
+  rl_pump(w, fn(_b : String) -> (Int, base_codec::Json) { (503, base_codec::json_obj([])) })
+  rws_must(w.st2.count("GET /lock?after=1") == before, "reading gate blocked duplicate refresh")
+  // Passive lock.state without refresh:true does not trigger unsolicited GET /lock when a lock is held.
+  w.core.lock_read_part(LW_WS).reading = false
+  let _ = w.call(2, "lock.state", "")
+  rl_pump(w, fn(_b : String) -> (Int, base_codec::Json) { (503, base_codec::json_obj([])) })
+  rws_must(w.st2.count("GET /lock?after=1") == before, "passive lock.state stays read-only")
+  // Explicit refresh:true triggers GET /lock and records moved-return.
+  let _ = w.call(3, "lock.state", "\"refresh\":true")
+  rl_pump(w, fn(_b : String) -> (Int, base_codec::Json) { (503, base_codec::json_obj([])) })
+  rws_must(w.st2.count("GET /lock?after=1") > before, "explicit refresh:true triggered GET /lock")
+  rws_must(w.core.moved_return_held(LW_WS).contains(mv_st2()), "refresh recorded moved-return")
+  // Explicit refresh:true also triggers GET /lock when no station is waited.
+  let b2 = w.st1.count("GET /lock?after=1")
+  let _ = w.call(4, "lock.state", "\"refresh\":true")
+  rl_pump(w, fn(_b : String) -> (Int, base_codec::Json) { (503, base_codec::json_obj([])) })
+  rws_must(w.st1.count("GET /lock?after=1") > b2, "explicit refresh:true read station lock when none waited")
+}
+
+test "w84: return_station_line distinguishes removed/unprotected/otherLock/lockRefused/manualUpdate/offline/pending and sorts cleanly" {
+  let st_upd = lw_pub_hex(lw_seed(101))
+  let st_rem = lw_pub_hex(lw_seed(102))
+  let st_unp = lw_pub_hex(lw_seed(103))
+  let st_oth = lw_pub_hex(lw_seed(104))
+  let st_ref = lw_pub_hex(lw_seed(105))
+  let st_man = lw_pub_hex(lw_seed(106))
+  let st_pen = lw_pub_hex(lw_seed(107))
+  let st_off = lw_pub_hex(lw_seed(108))
+  let named = [mv_st(), st_upd, st_rem, st_unp, st_oth, st_ref, st_man, st_pen, st_off]
+  let w = mw_world("rws-states", named, [mv_st()], confirm_signer=true)
+  // Omit st_rem from workspace view; mark st_off offline.
+  let stations_json =
+  "{\"id\":\"" + mv_st() + "\",\"name\":\"node-00\",\"online\":true}," +
+  "{\"id\":\"" + st_upd + "\",\"name\":\"node-01\",\"online\":true}," +
+  "{\"id\":\"" + st_unp + "\",\"name\":\"node-03\",\"online\":true}," +
+  "{\"id\":\"" + st_oth + "\",\"name\":\"node-04\",\"online\":true}," +
+  "{\"id\":\"" + st_ref + "\",\"name\":\"node-05\",\"online\":true}," +
+  "{\"id\":\"" + st_man + "\",\"name\":\"node-06\",\"online\":true}," +
+  "{\"id\":\"" + st_pen + "\",\"name\":\"node-07\",\"online\":true}," +
+  "{\"id\":\"" + st_off + "\",\"name\":\"node-08\",\"online\":false}"
+  let _ = w.core.db.run(sql_workspace_put(), params=[base_codec::json_str(LW_WS), base_codec::json_str(rws_view(stations_json)), base_codec::json_int64(2000L)])
+  let put_ov = fn(id : String, fields : String) -> Unit {
+    let _ = store::upsert_station_doc(w.core.db, LW_WS + "/" + id, "overview", "{\"updates\":[{\"id\":\"station\",\"installed\":true," + fields + "}]}", confirmed=Some(2000L))
+  }
+  put_ov(st_upd, "\"updatable\":true,\"newer\":true,\"version\":\"0.1.14900\",\"latest\":\"0.1.15180\",\"auto\":false")
+  put_ov(st_man, "\"updatable\":false,\"newer\":true,\"version\":\"0.1.14900\",\"latest\":\"0.1.15180\",\"auto\":false")
+  let p = w.core.lock_read_part(LW_WS)
+  p.heads.set(st_unp, None)
+  p.heads.set(st_oth, Some(LockHeadSaid::{ seq: 0, hash: lo_rep("a"), genesis: lo_rep("0") }))
+  p.refusals.set(st_ref, LockStationRefusal::{ waiting: true, approvers: None, apps: None, first: false })
+  let ids = [st_off, st_pen, st_man, st_ref, st_oth, st_unp, st_rem, st_upd]
+  let lines = w.core.return_waited_lines(LW_WS, ids)
+  rws_must(lines.length() == 8, "all 8 lines returned")
+  let find_line = fn(id : String) -> base_codec::Json {
+    for l in lines {
+      if proto_str(l, "station") == Some(LW_WS + "/" + id) {
+        return l
+      }
+    }
+    panic("missing line for " + id)
+  }
+  let l_rem = find_line(st_rem)
+  rws_must(!rws_flag(l_rem, "online") && proto_str(l_rem, "reason") == Some("removed") && rws_flag(l_rem, "canRemove"), "removed ghost never online, removable")
+  rws_must(!rws_flag(l_rem, "canUpdate") && !rws_flag(l_rem, "updating") && !rws_flag(l_rem, "canAuto"), "removed has no update actions")
+  let l_unp = find_line(st_unp)
+  rws_must(rws_flag(l_unp, "online") && proto_str(l_unp, "reason") == Some("unprotected") && rws_flag(l_unp, "canProtect") && rws_flag(l_unp, "canRemove"), "unprotected offers protect and remove")
+  let l_oth = find_line(st_oth)
+  rws_must(proto_str(l_oth, "reason") == Some("otherLock") && rws_flag(l_oth, "canRemove"), "otherLock flagged and removable")
+  let l_ref = find_line(st_ref)
+  rws_must(proto_str(l_ref, "reason") == Some("lockRefused") && rws_flag(l_ref, "canRemove"), "lockRefused flagged and removable")
+  let l_man = find_line(st_man)
+  rws_must(proto_str(l_man, "reason") == Some("manualUpdate") && proto_str(l_man, "versionText") == Some("0.1.14900 → 0.1.15180") && rws_flag(l_man, "canRemove"), "manualUpdate flagged with version and removable")
+  let l_pen = find_line(st_pen)
+  rws_must(proto_str(l_pen, "reason") == Some("pending") && !rws_flag(l_pen, "canRemove"), "pending online without mismatch")
+  let l_off = find_line(st_off)
+  rws_must(!rws_flag(l_off, "online") && proto_str(l_off, "reason") == Some("offline") && rws_flag(l_off, "canRemove"), "offline flagged and removable")
+  // Sort order: acts (st_upd) -> attention (st_man, st_ref, st_oth, st_unp, st_rem) -> pending (st_pen) -> offline (st_off)
+  let order = [st_upd, st_man, st_ref, st_oth, st_unp, st_rem, st_pen, st_off]
+  for i in 0..<order.length() {
+    rws_must(proto_str(lines[i], "station") == Some(LW_WS + "/" + order[i]), "sort order mismatch at " + i.to_string())
+  }
+  // Non-signing device: no canRemove / canProtect offered.
+  let saved_dev = w.core.device_id
+  w.core.device_id = "untrusted-dev"
+  w.core.device_kind = "web"
+  let lines_web = w.core.return_waited_lines(LW_WS, [st_rem, st_unp])
+  rws_must(!rws_flag(lines_web[0], "canRemove") && !rws_flag(lines_web[1], "canProtect") && !rws_flag(lines_web[1], "canRemove"), "non-signer gets no remove/protect")
+  w.core.device_id = saved_dev
+  w.core.device_kind = "app"
+}
+
+test "w84: lock.removeStation on moved lock signs StationRemove, is idempotent, skips cloud DELETE, and fails closed" {
+  let w = rl_world("rws-remove-moved", false)
+  // Turn st2 into a ghost station absent from workspace view.
+  let _ = w.core.db.run(sql_workspace_put(), params=[base_codec::json_str(LW_WS), base_codec::json_str(mw_view([mv_st()])), base_codec::json_int64(2000L)])
+  let _ = w.call(1, "lock.removeStation", "\"station\":\"" + mv_st2() + "\"")
+  rl_pump(w, fn(_b : String) -> (Int, base_codec::Json) { (503, base_codec::json_obj([])) })
+  rws_must(lw_ok(w.frame(1)), "removeStation moved ok: " + lw_err(w.frame(1)))
+  rws_must(w.host.asked.length() == 1, "person asked once")
+  rws_must(w.force().stations.get(mv_st2()).is_none(), "st2 removed from safe mode")
+  for a in w.cloud.asked {
+    rws_must(a.1 != "DELETE", "no cloud DELETE sent for lock.removeStation")
+  }
+  match rl_upgrade(w) {
+    Some(u) => rws_must(proto_str(u, "askText").is_some(), "upgrade ready after removing ghost")
+    None => panic("expected ready upgrade")
+  }
+  // Idempotent when already absent.
+  let _ = w.call(2, "lock.removeStation", "\"station\":\"" + mv_st2() + "\"")
+  rl_pump(w, fn(_b : String) -> (Int, base_codec::Json) { (503, base_codec::json_obj([])) })
+  rws_must(lw_ok(w.frame(2)), "repeat removeStation is idempotent")
+  rws_must(w.host.asked.length() == 1, "repeat did not ask person again")
+  // Fail-closed for non-signing device.
+  let saved_dev = w.core.device_id
+  w.core.device_id = "untrusted-dev"
+  w.core.device_kind = "web"
+  let _ = w.call(3, "lock.removeStation", "\"station\":\"" + mv_st() + "\"")
+  rl_pump(w, fn(_b : String) -> (Int, base_codec::Json) { (503, base_codec::json_obj([])) })
+  rws_must(!lw_ok(w.frame(3)), "non-signer rejected fail-closed")
+  w.core.device_id = saved_dev
+  w.core.device_kind = "app"
+}
+
+test "w84: lock.removeStation on linear lock signs station.remove, is idempotent, and fails closed without signer" {
+  LW_NOW.clear()
+  let rt = effect::Runtime::new()
+  let k = lw_keys()
+  let st = LwStation::new(rt)
+  let core = lr_core(rt, "rws-remove-linear", k, st)
+  let cloud = LwCloud::new(rt)
+  cloud.wire(core)
+  let _ = lw_call(core, 1, "lock.removeStation", "{\"workspace\":\"" + LW_WS + "\",\"station\":\"" + LW_ST + "\"}")
+  rws_must(cloud.asked.length() == 1 && lr_entry_kind(cloud, 0) == "station.remove", "station.remove signed on linear lock")
+  cloud.reply(200, base_codec::json_obj([]))
+  let _ = rt.run_ready()
+  st.reply(200, "{\"head\":{\"seq\":1,\"hash\":\"" + lw_hash(lw_posted_entries(cloud.asked[0].3)[0]) + "\"}}")
+  rt.advance(LOCK_ASKED_MS)
+  rws_must(lw_ok(lw_frame(lw_frames(core), 1)), "linear removeStation ok")
+  match core.current_lock() {
+    Some(s) => rws_must(s.stations.get(LW_ST).is_none(), "LW_ST removed from linear lock")
+    None => panic("linear lock missing")
+  }
+  // Idempotent when already absent.
+  let _ = lw_call(core, 2, "lock.removeStation", "{\"workspace\":\"" + LW_WS + "\",\"station\":\"" + LW_ST + "\"}")
+  rws_must(lw_ok(lw_frame(lw_frames(core), 2)), "linear repeat removeStation idempotent")
+  rws_must(cloud.asked.length() == 1, "no second cloud write on repeat")
+  // Fail-closed for non-signer.
+  let st2 = LwStation::new(rt)
+  let nosig = lw_core(rt, "rws-remove-linear-nosig", k, None, st2)
+  let _ = lw_call(nosig, 3, "lock.removeStation", "{\"workspace\":\"" + LW_WS + "\",\"station\":\"" + LW_ST + "\"}")
+  rws_must(lw_err(lw_frame(lw_frames(nosig), 3)) == "lock_not_signer", "non-signer rejected on linear lock")
+  // Disabled linear lock refuses removeStation and hides canRemove.
+  let _ = lw_call(core, 4, "lock.disable", "{\"workspace\":\"" + LW_WS + "\"}")
+  rws_must(cloud.asked.length() == 2, "lock.disable sent cloud write")
+  cloud.reply(200, base_codec::json_obj([]))
+  let _ = rt.run_ready()
+  rws_must(lw_ok(lw_frame(lw_frames(core), 4)), "lock.disable ok")
+  let _ = lw_call(core, 5, "lock.removeStation", "{\"workspace\":\"" + LW_WS + "\",\"station\":\"" + LW_ST2 + "\"}")
+  rws_must(!lw_ok(lw_frame(lw_frames(core), 5)), "disabled linear lock refuses removeStation")
+  let dis_lines = core.return_waited_lines(LW_WS, [LW_ST2])
+  rws_must(!rws_flag(dis_lines[0], "canRemove"), "disabled linear lock hides canRemove")
+  LW_NOW.clear()
+}
+
+test "w84: GET /lock with head:null or foreign root and moved-return stays in waited and clears movedReturn" {
+  let w = rl_world("rws-bad-head-refresh", true)
+  rws_must(w.core.moved_return_held(LW_WS).contains(mv_st2()), "st2 initially holds moved-return")
+  // Modern station answers head:null alongside moved-return capability.
+  w.st2.routes.set("GET /lock?after=1", (200, "{\"head\":null,\"serves\":" + RL_SERVES + "}"))
+  let _ = w.call(1, "lock.state", "\"refresh\":true")
+  rl_pump(w, fn(_b : String) -> (Int, base_codec::Json) { (503, base_codec::json_obj([])) })
+  rws_must(!w.core.moved_return_held(LW_WS).contains(mv_st2()), "head:null must clear moved-return")
+  match rl_upgrade(w) {
+    Some(u) => {
+      rws_must(proto_str(u, "askText").is_none(), "head:null must not offer upgrade askText")
+      rws_must(match base_codec::json_get(u, "waitedCount") { Some(base_codec::Json::Num(n, _)) => n == 1.0; _ => false }, "head:null keeps waitedCount=1")
+      let ls = mv_arr(base_codec::json_get(u, "lines"))
+      rws_must(ls.length() == 1 && proto_str(ls[0], "reason") == Some("unprotected"), "head:null reports unprotected")
+    }
+    None => panic("expected waited upgrade after head:null")
+  }
+  // Foreign root alongside moved-return capability must also stay in waited and clear moved-return.
+  w.core.keep_serves(LW_WS, mv_st2(), true, true, true, true)
+  let foreign = "{\"head\":{\"seq\":0,\"hash\":\"" + lo_rep("a") + "\",\"genesis\":\"" + lo_rep("0") + "\"},\"serves\":" + RL_SERVES + "}"
+  w.st2.routes.set("GET /lock?after=1", (200, foreign))
+  let _ = w.call(2, "lock.state", "\"refresh\":true")
+  rl_pump(w, fn(_b : String) -> (Int, base_codec::Json) { (503, base_codec::json_obj([])) })
+  rws_must(!w.core.moved_return_held(LW_WS).contains(mv_st2()), "foreign root must clear moved-return")
+  match rl_upgrade(w) {
+    Some(u) => {
+      rws_must(proto_str(u, "askText").is_none(), "foreign root must not offer askText")
+      let ls = mv_arr(base_codec::json_get(u, "lines"))
+      rws_must(ls.length() == 1 && proto_str(ls[0], "reason") == Some("otherLock"), "foreign root reports otherLock")
+    }
+    None => panic("expected waited upgrade after foreign root")
+  }
+  // Historical movedReturn alone does not hide a station observed refused / empty / foreign, while missing head observation stays quiet.
+  w.core.keep_serves(LW_WS, mv_st2(), true, true, true, true)
+  let p = w.core.lock_read_part(LW_WS)
+  p.unreachable.remove(mv_st2())
+  p.heads.set(mv_st2(), None)
+  rws_must(w.core.moved_return_stations_waited(LW_WS, w.force()).contains(mv_st2()), "observed empty head kept in waited")
+  p.heads.remove(mv_st2())
+  p.refusals.set(mv_st2(), LockStationRefusal::{ waiting: true, approvers: None, apps: None, first: false })
+  rws_must(w.core.moved_return_stations_waited(LW_WS, w.force()).contains(mv_st2()), "refused station kept in waited")
+  p.refusals.remove(mv_st2())
+  rws_must(!w.core.moved_return_stations_waited(LW_WS, w.force()).contains(mv_st2()), "no head observation with movedReturn stays quiet")
+}
+
+test "w84: protect_again_k never records moved-return on POST /lock refusal or otherLock" {
+  let w = rl_world("rws-protect-refuse", false)
+  w.st2.routes.set("GET /lock", (200, "{\"head\":null,\"serves\":" + RL_SERVES + "}"))
+  w.st2.routes.set("POST /lock", (403, "{\"error\":\"refused\"}"))
+  let _ = w.call(1, "lock.joinStation", "\"station\":\"" + mv_st2() + "\"")
+  rl_pump(w, fn(_b : String) -> (Int, base_codec::Json) { (503, base_codec::json_obj([])) })
+  rws_must(!lw_ok(w.frame(1)), "refused POST /lock must fail")
+  rws_must(!w.core.moved_return_held(LW_WS).contains(mv_st2()), "refused POST /lock must not record moved-return")
+  match rl_upgrade(w) {
+    Some(u) => rws_must(proto_str(u, "askText").is_none() && (match base_codec::json_get(u, "waitedCount") { Some(base_codec::Json::Num(n, _)) => n == 1.0; _ => false }), "station stays waited after refused POST /lock")
+    None => panic("expected waited upgrade after refused POST /lock")
+  }
+  // Foreign root on GET /lock must return lock_other and never record moved-return.
+  let foreign = "{\"head\":{\"seq\":0,\"hash\":\"" + lo_rep("a") + "\",\"genesis\":\"" + lo_rep("0") + "\"},\"serves\":" + RL_SERVES + "}"
+  w.st2.routes.set("GET /lock", (200, foreign))
+  let _ = w.call(2, "lock.joinStation", "\"station\":\"" + mv_st2() + "\"")
+  rl_pump(w, fn(_b : String) -> (Int, base_codec::Json) { (503, base_codec::json_obj([])) })
+  rws_must(lw_err(w.frame(2)) == "lock_other", "foreign root returns lock_other")
+  rws_must(!w.core.moved_return_held(LW_WS).contains(mv_st2()), "otherLock must not record moved-return")
+  match rl_upgrade(w) {
+    Some(u) => rws_must(proto_str(u, "askText").is_none() && (match base_codec::json_get(u, "waitedCount") { Some(base_codec::Json::Num(n, _)) => n == 1.0; _ => false }), "station stays waited after otherLock")
+    None => panic("expected waited upgrade after otherLock")
+  }
+}
+
+test "w84: unknown workspace roster never reports removed or canRemove; valid empty stations array does" {
+  let w = rl_world("rws-unknown-roster", false)
+  // 1) Missing workspace view entirely: even with a same-root legacy head read, never reports removed or canRemove; without a head read, falls back to pending.
+  match w.core.db.run("DELETE FROM workspace WHERE id = ?", params=[base_codec::json_str(LW_WS)]) {
+    sql::SqlResult::Ok(_) => ()
+    sql::SqlResult::Err(e) => panic("delete workspace row: " + e.message)
+  }
+  let ls_missing_head = w.core.return_waited_lines(LW_WS, [mv_st2()])
+  rws_must(proto_str(ls_missing_head[0], "reason") != Some("removed") && !rws_flag(ls_missing_head[0], "canRemove") && !rws_flag(ls_missing_head[0], "canProtect"), "missing view with legacy head never marks removed or canRemove")
+  w.core.lock_read_part(LW_WS).heads.remove(mv_st2())
+  let ls_missing = w.core.return_waited_lines(LW_WS, [mv_st2()])
+  rws_must(proto_str(ls_missing[0], "reason") == Some("pending") && !rws_flag(ls_missing[0], "canRemove") && !rws_flag(ls_missing[0], "canProtect"), "missing view falls back to pending with no canRemove")
+  // 2) View with members array but missing stations key.
+  let no_sts = "{\"id\":\"" + LW_WS + "\",\"name\":\"Core\",\"role\":\"owner\",\"members\":[{\"sub\":\"u-alice\",\"email\":\"alice@example.com\",\"role\":\"owner\"}]}"
+  let _ = w.core.db.run(sql_workspace_put(), params=[base_codec::json_str(LW_WS), base_codec::json_str(no_sts), base_codec::json_int64(2000L)])
+  let ls_no_sts = w.core.return_waited_lines(LW_WS, [mv_st2()])
+  rws_must(proto_str(ls_no_sts[0], "reason") == Some("pending") && !rws_flag(ls_no_sts[0], "canRemove") && !rws_flag(ls_no_sts[0], "canProtect"), "missing stations key never marks removed")
+  // 2b) View with complete members array and malformed stations element (`[{}]`) must NOT mark removed or expose canRemove/canProtect.
+  let bad_sts = rws_view("{}")
+  let _ = w.core.db.run(sql_workspace_put(), params=[base_codec::json_str(LW_WS), base_codec::json_str(bad_sts), base_codec::json_int64(2500L)])
+  let ls_bad_sts = w.core.return_waited_lines(LW_WS, [mv_st2()])
+  rws_must(proto_str(ls_bad_sts[0], "reason") == Some("pending") && !rws_flag(ls_bad_sts[0], "canRemove") && !rws_flag(ls_bad_sts[0], "canProtect"), "malformed stations element never marks removed or canRemove")
+  // 3) Valid empty stations array marks removed with canRemove: true.
+  let _ = w.core.db.run(sql_workspace_put(), params=[base_codec::json_str(LW_WS), base_codec::json_str(rws_view("")), base_codec::json_int64(3000L)])
+  let ls_empty = w.core.return_waited_lines(LW_WS, [mv_st2()])
+  rws_must(proto_str(ls_empty[0], "reason") == Some("removed") && !rws_flag(ls_empty[0], "online") && rws_flag(ls_empty[0], "canRemove"), "valid empty stations marks removed with canRemove")
+  // 4) Moved workspace turned off hides canRemove and rejects lock.removeStation.
+  let _ = w.core.db.run(sql_workspace_put(), params=[base_codec::json_str(LW_WS), base_codec::json_str(mw_view([mv_st(), mv_st2()])), base_codec::json_int64(4000L)])
+  let _ = w.call(1, "lock.disable", "")
+  rl_pump(w, fn(_b : String) -> (Int, base_codec::Json) { (503, base_codec::json_obj([])) })
+  rws_must(lw_ok(w.frame(1)), "moved lock.disable ok")
+  let ls_off = w.core.return_waited_lines(LW_WS, [mv_st2()])
+  rws_must(!rws_flag(ls_off[0], "canRemove"), "moved off hides canRemove")
+  let _ = w.call(2, "lock.removeStation", "\"station\":\"" + mv_st2() + "\"")
+  rl_pump(w, fn(_b : String) -> (Int, base_codec::Json) { (503, base_codec::json_obj([])) })
+  rws_must(!lw_ok(w.frame(2)), "moved off rejects lock.removeStation")
+}
+
+test "w84: return_station_line prioritizes refusal and unreachable over stale empty head and marks legacy same-root station manualUpdate" {
+  let st_ref = lw_pub_hex(lw_seed(111))
+  let st_unr = lw_pub_hex(lw_seed(112))
+  let st_leg = lw_pub_hex(lw_seed(113))
+  let st_pen = lw_pub_hex(lw_seed(114))
+  let st_off = lw_pub_hex(lw_seed(115))
+  let w = mw_world("rws-priority", [mv_st(), st_ref, st_unr, st_leg, st_pen, st_off], [mv_st(), st_ref, st_unr, st_leg, st_pen, st_off], confirm_signer=true)
+  let stations_json =
+  "{\"id\":\"" + mv_st() + "\",\"name\":\"node-00\",\"online\":true}," +
+  "{\"id\":\"" + st_ref + "\",\"name\":\"node-ref\",\"online\":true}," +
+  "{\"id\":\"" + st_unr + "\",\"name\":\"node-unr\",\"online\":true}," +
+  "{\"id\":\"" + st_leg + "\",\"name\":\"node-leg\",\"online\":true}," +
+  "{\"id\":\"" + st_pen + "\",\"name\":\"node-pen\",\"online\":true}," +
+  "{\"id\":\"" + st_off + "\",\"name\":\"node-off\",\"online\":false}"
+  let _ = w.core.db.run(sql_workspace_put(), params=[base_codec::json_str(LW_WS), base_codec::json_str(rws_view(stations_json)), base_codec::json_int64(2000L)])
+  let held = match w.core.lock_was(LW_WS).head { Some(h) => h; None => panic("missing held head") }
+  let p = w.core.lock_read_part(LW_WS)
+  // Empty head followed by refusal -> lockRefused wins.
+  p.heads.set(st_ref, None)
+  p.refusals.set(st_ref, LockStationRefusal::{ waiting: true, approvers: None, apps: None, first: false })
+  // Refresh failure unreachable overrides stale empty head -> unreachable wins.
+  p.heads.set(st_unr, None)
+  p.unreachable.set(st_unr, true)
+  // Legacy same-root station without moved-return and updatable=true, newer=false, auto=true -> manualUpdate.
+  p.heads.set(st_leg, Some(held))
+  let _ = store::upsert_station_doc(w.core.db, LW_WS + "/" + st_leg, "overview", "{\"updates\":[{\"id\":\"station\",\"installed\":true,\"updatable\":true,\"newer\":false,\"version\":\"0.1.15180\",\"latest\":\"0.1.15180\",\"auto\":true}]}", confirmed=Some(2000L))
+  let lines = w.core.return_waited_lines(LW_WS, [st_off, st_pen, st_leg, st_unr, st_ref])
+  let find = fn(id : String) -> base_codec::Json {
+    for l in lines {
+      if proto_str(l, "station") == Some(LW_WS + "/" + id) { return l }
+    }
+    panic("missing " + id)
+  }
+  rws_must(proto_str(find(st_ref), "reason") == Some("lockRefused") && rws_flag(find(st_ref), "canRemove"), "refusal beats stale empty head")
+  rws_must(proto_str(find(st_unr), "reason") == Some("unreachable") && rws_flag(find(st_unr), "canRemove"), "unreachable beats stale empty head")
+  let l_leg = find(st_leg)
+  rws_must(proto_str(l_leg, "reason") == Some("manualUpdate") && rws_flag(l_leg, "canRemove") && rws_flag(l_leg, "auto") && !rws_flag(l_leg, "canUpdate") && !rws_flag(l_leg, "canAuto"), "legacy same-root station reports manualUpdate with canRemove")
+  // Sort order: attention (st_leg, st_unr, st_ref) -> pending (st_pen) -> offline (st_off)
+  let order = [st_leg, st_unr, st_ref, st_pen, st_off]
+  for i in 0..<order.length() {
+    rws_must(proto_str(lines[i], "station") == Some(LW_WS + "/" + order[i]), "priority sort mismatch at " + i.to_string())
+  }
+}
+
+test "w84: signing admin sees waited stations with canRemove in lock topic and upgrade disappears without askText when empty" {
+  LW_NOW.clear()
+  let rt = effect::Runtime::new()
+  let k = lw_keys()
+  let c = native_lock_crypto()
+  let carol_sign = lw_seed(91)
+  let alice_key = ed25519_key_id(k.a1_sign)
+  let alice_base = lw_pub_hex(k.a1_base)
+  let alice_pg = lw_entry(k.a1_sign, "person:u-alice", 0, None, 0.0, "genesis", form::Json::Obj([
+    ("sub", lw_s("u-alice")),
+    ("device", form::Json::Obj([("key", lw_s(alice_key)), ("id", lw_s(alice_base)), ("label", lw_s("Alice App")), ("sign_key", lw_s(alice_key))])),
+  ]))
+  let alice_root = lw_hash(alice_pg)
+  let carol_pg = lw_person_genesis(carol_sign, "u-carol")
+  let carol_root = lw_hash(carol_pg)
+  let g = lw_entry(carol_sign, LW_WS, 0, None, 0.0, "genesis", form::Json::Obj([
+    ("owner", lw_s("u-carol")),
+    ("origins", form::Json::Arr([lw_s("https://app.still.fail")])),
+    ("rp_id", lw_s("app.still.fail")),
+    ("cloud_keys", form::Json::Obj([])),
+    ("members", form::Json::Arr([
+      form::Json::Obj([("sub", lw_s("u-carol")), ("email", lw_s("carol@example.com")), ("role", lw_s("owner"))]),
+      form::Json::Obj([("sub", lw_s("u-alice")), ("email", lw_s("alice@example.com")), ("role", lw_s("admin"))]),
+    ])),
+    ("devices", form::Json::Arr([
+      form::Json::Obj([("id", lw_s(lw_pub_hex(lw_seed(92)))), ("sub", lw_s("u-carol")), ("kind", lw_s("app")), ("label", lw_s("Carol Mac")), ("sign_key", lw_s(lw_key_id(carol_sign)))]),
+      form::Json::Obj([("id", lw_s(alice_base)), ("sub", lw_s("u-alice")), ("kind", lw_s("app")), ("label", lw_s("Alice App")), ("sign_key", lw_s(alice_key))]),
+    ])),
+    ("passkeys", form::Json::Arr([])),
+    ("stations", form::Json::Arr([
+      form::Json::Obj([("key", lw_s(mv_st())), ("name", lw_s("node-00"))]),
+      form::Json::Obj([("key", lw_s(mv_st2())), ("name", lw_s("node-02"))]),
+    ])),
+    ("gateways", form::Json::Arr([])),
+  ]))
+  let mv = lw_entry(carol_sign, LW_WS, 1, Some(lw_hash(g)), 2.0, "moved", form::Json::Obj([("root", lw_s(carol_root))]))
+  let open = form::Json::Obj([
+    ("ws", lw_s(LW_WS)),
+    ("kind", lw_s("open")),
+    ("origins", form::Json::Arr([lw_s("https://app.still.fail")])),
+    ("rp_id", lw_s("app.still.fail")),
+    ("cloud_keys", form::Json::Obj([])),
+    ("email", lw_s("carol@example.com")),
+    ("prev", form::Json::Null),
+    ("salt", lw_s("61616161616161616161616161616161")),
+  ])
+  let we_open = lw_entry(carol_sign, "person:u-carol", 1, Some(carol_root), 1.0, "ws", form::Json::Obj([("t", lw_s(lock::ws_tag(LW_WS, carol_root, c))), ("h", lw_s(mv_body_hash(open)))]))
+  let alice_mem = form::Json::Obj([
+    ("ws", lw_s(LW_WS)),
+    ("kind", lw_s("member")),
+    ("sub", lw_s("u-alice")),
+    ("email", lw_s("alice@example.com")),
+    ("lock", lw_s(alice_root)),
+    ("role", lw_s("admin")),
+    ("prev", lw_s(mv_body_hash(open))),
+    ("salt", lw_s("62626262626262626262626262626262")),
+  ])
+  let we_mem = lw_entry(carol_sign, "person:u-carol", 2, Some(lw_hash(we_open)), 2.0, "ws", form::Json::Obj([("t", lw_s(lock::ws_tag(LW_WS, carol_root, c))), ("h", lw_s(mv_body_hash(alice_mem)))]))
+  let chain = [g, mv]
+  let carol_log = [carol_pg, we_open, we_mem]
+  let alice_log = [alice_pg]
+  let (_, db) = r2_sim_db(rt, "rws-admin-real")
+  let logs = base_codec::json_arr([mv_log_json(carol_root, carol_log), mv_log_json(alice_root, alice_log)])
+  let bodies = base_codec::json_arr([form_to_codec(open), form_to_codec(alice_mem)])
+  let _ = store::put_workspace_pref(db, LW_WS, "lockLogs", base_codec::json_stringify(base_codec::json_obj([("logs", logs)])))
+  let _ = store::put_workspace_pref(db, LW_WS, "lockBodies", base_codec::json_stringify(base_codec::json_obj([("bodies", bodies)])))
+  let st1 = MhStation::new(rt)
+  let st2 = MhStation::new(rt)
+  let core = mh_core(rt, db, k, st1, LW_WS, chain)
+  let _ = core.set_device_identity(alice_base, Some(alice_key))
+  core.membership.set_role(LW_WS, "admin")
+  let view = "{\"id\":\"" + LW_WS + "\",\"name\":\"Core\",\"role\":\"admin\",\"members\":[{\"sub\":\"u-carol\",\"email\":\"carol@example.com\",\"role\":\"owner\"},{\"sub\":\"u-alice\",\"email\":\"alice@example.com\",\"role\":\"admin\"}],\"stations\":[{\"id\":\"" + mv_st() + "\",\"name\":\"node-00\",\"online\":true}]}"
+  let _ = db.run(sql_workspace_put(), params=[base_codec::json_str(LW_WS), base_codec::json_str(view), base_codec::json_int64(1000L)])
+  let me = "{\"user\":{\"sub\":\"u-alice\",\"email\":\"alice@example.com\"},\"workspaces\":[{\"id\":\"" + LW_WS + "\",\"name\":\"Core\",\"role\":\"admin\"}]}"
+  let _ = db.run(sql_account_doc_put(), params=[base_codec::json_str("me"), base_codec::json_str(me), base_codec::json_int64(1000L)])
+  core.attach_station_transport(LW_WS + "/" + mv_st2(), st2.transport())
+  let host = PlHost::new(k.a1_sign)
+  host.id = Some(alice_key)
+  core.set_personal_host(host.host())
+  core.set_on_person_lock_pinned(fn(_sub : String, _es : Array[base_codec::Json], done : (Bool) -> Unit) -> Unit { done(true) })
+  rws_must(core.load_person_lock_json(lw_codec(alice_log), "u-alice"), "alice log pinned")
+  let n = [0]
+  core.set_pair_random(fn(len : Int) -> Bytes {
+    n[0] += 1
+    let b = Bytes::new(len)
+    for i in 0..<len { b[i] = ((n[0] * 17 + i) & 0xFF) as Byte }
+    b
+  })
+  let cloud = LwCloud::new(rt)
+  cloud.wire(core)
+  st1.routes.set("POST /lock/person", (200, "{}"))
+  st2.routes.set("POST /lock/person", (200, "{}"))
+  let _ = rt.run_ready()
+  core.refresh_moved_effective(LW_WS)
+  // Mark mv_st() as serving moved-return; mv_st2() is a removed ghost blocking upgrade.
+  core.keep_serves(LW_WS, mv_st(), true, true, true, true)
+  let ev1 = core.evaluate_lock_topic(1L, protocol::Topic::{ name: "lock", params: [("workspace", base_codec::json_str(LW_WS))] })
+  match ev1 {
+    Some(protocol::CoreEvent::Value(_, v, _)) => match base_codec::json_get(v, "upgrade") {
+      Some(u) => {
+        rws_must(match base_codec::json_get(u, "waitedCount") { Some(base_codec::Json::Num(n, _)) => n == 1.0; _ => false }, "admin sees waitedCount=1")
+        rws_must(proto_str(u, "askText").is_none(), "admin never gets askText")
+        let ls = mv_arr(base_codec::json_get(u, "lines"))
+        rws_must(ls.length() == 1 && proto_str(ls[0], "reason") == Some("removed") && rws_flag(ls[0], "canRemove"), "admin sees removed line with canRemove")
+      }
+      None => panic("expected upgrade waited row for signing admin")
+    }
+    _ => panic("missing lock topic value for admin")
+  }
+  // Signing admin with an online unprotected (`head: null`) station sees canProtect=false and canRemove=true.
+  let view_unp = "{\"id\":\"" + LW_WS + "\",\"name\":\"Core\",\"role\":\"admin\",\"members\":[{\"sub\":\"u-carol\",\"email\":\"carol@example.com\",\"role\":\"owner\"},{\"sub\":\"u-alice\",\"email\":\"alice@example.com\",\"role\":\"admin\"}],\"stations\":[{\"id\":\"" + mv_st() + "\",\"name\":\"node-00\",\"online\":true},{\"id\":\"" + mv_st2() + "\",\"name\":\"node-02\",\"online\":true}]}"
+  let _ = db.run(sql_workspace_put(), params=[base_codec::json_str(LW_WS), base_codec::json_str(view_unp), base_codec::json_int64(1500L)])
+  core.lock_read_part(LW_WS).heads.set(mv_st2(), None)
+  let admin_unp = core.return_waited_lines(LW_WS, [mv_st2()])
+  rws_must(admin_unp.length() == 1 && proto_str(admin_unp[0], "reason") == Some("unprotected") && !rws_flag(admin_unp[0], "canProtect") && rws_flag(admin_unp[0], "canRemove"), "admin unprotected station must hide canProtect and keep canRemove")
+  core.lock_read_part(LW_WS).heads.remove(mv_st2())
+  let _ = db.run(sql_workspace_put(), params=[base_codec::json_str(LW_WS), base_codec::json_str(view), base_codec::json_int64(2000L)])
+  // Admin removes mv_st2() from safe mode -> upgrade disappears completely with no askText.
+  let _ = lw_call(core, 2, "lock.removeStation", "{\"workspace\":\"" + LW_WS + "\",\"station\":\"" + mv_st2() + "\"}")
+  let _ = rt.run_ready()
+  let mut k2 = 0
+  while cloud.waiting() > 0 && k2 < 20 {
+    k2 += 1
+    let (_, m, p, _) = cloud.asked[cloud.next]
+    if p == PERSONAL_LOCK_PATH && m == "POST" { cloud.reply(200, base_codec::json_obj([])) } else { cloud.reply(503, base_codec::json_obj([])) }
+    let _ = rt.run_ready()
+  }
+  rws_must(lw_ok(lw_frame(lw_frames(core), 2)), "admin removeStation ok: " + lw_err(lw_frame(lw_frames(core), 2)))
+  let ev2 = core.evaluate_lock_topic(3L, protocol::Topic::{ name: "lock", params: [("workspace", base_codec::json_str(LW_WS))] })
+  match ev2 {
+    Some(protocol::CoreEvent::Value(_, v, _)) => rws_must(base_codec::json_get(v, "upgrade").is_none(), "admin upgrade vanishes once waited is empty")
+    _ => panic("missing lock topic value after admin removal")
+  }
+  LW_NOW.clear()
+}
+
+test "w84: lock_bring_moved targeted GET /lock?after= discards stale out-of-order reply" {
+  let w = mw_world("rws-bring-ooo", [mv_st()], [mv_st(), mv_st2()], confirm_signer=true)
+  let k = lw_keys()
+  w.core.set_lock_signer(Some(fn(b : Bytes) -> Option[Bytes] {
+    let (_, sig) = mesh::ed25519_sign(k.a1_sign, b)
+    Some(sig)
+  }))
+  w.st1.routes.set("GET /lock?after=1", (200, base_codec::json_stringify(mv_lock_answer(w.fx.chain, RL_SERVES))))
+  w.st2.routes.set("GET /lock?after=1", (200, "{\"head\":null,\"serves\":" + RL_SERVES + "}"))
+  w.st2.routes.set("POST /lock", (200, "{\"taken\":2}"))
+  w.core.read_lock_k(LW_WS, fn(_o : LockReadOut) -> Unit { () })
+  let _ = w.rt.run_ready()
+  rl_pump(w, fn(_b : String) -> (Int, base_codec::Json) { (503, base_codec::json_obj([])) })
+  let _ = store::put_workspace_pref(w.core.db, LW_WS, "lockServes", "{}")
+  // Park the targeted GET /lock?after=1 after POST /lock succeeds.
+  w.st2.holds.set("GET /lock?after=1", true)
+  let _ = w.call(1, "lock.joinStation", "\"station\":\"" + mv_st2() + "\"")
+  rl_pump(w, fn(_b : String) -> (Int, base_codec::Json) { (503, base_codec::json_obj([])) })
+  rws_must(lw_ok(w.frame(1)), "join ok: " + lw_err(w.frame(1)))
+  rws_must(w.st2.parked.length() == 1, "targeted GET /lock?after=1 is in flight")
+  // Simulate a newer read beginning before the targeted GET returns.
+  let p = w.core.lock_read_part(LW_WS)
+  p.read_nos.set(mv_st2(), p.read_nos.get(mv_st2()).unwrap_or(0) + 1)
+  w.st2.release("GET /lock?after=1", base_codec::json_stringify(mv_lock_answer(w.fx.chain, RL_SERVES)))
+  rws_must(!w.core.moved_return_held(LW_WS).contains(mv_st2()), "stale targeted reply must not overwrite capabilities")
+}
+
+test "w84: late ordinary GET /lock?after= returning head:null cannot overwrite successful protect_again_k" {
+  let w = rl_world("rws-protect-ooo", false)
+  w.st1.routes.set("GET /lock?after=1", (200, base_codec::json_stringify(mv_lock_answer(w.fx.chain, RL_SERVES))))
+  w.st2.holds.set("GET /lock?after=1", true)
+  let finished = [false]
+  w.core.read_lock_k(LW_WS, fn(_o : LockReadOut) -> Unit { finished[0] = true })
+  let _ = w.rt.run_ready()
+  w.rt.advance(LOCK_OTHERS_MS)
+  let _ = w.rt.run_ready()
+  rws_must(finished[0], "initial read finished while st2 remained parked")
+  rws_must(w.st2.parked.length() == 1, "ordinary GET /lock?after=1 parked")
+  // Complete lock.joinStation while the stale ordinary GET /lock?after=1 is still in flight.
+  w.st2.routes.set("GET /lock", (200, "{\"head\":null,\"serves\":" + RL_SERVES + "}"))
+  w.st2.routes.set("POST /lock", (200, "{\"taken\":2}"))
+  let _ = w.call(1, "lock.joinStation", "\"station\":\"" + mv_st2() + "\"")
+  rl_pump(w, fn(_b : String) -> (Int, base_codec::Json) { (503, base_codec::json_obj([])) })
+  rws_must(lw_ok(w.frame(1)), "joinStation ok: " + lw_err(w.frame(1)))
+  rws_must(w.core.moved_return_held(LW_WS).contains(mv_st2()), "moved-return recorded by protect_again_k")
+  // Now release the stale ordinary GET /lock?after=1 returning head:null.
+  w.st2.release("GET /lock?after=1", "{\"head\":null,\"serves\":" + RL_SERVES + "}")
+  rws_must(w.core.moved_return_held(LW_WS).contains(mv_st2()), "stale GET must not clear moved-return")
+  let p = w.core.lock_read_part(LW_WS)
+  rws_must(match p.heads.get(mv_st2()) { Some(Some(h)) => h.genesis == w.core.held_genesis_of(LW_WS).unwrap_or(""); _ => false }, "stale GET must not revert p.heads to None")
+  rws_must(!w.core.moved_return_stations_waited(LW_WS, w.force()).contains(mv_st2()), "station must not return to waited")
+}
+
+test "w84: late station timeout and recovery after read finishes emit LockUpdated and update topic" {
+  let w = rl_world("rws-late-obs", false)
+  // Subscribe to the lock topic first so `upgrade_waits` is true for the waited workspace.
+  let _ = w.core.evaluate_lock_topic(0L, protocol::Topic::{ name: "lock", params: [("workspace", base_codec::json_str(LW_WS))] })
+  w.st1.routes.set("GET /lock?after=1", (200, base_codec::json_stringify(mv_lock_answer(w.fx.chain, RL_SERVES))))
+  w.st2.holds.set("GET /lock?after=1", true)
+  let finished = [false]
+  w.core.read_lock_k(LW_WS, fn(_o : LockReadOut) -> Unit { finished[0] = true })
+  let _ = w.rt.run_ready()
+  w.rt.advance(LOCK_OTHERS_MS)
+  let _ = w.rt.run_ready()
+  rws_must(finished[0], "first read_lock_k finished once st1 answered")
+  rws_must(w.st2.parked.length() == 1, "st2 GET /lock?after=1 parked")
+  let _ = w.core.outbox.take(most=Some(1000))
+  // Late timeout on st2 marks unreachable and emits CoreEvent::LockUpdated.
+  let (_, fail_k) = w.st2.parked[0]
+  fail_k(effect::Exit::Failed(effect::EffectError::Custom("timeout")))
+  let _ = w.rt.run_ready()
+  let mut saw_unreach_ev = false
+  for ev in w.core.outbox.take(most=Some(1000)) {
+    match ev {
+      CoreEvent::LockUpdated(ew, _, _, _) => if ew == LW_WS { saw_unreach_ev = true }
+      _ => ()
+    }
+  }
+  rws_must(saw_unreach_ev, "late timeout must emit LockUpdated")
+  match w.core.evaluate_lock_topic(1L, protocol::Topic::{ name: "lock", params: [("workspace", base_codec::json_str(LW_WS))] }) {
+    Some(protocol::CoreEvent::Value(_, v, _)) => match base_codec::json_get(v, "upgrade") {
+      Some(u) => {
+        let ls = mv_arr(base_codec::json_get(u, "lines"))
+        rws_must(ls.length() == 1 && proto_str(ls[0], "reason") == Some("unreachable"), "topic switches to unreachable after late timeout")
+      }
+      None => panic("expected upgrade line after late timeout")
+    }
+    _ => panic("missing lock topic value after late timeout")
+  }
+  // Second read finishes early via st1; st2 recovers late, clearing unreachable and emitting CoreEvent::LockUpdated.
+  let finished2 = [false]
+  w.core.read_lock_k(LW_WS, fn(_o : LockReadOut) -> Unit { finished2[0] = true })
+  let _ = w.rt.run_ready()
+  w.rt.advance(LOCK_OTHERS_MS)
+  let _ = w.rt.run_ready()
+  rws_must(finished2[0], "second read_lock_k finished")
+  rws_must(w.st2.parked.length() == 2, "second st2 GET /lock?after=1 parked")
+  let _ = w.core.outbox.take(most=Some(1000))
+  let (_, ok_k) = w.st2.parked[1]
+  ok_k(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [], body: base_codec::json_stringify(mv_lock_answer(w.fx.chain, RL_SERVES)).to_bytes() }))
+  let _ = w.rt.run_ready()
+  let mut saw_recover_ev = false
+  for ev in w.core.outbox.take(most=Some(1000)) {
+    match ev {
+      CoreEvent::LockUpdated(ew, _, _, _) => if ew == LW_WS { saw_recover_ev = true }
+      _ => ()
+    }
+  }
+  rws_must(saw_recover_ev, "late recovery must emit LockUpdated")
+  rws_must(!(w.core.lock_read_part(LW_WS).unreachable.get(mv_st2()) is Some(true)), "unreachable cleared on late recovery")
+  match w.core.evaluate_lock_topic(2L, protocol::Topic::{ name: "lock", params: [("workspace", base_codec::json_str(LW_WS))] }) {
+    Some(protocol::CoreEvent::Value(_, v, _)) => match base_codec::json_get(v, "upgrade") {
+      Some(u) => rws_must(proto_str(u, "askText").is_some(), "upgrade ready after late recovery")
+      None => panic("expected ready upgrade after late recovery")
+    }
+    _ => panic("missing lock topic value after late recovery")
+  }
+}
+
+test "w84: offline and lockRefused override stale updating/canUpdate/canAuto cache and keep canRemove" {
+  let st_off = lw_pub_hex(lw_seed(121))
+  let st_ref = lw_pub_hex(lw_seed(122))
+  let w = mw_world("rws-stale-ov", [mv_st(), st_off, st_ref], [mv_st(), st_off, st_ref], confirm_signer=true)
+  let stations_json =
+  "{\"id\":\"" + mv_st() + "\",\"name\":\"node-00\",\"online\":true}," +
+  "{\"id\":\"" + st_off + "\",\"name\":\"node-off\",\"online\":false}," +
+  "{\"id\":\"" + st_ref + "\",\"name\":\"node-ref\",\"online\":true}"
+  let _ = w.core.db.run(sql_workspace_put(), params=[base_codec::json_str(LW_WS), base_codec::json_str(rws_view(stations_json)), base_codec::json_int64(2000L)])
+  let _ = store::upsert_station_doc(w.core.db, LW_WS + "/" + st_off, "overview", "{\"updates\":[{\"id\":\"station\",\"installed\":true,\"updatable\":true,\"state\":\"updating\",\"percent\":55,\"version\":\"0.1.14900\",\"auto\":false}]}", confirmed=Some(2000L))
+  let _ = store::upsert_station_doc(w.core.db, LW_WS + "/" + st_ref, "overview", "{\"updates\":[{\"id\":\"station\",\"installed\":true,\"updatable\":true,\"newer\":true,\"version\":\"0.1.14900\",\"latest\":\"0.1.15180\",\"auto\":false}]}", confirmed=Some(2000L))
+  w.core.lock_read_part(LW_WS).refusals.set(st_ref, LockStationRefusal::{ waiting: true, approvers: None, apps: None, first: false })
+  let lines = w.core.return_waited_lines(LW_WS, [st_off, st_ref])
+  let find = fn(id : String) -> base_codec::Json {
+    for l in lines {
+      if proto_str(l, "station") == Some(LW_WS + "/" + id) { return l }
+    }
+    panic("missing " + id)
+  }
+  let l_off = find(st_off)
+  rws_must(proto_str(l_off, "reason") == Some("offline") && !rws_flag(l_off, "updating") && !rws_flag(l_off, "canUpdate") && !rws_flag(l_off, "canAuto") && rws_flag(l_off, "canRemove"), "offline overrides stale updating snapshot")
+  let l_ref = find(st_ref)
+  rws_must(proto_str(l_ref, "reason") == Some("lockRefused") && !rws_flag(l_ref, "updating") && !rws_flag(l_ref, "canUpdate") && !rws_flag(l_ref, "canAuto") && rws_flag(l_ref, "canRemove"), "lockRefused overrides stale canUpdate/canAuto snapshot")
+}
+
+test "w84: fast single-station refresh failure before done and recovery both emit LockUpdated" {
+  let w = mw_world("rws-fast-fail", [mv_st()], [mv_st()], confirm_signer=true)
+  let _ = store::put_workspace_pref(w.core.db, LW_WS, "lockServes", "{}")
+  w.st1.routes.set("GET /lock?after=1", (503, "{\"error\":\"unavailable\"}"))
+  let _ = w.core.outbox.take(most=Some(1000))
+  let _ = w.call(1, "lock.state", "\"refresh\":true")
+  rl_pump(w, fn(_b : String) -> (Int, base_codec::Json) { (503, base_codec::json_obj([])) })
+  let mut saw_fail_ev = false
+  for ev in w.core.outbox.take(most=Some(1000)) {
+    match ev {
+      CoreEvent::LockUpdated(ew, _, _, _) => if ew == LW_WS { saw_fail_ev = true }
+      _ => ()
+    }
+  }
+  rws_must(saw_fail_ev, "fast failure before done must emit LockUpdated")
+  match w.core.evaluate_lock_topic(1L, protocol::Topic::{ name: "lock", params: [("workspace", base_codec::json_str(LW_WS))] }) {
+    Some(protocol::CoreEvent::Value(_, v, _)) => match base_codec::json_get(v, "upgrade") {
+      Some(u) => {
+        let ls = mv_arr(base_codec::json_get(u, "lines"))
+        rws_must(ls.length() == 1 && proto_str(ls[0], "reason") == Some("unreachable") && rws_flag(ls[0], "canRemove"), "topic switches to unreachable with canRemove")
+      }
+      None => panic("expected upgrade line after fast failure")
+    }
+    _ => panic("missing lock topic value after fast failure")
+  }
+  // Recovery with unchanged chain head must still coalesce and emit LockUpdated.
+  w.st1.routes.set("GET /lock?after=1", (200, base_codec::json_stringify(mv_lock_answer(w.fx.chain, RL_SERVES))))
+  let _ = w.core.outbox.take(most=Some(1000))
+  let _ = w.call(2, "lock.state", "\"refresh\":true")
+  rl_pump(w, fn(_b : String) -> (Int, base_codec::Json) { (503, base_codec::json_obj([])) })
+  let mut saw_recover_ev = false
+  for ev in w.core.outbox.take(most=Some(1000)) {
+    match ev {
+      CoreEvent::LockUpdated(ew, _, _, _) => if ew == LW_WS { saw_recover_ev = true }
+      _ => ()
+    }
+  }
+  rws_must(saw_recover_ev, "recovery refresh must emit LockUpdated")
+  rws_must(!(w.core.lock_read_part(LW_WS).unreachable.get(mv_st()) is Some(true)), "unreachable cleared after recovery")
+  match w.core.evaluate_lock_topic(2L, protocol::Topic::{ name: "lock", params: [("workspace", base_codec::json_str(LW_WS))] }) {
+    Some(protocol::CoreEvent::Value(_, v, _)) => match base_codec::json_get(v, "upgrade") {
+      Some(u) => rws_must(proto_str(u, "askText").is_some(), "upgrade ready after recovery")
+      None => panic("expected ready upgrade after recovery")
+    }
+    _ => panic("missing lock topic value after recovery")
+  }
+}
+
+test "w84: unreachable with omitted online field overrides stale updating/canUpdate/canAuto and keeps canRemove" {
+  let st_unr = lw_pub_hex(lw_seed(123))
+  let w = mw_world("rws-unr-stale", [mv_st(), st_unr], [mv_st(), st_unr], confirm_signer=true)
+  // Omit `online` on st_unr so StationView defaults online=true.
+  let stations_json =
+  "{\"id\":\"" + mv_st() + "\",\"name\":\"node-00\",\"online\":true}," +
+  "{\"id\":\"" + st_unr + "\",\"name\":\"node-unr\"}"
+  let _ = w.core.db.run(sql_workspace_put(), params=[base_codec::json_str(LW_WS), base_codec::json_str(rws_view(stations_json)), base_codec::json_int64(2000L)])
+  let _ = store::upsert_station_doc(w.core.db, LW_WS + "/" + st_unr, "overview", "{\"updates\":[{\"id\":\"station\",\"installed\":true,\"updatable\":true,\"state\":\"updating\",\"percent\":55,\"version\":\"0.1.14900\",\"auto\":false}]}", confirmed=Some(2000L))
+  w.core.lock_read_part(LW_WS).unreachable.set(st_unr, true)
+  let lines = w.core.return_waited_lines(LW_WS, [st_unr])
+  rws_must(lines.length() == 1, "expected 1 line")
+  rws_must(proto_str(lines[0], "reason") == Some("unreachable") && !rws_flag(lines[0], "updating") && !rws_flag(lines[0], "canUpdate") && !rws_flag(lines[0], "canAuto") && rws_flag(lines[0], "canRemove"), "unreachable overrides stale updating/canUpdate/canAuto cache")
+}
