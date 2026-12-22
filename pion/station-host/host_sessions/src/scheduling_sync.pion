@@ -1,8 +1,8 @@
+import "host_native"
 import "base_codec"
 import "host_mesh"
 import "jscase"
 import "sql_db"
-import "station_sys"
 
 // What stands here for `ws` now, said to the plane (never read by it from the store, which this actor alone writes),
 // which puts it on the hub under this station's key and lets go what the hub says no newer (host_mesh
@@ -42,6 +42,7 @@ struct SchedSync {
   flying : Map[String,Bool]
   // (wait, when it is due: -1 once taken)
   retry : Map[String,(Int64,Int64)]
+  roster_retry : Map[String,(Int64,Int64)]
   // Stations from before `sched.policy` (they said so): never asked again until one asks this station itself.
   unsupported : Map[String,Bool]
   // Tasks this station placed that their stations' word does not count yet, and what a policy in shadow would have
@@ -50,7 +51,7 @@ struct SchedSync {
   shadow : SchedShadow
 }
 
-fn SchedSync::new() -> SchedSync { SchedSync::{shown:Map::new(),flying:Map::new(),retry:Map::new(),unsupported:Map::new(),holds:[],shadow:SchedShadow::new()} }
+fn SchedSync::new() -> SchedSync { SchedSync::{shown:Map::new(),flying:Map::new(),retry:Map::new(),roster_retry:Map::new(),unsupported:Map::new(),holds:[],shadow:SchedShadow::new()} }
 
 // Whether a refusal says the station does not serve `sched.policy` at all (host_mesh peer_rpc_serve.pion and
 // hub_peer.pion's "unsupported peer request"; Node's, scope-sync.ts `OLD_PEER`): not a failure to try again.
@@ -105,20 +106,34 @@ fn SchedSync::failed(self : SchedSync, key : String, now_ms : Int64, why : Strin
     self.unsupported.set(key,true)
     return
   }
-  let wait = match self.retry.get(key) { Some((w,_)) => if w * 2L < SCHED_RETRY_MOST_MS { w * 2L } else { SCHED_RETRY_MOST_MS }; None => SCHED_RETRY_MS }
-  self.retry.set(key,(wait,now_ms + wait))
+  sched_retry(self.retry,key,now_ms)
+}
+
+fn SchedSync::roster_failed(self : SchedSync, ws : String, now_ms : Int64) -> Unit {
+  sched_retry(self.roster_retry,ws,now_ms)
+}
+
+fn SchedSync::roster_ok(self : SchedSync, ws : String) -> Unit {
+  let _ = self.roster_retry.remove(ws)
+}
+
+fn sched_retry(retry : Map[String,(Int64,Int64)], key : String, now_ms : Int64) -> Unit {
+  let wait = match retry.get(key) { Some((w,_)) => if w * 2L < SCHED_RETRY_MOST_MS { w * 2L } else { SCHED_RETRY_MOST_MS }; None => SCHED_RETRY_MS }
+  retry.set(key,(wait,now_ms + wait))
 }
 
 // How long until a failed exchange is due again (-1: none is waiting).
 fn SchedSync::delay(self : SchedSync, now_ms : Int64) -> Int64 {
   let mut best = -1L
-  for key in self.retry.keys() {
-    match self.retry.get(key) {
-      Some((_,at)) if at >= 0L => {
-        let d = if at > now_ms { at - now_ms } else { 0L }
-        if best < 0L || d < best { best = d }
+  for retry in [self.retry,self.roster_retry] {
+    for key in retry.keys() {
+      match retry.get(key) {
+        Some((_,at)) if at >= 0L => {
+          let d = if at > now_ms { at - now_ms } else { 0L }
+          if best < 0L || d < best { best = d }
+        }
+        _ => ()
       }
-      _ => ()
     }
   }
   best
@@ -127,14 +142,16 @@ fn SchedSync::delay(self : SchedSync, now_ms : Int64) -> Int64 {
 // The workspaces of the failed exchanges due by `now_ms`, each taken (its wait kept for the next failure).
 fn SchedSync::due(self : SchedSync, now_ms : Int64) -> Array[String] {
   let out : Array[String] = []
-  for key in self.retry.keys() {
-    match self.retry.get(key) {
-      Some((wait,at)) if at >= 0L && at <= now_ms => {
-        self.retry.set(key,(wait,-1L))
-        let ws = key.split("\u{0}")[0]
-        if !out.contains(ws) { out.push(ws) }
+  for retry in [self.retry,self.roster_retry] {
+    for key in retry.keys() {
+      match retry.get(key) {
+        Some((wait,at)) if at >= 0L && at <= now_ms => {
+          retry.set(key,(wait,-1L))
+          let ws = key.split("\u{0}")[0]
+          if !out.contains(ws) { out.push(ws) }
+        }
+        _ => ()
       }
-      _ => ()
     }
   }
   out
@@ -147,8 +164,8 @@ fn sched_key(ws : String, peer : String) -> String { ws + "\u{0}" + peer }
 
 // This station's id and the workspaces it is in (cloud.json: its home one and those it joined).
 fn sched_here(data : String) -> (String,Array[String]) {
-  let cloud = match station_sys::read_file_strict(data + "/mesh/cloud.json") {
-    Ok(b) => match base_codec::json_parse(b.to_string()) { Ok(j) => j; Err(_) => base_codec::json_null() }
+  let cloud = match host_native::cloud_snapshot(data) {
+    Ok(b) => match base_codec::json_parse(b.raw) { Ok(j) => j; Err(_) => base_codec::json_null() }
     Err(_) => base_codec::json_null()
   }
   let workspaces : Array[String] = []
@@ -195,14 +212,19 @@ fn Remoting::sched_sync(self : Remoting, only : Option[String]) -> Unit {
   if here == "" { return }
   for ws in workspaces {
     match only { Some(o) if o != ws => continue; _ => () }
-    let _ = plane.roster_to(Some(ws),self.pending(fn(r : Result[host_mesh::PeerAnswer,String]) -> Unit {
-      let roster = match r { Ok(a) => a.json(); Err(_) => return }
+    match self.sched.roster_retry.get(ws) { Some((_,at)) if at >= 0L => continue; _ => () }
+    let _ = plane.try_roster_to(Some(ws),self.pending(fn(r : Result[host_mesh::PeerAnswer,String]) -> Unit {
+      let roster = match r {
+        Ok(a) => { self.sched.roster_ok(ws); a.json() }
+        Err("station mesh busy") => { self.sched.roster_failed(ws,remote_now()); return }
+        Err(_) => return
+      }
       let local = match sched_policy_read(self.db,ws) { Ok(p) => p; Err(_) => return }
       for peer in full_station_ids(roster) {
         let key = sched_key(ws,peer)
         if peer == here || !self.sched.wants(key,local) { continue }
         self.sched.sent(key)
-        let _ = plane.ask_to(Some(ws),peer,sched_request(ws,local),None,self.pending(fn(answer : Result[host_mesh::PeerAnswer,String]) -> Unit {
+        let _ = plane.try_enqueue_ask_to(Some(ws),peer,sched_request(ws,local),None,self.pending(fn(answer : Result[host_mesh::PeerAnswer,String]) -> Unit {
           let said = match answer { Ok(a) => a.json(); Err(e) => { self.sched.failed(key,remote_now(),why=e); return } }
           match sched_take_answer(self.db,self.sched,ws,key,local,said,remote_now()) {
             Err(e) => io_eprintln(self.world(),"scheduling: " + peer + ": " + e)
@@ -247,16 +269,16 @@ fn sched_policy_answer(db : sql_db::Db, ws : String, peer : String, full : Array
 // where what it says cannot be taken whatever the roster).
 fn Remoting::sched_policy_heard(self : Remoting, req : host_mesh::PeerRequest, request : base_codec::Json) -> Unit {
   let ws = req.workspace
-  if ws == "" || field(request,"workspace") != ws { req.answer(Err("sched.policy: asked in another workspace")); return }
-  match sched_policy_of_wire(request) { Err(e) => { req.answer(Err(e)); return }; Ok(_) => () }
-  let plane = match self.plane { Some(p) => p; None => { req.answer(Err("station mesh stopped")); return } }
-  let _ = plane.roster_to(Some(ws),self.pending(fn(r : Result[host_mesh::PeerAnswer,String]) -> Unit {
-    let roster = match r { Ok(a) => a.json(); Err(e) => { req.answer(Err(e)); return } }
+  if ws == "" || field(request,"workspace") != ws { req.answer_from_actor(Err("sched.policy: asked in another workspace")); return }
+  match sched_policy_of_wire(request) { Err(e) => { req.answer_from_actor(Err(e)); return }; Ok(_) => () }
+  let plane = match self.plane { Some(p) => p; None => { req.answer_from_actor(Err("station mesh stopped")); return } }
+  let _ = plane.try_roster_to(Some(ws),self.pending(fn(r : Result[host_mesh::PeerAnswer,String]) -> Unit {
+    let roster = match r { Ok(a) => a.json(); Err(e) => { req.answer_from_actor(Err(e)); return } }
     match sched_policy_answer(self.db,ws,req.peer,full_station_ids(roster),request) {
-      Err(e) => req.answer(Err(e))
+      Err(e) => req.answer_from_actor(Err(e))
       Ok((theirs,now,changed)) => {
         self.sched.heard(sched_key(ws,req.peer),theirs,now)
-        req.answer(Ok(host_mesh::PeerAnswer::of(base_codec::json_obj(now.fields()),None)))
+        req.answer_from_actor(Ok(host_mesh::PeerAnswer::of(base_codec::json_obj(now.fields()),None)))
         if changed {
           sched_policy_told(self.events,ws,now)
           self.sched_stands(ws,now)

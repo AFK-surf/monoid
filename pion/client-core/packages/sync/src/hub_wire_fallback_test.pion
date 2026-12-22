@@ -64,13 +64,14 @@ test "hub wire fallback: a GET in flight when the Hub kicks the client falls bac
 }
 
 /// A wrapping that says what its P2P link was told (`mesh_on_demand`) and holds the `/events` streams opened on it.
-fn repro_watched(h : FakeHub, on_demand : Array[Bool], p2p_events : Array[(effect::Exit[Unit]) -> Unit]) -> HubWrappedStation {
-  HubWrappedStation::new(h.pool, "a", "station", fn() -> Bool { true },
+fn repro_watched(h : FakeHub, on_demand : Array[Bool], p2p_events : Array[(effect::Exit[Unit]) -> Unit]) -> Transport {
+  Transport::new(h.pool, "a", "station", fn() -> Bool { true },
     fn(_fresh : Bool, k : (effect::Exit[String]) -> Unit) -> Unit { k(effect::Exit::Succeeded("credential")) },
     h.station.mesh_transport, h.station.mesh_streams, StationEventStream::{
       open_live_k: None,
-      open_k: fn(_p : String, _h : Array[(String, String)], _head : (Array[(String, String)]) -> Unit, _piece : (Bytes) -> Unit, k : (effect::Exit[Unit]) -> Unit) -> Unit {
-        // (a stream on the P2P link: open until it is let go of, as the mesh's stream is)
+      open_k: fn(_p : String, _h : Array[(String, String)], head : (Array[(String, String)]) -> Unit, _piece : (Bytes) -> Unit, k : (effect::Exit[Unit]) -> Unit) -> Unit {
+        // (a stream on the P2P link: its head at once, then open until it is let go of, as the mesh's stream is)
+        head([])
         p2p_events.push(k)
         let open : effect::Deferred[Unit] = effect::Deferred::new()
         open.wait_k(k)
@@ -253,37 +254,50 @@ test "hub wire fallback: another stream's RST failing after the remote end keeps
 /// socket is up and answers each probe while `pongs`.
 struct FbRig {
   h : FakeHub
-  station : HubWrappedStation
+  station : Transport
   // why the Hub handed each `/events` stream to the P2P link (`HUB_FALLBACK_HEADER`), and each one's end to give
   codes : Array[String]
   p2p : Array[effect::Deferred[Unit]]
   // how each stream the test opened ended (on the Hub or on the P2P link)
   ended : Array[effect::Exit[Unit]]
+  // whether a stream on the P2P link gives its head at once (`heads[0]`), and each one's head where it does not yet
+  heads : Array[Bool]
+  p2p_heads : Array[(Array[(String, String)]) -> Unit]
+  // each way the wrapping said a stream went (`on_path`: "hub", or the P2P link's, "" here)
+  paths : Array[String]
   mut pinged : Int
   mut pongs : Bool
 }
 
-fn FbRig::new() -> FbRig {
+fn FbRig::new(tell : (Array[(String, String)], String) -> Unit = fn(_, _) {}) -> FbRig {
   let h = FakeHub::new()
   let codes : Array[String] = []
+  let paths : Array[String] = []
   let p2p : Array[effect::Deferred[Unit]] = []
-  let station = HubWrappedStation::new(h.pool, "a", "station", fn() -> Bool { true },
+  let heads = [true]
+  let p2p_heads : Array[(Array[(String, String)]) -> Unit] = []
+  let station = Transport::new(h.pool, "a", "station", fn() -> Bool { true },
     fn(_fresh : Bool, k : (effect::Exit[String]) -> Unit) -> Unit { k(effect::Exit::Succeeded("credential")) },
     h.station.mesh_transport, h.station.mesh_streams, StationEventStream::{
       open_live_k: None,
-      open_k: fn(_p : String, hs : Array[(String, String)], _head : (Array[(String, String)]) -> Unit, _piece : (Bytes) -> Unit, k : (effect::Exit[Unit]) -> Unit) -> Unit {
+      open_k: fn(_p : String, hs : Array[(String, String)], head : (Array[(String, String)]) -> Unit, _piece : (Bytes) -> Unit, k : (effect::Exit[Unit]) -> Unit) -> Unit {
         codes.push(header_said(hs, HUB_FALLBACK_HEADER).unwrap_or(""))
         let open : effect::Deferred[Unit] = effect::Deferred::new()
         p2p.push(open)
+        // (its head at once, as `MeshStationTransport::event_reply_k` tells it, or held for the test to give)
+        if heads[0] { head([]) } else { p2p_heads.push(head) }
         open.wait_k(k)
       },
-  })
+    }, on_path=Some(fn(hs : Array[(String, String)], path : String) -> Unit {
+      paths.push(path)
+      tell(hs, path)
+  }))
   let warm : Array[effect::Exit[HttpReply]] = []
   h.get("/warm", warm)
   h.welcome()
   h.frame(hub_test_res(h.sent[0].sid, HUB_FIN, "{\"status\":200,\"headers\":[]}", Bytes::new(0)))
   hub_must(hub_test_status(warm, 0) == 200, "the socket is up and serving")
-  FbRig::{ h, station, codes, p2p, ended: [], pinged: 0, pongs: true }
+  FbRig::{ h, station, codes, p2p, ended: [], heads, p2p_heads, paths, pinged: 0, pongs: true }
 }
 
 /// An `/events` stream opened through the wrapping, as `StationEvents` opens one.
@@ -511,9 +525,9 @@ test "hub return R7: the socket lost and back hands the stream back once, its ba
   r.h.drain()
   hub_must(!r.station.hub_alive() && r.station.hub_return.is_none(), "the Hub gone: no backoff left, only its coming back hands the stream back")
   hub_must(r.ended.length() == 1, "the stream stays on the P2P link meanwhile")
-  // It comes back (a request dials it).
-  let out : Array[effect::Exit[HttpReply]] = []
-  r.h.get("/again", out)
+  // It comes back (its probe dials it as its backoff runs out: a request never dials a Hub that failed).
+  r.h.rt.advance(2000)
+  r.h.drain()
   r.h.welcome()
   hub_must(r.ended.length() == 2, "the edge hands the stream back")
   hub_must(r.station.hub_return.is_none() && r.station.hub_return_attempt == 0, "nothing armed, the backoff begun anew")
@@ -571,7 +585,7 @@ test "hub return: the backoff's waits" {
 /// path, `ends`: how it ended), on a FakeHub whose socket served once and is gone, its next dials refused.
 struct GrRig {
   h : FakeHub
-  station : HubWrappedStation
+  station : Transport
   dials : Array[String]
   ends : Array[effect::Exit[HttpReply]]
 }
@@ -591,7 +605,7 @@ fn GrRig::new() -> GrRig {
     },
     stream_k: h.station.mesh_transport.stream_k,
   }
-  let station = HubWrappedStation::new(h.pool, "a", "station", fn() -> Bool { true },
+  let station = Transport::new(h.pool, "a", "station", fn() -> Bool { true },
     fn(_fresh : Bool, k : (effect::Exit[String]) -> Unit) -> Unit { k(effect::Exit::Succeeded("credential")) },
     tr, streams_over(tr), h.station.mesh_events)
   let warm : Array[effect::Exit[HttpReply]] = []

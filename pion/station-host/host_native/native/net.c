@@ -577,6 +577,17 @@ char *hn_pairs_lines(const char *v, size_t vlen, size_t *out_len) {
   return b.p;
 }
 
+char *host_env_ca_pem(int *out_len) {
+  char *pem = NULL;
+  if (!hn_env_ca(&pem) || (pem && !*pem)) {
+    free(pem);
+    *out_len = -1;
+    return NULL;
+  }
+  *out_len = pem ? (int)strlen(pem) : 0;
+  return pem;
+}
+
 int hn_env_ca(char **out) {
   *out = NULL;
 #ifdef _WIN32

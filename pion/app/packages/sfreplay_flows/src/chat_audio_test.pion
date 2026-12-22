@@ -39,7 +39,7 @@ test "46-chat-audio" {
     // Wait for the named row, rather than matching its first message while the title is still pending.
     f.see("=一段录音 104339", loc="src/sfreplay/flows/chat_audio_test.mbt:35:5-35:26@stillfail")
     // (its chat to the top of the list as the recording comes, there where it goes: tapped once its room is open,
-    // where it shows, mbui's view/list_motion.mbt)
+    // where it shows, Invar's view/list_motion.pion)
     f.run_for(ui::row_size_ms)
     f.tap("一段录音 104339", loc="src/sfreplay/flows/chat_audio_test.mbt:39:5-39:25@stillfail")
     f.run_to(ui::nav_rest, loc="src/sfreplay/flows/chat_audio_test.mbt:40:5-40:27@stillfail")

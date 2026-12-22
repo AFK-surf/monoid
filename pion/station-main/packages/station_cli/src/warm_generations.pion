@@ -1,0 +1,77 @@
+import "station_sys"
+import "station_common"
+import "base_codec"
+import "crypto"
+
+fn warm_digests(root : String) -> base_codec::Json {
+  let fields : Array[(String, base_codec::Json)] = []
+  for name in [".node-version", ".nvmrc", ".tool-versions", "Cargo.lock", "Gemfile.lock", "bun.lock", "bun.lockb", "flake.lock", "go.sum", "moon.mod.json", "package-lock.json", "pion.lock", "pnpm-lock.yaml", "poetry.lock", "rust-toolchain.toml", "uv.lock", "yarn.lock"] {
+    let path = root + "/" + name
+    if station_sys::entry_info(path).kind != 1 { continue }
+    match station_sys::read_file_strict(path) {
+      Ok(bytes) => fields.push((name, base_codec::json_str(crypto::sha256_hex(bytes))))
+      Err(_) => ()
+    }
+  }
+  base_codec::json_obj(fields)
+}
+
+fn warm_generations(root : String) -> Array[String] {
+  let names : Array[String] = []
+  let times : Array[Int64] = []
+  for name in station_sys::read_dir(root).unwrap_or([]) {
+    if name.starts_with(".tmp-") || name.starts_with(".evicting-") || !station_common::is_valid_utf8(name.to_bytes()) { continue }
+    let st = station_sys::entry_info(root + "/" + name)
+    if st.kind != 2 { continue }
+    let mut i = names.length()
+    names.push(name)
+    times.push(st.mtime_ns)
+    while i > 0 && (times[i - 1] < st.mtime_ns || (times[i - 1] == st.mtime_ns && names[i - 1] < name)) {
+      names[i] = names[i - 1]
+      times[i] = times[i - 1]
+      i = i - 1
+    }
+    names[i] = name
+    times[i] = st.mtime_ns
+  }
+  names
+}
+
+fn warm_evict(ports : CliPorts, root : String, name : String) -> Bool {
+  let dir = root + "/" + name
+  if station_sys::entry_info(dir).kind != 2 { return false }
+  let retired = name.starts_with(".evicting-")
+  let held = match station_sys::flock_try_nofollow(dir + "/lock", false) {
+    Acquired(g) => g
+    Missing if retired => { wt_remove_path(ports, dir); return true }
+    _ => return false
+  }
+  let path = if retired { dir } else { root + "/.evicting-" + name + "-" + (ports.random_hex)(3) }
+  if !retired && !station_sys::rename_excl(dir, path) {
+    let _ = held.unlock()
+    return false
+  }
+  for child in station_sys::read_dir(path).unwrap_or([]) {
+    if child != "lock" { wt_remove_path(ports, path + "/" + child) }
+  }
+  let _ = held.unlock()
+  let _ = station_sys::unlink(path + "/lock")
+  station_sys::rmdir(path)
+}
+
+fn warm_clean(ports : CliPorts, root : String, protect : String) -> String {
+  let pending : Array[String] = []
+  for name in station_sys::read_dir(root).unwrap_or([]) {
+    if name.starts_with(".evicting-") { pending.push(name) }
+  }
+  let mut kept = 0
+  for name in warm_generations(root) {
+    if protect != "" && (name == protect || kept < 2) { kept = kept + 1 } else { pending.push(name) }
+  }
+  let mut removed = 0
+  for name in pending {
+    if warm_evict(ports, root, name) { removed = removed + 1 }
+  }
+  let busy = pending.length() - removed
+  "cleared " + removed.to_string() + " warm generation(s)" + (if busy > 0 { " (" + busy.to_string() + " busy, deferred)" } else { "" }) + "\n"
+}

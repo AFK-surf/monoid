@@ -25,15 +25,16 @@ import "view"
 ///|
 /// The made-up chat with one of its made-up files open in the preview (preview_fixture.mbt), the window `w` wide, on
 /// `platform`'s screen; `finish` false, its pictures decoded only as the test says (Tester::finish).
-fn preview_tester(what : String, w? : Double, platform? : Int, finish? : Bool) -> ui::Tester {
+fn preview_tester(what : String, w? : Double, h? : Double, platform? : Int, finish? : Bool) -> ui::Tester {
   let w = match w { Some(x) => x, None => 390.0 }
+  let h = match h { Some(x) => x, None => 844.0 }
   let platform = match platform { Some(x) => x, None => 0 }
   let finish = match finish { Some(x) => x, None => true }
 
   new_run()
   let src = sffixture::fixture("chat-preview-" + what)
   preview_src.v = Some(src)
-  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=w, h=844.0, platform=platform, finish=finish, loc="src/sfapp/preview_wbtest.mbt:18:11-18:103@stillfail")
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=w, h=h, platform=platform, finish=finish, loc="src/sfapp/preview_wbtest.mbt:18:11-18:103@stillfail")
   sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" })
   t.draw()
   // seen once it is in (grown from its thumbnail, or faded in)
@@ -168,13 +169,13 @@ test "分享 on a phone: in the bar beside download and beside 保存到相册 i
 }
 
 ///|
-test "分享 on a phone of a file told of: read whole through the core first, then handed to the share sheet" {
+test "分享 on a phone of a file told of: downloaded in parts and handed to the share sheet" {
   let t = preview_tester("none", platform=2)
   if !(t.find("下载") is Some(_)) { panic("assertion failed at preview_wbtest.mbt:155: expected true") }
   t.tap_text("分享")
-  t.frame()
+  t.run_for(21.0 * sffixture::fix_download_step_ms)
   let shared = t.shared_out()
-  if !(shared.length() == 1) { panic("assert_eq failed at preview_wbtest.mbt:159") }
+  if shared.length() != 1 || !t.kept().is_empty() { panic("expected one share without a save") }
   if !(shared[0].3.length() > 0) { panic("assertion failed at preview_wbtest.mbt:160: expected true") }
 }
 
@@ -339,24 +340,50 @@ test "a video in the chat says how long it is in its foot's start corner, as its
 }
 
 ///|
-test "a video's still over its picture until the player's first frame shows; then the picture alone" {
-  let t = preview_tester("video")
-  let poster_drawn = fn() {
-    let (x, y, w, h) = t.holes()[0]
-
-    collections::arr_iter(t
-      .drawn_images())
-    .any(fn(i) { (i[0] - x).abs() < 1.0 && (i[1] - y).abs() < 1.0 && (i[2] - w).abs() < 1.0 && (i[3] - h).abs() < 1.0 })
+// The thumbnail for the flight stays under the native video. Only a picture above it can hide a frame.
+fn video_posters(t : ui::Tester, hole : (Double, Double, Double, Double)) -> Int {
+  let holes = t.holes()
+  if holes.length() != 1 || !media_near(holes[0], hole) {
+    panic("expected one video surface in the same place")
   }
-  // no frame shown yet: the chat's still where the picture will be
-  t.set_player(1, shown=false)
-  t.draw()
-  t.run_for(ui::image_fade_ms)
-  if !(poster_drawn()) { panic("assertion failed at preview_wbtest.mbt:342: expected true") }
-  // its first frame: the picture alone
-  t.set_player(1, shown=true)
-  t.draw()
-  if !(!poster_drawn()) { panic("assertion failed at preview_wbtest.mbt:346: expected true") }
+  let mut above = false
+  let mut count = 0
+  for i in t.drawn_instances() {
+    if i[5] == 9.0 {
+      above = true
+    } else if above && i[5] == 4.0 && i[11] > 0.0 && media_near((i[0], i[1], i[2], i[3]), hole) {
+      count += 1
+    }
+  }
+  count
+}
+
+///|
+test "a video's still over its picture until the player's first frame shows; then the picture alone" {
+  for fps in [7.0, 24.0, 60.0, 120.0] {
+    for pair in [(390.0, 0), (1280.0, 3)] {
+      let (w, platform) = pair
+      let t = preview_tester("video", w=w, platform=platform)
+      t.set_frame_period(1000.0 / fps)
+      let holes = t.holes()
+      if holes.length() != 1 || holes[0].2 <= 0.0 || holes[0].3 <= 0.0 {
+        panic("expected one visible video surface")
+      }
+      // The same player can lose its frame and show a new one.
+      for shown in [false, true, false, true] {
+        t.set_player(1, shown=shown)
+        t.draw()
+        if !shown {
+          t.run_for(ui::image_fade_ms)
+        }
+        let posters = video_posters(t, holes[0])
+        let expected = if shown { 0 } else { 1 }
+        if posters != expected {
+          panic("platform \{platform}, \{fps} fps, shown=\{shown}: expected \{expected} posters above the video, got \{posters}")
+        }
+      }
+    }
+  }
 }
 
 ///|
@@ -431,24 +458,31 @@ test "a video's timeline tapped: to about the frame there at once (the nearest k
 
 ///|
 test "a video's ‹ and › go to a frame's very start, a frame on from the one the player says it is at (in whole ms)" {
-  let t = preview_tester("video")
-  if !(t.view_said("{\"view\":{\"view\":1,\"what\":1,\"text\":\"0,33.333,66.667\"}}")) { panic("assertion failed at preview_wbtest.mbt:424: expected true") }
-  t.draw()
-  let tap_button = fn(label : String) { t.click(view::Role::Button, label=label) }
-  // (paused, the player's ±15 s are its frames' keys)
-  // › from the first: to the second's start, as the file has it (no ms rounded up: past it is the third's)
-  tap_button("下一帧")
-  if !(t.views().contains("control 1 3 33.333")) { panic("assertion failed at preview_wbtest.mbt:430: expected true") }
-  // the player there says 33 (whole ms): that is the second still, so › goes to the third
-  t.set_player(1, position=33.0)
-  t.draw()
-  tap_button("下一帧")
-  if !(t.views().contains("control 1 3 66.667")) { panic("assertion failed at preview_wbtest.mbt:435: expected true") }
-  // and ‹ from the third (66) back to the second
-  t.set_player(1, position=66.0)
-  t.draw()
-  tap_button("上一帧")
-  if !(collections::arr_filter(t.views(), fn(l) { l == "control 1 3 33.333" }).length() == 2) { panic("assert_eq failed at preview_wbtest.mbt:440") }
+  for fps in [7.0, 24.0, 60.0, 120.0] {
+    for pair in [(390.0, 0), (1280.0, 3)] {
+      let (w, platform) = pair
+      let t = preview_tester("video", w=w, platform=platform)
+      t.set_frame_period(1000.0 / fps)
+      if !t.view_said("{\"view\":{\"view\":1,\"what\":1,\"text\":\"0,33.333,66.667\"}}") {
+        panic("expected the player to accept the frame times")
+      }
+      t.draw()
+      // The host reports whole milliseconds. Step to the exact start of the requested frame.
+      let seeks = fn() { collections::arr_filter(t.views(), fn(l) { l.starts_with("control 1 3 ") }) }
+      t.click(view::Role::Button, label="下一帧")
+      if seeks() != ["control 1 3 33.333"] { panic("expected the second frame") }
+      t.set_player(1, position=33.0)
+      t.draw()
+      t.click(view::Role::Button, label="下一帧")
+      if seeks() != ["control 1 3 33.333", "control 1 3 66.667"] { panic("expected the third frame") }
+      t.set_player(1, position=66.0)
+      t.draw()
+      t.click(view::Role::Button, label="上一帧")
+      if seeks() != ["control 1 3 33.333", "control 1 3 66.667", "control 1 3 33.333"] {
+        panic("platform \{platform}, \{fps} fps: expected the second frame again")
+      }
+    }
+  }
 }
 
 ///|
@@ -655,13 +689,13 @@ test "an APK told of: 安装 first, handed to the system's installer once its by
   if !(t.find("安装") is Some(_)) { panic("assertion failed at preview_wbtest.mbt:648: expected true") }
   if !(t.find("下载") is Some(_)) { panic("assertion failed at preview_wbtest.mbt:649: expected true") }
   t.tap_text("安装")
-  // read through the core first (the fixture answers at once), then handed over
   t.frame()
-  if !(t.installs() == ["测试版.apk"]) { panic("assert_eq failed at preview_wbtest.mbt:653") }
-  let reads = collections::arr_filter(sffixture::fix_fetches, fn(f) { f.0 == "station.file" && settings::text(Some(f.1), "name") == "测试版.apk" })
-  if !(reads.length() == 1) { panic("assert_eq failed at preview_wbtest.mbt:655") }
-  if !(settings::flag(Some(reads[0].1), "keep")) { panic("assertion failed at preview_wbtest.mbt:656: expected true") }
-  if !(settings::number(Some(reads[0].1), "size") == 8192.0) { panic("assert_eq failed at preview_wbtest.mbt:657") }
+  if sffixture::fix_downloads.length() != 1 || sffixture::fix_downloads[0].purpose != "install" { panic("missing install download") }
+  t.run_for(21.0 * sffixture::fix_download_step_ms)
+  if t.installs() != ["测试版.apk"] || !t.kept().is_empty() { panic("install only") }
+  for f in sffixture::fix_fetches {
+    if f.0 == "station.file" && settings::text(Some(f.1), "name") == "测试版.apk" { panic("whole APK read") }
+  }
 }
 
 ///|
@@ -687,7 +721,7 @@ test "an APK asked for: downloaded by the core, how far it has come in its words
 test "an APK without the leave to install apps: the system's page, and said to tap again; a failure later said" {
   let t = preview_tester("apk", platform=2)
   t.tap_text("安装")
-  t.frame()
+  t.run_for(21.0 * sffixture::fix_download_step_ms)
   if !(t.installs() == ["测试版.apk"]) { panic("assert_eq failed at preview_wbtest.mbt:684") }
   // the system's page for the leave opened in its place, said so (the host's system channel)
   t.post(hostapi::system_channel, "{\"install\":{\"name\":\"测试版.apk\",\"allow\":true}}")
@@ -767,6 +801,8 @@ test "a long log a message names: its first part shown at once, the next read as
   if !(settings::number(Some(reads()[0].1), "offset") == 0.0) { panic("assert_eq failed at preview_wbtest.mbt:760") }
   if !(settings::number(Some(reads()[0].1), "length") == sfbase::flow_part.to_double()) { panic("assert_eq failed at preview_wbtest.mbt:761") }
   if !(t.find("[build] 第 1 行：编译 src/module_1.mbt 完成，用时 1 ms") is Some(_)) { panic("assertion failed at preview_wbtest.mbt:762: expected true") }
+  // (never read whole, yet it can be downloaded: read whole as it is asked)
+  if !(!t.get(.Button, label=sf::t("web-main.preview.download")).disabled) { panic("a text shown as it comes: 下载 able") }
   // scrolled on towards the end of what has come: the next part read
   for _ in 0..<80 {
     if reads().length() > 1 {
@@ -1523,4 +1559,153 @@ test "a finger taking a zoomed picture down pans it, never closing it" {
   t.run_for(ui::move_most_ms)
   if !(sfbase::viewer.get() is Some(_)) { panic("assertion failed at preview_wbtest.mbt:1453: expected true") }
   if !(z.zoomed_at(t.time())) { panic("assertion failed at preview_wbtest.mbt:1454: expected true") }
+}
+
+struct HeldPreview {
+  t : ui::Tester
+  src : sfbase::Source
+  file : sfbase::Attachment
+  starts : Array[String]
+  offsets : Array[Int]
+  replies : Array[(Result[(codec::Json, Bytes), codec::Json]) -> Unit]
+}
+
+fn held_apk(action : String) -> HeldPreview {
+  held_preview(action, false)
+}
+
+fn held_preview(action : String, video : Bool) -> HeldPreview {
+  new_run()
+  let base = sffixture::fixture(if video { "chat-preview-video" } else { "chat-preview-apk" })
+  let starts : Array[String] = []
+  let offsets : Array[Int] = []
+  let replies : Array[(Result[(codec::Json, Bytes), codec::Json]) -> Unit] = []
+  let src = sfbase::Source::{ ..base, call: fn(name, params, done) {
+    if name == "download.start" { starts.push(settings::text(Some(params), "purpose")) }
+    (base.call)(name, params, done)
+  }, read_bytes: fn(name, params, done) {
+    if name == "download.read" {
+      if settings::number(Some(params), "length") != 4194304.0 { panic("expected a 4 MB range") }
+      offsets.push(settings::number(Some(params), "offset").to_int())
+      replies.push(done)
+    } else {
+      (base.read_bytes)(name, params, done)
+    }
+  } }
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2, loc="src/sfapp/preview_wbtest_test.pion@stillfail")
+  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "发布", station_name: "Willow" })
+  t.draw()
+  t.run_for(ui::move_most_ms)
+  let file = collections::opt_unwrap(sfbase::viewer.get()).file
+  if video {
+    collections::opt_unwrap(sfbase::viewer.get()).ask_share()
+  } else {
+    t.tap_text(action)
+  }
+  t.frame()
+  let purpose = if action == "安装" { "install" } else if action == "下载" { "" } else { "share" }
+  if starts != [purpose] || sffixture::fix_downloads.length() != 1 { panic("expected one download with purpose") }
+  for f in sffixture::fix_fetches {
+    if f.0 == "station.file" && settings::text(Some(f.1), "name") == file.name { panic("unexpected whole read") }
+  }
+  HeldPreview::{ t, src, file, starts, offsets, replies }
+}
+
+fn HeldPreview::reopen(self : HeldPreview) -> Unit {
+  sfbase::open_preview("ws1/st1", "s-c1", self.file, beside=false)
+  self.t.draw()
+  self.t.run_for(ui::move_most_ms)
+}
+
+fn HeldPreview::report(self : HeldPreview, percent : Double) -> Unit {
+  let d = sffixture::fix_downloads[0]
+  sffixture::fix_now(fn() { d.loaded = d.size * percent / 100.0 })
+  self.t.frame()
+}
+
+fn HeldPreview::ready(self : HeldPreview) -> Unit {
+  let d = sffixture::fix_downloads[0]
+  sffixture::fix_now(fn() {
+    d.loaded = d.size
+    d.state = "ready"
+  })
+  self.t.frame()
+  self.t.frame()
+  if self.offsets != [0] { panic("take exactly once") }
+}
+
+fn HeldPreview::chunk(self : HeldPreview, index : Int) -> Unit {
+  let head = codec::Json::Object(collections::ordered_map_from_array([("total", codec::Json::Number(8.0, None))]))
+  (self.replies[index])(Ok((head, "part".to_bytes())))
+}
+
+fn HeldPreview::finish(self : HeldPreview) -> Unit {
+  self.ready()
+  self.chunk(0)
+  self.chunk(1)
+  self.t.frame()
+  self.t.frame()
+  if self.offsets != [0, 4] || self.starts.length() != 1 || !self.t.kept().is_empty() { panic("one stream and no save") }
+}
+
+test "APK download installs once even if the viewer stays closed" {
+  let h = held_apk("安装")
+  sfbase::close_now()
+  h.t.draw()
+  h.finish()
+  h.reopen()
+  if h.t.installs() != ["测试版.apk"] { panic("install once without another press") }
+}
+
+test "APK download cancel clears the pending action and restores the buttons" {
+  for action in ["安装", "分享"] {
+    let h = held_apk(action)
+    h.t.click(.Button, label="取消下载")
+    h.t.frame()
+    if !sffixture::fix_downloads.is_empty() || h.t.find("安装") is None { panic("cancel did not restore actions") }
+    h.t.tap_text("下载")
+    h.ready()
+    h.chunk(0)
+    h.chunk(1)
+    h.t.frame()
+    if !h.t.installs().is_empty() || !h.t.shared_out().is_empty() || h.t.kept().length() != 1 { panic("cancelled action survived") }
+  }
+}
+
+test "APK download retry preserves install and share" {
+  for action in ["安装", "分享"] {
+    let h = held_apk(action)
+    let d = sffixture::fix_downloads[0]
+    sffixture::fix_now(fn() { d.state = "failed" })
+    h.t.frame()
+    sfbase::download_retry(h.src, sffixture::fix_download_id(d))
+    h.t.frame()
+    if d.state != "going" { panic("retry did not start") }
+    h.finish()
+    if action == "安装" {
+      if h.t.installs() != ["测试版.apk"] { panic("lost install") }
+    } else if h.t.shared_out().length() != 1 { panic("lost share") }
+  }
+}
+
+test "APK share follows the reopened preview" {
+  let h = held_apk("分享")
+  sfbase::close_now()
+  h.t.draw()
+  h.reopen()
+  h.report(75.0)
+  if h.t.find("正在下载 75% · 8 KB") is None { panic("missing progress") }
+  h.finish()
+  if h.t.shared_out().length() != 1 || h.t.shared_out()[0].3.length() != 8 || !h.t.installs().is_empty() { panic("share once") }
+}
+
+test "APK install rejected by the host has no extra save failure" {
+  let h = held_apk("安装")
+  let host = hostapi::host()
+  host.ip_begin = fn(_) { 0 }
+  h.ready()
+  h.chunk(0)
+  h.t.frame()
+  h.t.frame()
+  if h.offsets != [0] || !h.t.installs().is_empty() || !h.t.kept().is_empty() || sfbase::toast_words() != "" { panic("the host alone reports install errors") }
 }

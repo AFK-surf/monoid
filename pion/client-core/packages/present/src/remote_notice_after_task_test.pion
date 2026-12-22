@@ -1,0 +1,60 @@
+import "base_codec"
+
+// A remote task that ended well, told right after the call that started it: the call's line already says which task
+// on which station, so the notice's line says only that the task's output follows (`core-logic.history.notice.
+// remoteOutput`). One that failed, one told on its own or of another task keeps its whole line.
+
+fn rnt_call(id : String, key : String) -> base_codec::Json {
+  base_codec::json_obj([
+    ("kind", base_codec::json_str("tool_call")), ("callId", base_codec::json_str(id)), ("tool", base_codec::json_str("station_task")),
+    ("text", base_codec::json_str("{\"action\":\"start\",\"station\":\"st-win\",\"key\":\"" + key + "\"}")),
+  ])
+}
+
+fn rnt_result(id : String) -> base_codec::Json {
+  base_codec::json_obj([("kind", base_codec::json_str("tool_result")), ("callId", base_codec::json_str(id)), ("text", base_codec::json_str("started"))])
+}
+
+fn rnt_notice(key : String, code : Int, log : String) -> base_codec::Json {
+  let job = base_codec::json_obj([("name", base_codec::json_str("Capture screen")), ("state", base_codec::json_str("exited")), ("exitCode", base_codec::json_int(code))])
+  let body = base_codec::json_stringify(base_codec::json_obj([("job", job), ("log", base_codec::json_str(log))]))
+  let text = "<message via=\"station\" from=\"still.fail\" ts=\"1797649000.000100\">Remote task " + key + " on abcdef0123456789: " + body + "</message>"
+  base_codec::json_obj([("kind", base_codec::json_str("user")), ("text", base_codec::json_str(text))])
+}
+
+/// The lines of the tasks the page's last received item tells, read with and without a memo (both the same).
+fn rnt_lines(entries : Array[base_codec::Json]) -> Array[(String, Bool)] {
+  let cx = stream_context()
+  let live = base_codec::json_obj([("timeline", base_codec::json_arr(entries))])
+  let plain = present_history(live, cx)
+  let memo = HistoryMemo::new()
+  if !base_codec::json_eq(present_history(live, cx, memo=Some(memo)), plain) { panic("a memo's page differs") }
+  let out : Array[(String, Bool)] = []
+  for item in hw_arr(plain, "items") {
+    let body = hw_at(item, "body")
+    if hw_s(body, "kind") == "received" {
+      out.clear()
+      for t in hw_arr(hw_at(body, "content"), "tasks") {
+        out.push((hw_s(t, "text"), hw_flag(t, "failed")))
+      }
+    }
+  }
+  out
+}
+
+test "a remote task ended well right after its start says only that its output follows" {
+  let lines = rnt_lines([rnt_call("c1", "capture"), rnt_result("c1"), rnt_notice("capture", 0, "SAVED=C:\\Users\\lin\\win_screen.png")])
+  if lines.length() != 1 { panic("one task line: " + lines.length().to_string()) }
+  if lines[0].0 != "远程任务输出" || lines[0].1 { panic("its short line: " + lines[0].0) } // non-ui: the words a test reads
+}
+
+test "a remote task that failed, ended with nothing to show, of another key or told alone keeps its whole line" {
+  let failed = rnt_lines([rnt_call("c1", "capture"), rnt_result("c1"), rnt_notice("capture", 1, "boom")])
+  if !failed[0].0.contains("退出码 1") || !failed[0].0.contains("Capture screen") || !failed[0].1 { panic("a failure: " + failed[0].0) } // non-ui: the words a test reads
+  let quiet = rnt_lines([rnt_call("c1", "capture"), rnt_result("c1"), rnt_notice("capture", 0, "")])
+  if !quiet[0].0.contains("退出码 0") { panic("nothing to show: " + quiet[0].0) } // non-ui: the words a test reads
+  let other = rnt_lines([rnt_call("c1", "build"), rnt_result("c1"), rnt_notice("capture", 0, "ok")])
+  if !other[0].0.contains("Capture screen") { panic("another task: " + other[0].0) }
+  let alone = rnt_lines([rnt_notice("capture", 0, "ok")])
+  if !alone[0].0.contains("Capture screen") || !alone[0].0.contains("退出码 0") { panic("told alone: " + alone[0].0) } // non-ui: the words a test reads
+}

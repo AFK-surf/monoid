@@ -1,0 +1,450 @@
+// The cards answered kept thread by thread (readops_chats answers_cache.pion) and the parents leading a waiting chat
+// kept with the opened chats view (opened_view_cache.pion `waiting_led_all_cached`): what they give is what the store
+// reads give (`answers_since_read`, WAITING_LED_ALL_SQL) byte for byte, a second ask reads nothing, a write lets go of
+// the threads it names alone (`run_thread_entry`) or of every one, one that cannot change them keeps them, and another
+// connection's commit is told by data_version past the window. answers_since reads each pair a standing answer or
+// closed card reads once, in one statement.
+import "base_codec"
+import "readops_chats"
+import "readops_core"
+import "sql_db"
+import "sqlite_ffi"
+import "station_store"
+
+// (an hour's start plus a while: sliding `now` by seconds stays in the hour)
+let AW_NOW : Int64 = 1800000000000L + 600000L
+
+let AW_HOUR : Int64 = 3600000L
+
+let AW_WITHIN : Int64 = 36L * 3600000L
+
+let AW_THREADS : Int = 40
+
+/// What `body` ran on `db`: every statement, and those of `merged`.
+fn aw_ran(db : sql_db::Db, body : () -> Unit) -> (Int, Int) {
+  let mut all = 0
+  let mut merged = 0
+  db.set_query_observer(Some(fn(s : String, _p : Array[base_codec::Json], _r : Int, _vm : Int) -> Unit {
+    all += 1
+    if s.contains("CROSS JOIN merged m") { merged += 1 }
+  }))
+  body()
+  db.set_query_observer(None)
+  (all, merged)
+}
+
+fn aw_run(db : sql_db::Db, sql : String, params : Array[base_codec::Json]) -> Unit {
+  match db.run(sql, params) {
+    Ok(_) => ()
+    Err(e) => panic(sql + ": " + e.message)
+  }
+}
+
+fn aw_entry(db : sql_db::Db, thread : Int, n : Int) -> Unit {
+  match db.run_thread_entry(
+    "INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) VALUES(?1,?2,'message',?3,'person','p@x','late',?4)",
+    [base_codec::json_int(thread), base_codec::json_int(n), base_codec::json_str("w-" + n.to_string()), base_codec::Json::Num((AW_NOW - 1000L).to_double(), (AW_NOW - 1000L).to_string())],
+    thread.to_int64(),
+  ) {
+    Ok(_) => ()
+    Err(e) => panic("entry: " + e.message)
+  }
+}
+
+fn aw_ms(v : Int64) -> base_codec::Json {
+  base_codec::Json::Num(v.to_double(), v.to_string())
+}
+
+/// Threads 1..40, each with cards: one answered within the window, one answered long before it, one closed and then
+/// answered, and (some) one closed in the window; threads 31..40 are Slack threads whose answers are reached by
+/// delivery only some of the time, and three cards of different threads closed at the same time.
+fn aw_store(w : World, tag : String) -> sql_db::Db {
+  readops_chats::clear_answers_cache()
+  let dir = lw_temp_dir(w, tag)
+  let db = match sql_db::Db::create(dir + "/stillfail.db") { Ok(d) => d; Err(e) => panic(e.message) }
+  aw_fill(db)
+  db
+}
+
+fn aw_fill(db : sql_db::Db) -> Unit {
+  if station_store::init_schema(db, 1).is_err() { panic("schema") }
+  let _ = db.exec("PRAGMA synchronous = OFF;")
+  if station_store::install_card_post_index(db).is_err() { panic("card posts") }
+  // (the indexes a store reads its answers natively by, as the lookups builder makes them)
+  for ddl in [
+    "CREATE INDEX IF NOT EXISTS closed_cards_thread_at ON closed_cards (thread, at)",
+    "CREATE INDEX IF NOT EXISTS entries_people_since ON entries(thread,at) WHERE author_kind='person' AND kind='message'",
+    "CREATE INDEX IF NOT EXISTS entries_edits ON entries (thread, target, n) WHERE target IS NOT NULL",
+  ] {
+    if db.exec(ddl).is_err() { panic(ddl) }
+  }
+  let card = fn(t : sql_db::Db, id : Int, n : Int, at : Int64) -> Result[Unit, sql_db::SqlError] {
+    let _ = t.run(
+      "INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at,card) VALUES(?1,?2,'message',?3,'agent','agent-a','ask?',?4,'{\"type\":\"text\"}')",
+      [base_codec::json_int(id), base_codec::json_int(n), base_codec::json_str("c-" + n.to_string()), aw_ms(at)],
+    )?
+    Ok(())
+  }
+  let person = fn(t : sql_db::Db, id : Int, n : Int, at : Int64) -> Result[Unit, sql_db::SqlError] {
+    let _ = t.run(
+      "INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) VALUES(?1,?2,'message',?3,'person','p@x','yes',?4)",
+      [base_codec::json_int(id), base_codec::json_int(n), base_codec::json_str("p-" + n.to_string()), aw_ms(at)],
+    )?
+    Ok(())
+  }
+  let r = db.tx_err(
+    fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+      for id in 1..<(AW_THREADS + 1) {
+        let surface = if id > 30 { "slack" } else { "chat" }
+        let _ = t.run(
+          "INSERT INTO threads(id,surface,channel,thread_ts,created_at) VALUES(?1,?2,'CHAT',?3,1)",
+          [base_codec::json_int(id), base_codec::json_str(surface), base_codec::json_str("t" + id.to_string())],
+        )?
+        let base = AW_NOW - 40L * AW_HOUR
+        card(t, id, 1, base)?
+        person(t, id, 2, base + 1000L)?
+        card(t, id, 3, AW_NOW - 3L * AW_HOUR)?
+        person(t, id, 4, AW_NOW - 2L * AW_HOUR - id.to_int64() * 1000L)?
+        card(t, id, 5, AW_NOW - 2L * AW_HOUR)?
+        let _ = t.run("INSERT INTO closed_cards(thread,n,viewer,at) VALUES(?1,5,'v@x',?2)", [base_codec::json_int(id), aw_ms(AW_NOW - 90L * 60000L)])?
+        person(t, id, 6, AW_NOW - 80L * 60000L)?
+        card(t, id, 7, AW_NOW - 70L * 60000L)?
+        if id % 3 == 0 {
+          let at = if id % 2 == 0 { AW_NOW - 30L * 60000L } else { AW_NOW - 20L * 60000L - id.to_int64() }
+          let _ = t.run("INSERT INTO closed_cards(thread,n,viewer,at) VALUES(?1,7,'w@x',?2)", [base_codec::json_int(id), aw_ms(at)])?
+        } else {
+          person(t, id, 8, AW_NOW - 60L * 60000L + id.to_int64())?
+          if id > 30 && id % 2 == 0 {
+            let _ = t.run("INSERT INTO deliveries(thread,n,session) VALUES(?1,8,'s')", [base_codec::json_int(id)])?
+          }
+        }
+        if id > 30 {
+          let _ = t.run("INSERT INTO deliveries(thread,n,session) VALUES(?1,4,'s')", [base_codec::json_int(id)])?
+        }
+      }
+      Ok(())
+    },
+    fn(e : sql_db::SqlError) -> sql_db::SqlError { e },
+  )
+  match r {
+    Ok(_) => ()
+    Err(e) => panic("aw_store: " + e.message)
+  }
+}
+
+fn aw_ids(n : Int) -> Array[base_codec::Json] {
+  let ids : Array[base_codec::Json] = []
+  for id in 1..<(n + 1) {
+    ids.push(base_codec::json_int(id))
+  }
+  ids
+}
+
+fn aw_text(ans : Array[readops_chats::Answer]) -> String {
+  let sb = StringBuilder::new()
+  for a in ans {
+    sb.write_string(base_codec::json_stringify(a.question))
+    sb.write_string("|")
+    sb.write_string(base_codec::json_stringify(a.card))
+    sb.write_string("|")
+    sb.write_string(base_codec::json_stringify(a.by))
+    sb.write_string("|")
+    sb.write_string(base_codec::json_stringify(a.at))
+    sb.write_string("|")
+    sb.write_string(base_codec::json_stringify(a.answer))
+    sb.write_string("\n")
+  }
+  sb.to_string()
+}
+
+fn aw_since(now : Int64) -> base_codec::Json {
+  aw_ms(now - AW_WITHIN)
+}
+
+/// What the store reads give of `ids` since `now - 36 h`.
+fn aw_golden(db : sql_db::Db, ids : Array[base_codec::Json], now : Int64) -> String {
+  match readops_chats::answers_since_read(db, aw_since(now), ids) {
+    Ok(a) => aw_text(a)
+    Err(e) => panic("golden: " + readops_core::read_error_message(e))
+  }
+}
+
+/// `answers_since_at` of `ids` at `now` gives the golden's bytes; how many statements it ran.
+fn aw_agrees(db : sql_db::Db, ids : Array[base_codec::Json], now : Int64, what : String) -> Int {
+  let want = aw_golden(db, ids, now)
+  let mut got = ""
+  let (all, _) = aw_ran(db, fn() -> Unit {
+    got = match readops_chats::answers_since_at(db, aw_since(now), ids, now) {
+      Ok(a) => aw_text(a)
+      Err(e) => panic(what + ": " + readops_core::read_error_message(e))
+    }
+  })
+  debug_assert(got == want, what + ":\n" + got + "\nvs\n" + want)
+  all
+}
+
+/// The threads a fill read (the first `json_each` of thread ids it ran), none where it read none.
+fn aw_filled(db : sql_db::Db, ids : Array[base_codec::Json], now : Int64) -> String {
+  let mut asked = ""
+  db.set_query_observer(Some(fn(s : String, p : Array[base_codec::Json], _r : Int, _vm : Int) -> Unit {
+    if asked == "" && s.contains("entries_people_since") && p.length() > 0 { asked = readops_core::js_text(p[0]) }
+  }))
+  let _ = readops_chats::answers_since_at(db, aw_since(now), ids, now)
+  db.set_query_observer(None)
+  asked
+}
+
+test "answers_cache: a store read natively is kept, and the window sliding within the hour reads nothing" (w : World) {
+  let db = aw_store(w, "aw-hit")
+  let ids = aw_ids(AW_THREADS)
+  let golden = aw_golden(db, ids, AW_NOW)
+  debug_assert(golden.split("\n").length() > 60, "answers and closed cards: " + golden)
+  let (_, fills0, hits0) = readops_chats::answers_cache_counts()
+  debug_assert(aw_agrees(db, ids, AW_NOW, "cold") > 0, "a cold ask reads")
+  debug_assert(readops_chats::answers_cache_counts().1 == fills0 + 1, "one fill")
+  for i in 1..<20 {
+    let now = AW_NOW + i.to_int64() * 10000L
+    debug_assert(aw_agrees(db, ids, now, "slide " + i.to_string()) == 0, "kept: nothing read")
+  }
+  debug_assert(readops_chats::answers_cache_counts().2 >= hits0 + 19, "answered whole")
+  // (the window's start passing an answer: it is no longer given, still nothing read)
+  let past = AW_NOW + 34L * AW_HOUR + 500L
+  debug_assert(aw_golden(db, ids, past) != golden, "the window moved past answers")
+  debug_assert(aw_agrees(db, ids, past, "slid past the oldest") == 0, "slid past: nothing read")
+  // Within a read snapshot, as GET /chats reads.
+  let (all, _) = aw_ran(db, fn() -> Unit {
+    let got = db.read_snapshot_err(readops_core::map_sql_err, fn() -> Result[String, readops_core::ReadError] {
+      match readops_chats::answers_since_at(db, aw_since(AW_NOW + 1L), ids, AW_NOW + 1L) {
+        Ok(a) => Ok(aw_text(a))
+        Err(e) => Err(e)
+      }
+    })
+    match got {
+      Ok(g) => debug_assert(g == golden, "snapshot")
+      Err(_) => panic("snapshot")
+    }
+  })
+  debug_assert(all == 2, "a snapshot's ask reads nothing but its BEGIN and COMMIT: " + all.to_string())
+  // A subset, the same threads in another order, and one asked twice: kept.
+  let some = [base_codec::json_int(9), base_codec::json_int(3), base_codec::json_int(9), base_codec::json_int(33)]
+  debug_assert(aw_agrees(db, some, AW_NOW + 2L, "subset") == 0, "a subset: kept")
+  // Turned off: read as before, the same bytes.
+  readops_chats::set_answers_cache_off(true)
+  debug_assert(aw_agrees(db, ids, AW_NOW + 3L, "off") > 0, "off: read")
+  readops_chats::set_answers_cache_off(false)
+  db.close()
+}
+
+test "answers_cache: a write of one thread lets go of that thread alone, one of none keeps all" (w : World) {
+  let db = aw_store(w, "aw-thread")
+  let ids = aw_ids(AW_THREADS)
+  let _ = aw_agrees(db, ids, AW_NOW, "cold")
+  // Tables the answers never read, and columns of threads they never read.
+  for sql in [
+    "INSERT INTO turns (id,session_key,kind,started_at,thread,ended_at,outcome) VALUES ('t0','s','message',1000,1,1100,'completed')",
+    "UPDATE sessions SET title='u', archived_at=1 WHERE key='s-x'",
+    "UPDATE threads SET title='renamed' WHERE id=3", "UPDATE threads SET hidden_at=5 WHERE id=4",
+  ] {
+    aw_run(db, sql, [])
+    debug_assert(aw_agrees(db, ids, AW_NOW + 1L, sql) == 0, "kept over " + sql)
+  }
+  // A thread not asked of written by its own word: nothing let go.
+  aw_run(db, "INSERT INTO threads(id,surface,channel,thread_ts,created_at) VALUES(999,'chat','CHAT','t999',1)", [])
+  let _ = aw_agrees(db, ids, AW_NOW + 2L, "after a thread made")
+  aw_entry(db, 999, 1)
+  debug_assert(aw_agrees(db, ids, AW_NOW + 3L, "thread 999 written") == 0, "another thread's message: nothing read")
+  // Thread 3's own writes: an answer, an edit, a delivery, a card closed; each read again alone, and seen.
+  let writes : Array[(String, Array[base_codec::Json])] = [
+    ("INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at,card) VALUES(3,20,'message','c-20','agent','agent-a','again?',?1,'{\"type\":\"text\"}')", [aw_ms(AW_NOW - 5000L)]),
+    ("INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) VALUES(3,21,'message','p-21','person','q@x','sure',?1)", [aw_ms(AW_NOW - 4000L)]),
+    ("UPDATE entries SET text='edited' WHERE thread=3 AND n=21", []),
+    ("INSERT OR IGNORE INTO deliveries(thread,n,session) VALUES(3,21,'s')", []),
+    ("INSERT OR IGNORE INTO closed_cards(thread,n,viewer,at) VALUES(3,20,'z@x',?1)", [aw_ms(AW_NOW - 3000L)]),
+  ]
+  for wr in writes {
+    let before = aw_golden(db, ids, AW_NOW + 4L)
+    match db.run_thread_entry(wr.0, wr.1, 3L) { Ok(_) => (); Err(e) => panic(wr.0 + ": " + e.message) }
+    // (a card asked and a delivery to a chat thread change no answer: the others do)
+    let quiet = wr.0.contains("'again?'") || wr.0.contains("INTO deliveries")
+    debug_assert(quiet || aw_golden(db, ids, AW_NOW + 4L) != before, "seen: " + wr.0)
+    debug_assert(aw_filled(db, ids, AW_NOW + 4L) == "[3]", "thread 3 alone read again: " + wr.0)
+    debug_assert(aw_agrees(db, ids, AW_NOW + 5L, wr.0) == 0, "then kept: " + wr.0)
+  }
+  // Writes not by a thread's word, of a column read, or rolled back: every thread read again.
+  let every : Array[String] = [
+    "UPDATE entries SET text='all' WHERE thread=5 AND n=4", "UPDATE threads SET surface='chat' WHERE id=31",
+    "DELETE FROM closed_cards WHERE thread=6 AND n=7",
+  ]
+  for sql in every {
+    aw_run(db, sql, [])
+    let filled = aw_filled(db, ids, AW_NOW + 6L)
+    debug_assert(filled.contains("[1,2,3,") && filled.contains(",40]"), "every thread: " + sql + " " + filled)
+    debug_assert(aw_agrees(db, ids, AW_NOW + 7L, sql) == 0, "then kept: " + sql)
+  }
+  let rolled = db.tx(fn(d : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+    aw_run(d, "INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) VALUES(7,30,'message','r','person','r@x','r',1)", [])
+    Err(sql_db::sql_error(1, "roll back"))
+  })
+  debug_assert(rolled.is_err(), "rolled back")
+  debug_assert(aw_agrees(db, ids, AW_NOW + 8L, "after a rollback") > 0, "a rollback: read again")
+  debug_assert(aw_agrees(db, ids, AW_NOW + 9L, "kept after a rollback") == 0, "kept again")
+  db.close()
+}
+
+test "answers_cache: a time asked before what was read reads again, and cards closed at once keep the store's order" (w : World) {
+  let db = aw_store(w, "aw-since")
+  let ids = aw_ids(AW_THREADS)
+  // Three cards of different threads closed at the same time: the store's rowid orders them.
+  for id in [12, 2, 25] {
+    match db.run_thread_entry("INSERT INTO closed_cards(thread,n,viewer,at) VALUES(?1,3,'tie@x',?2)", [base_codec::json_int(id), aw_ms(AW_NOW - 10000L)], id.to_int64()) {
+      Ok(_) => ()
+      Err(e) => panic(e.message)
+    }
+  }
+  let _ = aw_agrees(db, ids, AW_NOW, "cold")
+  let g = aw_golden(db, ids, AW_NOW)
+  debug_assert(g.contains("tie@x"), "closed cards at once given")
+  debug_assert(aw_agrees(db, ids, AW_NOW + AW_HOUR, "an hour on") == 0, "an hour on: kept")
+  // (asked since earlier than it was read: thread answers from before are read and given)
+  let early = AW_NOW - 5L * AW_HOUR
+  let before = aw_golden(db, ids, early)
+  debug_assert(before.split("\n").length() > g.split("\n").length(), "earlier gives more")
+  debug_assert(aw_agrees(db, ids, early, "earlier") > 0, "earlier than read: read again")
+  debug_assert(aw_agrees(db, ids, early + 1L, "earlier, kept") == 0, "then kept")
+  debug_assert(aw_agrees(db, ids, AW_NOW + 2L, "later again") == 0, "a later time from what was read earlier")
+  db.close()
+}
+
+test "answers_cache: another connection's commit is told by data_version past the window" (w : World) {
+  let db = aw_store(w, "aw-dv")
+  let ids = aw_ids(AW_THREADS)
+  let _ = aw_agrees(db, ids, AW_NOW, "cold")
+  let (dv0, _, _) = readops_chats::answers_cache_counts()
+  debug_assert(aw_agrees(db, ids, AW_NOW + 14999L, "in the window") == 0, "in the window")
+  debug_assert(readops_chats::answers_cache_counts().0 == dv0, "no data_version in the window")
+  debug_assert(aw_agrees(db, ids, AW_NOW + 15000L, "past, the same") == 0, "past the window, nothing written: kept")
+  debug_assert(readops_chats::answers_cache_counts().0 == dv0 + 1, "data_version looked at once")
+  let raw = match sqlite_ffi::Db::open(db.path(), sqlite_ffi::OPEN_READWRITE, busy_timeout_ms=1000) { Ok(d) => d; Err(_) => panic("raw open") }
+  debug_assert(raw.exec("UPDATE entries SET text='raw' WHERE thread=4 AND n=4").is_ok(), "raw write")
+  let _ = raw.close()
+  let want = aw_golden(db, ids, AW_NOW + 15001L)
+  let stale = match readops_chats::answers_since_at(db, aw_since(AW_NOW + 15001L), ids, AW_NOW + 15001L) { Ok(a) => aw_text(a); Err(_) => panic("stale") }
+  debug_assert(stale != want, "in the window the kept answers stand (15 s, as the rule allows)")
+  debug_assert(aw_agrees(db, ids, AW_NOW + 30001L, "raw seen") > 0, "past the window: read again")
+  // Another connection of the process within the window: what is kept is the process's, neither lets go of it.
+  let other = match sql_db::Db::attach(db.path()) { Ok(d) => d; Err(e) => panic(e.message) }
+  for i in 0..<3 {
+    debug_assert(aw_agrees(other, ids, AW_NOW + 30002L + i.to_int64(), "other connection") == 0, "another connection: kept")
+    debug_assert(aw_agrees(db, ids, AW_NOW + 30002L + i.to_int64(), "first connection again") == 0, "the first again: kept")
+  }
+  // Past the window another connection inherits the hot cache via stq_file_stamp (0 rebuilds).
+  debug_assert(aw_agrees(other, ids, AW_NOW + 50000L, "other past the window") == 0, "another connection past the window inherits cache")
+  // 10 unrelated in-process writes keep answers cache alive past 15s.
+  for i in 0..<10 {
+    let jid = "aw-unrel-" + i.to_string()
+    aw_run(
+      other,
+      "INSERT INTO jobs(id, session_key, name, command, cwd, token, state, started_at, log, watch) VALUES(?1, 's', 'j', 'true', '/', ?1, 'running', 1, '/dev/null', 0)",
+      [base_codec::json_str(jid)],
+    )
+  }
+  debug_assert(aw_agrees(db, ids, AW_NOW + 70000L, "after 10 unrelated writes") == 0, "10 unrelated writes past 15s keep cache")
+  // Attack 2: raw external write + in-process write caught past 15s.
+  let raw2 = match sqlite_ffi::Db::open(db.path(), sqlite_ffi::OPEN_READWRITE, busy_timeout_ms=1000) { Ok(d) => d; Err(_) => panic("raw2 open") }
+  debug_assert(raw2.exec("UPDATE entries SET text='raw2' WHERE thread=4 AND n=4").is_ok(), "raw2 write")
+  let _ = raw2.close()
+  aw_run(
+    other,
+    "INSERT INTO jobs(id, session_key, name, command, cwd, token, state, started_at, log, watch) VALUES('aw-after-raw', 's', 'j', 'true', '/', 'aw-after-raw', 'running', 1, '/dev/null', 0)",
+    [],
+  )
+  debug_assert(aw_agrees(db, ids, AW_NOW + 90000L, "attack2 caught") > 0, "external write + in-process write caught past 15s")
+  other.close()
+  db.close()
+}
+
+test "answers_since: what a standing answer or closed card reads is read once, in one statement" (w : World) {
+  let db = aw_store(w, "aw-once")
+  let ids = aw_ids(AW_THREADS)
+  readops_chats::set_answers_cache_off(true)
+  let mut ans : Array[readops_chats::Answer] = []
+  let mut pairs = 0
+  db.set_query_observer(Some(fn(s : String, p : Array[base_codec::Json], _r : Int, _vm : Int) -> Unit {
+    if s.contains("CROSS JOIN merged m") {
+      pairs += 1000
+      match base_codec::json_parse(readops_core::js_text(p[0])) {
+        base_codec::JsonParseResult::Ok(base_codec::Json::Arr(xs)) => pairs += xs.length()
+        _ => panic("pairs")
+      }
+    }
+  }))
+  ans = match readops_chats::answers_since(db, aw_since(AW_NOW), ids) { Ok(a) => a; Err(_) => panic("read") }
+  db.set_query_observer(None)
+  readops_chats::set_answers_cache_off(false)
+  // Each answer reads its card's message and its own, each closed card its message: once each.
+  let want : Map[String, Bool] = Map::new()
+  for a in ans {
+    let q = a.question
+    want.set(readops_core::js_text(readops_core::json_val_or_null(q, "thread")) + ":" + readops_core::js_text(readops_core::json_val_or_null(q, "n")), true)
+    match a.answer {
+      base_codec::Json::Null => ()
+      m => want.set(readops_core::js_text(readops_core::json_val_or_null(m, "thread")) + ":" + readops_core::js_text(readops_core::json_val_or_null(m, "n")), true)
+    }
+  }
+  debug_assert(pairs / 1000 == 1, "one statement of merged: " + pairs.to_string())
+  debug_assert(pairs % 1000 == want.length(), "only what is given: " + (pairs % 1000).to_string() + " vs " + want.length().to_string())
+  db.close()
+}
+
+fn aw_waiting_golden(db : sql_db::Db) -> String {
+  let rows = match db.all(readops_core::WAITING_LED_ALL_SQL, []) { Ok(r) => r; Err(e) => panic(e.message) }
+  let out : Array[String] = []
+  for r in rows {
+    out.push(readops_core::js_text(readops_core::field(r, "parent")))
+  }
+  out.join(",")
+}
+
+/// `waiting_led_all_at` gives the statement's parents in its order; how many statements of `opened_chats` it ran.
+fn aw_waiting(db : sql_db::Db, now : Int64, what : String) -> Int {
+  let want = aw_waiting_golden(db)
+  let mut got = ""
+  let mut views = 0
+  db.set_query_observer(Some(fn(s : String, _p : Array[base_codec::Json], _r : Int, _vm : Int) -> Unit {
+    if s.contains("opened_chats") { views += 1 }
+  }))
+  got = match readops_chats::waiting_led_all_at(db, now) { Ok(ps) => ps.join(","); Err(_) => panic(what) }
+  db.set_query_observer(None)
+  debug_assert(got == want, what + ": " + got + " vs " + want)
+  views
+}
+
+test "waiting_led_all_cached: kept with the opened chats view, let go of by what can change it alone" (w : World) {
+  let (db, _) = ovc_store(w, "aw-wait")
+  debug_assert(aw_waiting_golden(db).length() > 0, "parents waiting")
+  debug_assert(aw_waiting(db, OVC_NOW, "cold") == 1, "cold: read once")
+  for i in 1..<5 {
+    debug_assert(aw_waiting(db, OVC_NOW + i.to_int64(), "warm") == 0, "warm: nothing read")
+  }
+  for sql in [
+    "INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) VALUES(1,1,'message','1.0','person','u@x','hi',1)",
+    "INSERT INTO turns (id,session_key,kind,started_at,thread,ended_at,outcome) VALUES ('t0','p-live','message',1000,1,1100,'completed')",
+    "UPDATE sessions SET last_active_at=9 WHERE key='p-live'",
+  ] {
+    ovc_run(db, sql, [])
+    debug_assert(aw_waiting(db, OVC_NOW + 6L, sql) == 0, "kept over " + sql)
+  }
+  for sql in ["UPDATE opened_chats SET state='all_done' WHERE parent='p-live'", "UPDATE sessions SET archived_at=9 WHERE key='p-far'"] {
+    ovc_run(db, sql, [])
+    debug_assert(aw_waiting(db, OVC_NOW + 7L, sql) == 1, "read again after " + sql)
+    debug_assert(aw_waiting(db, OVC_NOW + 8L, sql) == 0, "kept again after " + sql)
+  }
+  let raw = match sqlite_ffi::Db::open(db.path(), sqlite_ffi::OPEN_READWRITE, busy_timeout_ms=1000) { Ok(d) => d; Err(_) => panic("raw open") }
+  debug_assert(raw.exec("UPDATE opened_chats SET state='running'").is_ok(), "raw write")
+  let _ = raw.close()
+  debug_assert(aw_waiting(db, OVC_NOW + 30000L, "raw seen") == 1, "another connection's commit: read past the window")
+  readops_chats::set_opened_view_cache_off(true)
+  debug_assert(aw_waiting(db, OVC_NOW + 30001L, "off") == 1, "off: read")
+  readops_chats::set_opened_view_cache_off(false)
+  db.close()
+}

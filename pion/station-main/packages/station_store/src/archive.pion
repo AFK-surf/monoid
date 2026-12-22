@@ -21,7 +21,7 @@ pub fn archive_session(
   by : String = MANUAL,
 ) -> Result[ArchiveOutcome, sql_db::SqlError] {
   with_write_tx(db, "st_archive_session", fn(t : sql_db::Db) -> Result[ArchiveOutcome, sql_db::SqlError] {
-    let rows = t.all(
+    let rows = t.all_opened_view_sessions(
       "UPDATE sessions SET archived_at = ?1, archived_by = ?2 WHERE key IN (" +
       "  SELECT ?3" +
       "  UNION SELECT key FROM sessions WHERE key = COALESCE((SELECT NULLIF(conv, '') FROM sessions WHERE key = ?3), ?3) AND " +
@@ -30,6 +30,7 @@ pub fn archive_session(
       station_conv::owned_ws_sql +
       ") RETURNING key, conv, (SELECT json_group_array(parent) FROM opened_chats WHERE child_station = '' AND child = sessions.key AND parent_station = '' AND led = 1) AS leaders",
       [sql_db::int64_to_json(at_ms), base_codec::json_str(by), base_codec::json_str(session_key)],
+      true,
     )?
     let sessions : Array[String] = []
     let anchors : Array[String] = []
@@ -60,7 +61,7 @@ pub fn archive_session(
     let home_threads : Array[Int64] = []
     let threads : Array[Int64] = []
     for i in 0..<anchors.length() {
-      let hrows = t.all(
+      let hrows = t.all_projects_live_threads(
         "UPDATE threads SET hidden_at = ?1, hidden_by = ?2 WHERE home = ?3 RETURNING id",
         [sql_db::int64_to_json(at_ms), base_codec::json_str(by), base_codec::json_str(anchors[i])],
       )?
@@ -106,7 +107,7 @@ pub fn unarchive_session(
   shown_at : Option[Int64] = None,
 ) -> Result[ArchiveOutcome, sql_db::SqlError] {
   with_write_tx(db, "st_unarchive_session", fn(t : sql_db::Db) -> Result[ArchiveOutcome, sql_db::SqlError] {
-    let rows = t.all(
+    let rows = t.all_opened_view_sessions(
       "UPDATE sessions SET archived_at = NULL, archived_by = NULL, shown_at = COALESCE(?1, shown_at) WHERE key IN (" +
       "  SELECT ?2" +
       "  UNION SELECT key FROM sessions WHERE key = COALESCE((SELECT NULLIF(conv, '') FROM sessions WHERE key = ?2), ?2) AND " +
@@ -115,6 +116,7 @@ pub fn unarchive_session(
       station_conv::owned_ws_sql +
       ") RETURNING key, conv, (SELECT json_group_array(parent) FROM opened_chats WHERE child_station = '' AND child = sessions.key AND parent_station = '' AND led = 1) AS leaders",
       [opt_i64_to_json(shown_at), base_codec::json_str(session_key)],
+      true,
     )?
     let sessions : Array[String] = []
     let anchors : Array[String] = []
@@ -145,7 +147,7 @@ pub fn unarchive_session(
     let home_threads : Array[Int64] = []
     let threads : Array[Int64] = []
     for i in 0..<anchors.length() {
-      let hrows = t.all(
+      let hrows = t.all_projects_live_threads(
         "UPDATE threads SET hidden_at = NULL, hidden_by = NULL, shown_at = COALESCE(?1, shown_at) WHERE home = ?2 RETURNING id",
         [opt_i64_to_json(shown_at), base_codec::json_str(anchors[i])],
       )?
@@ -176,9 +178,10 @@ pub fn hide_thread(
   by : String = MANUAL,
 ) -> Result[Bool, sql_db::SqlError] {
   db.tx(fn(t : sql_db::Db) -> Result[Bool, sql_db::SqlError] {
-    match t.run(
+    match t.run_projects_live_thread(
       "UPDATE threads SET hidden_at = ?1, hidden_by = ?2 WHERE id = ?3",
       [sql_db::int64_to_json(at_ms), base_codec::json_str(by), sql_db::int64_to_json(thread_id)],
+      thread_id,
     ) {
       Ok(n) => Ok(n > 0)
       Err(e) => Err(e)

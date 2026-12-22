@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- still.fail's notification service extension (ios/notify/ios_notify.m; scripts/ios.sh puts it in the app as
+     PlugIns/Notify.appex, its id the app's and .notify, its version the app's, InvarAppGroup the group the two share):
+     a push with a station's code is said in the person's language before iOS shows it. -->
+<plist version="1.0">
+<dict>
+  <key>CFBundleIdentifier</key><string>fail.still.mbui.debug.notify</string>
+  <key>CFBundleExecutable</key><string>Notify</string>
+  <key>CFBundleName</key><string>still.fail</string>
+  <key>CFBundleDisplayName</key><string>still.fail</string>
+  <key>CFBundlePackageType</key><string>XPC!</string>
+  <key>CFBundleDevelopmentRegion</key><string>zh-Hans</string>
+  <key>CFBundleShortVersionString</key><string>0.1</string>
+  <key>CFBundleVersion</key><string>0</string>
+  <key>CFBundleSupportedPlatforms</key><array><string>iPhoneSimulator</string></array>
+  <key>MinimumOSVersion</key><string>17.0</string>
+  <key>UIDeviceFamily</key><array><integer>1</integer><integer>2</integer></array>
+  <key>UIRequiredDeviceCapabilities</key><array><string>arm64</string></array>
+  <key>NSExtension</key><dict>
+    <key>NSExtensionPointIdentifier</key><string>com.apple.usernotifications.service</string>
+    <key>NSExtensionPrincipalClass</key><string>SFNotifyService</string>
+  </dict>
+</dict>
+</plist>

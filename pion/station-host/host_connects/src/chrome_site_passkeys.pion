@@ -74,26 +74,31 @@ fn ChromeHost::edit_keys(self : ChromeHost, context : String, edit : SiteKeyEdit
 }
 
 fn context_passkeys(contexts : Mutex[Map[String,Mutex[Map[String,String]]]], context : String) -> Option[Mutex[Map[String,String]]] {
-  let state = contexts.lock()
-  let keys = state.get(context)
-  contexts.unlock()
+  let keys = contexts.with_lock(fn(state) {
+    let keys = state.get(context)
+    keys
+  })
   keys
 }
 
-fn ChromeHost::drop_site_context(self : ChromeHost, w : World, session : String) -> Unit {
+fn ChromeHost::forget_site_context(self : ChromeHost, session : String, dispose : (ChromeProcess, String) -> Unit) -> Unit {
   if let Some(context) = self.contexts.get(session) {
     self.contexts.remove(session)
-    let state = self.site_passkeys.lock()
-    state.remove(context)
-    self.site_passkeys.unlock()
+    self.site_passkeys.with_lock(fn(state) { state.remove(context) })
     if let Some(p) = self.running() {
-      let _ = chrome_cdp_call(w,p,"Target.disposeBrowserContext",base_codec::json_obj([input_word("browserContextId",context)]))
+      dispose(p, context)
       if let Ok(ledger) = browser_grant_ledger(self.data) {
         ledger.forget_chrome_context(session,p.ws)
         let _ = ledger.save(self.data)
       }
     }
   }
+}
+
+fn ChromeHost::drop_site_context(self : ChromeHost, w : World, session : String) -> Unit {
+  self.forget_site_context(session, fn(p : ChromeProcess, context : String) -> Unit {
+    let _ = chrome_cdp_call(w,p,"Target.disposeBrowserContext",base_codec::json_obj([input_word("browserContextId",context)]))
+  })
 }
 
 fn SiteKeySocket::hear(self : SiteKeySocket, doc : base_codec::Json) -> Unit {
@@ -136,10 +141,15 @@ fn site_key_breakpoint(socket : SiteKeySocket, sid : String) -> Result[String,St
   Ok(tab_string(breakpoint,"breakpointId"))
 }
 
+// Whether a pause (`Debugger.paused`'s `args`) is at the station's own breakpoint, by its id.
+fn site_key_hit(args : base_codec::Json, breakpoint : String) -> Bool {
+  let hits = match base_codec::json_get(args,"hitBreakpoints") { Some(Arr(hits)) => hits; _ => return false }
+  breakpoint != "" && json_strs_have(hits,breakpoint)
+}
+
 fn site_key_document(socket : SiteKeySocket, tabs : Map[String,SiteKeyTab], contexts : Mutex[Map[String,Mutex[Map[String,String]]]], sid : String, args : base_codec::Json) -> Unit {
   let tab = match tabs.get(sid) { Some(tab) => tab; None => return }
-  let hits = match base_codec::json_get(args,"hitBreakpoints") { Some(Arr(hits)) => hits; _ => return }
-  if tab.breakpoint == "" || !hits.contains(base_codec::json_str(tab.breakpoint)) { return }
+  if !site_key_hit(args,tab.breakpoint) { return }
   if let Some(keys) = context_passkeys(contexts,tab.context) {
     let present = socket.ask(sid,"WebAuthn.setAutomaticPresenceSimulation",[input_word("authenticatorId",tab.auth),("enabled",base_codec::json_bool(true))])
     if present.is_err() {
@@ -192,15 +202,16 @@ fn site_key_event(socket : SiteKeySocket, tabs : Map[String,SiteKeyTab], context
 
 fn share_site_key(socket : SiteKeySocket, tabs : Map[String,SiteKeyTab], keys : Mutex[Map[String,String]], sid : String, context : String, key : base_codec::Json) -> Unit {
   let raw = base_codec::json_stringify(key)
-  let set = keys.lock()
   let id = tab_string(key,"credentialId")
-  let old = set.get(id)
-  let count = match old {
-    Some(text) => match base_codec::json_parse(text) { Ok(doc) => site_key_count(doc); Err(_) => -1.0 }
-    None => -1.0
-  }
-  if site_key_count(key) >= count { set.set(id,raw) }
-  keys.unlock()
+  let old = keys.with_lock(fn(set) {
+    let old = set.get(id)
+    let count = match old {
+      Some(text) => match base_codec::json_parse(text) { Ok(doc) => site_key_count(doc); Err(_) => -1.0 }
+      None => -1.0
+    }
+    if site_key_count(key) >= count { set.set(id,raw) }
+    old
+  })
   if old.is_some() { return }
   for other in tabs.keys() {
     let tab = tabs[other]

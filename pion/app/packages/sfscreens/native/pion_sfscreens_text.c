@@ -1,5 +1,5 @@
 /* Pure-Pion native reader for `pion/app/screens/text-mac.textrec`
- * (`apps/mbui/src/sfscreens/text.mbt` parity without committing a 5.3 MB generated blob). */
+ * (`sfscreens/text.mbt` parity without committing a 5.3 MB generated blob). */
 
 #if !defined(_WIN32) && !defined(_POSIX_C_SOURCE)
 #define _POSIX_C_SOURCE 200809L
@@ -78,7 +78,7 @@ static char *pion_sfscr_last_sep(char *s) {
 }
 
 void *pion_sfscreens_read_text_mac(void) {
-  const char *mod = getenv("MBUI_APP_MOD");
+  const char *mod = getenv("STILLFAIL_APP_MOD");
   if (mod && *mod) {
     char *b = pion_sfscr_under(mod);
     if (b) return b;

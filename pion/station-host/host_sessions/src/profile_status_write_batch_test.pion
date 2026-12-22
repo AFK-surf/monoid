@@ -1,0 +1,195 @@
+import "base_codec"
+import "host_mesh"
+import "host_upkeep"
+import "sql_db"
+import "station_jobs"
+import "station_ops"
+import "station_store"
+import "station_sys"
+
+fn batch_quota(d : ProfileDoor, db : sql_db::Db, id : String, q : String, mono : Int64, bg~ : Bool = true) -> Bool {
+  let (ticket, _) = d.tokens.begin_quota(id)
+  let words = host_upkeep::Words::{ lang: station_ops::Lang::En, product: station_ops::stillfail_product() }
+  let (changed, _, err) = d.apply_quota_checked(db, id, q, 10000L, ticket, 1L, None, None, words, stands=bg, coalesce=bg, now_mono=mono)
+  sched_must(err.is_none(), "apply quota")
+  changed
+}
+
+fn batch_sql(db : sql_db::Db) -> Array[String] {
+  let seen : Array[String] = []
+  db.set_query_observer(Some(fn(sql : String, _args : Array[base_codec::Json], _rows : Int, _steps : Int) -> Unit { seen.push(sql) }))
+  seen
+}
+
+fn batch_count(seen : Array[String], prefix : String) -> Int {
+  let mut n = 0
+  for sql in seen { if sql.starts_with(prefix) { n += 1 } }
+  n
+}
+
+test "profile status batch T1 deadline, transaction and bounded refresh" (w : World) {
+  station_sys::set_world(w)
+  let (db, file) = psc_file_db("status-batch")
+  let dir = file.slice(0, file.length() - 9)
+  let d = pcg_door(dir)
+  sched_must(pspc_rows(db) == "", "warm empty cache")
+  let clock = ActorClock::new(10000L, 0L)
+  let owner = TurnOwner::{ ..wt_test_owner(dir), hooks: Some(ActorHooks::{ clock: Some(clock), runner_launches: None, suppress_host_daemons: false }) }
+  let seq = sql_db::profile_status_told_seq()
+  let seen = batch_sql(db)
+  sched_must(d.flush_status_writes(db, 0L) is Ok(0) && seen.length() == 0, "empty flush")
+  for i in 0..<50 {
+    let id = "p" + i.to_string()
+    let (ticket, _) = d.tokens.begin_quota(id)
+    sched_must(d.done(w, db, owner, QuotaChecked(ticket, id, ssr_ok_quota_json(100L, i), ticket, 1L), fn(_ : Option[host_mesh::Viewer]) -> OverviewBuild { panic("overview") }), "new quota")
+    clock.advance(1L)
+    sched_must(d.status_writes_delay(249L) == 1L, "first deadline moved")
+  }
+  sched_must(d.flush_status_writes_due(db, 249L) is Ok(0) && seen.length() == 0, "no SQL before deadline")
+  sched_must(d.flush_status_writes_due(db, 250L) is Ok(50), "flush all")
+  sched_must(batch_count(seen, "BEGIN") == 1 && batch_count(seen, "COMMIT") == 1, "one transaction")
+  sched_must(batch_count(seen, "INSERT INTO profile_status") == 50 && d.status_writes_delay(250L) == -1L, "one write per profile")
+  let touched = match sql_db::profile_status_touched_bounded(seq, 50) { Some(ids) => ids; None => panic("lost touches") }
+  sched_must(touched.length() == 50, "all touches")
+  for i in 0..<50 { sched_must(has_name(touched, "p" + i.to_string()), "missing touch") }
+  sched_must(statuses_kept(db).length() == 50, "all loaded")
+  sched_must(batch_count(seen, PROFILE_STATUS_BATCH_SQL) == 1 && batch_count(seen, "SELECT rowid, profile, check_json, quota_json FROM profile_status") == 0, "keyed refresh only")
+  db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
+
+test "profile status batch T2 merged check and repeated quota" (w : World) {
+  station_sys::set_world(w)
+  let db = sched_db()
+  let d = pcg_door(sched_scratch("batch-check"))
+  let seen = batch_sql(db)
+  d.queue_checked("p", sched_j("{\"state\":\"ok\"}"), ssr_ok_quota_json(50L, 5), false, 50L, 0L)
+  sched_must(batch_quota(d, db, "p", ssr_ok_quota_json(100L, 20), 10L), "changed quota")
+  sched_must(!batch_quota(d, db, "p", ssr_ok_quota_json(101L, 20), 20L), "pending quota dedup")
+  sched_must(d.flush_status_writes(db, 250L) is Ok(1) && batch_count(seen, "INSERT INTO profile_status") == 1, "merged upsert")
+  sched_must(pspc_one(db, "p").contains("\"checkedAt\":101"), "latest quota")
+  sched_must(db.first("SELECT 1 FROM profile_status WHERE profile='p' AND checked_at=50 AND check_json='{\"state\":\"ok\"}'", []) is Ok(Some(_)), "kept check and time")
+  db.close()
+}
+
+test "profile status batch T3 explicit refresh, sign out and delete" (w : World) {
+  station_sys::set_world(w)
+  let db = sched_db()
+  let d = pcg_door(sched_scratch("batch-delete"))
+  let q = ssr_ok_quota_json(100L, 10)
+  let _ = batch_quota(d, db, "p", q, 0L)
+  let _ = batch_quota(d, db, "p", ssr_ok_quota_json(110L, 11), 1L, bg=false)
+  sched_must(pspc_one(db, "p").contains("\"usedPercent\":11"), "explicit visible")
+  let _ = batch_quota(d, db, "s", q, 2L)
+  let _ = batch_quota(d, db, "s", "{\"state\":\"blocked\",\"signedOut\":true}", 3L)
+  sched_must(pspc_one(db, "s").contains("\"state\":\"login\""), "sign out visible")
+  let _ = batch_quota(d, db, "gone", q, 4L)
+  let _ = batch_quota(d, db, "stay", q, 5L)
+  d.delete_profile_status(db, "gone")
+  sched_must(d.flush_status_writes(db, 260L).is_ok(), "flush remaining")
+  sched_must(pspc_one(db, "gone") == "none" && pspc_one(db, "stay") != "none", "deleted profile resurrected")
+  sched_must(pspc_one(db, "p").contains("\"usedPercent\":11") && pspc_one(db, "s").contains("blocked"), "explicit still current")
+  db.close()
+}
+
+test "profile status batch flushes only the quota that crossed a sharing threshold" (w : World) {
+  station_sys::set_world(w)
+  let dir = sched_scratch("batch-share")
+  let db = sched_db()
+  scope(w, fn(s : Scope) -> Unit {
+    let sh = host_upkeep::ShareHandle::start(w, s, dir, host_mesh::PlaneInbox::new())
+    let d = ProfileDoor::{ ..pcg_door(dir), share: Some(sh) }
+    let first = ssr_ok_quota_json(100L, 10)
+    for id in ["moved", "steady"] { let _ = batch_quota(d, db, id, first, 0L, bg=false) }
+    let _ = batch_quota(d, db, "steady", ssr_ok_quota_json(110L, 20), 1L)
+    let _ = batch_quota(d, db, "moved", ssr_ok_quota_json(120L, 100), 2L)
+    sched_must(!d.tokens.status_writes.rows.contains("moved") && pspc_one(db, "moved").contains("\"usedPercent\":100"), "borrowers can read the new quota")
+    sched_must(d.tokens.status_writes.rows.contains("steady") && pspc_one(db, "steady").contains("\"usedPercent\":10"), "ordinary update still batched")
+    sh.stop()
+  })
+  db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
+
+test "profile status batch T4 failed batch survives retry" (w : World) {
+  station_sys::set_world(w)
+  let db = sched_db()
+  let d = pcg_door(sched_scratch("batch-retry"))
+  for i in 0..<5 { let _ = batch_quota(d, db, i.to_string(), ssr_ok_quota_json(100L, i), 0L) }
+  sched_must(db.set_query_only(true).is_ok() && d.flush_status_writes(db, 250L).is_err(), "write refused")
+  sched_must(d.tokens.status_writes.rows.length() == 5 && d.tokens.status_writes.order.length() == 5 && d.status_writes_delay(250L) == 1000L, "retry retained all rows")
+  sched_must(db.set_query_only(false).is_ok() && d.flush_status_writes_due(db, 1249L) is Ok(0), "backoff")
+  sched_must(d.flush_status_writes_due(db, 1250L) is Ok(5), "retry complete")
+  for i in 0..<5 { sched_must(pspc_one(db, i.to_string()).contains("\"usedPercent\":" + i.to_string()), "retry payload") }
+  db.close()
+}
+
+test "profile status batch T5 borrowed restriction stands and explicit errors surface" (w : World) {
+  station_sys::set_world(w)
+  let db = sched_db()
+  let d = pcg_door(sched_scratch("batch-host"))
+  let seen = batch_sql(db)
+  let blocked = "{\"quota\":{\"state\":\"blocked\",\"restricted\":true}}"
+  let ok = "{\"quota\":{\"state\":\"ok\",\"checkedAt\":200}}"
+  for i in 0..<20 {
+    sched_must(d.apply_host_said_core(db, 1L, i.to_string(), false, blocked, "", false, "", 100L, coalesce=true) is Ok((true, _)), "queue host")
+  }
+  match d.apply_host_said_core(db, 2L, "0", false, ok, "", false, "", 200L, coalesce=true) {
+    Ok((false, q)) => sched_must(field(q, "state") == "blocked", "pending restriction")
+    _ => panic("restriction lost")
+  }
+  sched_must(batch_count(seen, "INSERT") == 0 && d.flush_status_writes_due(db, 250L) is Ok(20), "deferred borrowed")
+  sched_must(batch_count(seen, "BEGIN") == 1 && batch_count(seen, "COMMIT") == 1, "one borrowed transaction")
+  sched_must(d.apply_host_said_core(db, 3L, "0", false, ok, "", true, "", 300L).is_ok() && pspc_one(db, "0").contains("ok"), "explicit host")
+  sched_must(db.set_query_only(true).is_ok(), "readonly")
+  sched_must(d.apply_host_said_core(db, 4L, "1", false, ok, "", true, "", 400L) is Err((500, _)), "explicit failed")
+  db.close()
+}
+
+test "profile status batch T6 idle skips reads and active sees overage" (w : World) {
+  station_sys::set_world(w)
+  let dir = fo_temp("batch-overage")
+  let store = match station_store::Store::open(dir + "/stillfail.db") { Ok(s) => s; Err(e) => panic(e.message) }
+  let db = store.db
+  let now = 1700000000000L
+  let idle = wt_test_owner(dir + "/idle")
+  let seen = batch_sql(db)
+  on_quota_updated_at(Some(w), db, idle, "cx-over", now)
+  sched_must(seen.length() == 0, "idle read SQL")
+  db.set_query_observer(None)
+  let owner = TurnOwner::{ ..wt_test_owner(dir), hooks: Some(ActorHooks::{ clock: Some(ActorClock::new(now, 10L)), runner_launches: None, suppress_host_daemons: false }) }
+  let cfg = "{\"profiles\":[{\"id\":\"cx-over\",\"runtime\":\"codex\",\"access\":{\"kind\":\"subscription\"},\"home\":\"homes/cx-over\"}]}"
+  sched_must(station_sys::write_file_atomic(dir + "/config.json", cfg.to_bytes(), 384), "config")
+  fo_seed_session(db, "s-over", "codex", "cx-over", 0, "NULL", "gpt-6.2-astra")
+  let d = pcg_door(dir)
+  let q = "{\"state\":\"ok\",\"windows\":[{\"label\":\"weekly\",\"usedPercent\":100,\"resetsAt\":1700604800000,\"minutes\":10080}],\"credits\":{\"hasCredits\":true,\"unlimited\":false,\"balance\":\"59100.5000\"},\"checkedAt\":1700000000000}"
+  let (ticket, _) = d.tokens.begin_quota("cx-over")
+  owner.active.set("s-over", nac_fake_running("cx-over", "s-over", 1L))
+  let _ = d.done(w, db, owner, QuotaChecked(ticket, "cx-over", q, ticket, 1L), fn(_ : Option[host_mesh::Viewer]) -> OverviewBuild { panic("overview") })
+  let notices = fo_notices(db, "s-over")
+  sched_must(notices.length() == 1 && notices[0].1.contains("59,100.5"), "active overage")
+  store.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
+
+test "profile status batch T7 only a waiting borrower forces a flush" (w : World) {
+  station_sys::set_world(w)
+  let dir = rl_temp_dir("batch-waiter")
+  let cfg = "{\"profiles\":[{\"id\":\"max\",\"runtime\":\"claude\",\"home\":\"homes/max\",\"access\":{\"kind\":\"subscription\"}}]}"
+  sched_must(station_sys::write_file_atomic(dir + "/config.json", cfg.to_bytes(), 384), "config")
+  let db = sched_db()
+  let (d, _) = br_make_door(dir)
+  let _ = batch_quota(d, db, "idle", ssr_ok_quota_json(11000L, 10), 0L)
+  d.settle_lent_health_for(db, "idle", false, 1000L)
+  sched_must(pspc_one(db, "idle") == "none", "idle gate flushed")
+  let inbox = host_mesh::PlaneInbox::new()
+  let req = host_mesh::PeerRequest::local("ws1", "st-b", "{}", inbox)
+  let _ = d.handle_host_status_ask(None, db, "max", false, "", req, 12000L)
+  sched_must(d.tokens.borrowed.lent_gate.waiters.length() == 1, "waiting")
+  let _ = batch_quota(d, db, "max", ssr_ok_quota_json(12001L, 10), 1L)
+  d.settle_lent_health_for(db, "max", false, 12001L)
+  let answer = match ssr_take_answer(inbox) { Some(Ok(a)) => base_codec::json_stringify(a.json()); _ => panic("borrower reply") }
+  sched_must(answer.contains("\"usedPercent\":10") && d.status_writes_delay(1L) == -1L, "fresh quota")
+  db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}

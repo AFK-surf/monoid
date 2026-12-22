@@ -18,10 +18,10 @@ Every literal op below is extracted from production Pion sources under `pion/sta
 |---|---|---:|---|
 | Worker → Host | Actor-side envelope frames | **9** | `ready` (no `active`/`seen`), `quiet`, `changes`, `after`, `cancel`, `mirror`, `returned`, `rpc`, `tell` |
 | Worker → Host | Agents stdout frames | **9** | `lines` (supports `{"bytes":N}` binary body), `exit`, `closed`, `left`, `ended`, `frozen`, `replayed`, `ownReplayed`, `attached` (sent once a runner socket the host asked to attach with `confirm` has connected, so hot and cold recovery wait on both the socket and the actor before `Ready`) |
-| Worker → Host | Actor `store.*` RPCs | **27** | 26 handled locally on SQLite (`actor_store.pion`) when `db != null`; `latestThread` always RPC; all 27 may cross RPC when `db == null` |
-| Worker → Host | Actor `deps.*` RPCs | **20** | Reflection channel over `SessionDeps` |
+| Worker → Host | Actor `store.*` RPCs | **26** | 25 handled locally on SQLite (`actor_store.pion`) when `db != null`; `failureNoticeCandidate` always RPC; all 26 may cross RPC when `db == null` |
+| Worker → Host | Actor `deps.*` RPCs | **21** | Reflection channel over `SessionDeps` |
 | Worker → Host | Actor `agent.*` RPCs | **13** | 6 explicit host cases + 7 `AgentSession` methods |
-| Worker → Host | Actor `node.*` + `"t"` RPCs | **24** | 23 `node.*` (incl. `node.open` via `rpc_open_k`) + bare `"t"` (`node.words` has **29** frozen sub-keys) |
+| Worker → Host | Actor `node.*` + `"t"` RPCs | **24** | 23 `node.*` (incl. `node.open` via `rpc_open_k`) + bare `"t"` (`node.words` has **31** frozen sub-keys) |
 | Worker → Host | Actor `tell` ops | **7** | Includes `trace` (`tell_trace`) and `store.deliverySettled` |
 | Worker → Host | `#jobs` `node.*` RPCs (`jnode_k`) | **17** | Prefix `"node."` |
 | Worker → Host | `#jobs` `store.*` RPCs (`jstore_k`) | **10** | Prefix `"store."` |
@@ -31,14 +31,14 @@ Every literal op below is extracted from production Pion sources under `pion/sta
 | Worker → Host | `#remote` `node.*` RPCs (`rnode_k`) | **28** | Prefix `"node."` |
 | Worker → Host | `#remote` `store.*` RPCs (`rstore_k`) | **6** | Prefix `"store."` |
 | Worker → Host | `#remote` `tell` ops | **6** | `log`, `trace`, `used`, `usedReady`, `writing`, `wrote` |
-| **Subtotal** | **Worker → Host RPC + tell ops** | **175** | **149 RPCs + 26 tells** (plus 9 actor envelopes + 8 agent frames = **192** total outbound message kinds; plus 29 `node.words` keys) |
+| **Subtotal** | **Worker → Host RPC + tell ops** | **175** | **149 RPCs + 26 tells** (plus 9 actor envelopes + 9 agent frames = **193** total outbound message kinds). `node.words` has 31 keys. |
 | Host → Worker | Actors-routed top-level `post` | **9** | Matched by `sessions_core::actors_line(line)` |
 | Host → Worker | Agents-routed top-level `post` | **24** | 6 global/control + 18 per-session ops in `Agents::told` |
 | Host → Worker | Session Actor `call` methods | **38** | Dispatched in `actor_run_lifecycle.pion` |
 | Host → Worker | `#jobs` `call` methods | **12** | Dispatched in `sessions_jobs_live/src/jobs.pion` |
 | Host → Worker | `#live` `call` methods | **13** | Dispatched in `sessions_jobs_live/src/live.pion` |
-| Host → Worker | `#remote` `call` methods | **17** | Dispatched in `sessions_remote/src/remote.pion` |
-| **Subtotal** | **Host → Worker message kinds** | **113** | **33 top-level `post` + 80 `call` methods** |
+| Host → Worker | `#remote` `call` methods | **18** | Dispatched in `sessions_remote/src/remote.pion` |
+| **Subtotal** | **Host → Worker message kinds** | **114** | **33 top-level `post` + 81 `call` methods** |
 
 ---
 
@@ -83,27 +83,33 @@ When a parsed stdout JSON object contains an integer field `bytes` with `Number.
 
 ### 3.1 Frozen Reflection Channels (Actors)
 
-#### Channel 1: `store.*` (27 ops)
-- **Local SQLite fast-path (26 ops, `actor_store.pion`)**: When `db` is attached (`{"db": "<path>"}`), these execute directly on SQLite via `sql_db::Db::tx_err` (`BEGIN IMMEDIATE`) and emit `{"changes":[...]}` to notify the host. When `db == null` (in-memory test store), they fall back to `rpc("store.<op>")`:
-  - `declareTurn`, `endCutOff`, `endTurn`, `entriesBefore`, `forgetWait`, `getSession`, `hasPending`, `hasSessionActiveWatch`, `lastTurn`, `latestTurn`, `leftThread`, `markDelivered`, `markUndelivered`, `markWidgetModelsTold`, `noteCompacted`, `notify`, `rememberSlackStop`, `setAbout`, `setNeed`, `setRunning`, `setRuntimeSessionId`, `setSessionContextBefore`, `setWaitFor`, `slackStop`, `startTurnFor`, `stopWait`
+#### Channel 1: `store.*` (29 ops)
+- **Local SQLite fast-path (28 ops, `actor_store.pion`)**: When `db` is attached (`{"db": "<path>"}`), these execute directly on SQLite via `sql_db::Db::tx_err` (`BEGIN IMMEDIATE`) and emit `{"changes":[...]}` to notify the host. When `db == null` (in-memory test store), they fall back to `rpc("store.<op>")`:
+  - `bindJobRuns`, `declareTurn`, `endCutOff`, `endTurn`, `forgetWait`, `getSession`, `hasPending`, `hasSessionActiveWatch`, `lastTurn`, `latestTurn`, `leftThread`, `markDelivered`, `markUndelivered`, `markWidgetModelsTold`, `noteCompacted`, `notify`, `rememberSlackStop`, `setAbout`, `setNeed`, `setRunning`, `setRuntimeSessionId`, `setSessionContextBefore`, `setWaitFor`, `slackStop`, `startTurnFor`, `stopJobRuns`, `stopWait`, `unbindJobRuns`
 - **Always-RPC (1 op)**:
-  - `latestThread`
+  - `failureNoticeCandidate(session, turn)` returns the entry to compare in the destination thread, before posting a failure.
 - **Provisional delivery tracking**: 3-arg `store.markDelivered(key, ids, batchId)` registers `(batchId → owner)` on the host; 3-arg `store.markUndelivered(key, ids, batchId)` MUST route strictly to that recorded owner (never a replacement actor or `#latestRetired`), and host strips the 3rd arg before calling `store.markDelivered(args[0], args[1])` / `store.markUndelivered(args[0], args[1])`. `tell("store.deliverySettled", [batchId])` clears the registration.
 
-#### Channel 2: `deps.*` (20 ops)
-- `backgroundOnMessage`, `canAuthRetry`, `cleanArchive`, `coldAfresh`, `endJobs`, `held`, `idle`, `longChat`, `maxNudges`, `nextTs`, `ranIn`, `recheck`, `refillsAt`, `runtimeMissing`, `settled`, `spend`, `stopJobs`, `stoppedNotice`, `toolsUnreachable`, `untitled`
-- Default when optional dep is absent on host: `canAuthRetry` returns `true`; all others return `null`.
+#### Channel 2: `deps.*` (21 ops)
+- `backgroundOnMessage`, `canAuthRetry`, `cleanArchive`, `coldAfresh`, `endJobs`, `held`, `idle`, `longChat`, `maxNudges`, `nextTs`, `ranIn`, `reassignCap`, `recheck`, `refillsAt`, `runtimeMissing`, `settled`, `spend`, `stopJobs`, `stoppedNotice`, `toolsUnreachable`, `untitled`
+- `deps.reassignCap [key, thread, seq, ahead]` asks the host to switch accounts only when the user confirms the current
+  queue notice for `key`, identified by `thread` and `seq`. `ahead` counts earlier waiters that can claim a slot on the
+  source account, including those waiting for the whole pool on the same runtime. It is `-1` until the worker has
+  restored the account and queue position.
+  The host must reserve a slot on the new account before switching. Only `true` lets the worker retire the previous
+  agent and resume the pending input on the new account. Neither `false` nor `null` authorizes a switch.
+- When an optional dependency is absent, both hosts return `true` for `canAuthRetry` and `null` for all others.
 
 #### Channel 3: `agent.*` (13 ops)
 All `agent.*` RPCs pass `[handle, ...rest]`. Host resolves `handle` in the actor's handle map (or program-wide `handleOwners` for `agent.dispose` / `agent.steer` even after `forget`).
 - **Host-handled cases (6)**: `busy`, `holding`, `background`, `mcpUrl`, `canCompact`, `dispose` (unregisters handle, unroutes, awaits `session.dispose()`).
 - **Runtime `AgentSession` methods (7)**: `abort`, `backgroundTools`, `compact`, `lentExpired`, `prompt`, `signInExpired`, `steer`.
 
-#### Channel 4: `node.*` + `"t"` (24 ops) & `node.words` (29 sub-keys)
+#### Channel 4: `node.*` + `"t"` (24 ops) & `node.words` (31 sub-keys)
 - **Actor `node.*` + `"t"` (24)**:
   `node.canUpdateCodex`, `node.cardAsks`, `node.codexBefore`, `node.keepAsk`, `node.limitAfter`, `node.notice`, `node.open`, `node.outlived`, `node.pendingAndFormat`, `node.profileId`, `node.prompt`, `node.read`, `node.retune`, `node.saidLast`, `node.stateWrite`, `node.timed`, `node.told`, `node.toolsHeard`, `node.toolsUnheard`, `node.updateCodex`, `node.uuid`, `node.withChoices`, `node.words`, `t`
-- **Frozen `node.words` keys (30)**:
-  `BACKGROUND_STOPPED_WAITING`, `GO_ON_AFTER_AUTH`, `GO_ON_AFTER_CODEX_UPDATE`, `GO_ON_AFTER_CONTINUE`, `GO_ON_AFTER_FAILED`, `GO_ON_AFTER_NETWORK`, `GO_ON_AFTER_OVERLOADED`, `GO_ON_AFTER_REFILL`, `GO_ON_AFTER_SPENT`, `GO_ON_AFTER_STALL`, `GO_ON_AFTER_SWITCH`, `GO_ON_AFTER_UNANSWERED`, `NUDGE`, `RESUME_AFTER_RESTART`, `TOOLS_LOST`, `cannotStartWords`, `codexStillOld`, `codexTooOld`, `coded`, `compactFailed`, `compactFailedNotice`, `failureNotice`, `limitShownNotice`, `modelLimitOf`, `nameUntitled`, `quoted`, `runtimeLabel`, `shownLimitOf`, `silentProgress`, `spentBefore`, `waitOver`
+- **Frozen `node.words` keys (31)**:
+  `BACKGROUND_STOPPED_WAITING`, `GO_ON_AFTER_AFRESH`, `GO_ON_AFTER_AUTH`, `GO_ON_AFTER_CODEX_UPDATE`, `GO_ON_AFTER_CONTINUE`, `GO_ON_AFTER_FAILED`, `GO_ON_AFTER_FAILOVER`, `GO_ON_AFTER_NETWORK`, `GO_ON_AFTER_OVERLOADED`, `GO_ON_AFTER_REFILL`, `GO_ON_AFTER_SPENT`, `GO_ON_AFTER_SWITCH`, `GO_ON_AFTER_UNANSWERED`, `NUDGE`, `RESUME_AFTER_RESTART`, `TOOLS_LOST`, `cannotStartWords`, `codexStillOld`, `codexTooOld`, `coded`, `compactFailed`, `compactFailedNotice`, `failureNotice`, `limitShownNotice`, `modelLimitOf`, `nameUntitled`, `quoted`, `runtimeLabel`, `shownLimitOf`, `silentProgress`, `waitOver`
 - **Notice codes**: `node.notice` takes a 7th arg, the notice's `NoticeCode` (`client/i18n/notice-code.ts`) or null;
   the host keeps it only when valid whole (`station_ops::valid_code`). `node.words ["coded", <name>, ...args]` answers
   `{text, code}` for `cannotStartWords`, `codexStillOld`, `compactFailed`, `compactFailedNotice`, `failureNotice` and
@@ -128,7 +134,7 @@ All `agent.*` RPCs pass `[handle, ...rest]`. Host resolves `handle` in the actor
 
 - **`#jobs` (`jobs_key`)**:
   - `node.*` (17): `append`, `endLeftBehind`, `follow`, `grace`, `inputIdle`, `isDir`, `keepClaims`, `lost`, `newJob`, `notify`, `pidAlive`, `pressure`, `readExit`, `recordedGroups`, `signal`, `spawn`, `tail`
-  - `store.*` (10): `addJobNotice`, `forgetProcess`, `getJob`, `jobAtPort`, `jobByToken`, `jobEnded`, `jobsUp`, `now`, `remoteQueueJobs`, `runningJobsAtLeast` (Note: `jobEnded` also removes `args[0]` from host's `running` map immediately)
+  - `store.*` (10): `addJobNotice`, `forgetProcess`, `getJob`, `jobAtPort`, `jobByToken`, `jobEnded`, `jobsHeldFull`, `jobsUp`, `now`, `remoteQueueJobs` (Note: `jobEnded` also removes `args[0]` from host's `running` map immediately)
   - `tell` (2): `log`, `node.endGroup`
 - **`#live` (`live_key`, `uncounted: true`)**:
   - bare RPC (4, **no** `node.` prefix): `locate`, `page`, `state`, `tailRead`
@@ -148,12 +154,12 @@ All `agent.*` RPCs pass `[handle, ...rest]`. Host resolves `handle` in the actor
   - Global/control (6): `attach`, `codexReplay`, `codexReplayed`, `freeze`, `ownReplay`, `wall`
   - Per-session (18): `aborting`, `ack`, `acpInject`, `acpOpened`, `acpPrompt`, `acpSession`, `begin`, `codexDrop`, `codexThread`, `detach`, `done`, `keep`, `orphans`, `renewed`, `route`, `signal`, `thaw`, `write`
 
-### 4.2 `call` Methods (80 total)
+### 4.2 `call` Methods (81 total)
 - **Session Actor (38)**: `about`, `adopt`, `allowanceReset`, `cancelRetry`, `changed`, `cleanArchive`, `clear`, `close`, `compact`, `compactToCap`, `cutOffByRestart`, `declare`, `dispose`, `evict`, `flushed`, `goOn`, `goesOn`, `kick`, `need`, `notify`, `postedForTurn`, `postedNow`, `putAway`, `reassign`, `recover`, `release`, `retryFailed`, `runChanged`, `snapshot`, `stateForTurn`, `stop`, `stopFromSlack`, `suspend`, `takeRefill`, `takeWait`, `toolsAt`, `waitFor`, `warm`
 - **`#jobs` (12)**: `claims`, `exited`, `memorySeen`, `noticeChanged`, `notified`, `queueOf`, `relaunch`, `screenAsked`, `screenHolder`, `shutdown`, `startId`, `stop`
   - `relaunch` with `[{ "processesAdopted": true }]` resumes the admission queue after the in-process host adopts recorded processes. Calls with no arguments still recover the processes and resume the queue.
 - **`#live` (13)**: `carried`, `event`, `forget`, `moved`, `now`, `running`, `soon`, `subscribe`, `takePlans`, `takeTails`, `turnEnded`, `unsubscribe`, `usage`
-- **`#remote` (17)**: `attached`, `budget`, `changed`, `close`, `closeSession`, `expire`, `handle`, `listLocal`, `movePrepared`, `pushOut`, `recordUse`, `relieve`, `revoke`, `start`, `sweep`, `tool`, `writeSession`
+- **`#remote` (18)**: `attached`, `budget`, `cancelRelief`, `changed`, `close`, `closeSession`, `expire`, `handle`, `listLocal`, `movePrepared`, `pushOut`, `recordUse`, `relieve`, `revoke`, `start`, `sweep`, `tool`, `writeSession`
 
 ---
 
@@ -255,10 +261,10 @@ All `agent.*` RPCs pass `[handle, ...rest]`. Host resolves `handle` in the actor
 1. `WorkerTransport` + `InProcessSessionsTransport` (direct `SaidFrame` delivery via `on_direct_frame`, typed `InMsg::Actor` / `InMsg::Agent` ingress, re-entrancy-safe `drain` with 512-round cap and `host.flags.failed` -> `exit(70)` fail-stop).
 2. `ActorsHost` (`ActorsProgram` + `ActorShell` equivalent):
    - 9 Actors-routed `post`s, 38 Actor `call`s, `Mirror` sync, `handleOwners`, `stateWriteOwners`, `provisionalDeliveries`, `CLEANUP_AFTER_FORGET_RPCS`, 30 s `/mcp` pre-commit deadline & `StateWriteBusy` retry.
-   - Dispatch tables for all 27 `store.*`, 20 `deps.*`, 13 `agent.*`, 24 `node.*`+`"t"`, 29 `node.words`, and 7 Actor `tell`s.
+   - Dispatch tables for all 26 `store.*`, 21 `deps.*`, 13 `agent.*`, 24 `node.*`+`"t"`, 31 `node.words`, and 7 Actor `tell`s.
    - `{"changes":[...]}` SSE bridge + `{"after":id,"ms":ms[,"on":key]}` / `{"cancel":id}` timer bridge.
 3. `AgentsHost` + `HostedProcess`:
-   - 24 Agents-routed `post`s and 8 outbound frames (including binary `lines` body slicing via `at`), `routed` batch handoff to `ActorsHost`.
+   - 24 Agents-routed `post`s and 9 outbound frames (including binary `lines` body slicing via `at`), `routed` batch handoff to `ActorsHost`.
 4. `LiveHost` (`#live` `ProgramShell`, `uncounted: true`):
    - 13 `call`s, 4 bare RPCs (`locate`, `page`, `state`, `tailRead`), 11 `tell`s, `station_sys` `fs.watch` `arm`/`disarm` with `.zst` fallback.
 5. Unified `<data>/run/handover.json` write/read + legacy `whole-handover.json` / `adopted-runners.db` safe migration helper (retaining `adopted-runners.db` until all legacy-adopted runners exit).
@@ -267,6 +273,6 @@ All `agent.*` RPCs pass `[handle, ...rest]`. Host resolves `handle` in the actor
 1. `JobsHost` (`#jobs` `ProgramShell`):
    - 12 `call`s, 17 `node.*` RPCs, 10 `store.*` RPCs (with immediate `running.delete` on `jobEnded`), 2 `tell`s (`log`, `node.endGroup`), process-group `spawn`/`signal`/`grace`/`recordedGroups`/`keepClaims`.
 2. `RemoteHost` (`#remote` `ProgramShell`):
-   - 17 `call`s, 28 `node.*` RPCs, 6 `store.*` RPCs, 6 `tell`s (`log`, `trace`, `used`, `usedReady`, `writing`, `wrote`).
+   - 18 `call`s, 28 `node.*` RPCs, 6 `store.*` RPCs, 6 `tell`s (`log`, `trace`, `used`, `usedReady`, `writing`, `wrote`).
    - `sync.put` landing file (`<landing>/<id>.zst`, `O_NOFOLLOW`, `0600`, capped at `PACKED`) and `node.syncPacking`/`node.syncPut` bulk queue integration (replacing the removed `W2-D` dirsync track).
    - `writing`/`wrote` manifest write barriers and `bringBack` artifact download path.

@@ -12,10 +12,11 @@ import { pionBinary } from "../src/read/mb-reader.ts";
 import { Readers } from "../src/read/pool.ts";
 import { Store, newMessage } from "../src/store/store.ts";
 import { REFERENCE, readersOf } from "./reference.ts";
+import { readerSkip } from "./prereq.ts";
 
 const binary = pionBinary();
 
-test("the reader reads the first page of chat_list as the worker does", { skip: binary === null ? "the reader is not built here" : false }, async () => {
+test("the reader reads the first page of chat_list as the worker does", { skip: readerSkip(binary, "the reader is not built here") }, async () => {
   const data = mkdtempSync(join(tmpdir(), "mb-reader-recent-chats-"));
   const store = Store.open(join(data, "stillfail.db"), join(data, "archive"));
   for (const [key, ws] of [["h1", "home"], ["h2", null], ["w1", "w"], ["w2", "w"], ["gone", "w"]] as const)

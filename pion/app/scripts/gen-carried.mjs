@@ -19,18 +19,18 @@
 //     page_js pion/app/assets/preview/page.js, viz_icons design/icons/*.svg (each one's inside by its name, as JSON).
 //   - the iOS share extension's words (ios/share/<its language>.lproj/Share.strings, ios/ios_share.m): the catalog's
 //     `android-misc.shareIn.ext*`, each by what follows `ext`'s start (`extTaken`), in each of its five languages.
+//   - the iOS notification service extension's words (ios/notify/words/<lang>.json, ios/notify/ios_notify.m): what a push
+//     is said from (web/push-words.ts `pushWords`, the words of a station's codes and the cloud's wrappers, as the web's
+//     service worker gets them), each language's, one key a line. Checked in, since the iOS jobs' sparse checkouts have
+//     no web/. Each `station.*` key says the same placeholders in all five languages, and the five wrappers are there.
 //
 //   node pion/app/scripts/gen-carried.mjs          writes what differs (a key a catalog or the tables lack: fails, nothing written)
 //   node pion/app/scripts/gen-carried.mjs --check  fails, saying what differs (scripts/check.sh)
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { pushWords } from "../../../web/push-words.ts";
 
-// (--root DIR: another checkout's, as its test runs it on a copy)
-const rootAt = process.argv.indexOf("--root");
-const ROOT = rootAt > 0 ? path.resolve(process.argv[rootAt + 1]) : path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../..");
-const A = path.join(ROOT, "pion/app");
-const check = process.argv.includes("--check");
 const LANGS = [
   ["zh", "zh"],
   ["zh_tw", "zh-TW"],
@@ -46,13 +46,8 @@ const WEB = [
   ["page_js", "pion/app/assets/preview/page.js"],
 ];
 
-const problems = [];
-// (what nothing here may write over: a key the tables say that a catalog has no words for, a table not found or not
-// the others' keys; it fails either way, nothing written)
-const fatal = [];
-
-function catalog(lang) {
-  const dir = path.join(ROOT, "client/i18n/catalog", lang);
+function catalog(root, lang) {
+  const dir = path.join(root, "client/i18n/catalog", lang);
   const all = new Map();
   for (const f of fs.readdirSync(dir).filter((n) => n.endsWith(".json")).sort()) {
     for (const [k, v] of Object.entries(JSON.parse(fs.readFileSync(path.join(dir, f), "utf8")))) all.set(k, v);
@@ -104,12 +99,17 @@ const body = (s) =>
 // declaration's line (-1: none), `end` its `""` line (-1: none after it but entry lines), `entries` each line's entry,
 // undefined where a line between is not one entry so (`bad`: the first such line).
 const ENTRY_END = '\\u{1e}" +';
-const tableAt = (ls, ident) => {
+const tableAt = (ls, ident, decode = true) => {
   const at = ls.indexOf(`let ${ident} : String =`);
   if (at < 0) return { at, end: -1 };
   let end = at + 1;
   while (end < ls.length && ls[end] !== '""' && ls[end].startsWith('"')) end++;
   if (ls[end] !== '""') return { at, end: -1 };
+  if (!decode) return { at, end };
+  return readEntries(ls, at, end);
+};
+// A packed table needs decoding only for the diagnostic when its text differs.
+function readEntries(ls, at, end) {
   const entries = [];
   for (let i = at + 1; i < end; i++) {
     const l = ls[i];
@@ -124,7 +124,7 @@ const tableAt = (ls, ident) => {
     entries.push(entry);
   }
   return { at, end, entries };
-};
+}
 // whether the declaration ending at `at` goes on past its line: the next line that is not blank or a comment starts no
 // declaration of its own (Pion reads a `+ "…"` there as more of the string)
 const DECL = /^(let |pub |fn |struct |enum |type |impl |trait |import |const |#)/;
@@ -135,68 +135,6 @@ const continues = (ls, at) => {
 };
 const writeTable = (ident, entries) => [`let ${ident} : String =`, ...entries.map((e) => `"${body(e)}\\u{1e}" +`), '""'];
 const byBytes = (a, b) => Buffer.compare(Buffer.from(a, "utf8"), Buffer.from(b, "utf8"));
-
-const cats = new Map(LANGS.map(([, dir]) => [dir, catalog(dir)]));
-// the catalog's parts (its files' names): a string under one (`<part>.` then more) that no catalog has words for is a key
-// the app would show as it is, the words never written. Not the station's (`station.*`: the calls the core takes are
-// named so too, and the app says none of its words), nor a count's of one (`<key>.one`, its key's).
-const parts = fs.readdirSync(path.join(ROOT, "client/i18n/catalog/zh")).filter((n) => n.endsWith(".json")).map((n) => n.slice(0, -".json".length))
-  .filter((part) => part !== "station" && !part.startsWith("station."));
-const underPart = (k) => !k.endsWith(".") && parts.some((part) => k.startsWith(part + ".") && k.length > part.length + 1)
-  && !(k.endsWith(".one") && LANGS.some(([, dir]) => cats.get(dir).has(k.slice(0, -".one".length))));
-const files = new Map();
-const lines = (rel) => {
-  if (!files.has(rel)) files.set(rel, fs.readFileSync(path.join(A, rel), "utf8").split("\n"));
-  return files.get(rel);
-};
-
-// (each package's keys, once its words_keys is read: none of the sources' checked while one is not)
-const tableKeys = new Map();
-for (const pkg of PACKAGES) {
-  const rel = `${pkg}/src/00_init_order.pion`;
-  const ls = lines(rel);
-  const shape = (ident) => `${ident} is not one entry a line (\`"<entry>\\u{1e}" +\`) closed by a line \`""\``;
-  const kt = tableAt(ls, "words_keys");
-  if (kt.at < 0) { fatal.push(`${rel}: no words_keys (a line \`let words_keys : String =\`)`); continue; }
-  if (kt.entries === undefined) { fatal.push(`${rel}:${(kt.bad ?? kt.at) + 1}: ${shape("words_keys")}`); continue; }
-  if (continues(ls, kt.end)) { fatal.push(`${rel}: words_keys continues on the next line`); continue; }
-  let keys = kt.entries;
-  const seen = new Set();
-  for (const k of keys) {
-    if (k === "" || /[\u{1e}\u{1f}]/u.test(k) || seen.has(k)) fatal.push(`${rel}: words_keys says ${JSON.stringify(k)} (each key once, not empty)`);
-    seen.add(k);
-  }
-  // (in their UTF-8 bytes' order: lazy_words_table finds a key by halving, never by a table it builds)
-  const ordered = [...keys].sort(byBytes);
-  if (ordered.some((k, i) => k !== keys[i])) {
-    problems.push(`${rel}: words_keys is not in its keys' byte order`);
-    ls.splice(kt.at, kt.end + 1 - kt.at, ...writeTable("words_keys", ordered));
-    keys = ordered;
-  }
-  tableKeys.set(pkg, seen);
-  for (const [ident, dir] of LANGS) {
-    const t = tableAt(ls, `${ident}_packed`);
-    if (t.at < 0 || t.end < 0) { fatal.push(`${rel}: no ${ident}_packed (a line \`let ${ident}_packed : String =\`, closed by a line \`""\`)`); continue; }
-    if (continues(ls, t.end)) { fatal.push(`${rel}: ${ident}_packed continues on the next line`); continue; }
-    const cat = cats.get(dir);
-    const want = [];
-    for (const k of keys) {
-      const w = wordsOf(cat, k);
-      if (w === undefined) { fatal.push(`client/i18n/catalog/${dir} has no words for ${k} (${rel}): put them in the catalog, or take the key out of words_keys`); continue; }
-      const c = cat.get(k);
-      const one = c && typeof c === "object" && typeof c.one === "string" ? c.one : undefined;
-      if (/[\u{1e}\u{1f}]/u.test(w + (one ?? ""))) { fatal.push(`client/i18n/catalog/${dir}: ${k}'s words hold U+001E or U+001F`); continue; }
-      want.push(one === undefined ? w : w + "\u{1f}" + one);
-    }
-    const table = writeTable(`${ident}_packed`, want);
-    if (table.join("\n") !== ls.slice(t.at, t.end + 1).join("\n")) {
-      const old = t.entries ?? [];
-      const differ = keys.filter((_, i) => old[i] !== want[i]).slice(0, 5);
-      problems.push(`${rel}: ${ident}_packed is not what client/i18n/catalog/${dir} says${differ.length ? ` (${differ.join(", ")}…)` : ""}`);
-      ls.splice(t.at, t.end + 1 - t.at, ...table);
-    }
-  }
-}
 
 // what settings looks its own words up by (settings/src/strings.pion): its table alone, never sfbase's
 const OWN = new Set(["tr", "fill", "fill_named", "said", "said_in", "localized", "localized_in"]);
@@ -264,99 +202,225 @@ function strings(src) {
   return out;
 }
 
-if (tableKeys.size === PACKAGES.length) {
-  const named = new Set();
-  const [sfbase, settings] = PACKAGES.map((pkg) => tableKeys.get(pkg));
-  for (const packages of ["pion/app/packages", "pion/ui/packages"]) {
-    for (const pkg of fs.readdirSync(path.join(ROOT, packages)).sort()) {
-      const src = `${packages}/${pkg}/src`;
-      if (!fs.existsSync(path.join(ROOT, src))) continue;
-      for (const f of fs.readdirSync(path.join(ROOT, src)).filter((n) => n.endsWith(".pion") && !n.endsWith("_test.pion")).sort()) {
-        for (const [k, line, call] of strings(fs.readFileSync(path.join(ROOT, src, f), "utf8"))) {
-          if (!LANGS.some(([, dir]) => cats.get(dir).has(k))) {
-            if (underPart(k) && !named.has(`missing ${k}`)) {
-              named.add(`missing ${k}`);
-              fatal.push(`${src}/${f}:${line} says ${k}, which client/i18n/catalog has no words for: put them in its five languages, or say a key it has`);
+// Only copies with the same read-only catalog can share these maps. Each CLI run reads its own.
+export function generateCarried(ROOT, check, output = console, shared = {}) {
+  const A = path.join(ROOT, "pion/app");
+  const problems = [];
+  // (what nothing here may write over: a key the tables say that a catalog has no words for, a table not found or not
+  // the others' keys; it fails either way, nothing written)
+  const fatal = [];
+
+  const cats = shared.catalog ??= new Map(LANGS.map(([, dir]) => [dir, catalog(ROOT, dir)]));
+  // the catalog's parts (its files' names): a string under one (`<part>.` then more) that no catalog has words for is a key
+  // the app would show as it is, the words never written. Not the station's (`station.*`: the calls the core takes are
+  // named so too, and the app says none of its words), nor a count's of one (`<key>.one`, its key's).
+  const parts = fs.readdirSync(path.join(ROOT, "client/i18n/catalog/zh")).filter((n) => n.endsWith(".json")).map((n) => n.slice(0, -".json".length))
+    .filter((part) => part !== "station" && !part.startsWith("station."));
+  const underPart = (k) => !k.endsWith(".") && parts.some((part) => k.startsWith(part + ".") && k.length > part.length + 1)
+    && !(k.endsWith(".one") && LANGS.some(([, dir]) => cats.get(dir).has(k.slice(0, -".one".length))));
+  const files = new Map();
+  const lines = (rel) => {
+    if (!files.has(rel)) files.set(rel, fs.readFileSync(path.join(A, rel), "utf8").split("\n"));
+    return files.get(rel);
+  };
+
+  // (each package's keys, once its words_keys is read: none of the sources' checked while one is not)
+  const tableKeys = new Map();
+  for (const pkg of PACKAGES) {
+    const rel = `${pkg}/src/00_init_order.pion`;
+    const ls = lines(rel);
+    const shape = (ident) => `${ident} is not one entry a line (\`"<entry>\\u{1e}" +\`) closed by a line \`""\``;
+    const kt = tableAt(ls, "words_keys");
+    if (kt.at < 0) { fatal.push(`${rel}: no words_keys (a line \`let words_keys : String =\`)`); continue; }
+    if (kt.entries === undefined) { fatal.push(`${rel}:${(kt.bad ?? kt.at) + 1}: ${shape("words_keys")}`); continue; }
+    if (continues(ls, kt.end)) { fatal.push(`${rel}: words_keys continues on the next line`); continue; }
+    let keys = kt.entries;
+    const seen = new Set();
+    for (const k of keys) {
+      if (k === "" || /[\u{1e}\u{1f}]/u.test(k) || seen.has(k)) fatal.push(`${rel}: words_keys says ${JSON.stringify(k)} (each key once, not empty)`);
+      seen.add(k);
+    }
+    // (in their UTF-8 bytes' order: lazy_words_table finds a key by halving, never by a table it builds)
+    const ordered = [...keys].sort(byBytes);
+    if (ordered.some((k, i) => k !== keys[i])) {
+      problems.push(`${rel}: words_keys is not in its keys' byte order`);
+      ls.splice(kt.at, kt.end + 1 - kt.at, ...writeTable("words_keys", ordered));
+      keys = ordered;
+    }
+    tableKeys.set(pkg, seen);
+    for (const [ident, dir] of LANGS) {
+      const t = tableAt(ls, `${ident}_packed`, false);
+      if (t.at < 0 || t.end < 0) { fatal.push(`${rel}: no ${ident}_packed (a line \`let ${ident}_packed : String =\`, closed by a line \`""\`)`); continue; }
+      if (continues(ls, t.end)) { fatal.push(`${rel}: ${ident}_packed continues on the next line`); continue; }
+      const cat = cats.get(dir);
+      const want = [];
+      for (const k of keys) {
+        const w = wordsOf(cat, k);
+        if (w === undefined) { fatal.push(`client/i18n/catalog/${dir} has no words for ${k} (${rel}): put them in the catalog, or take the key out of words_keys`); continue; }
+        const c = cat.get(k);
+        const one = c && typeof c === "object" && typeof c.one === "string" ? c.one : undefined;
+        if (/[\u{1e}\u{1f}]/u.test(w + (one ?? ""))) { fatal.push(`client/i18n/catalog/${dir}: ${k}'s words hold U+001E or U+001F`); continue; }
+        want.push(one === undefined ? w : w + "\u{1f}" + one);
+      }
+      const table = writeTable(`${ident}_packed`, want);
+      if (table.join("\n") !== ls.slice(t.at, t.end + 1).join("\n")) {
+        const old = readEntries(ls, t.at, t.end).entries ?? [];
+        const differ = keys.filter((_, i) => old[i] !== want[i]).slice(0, 5);
+        problems.push(`${rel}: ${ident}_packed is not what client/i18n/catalog/${dir} says${differ.length ? ` (${differ.join(", ")}…)` : ""}`);
+        ls.splice(t.at, t.end + 1 - t.at, ...table);
+      }
+    }
+  }
+
+  if (tableKeys.size === PACKAGES.length) {
+    const named = new Set();
+    const [sfbase, settings] = PACKAGES.map((pkg) => tableKeys.get(pkg));
+    for (const packages of ["pion/app/packages", "pion/ui/packages"]) {
+      for (const pkg of fs.readdirSync(path.join(ROOT, packages)).sort()) {
+        const src = `${packages}/${pkg}/src`;
+        if (!fs.existsSync(path.join(ROOT, src))) continue;
+        for (const f of fs.readdirSync(path.join(ROOT, src)).filter((n) => n.endsWith(".pion") && !n.endsWith("_test.pion")).sort()) {
+          for (const [k, line, call] of strings(fs.readFileSync(path.join(ROOT, src, f), "utf8"))) {
+            if (!LANGS.some(([, dir]) => cats.get(dir).has(k))) {
+              if (underPart(k) && !named.has(`missing ${k}`)) {
+                named.add(`missing ${k}`);
+                fatal.push(`${src}/${f}:${line} says ${k}, which client/i18n/catalog has no words for: put them in its five languages, or say a key it has`);
+              }
+              continue;
             }
-            continue;
+            const own = src === "pion/app/packages/settings/src" && OWN.has(call);
+            if (settings.has(k) || (!own && sfbase.has(k))) continue;
+            const table = `packages/${own ? "settings" : "sfbase"}/src/00_init_order.pion`;
+            if (named.has(`${table} ${k}`)) continue;
+            named.add(`${table} ${k}`);
+            fatal.push(`${src}/${f}:${line} says ${k}, which ${own ? "settings' words_keys lacks" : "no words_keys has"}: add it to ${table}'s`);
           }
-          const own = src === "pion/app/packages/settings/src" && OWN.has(call);
-          if (settings.has(k) || (!own && sfbase.has(k))) continue;
-          const table = `packages/${own ? "settings" : "sfbase"}/src/00_init_order.pion`;
-          if (named.has(`${table} ${k}`)) continue;
-          named.add(`${table} ${k}`);
-          fatal.push(`${src}/${f}:${line} says ${k}, which ${own ? "settings' words_keys lacks" : "no words_keys has"}: add it to ${table}'s`);
         }
       }
     }
   }
+
+  {
+    const rel = "packages/sfbase/src/00_init_order.pion";
+    const ls = lines(rel);
+    const block = (name, text) => {
+      const at = ls.indexOf(`pub let ${name} : String =`);
+      if (at < 0) { fatal.push(`${rel}: no ${name}`); return; }
+      let end = at + 1;
+      while (end < ls.length && ls[end].startsWith("#|")) end++;
+      const want = text.split("\n").map((l) => "#|" + l);
+      if (ls.slice(at + 1, end).join("\n") !== want.join("\n")) {
+        problems.push(`${rel}: ${name} is not what its file says`);
+        ls.splice(at + 1, end - at - 1, ...want);
+      }
+    };
+    for (const [name, src] of WEB) block(name, fs.readFileSync(path.join(ROOT, src), "utf8").replace(/\n$/, ""));
+    const icons = {};
+    const folder = path.join(ROOT, "design/icons");
+    for (const f of fs.readdirSync(folder).filter((n) => n.endsWith(".svg")).sort()) {
+      const m = /<svg[^>]*>([\s\S]*)<\/svg>/.exec(fs.readFileSync(path.join(folder, f), "utf8"));
+      icons[f.slice(0, -4)] = (m ? m[1] : "").replace(/\s+/g, " ").trim();
+    }
+    // (as Python's json.dumps(ensure_ascii=False, separators=(",", ":")): no `<` for a <script> element)
+    block("viz_icons", JSON.stringify(icons).replace(/</g, "\\u003c"));
+  }
+
+  // the share extension's words (ios/ios_share.m reads its Share.strings in the person's language)
+  {
+    const LPROJ = { zh: "zh-Hans", "zh-TW": "zh-Hant", en: "en", ja: "ja", ko: "ko" };
+    const PREFIX = "android-misc.shareIn.";
+    const quoted = (t) => `"${t.replace(/\\/g, "\\\\").replace(/"/g, '\\"').replace(/\n/g, "\\n")}"`;
+    for (const [, dir] of LANGS) {
+      const cat = cats.get(dir);
+      const keys = [...cat.keys()].filter((k) => k.startsWith(PREFIX + "ext")).sort(byBytes);
+      if (keys.length === 0) { fatal.push(`client/i18n/catalog/${dir} has no ${PREFIX}ext* words for the share extension`); continue; }
+      const want = ["/* Written by pion/app/scripts/gen-carried.mjs from client/i18n/catalog: change the catalog, never this. */"];
+      for (const k of keys) {
+        const w = wordsOf(cat, k);
+        if (w === undefined) { fatal.push(`client/i18n/catalog/${dir}: ${k} is not words`); continue; }
+        want.push(`${quoted(k.slice(PREFIX.length))} = ${quoted(w)};`);
+      }
+      want.push("");
+      const rel = `ios/share/${LPROJ[dir]}.lproj/Share.strings`;
+      const at = path.join(A, rel);
+      const now = fs.existsSync(at) ? fs.readFileSync(at, "utf8") : undefined;
+      if (now !== want.join("\n")) {
+        problems.push(`${rel} is not what client/i18n/catalog/${dir} says`);
+        files.set(rel, want);
+      }
+    }
+  }
+
+  // the notification service extension's words (ios/notify reads its language's file, as web/src/push-notice.ts reads
+  // the service worker's)
+  {
+    const WRAPPERS = ["cloud.notice.block", "cloud.notice.failed", "cloud.notice.plain.link", "cloud.notice.plain.image", "cloud.notice.plain.file"];
+    const dir = path.join(ROOT, "client/i18n/catalog");
+    const all = shared.push ??= new Map(LANGS.map(([, l]) => [l, pushWords(l, dir)]));
+    const holes = (v) => {
+      const forms = typeof v === "string" ? [v] : v && typeof v === "object" ? Object.values(v).filter((f) => typeof f === "string") : [];
+      return [...new Set(forms.flatMap((f) => [...f.matchAll(/\{(\w+)\}/g)].map((m) => m[1])))].sort().join(",");
+    };
+    for (const [, l] of LANGS) {
+      for (const k of WRAPPERS) {
+        const w = all.get(l)[k];
+        if (typeof w !== "string" || w.trim() === "") fatal.push(`client/i18n/catalog/${l}: ${k} is not words (the push's wrapper)`);
+      }
+      for (const k of ["cloud.notice.block", "cloud.notice.failed"]) {
+        if (!String(all.get(l)[k]).includes("{text}")) fatal.push(`client/i18n/catalog/${l}: ${k} lacks {text} (the push's line says nothing of the notice without it)`);
+      }
+      // (the extension shows nothing of an entry that is no words: a string, or a plural whose `other` (and `one`) is one)
+      const words = (v) => typeof v === "string" && v.trim() !== "";
+      for (const [k, v] of Object.entries(all.get(l))) {
+        const plural = v && typeof v === "object" && !Array.isArray(v) && words(v.other) && (v.one === undefined || words(v.one));
+        if (!words(v) && !plural) fatal.push(`client/i18n/catalog/${l}: ${k} is not words (a string, or a plural with \`other\`)`);
+      }
+    }
+    const en = all.get("en");
+    for (const [k, v] of Object.entries(en)) {
+      if (!k.startsWith("station.")) continue;
+      const want = holes(v);
+      for (const [, l] of LANGS) {
+        if (l !== "en" && holes(all.get(l)[k]) !== want) fatal.push(`client/i18n/catalog/${l}: ${k} says {${holes(all.get(l)[k])}}, en says {${want}}: the push's extension reads its placeholders from the language it says`);
+      }
+    }
+    for (const [, l] of LANGS) {
+      const entries = Object.entries(all.get(l));
+      const want = ["{", ...entries.map(([k, v], i) => `${JSON.stringify(k)}:${JSON.stringify(v)}${i < entries.length - 1 ? "," : ""}`), "}", ""];
+      const rel = `ios/notify/words/${l}.json`;
+      const at = path.join(A, rel);
+      const now = fs.existsSync(at) ? fs.readFileSync(at, "utf8") : undefined;
+      if (now !== want.join("\n")) {
+        problems.push(`${rel} is not what web/push-words.ts says of client/i18n/catalog/${l}`);
+        files.set(rel, want);
+      }
+    }
+  }
+
+  if (fatal.length) {
+    for (const p of fatal) output.error(`gen-carried: ${p}`);
+    output.error("gen-carried: nothing written");
+    return 1;
+  } else if (problems.length) {
+    for (const p of problems) output.error(`gen-carried: ${p}`);
+    if (check) {
+      output.error("gen-carried: change the catalog or the web's file, then node pion/app/scripts/gen-carried.mjs");
+      return 1;
+    } else {
+      for (const [rel, ls] of files) {
+        fs.mkdirSync(path.dirname(path.join(A, rel)), { recursive: true });
+        fs.writeFileSync(path.join(A, rel), ls.join("\n"));
+      }
+      output.log("gen-carried: written");
+    }
+  } else output.log("gen-carried: current");
+  return 0;
 }
 
-{
-  const rel = "packages/sfbase/src/00_init_order.pion";
-  const ls = lines(rel);
-  const block = (name, text) => {
-    const at = ls.indexOf(`pub let ${name} : String =`);
-    if (at < 0) { fatal.push(`${rel}: no ${name}`); return; }
-    let end = at + 1;
-    while (end < ls.length && ls[end].startsWith("#|")) end++;
-    const want = text.split("\n").map((l) => "#|" + l);
-    if (ls.slice(at + 1, end).join("\n") !== want.join("\n")) {
-      problems.push(`${rel}: ${name} is not what its file says`);
-      ls.splice(at + 1, end - at - 1, ...want);
-    }
-  };
-  for (const [name, src] of WEB) block(name, fs.readFileSync(path.join(ROOT, src), "utf8").replace(/\n$/, ""));
-  const icons = {};
-  const folder = path.join(ROOT, "design/icons");
-  for (const f of fs.readdirSync(folder).filter((n) => n.endsWith(".svg")).sort()) {
-    const m = /<svg[^>]*>([\s\S]*)<\/svg>/.exec(fs.readFileSync(path.join(folder, f), "utf8"));
-    icons[f.slice(0, -4)] = (m ? m[1] : "").replace(/\s+/g, " ").trim();
-  }
-  // (as Python's json.dumps(ensure_ascii=False, separators=(",", ":")): no `<` for a <script> element)
-  block("viz_icons", JSON.stringify(icons).replace(/</g, "\\u003c"));
+if (import.meta.main) {
+  // (--root DIR: another checkout's, as its test runs it on a copy)
+  const rootAt = process.argv.indexOf("--root");
+  const ROOT = rootAt > 0 ? path.resolve(process.argv[rootAt + 1]) : path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../..");
+  const check = process.argv.includes("--check");
+  process.exitCode = generateCarried(ROOT, check);
 }
-
-// the share extension's words (ios/ios_share.m reads its Share.strings in the person's language)
-{
-  const LPROJ = { zh: "zh-Hans", "zh-TW": "zh-Hant", en: "en", ja: "ja", ko: "ko" };
-  const PREFIX = "android-misc.shareIn.";
-  const quoted = (t) => `"${t.replace(/\\/g, "\\\\").replace(/"/g, '\\"').replace(/\n/g, "\\n")}"`;
-  for (const [, dir] of LANGS) {
-    const cat = cats.get(dir);
-    const keys = [...cat.keys()].filter((k) => k.startsWith(PREFIX + "ext")).sort(byBytes);
-    if (keys.length === 0) { fatal.push(`client/i18n/catalog/${dir} has no ${PREFIX}ext* words for the share extension`); continue; }
-    const want = ["/* Written by pion/app/scripts/gen-carried.mjs from client/i18n/catalog: change the catalog, never this. */"];
-    for (const k of keys) {
-      const w = wordsOf(cat, k);
-      if (w === undefined) { fatal.push(`client/i18n/catalog/${dir}: ${k} is not words`); continue; }
-      want.push(`${quoted(k.slice(PREFIX.length))} = ${quoted(w)};`);
-    }
-    want.push("");
-    const rel = `ios/share/${LPROJ[dir]}.lproj/Share.strings`;
-    const at = path.join(A, rel);
-    const now = fs.existsSync(at) ? fs.readFileSync(at, "utf8") : undefined;
-    if (now !== want.join("\n")) {
-      problems.push(`${rel} is not what client/i18n/catalog/${dir} says`);
-      files.set(rel, want);
-    }
-  }
-}
-
-if (fatal.length) {
-  for (const p of fatal) console.error(`gen-carried: ${p}`);
-  console.error("gen-carried: nothing written");
-  process.exitCode = 1;
-} else if (problems.length) {
-  for (const p of problems) console.error(`gen-carried: ${p}`);
-  if (check) {
-    console.error("gen-carried: change the catalog or the web's file, then node pion/app/scripts/gen-carried.mjs");
-    process.exitCode = 1;
-  } else {
-    for (const [rel, ls] of files) {
-      fs.mkdirSync(path.dirname(path.join(A, rel)), { recursive: true });
-      fs.writeFileSync(path.join(A, rel), ls.join("\n"));
-    }
-    console.log("gen-carried: written");
-  }
-} else console.log("gen-carried: current");

@@ -739,7 +739,7 @@ test "vault W6D-2 R3: a re-anchoring's leftovers asked of a vault record that ca
   let v = w2_vault(lw_seed(652), rpub, 1L, 1L)
   let lock = match w.core.vault_ready(LW_WS) { Ok(x) => x.0; Err(e) => panic(e.message) }
   let r = VaultRecovering::{
-    ws: LW_WS, sub: W2_SUB, device: "d", lock, here: None, start: w.core.auth.capture(), epoch: w.core.account_epoch, rpub, rpriv: lw_seed(653),
+    ws: LW_WS, sub: W2_SUB, device: "d", lock, here: None, cert_published: false, start: w.core.auth.capture(), epoch: w.core.account_epoch, rpub, rpriv: lw_seed(653),
     spub, sseed, entropy: lw_seed(651), tag: w2_tag(), ids: [], recovered: 0, others: 0, root: w.core.vault_person_root(LW_WS, W2_SUB), waited: None,
     roots: [], succession: VAULT_SUCCESSION_UNSAID, cert: None, at_base: 0L, unrecoverable: 0, incomplete: 0, root_missing: false, unverified: 0, key_err: None,
   }

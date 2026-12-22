@@ -15,7 +15,7 @@ import "ui"
 // moved to 00_init_order_test.pion: init_slack_app_look_test
 
 ///|
-/// A page of the settings' fixture (`mode` as MBUI_FIXTURE has it) at a phone's width with a finger, its calls kept in
+/// A page of the settings' fixture (`mode` as STILLFAIL_FIXTURE has it) at a phone's width with a finger, its calls kept in
 /// `calls` and answered.
 fn look_tester(route : settings::Route, calls : Array[sfapptest::Made], mode? : String) -> ui::Tester {
   let mode = match mode { Some(v) => v, None => "settings" }

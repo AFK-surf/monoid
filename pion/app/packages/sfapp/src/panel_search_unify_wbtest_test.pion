@@ -232,6 +232,10 @@ test "model_triple panel search: live language switch, empty vs non-empty arrows
   let picks_before = named(calls2, "pick.save").length()
   t2.key(ui::key_code_enter)
   t2.run_for(ui::move_most_ms)
+  if named(calls2, "pick.save").length() != picks_before || sffixture::new_fix.d_model != "gpt-oss-2" { panic("search Enter drafts the highlighted model") }
+  if t2.get(.TextField, label="搜索模型").value != "" { panic("search cleared for confirmation") }
+  t2.key(ui::key_code_enter)
+  t2.run_for(ui::move_most_ms)
   let picks = named(calls2, "pick.save")
   if !((picks.length() - picks_before) == 1) { panic("assert_eq failed at panel_search_unify_wbtest.mbt:235: Enter must submit model pick exactly once") }
   if !(sffixture::new_fix.model == "gpt-oss-2") { panic("assert_eq failed at panel_search_unify_wbtest.mbt:236") }

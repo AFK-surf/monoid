@@ -43,12 +43,63 @@ pub fn append_path_for_os(path : String, dir : String, os : String) -> String {
   if path == "" { dir } else { path + sep + dir }
 }
 
-/// Lists every installed `<data>/node/node-v*` bin directory (newest first) whose npm exists.
+/// Station-owned npm global prefix (`<data>/node/global`), separate from `<data>/node/node-v*` so Windows npm never
+/// operates in the same directory as the running `node.exe`.
+pub fn own_node_global_for(data : String, os : String) -> String {
+  let sep = own_sep(os)
+  own_join(sep, own_join(sep, data, "node"), "global")
+}
+
+/// Global bin directory under `<data>/node/global` (`global` on Windows, `global/bin` on POSIX).
+pub fn own_node_global_bin_for(data : String, os : String) -> String {
+  let sep = own_sep(os)
+  let bin_sub = if os == "win32" { "" } else { "bin" }
+  own_join(sep, own_node_global_for(data, os), bin_sub)
+}
+
+fn own_path_eq(a : String, b : String, os : String) -> Bool {
+  if os == "win32" { station_common::ascii_lower(a) == station_common::ascii_lower(b) } else { a == b }
+}
+
+/// Inserts `dir` before the first entry in `path` matching any of `before_any` (or appends at the end if none match),
+/// skipping if `dir` is already present.
+fn insert_path_before_any(path : String, dir : String, before_any : Array[String], os : String) -> String {
+  if dir == "" { return path }
+  if path == "" { return dir }
+  let sep = own_list_sep(os)
+  let parts = path.split(sep)
+  for d in parts {
+    if own_path_eq(d, dir, os) { return path }
+  }
+  let mut idx = -1
+  for i in 0..<parts.length() {
+    let mut matched = false
+    for b in before_any {
+      if own_path_eq(parts[i], b, os) { matched = true; break }
+    }
+    if matched { idx = i; break }
+  }
+  if idx < 0 { return path + sep + dir }
+  let out : Array[String] = []
+  for i in 0..<parts.length() {
+    if i == idx { out.push(dir) }
+    out.push(parts[i])
+  }
+  out.join(sep)
+}
+
+/// Lists `<data>/node/global[/bin]` (if it exists) followed by every installed `<data>/node/node-v*` bin directory
+/// (newest first) whose npm exists.
 pub fn own_node_bins_in(data : String, os : String, arch : String) -> Array[String] {
   let out : Array[String] = []
   if data == "" || (arch != "arm64" && arch != "x64") { return out }
   if os != "darwin" && os != "linux" && os != "win32" { return out }
   let sep = own_sep(os)
+  let global_bin = own_node_global_bin_for(data, os)
+  match station_sys::stat_raw(global_bin) {
+    Some(raw) if raw.starts_with("dir|") => out.push(global_bin)
+    _ => ()
+  }
   let home = own_join(sep, data, "node")
   let raw = match station_sys::read_dir(home) { Some(xs) => xs; None => return out }
   let names : Array[String] = []
@@ -65,23 +116,40 @@ pub fn own_node_bins_in(data : String, os : String, arch : String) -> Array[Stri
   out
 }
 
-/// Appends every installed station-owned Node bin under `<data>/node/` (newest first) to `path`,
-/// behind anything already on the machine's PATH.
-pub fn path_with_own_nodes_for(path : String, data : String, os : String, arch : String) -> String {
+fn merge_own_node_bins(path : String, data : String, bins : Array[String], os : String) -> String {
+  if bins.length() == 0 { return path }
+  let global_bin = own_node_global_bin_for(data, os)
   let mut out = path
-  for bin in own_node_bins_in(data, os, arch) { out = append_path_for_os(out, bin, os) }
+  let mut start = 0
+  if own_path_eq(bins[0], global_bin, os) {
+    let node_bins : Array[String] = []
+    for i in 1..<bins.length() { node_bins.push(bins[i]) }
+    out = insert_path_before_any(out, bins[0], node_bins, os)
+    start = 1
+  }
+  for i in start..<bins.length() { out = append_path_for_os(out, bins[i], os) }
   out
+}
+
+/// Appends `<data>/node/global[/bin]` (ahead of any `node-v*`) and every installed station-owned Node bin under
+/// `<data>/node/` (newest first) to `path`, behind anything already on the machine's PATH.
+pub fn path_with_own_nodes_for(path : String, data : String, os : String, arch : String) -> String {
+  let bins = own_node_bins_in(data, os, arch)
+  merge_own_node_bins(path, data, bins, os)
 }
 
 pub fn path_with_own_nodes(path : String, data : String) -> String {
   path_with_own_nodes_for(path, data, station_sys::os_name(), station_sys::arch_name())
 }
 
-/// Returns whether `prog` resolves on `path` (supports POSIX `:` and Windows `;` + `.exe/.cmd/.bat/.com`).
-pub fn program_on_path_for_os(path : String, prog : String, os : String) -> Bool {
-  if prog == "" { return false }
+/// Resolves `prog` on `path` (supports POSIX `:` and Windows `;` + `.exe/.cmd/.bat/.com`).
+pub fn resolve_program_on_path_for_os(path : String, prog : String, os : String) -> Option[String] {
+  if prog == "" { return None }
   if prog.contains("/") || (os == "win32" && prog.contains("\\")) {
-    return station_sys::stat_raw(prog).is_some()
+    return match station_sys::stat_raw(prog) {
+      Some(_) => Some(prog)
+      None => None
+    }
   }
   if os == "win32" {
     let low = station_common::ascii_lower(prog)
@@ -93,23 +161,29 @@ pub fn program_on_path_for_os(path : String, prog : String, os : String) -> Bool
       if dir == "" { continue }
       let sep = if dir.ends_with("\\") || dir.ends_with("/") { "" } else { "\\" }
       for ext in exts {
-        match station_sys::stat_raw(dir + sep + prog + ext) {
-          Some(raw) if raw.starts_with("file|") => return true
+        let on = dir + sep + prog + ext
+        match station_sys::stat_raw(on) {
+          Some(raw) if raw.starts_with("file|") => return Some(on)
           _ => ()
         }
       }
     }
-    return false
+    return None
   }
   for dir in path.split(":") {
     if dir == "" { continue }
     let on = if dir.ends_with("/") { dir + prog } else { dir + "/" + prog }
     match station_sys::stat_raw(on) {
-      Some(raw) if raw.starts_with("file|") && station_sys::is_executable(on) => return true
+      Some(raw) if raw.starts_with("file|") && station_sys::is_executable(on) => return Some(on)
       _ => ()
     }
   }
-  false
+  None
+}
+
+/// Returns whether `prog` resolves on `path` (supports POSIX `:` and Windows `;` + `.exe/.cmd/.bat/.com`).
+pub fn program_on_path_for_os(path : String, prog : String, os : String) -> Bool {
+  resolve_program_on_path_for_os(path, prog, os).is_some()
 }
 
 /// Ensures `env` includes any installed station-owned Node bins at the end of `PATH` (behind existing PATH entries).
@@ -127,12 +201,8 @@ pub fn apply_own_nodes_to_env(env : Array[(String, String)], base_path : String,
     }
   }
   if found_idx >= 0 {
-    let mut next = env[found_idx].1
-    for bin in bins { next = append_path_for_os(next, bin, os) }
-    env[found_idx] = (env[found_idx].0, next)
+    env[found_idx] = (env[found_idx].0, merge_own_node_bins(env[found_idx].1, data, bins, os))
   } else {
-    let mut next = base_path
-    for bin in bins { next = append_path_for_os(next, bin, os) }
-    env.push(("PATH", next))
+    env.push(("PATH", merge_own_node_bins(base_path, data, bins, os)))
   }
 }

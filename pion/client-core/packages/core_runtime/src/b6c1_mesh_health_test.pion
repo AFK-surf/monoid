@@ -48,7 +48,7 @@ test "b6c1 core_runtime mesh_attach: attach_station_transport wires mesh_health_
   // 1) Mesh stream (non-hub): mesh_health_k MUST be invoked
   let mesh_chunk : Array[Option[(Bytes) -> Unit]] = [None]
   let mesh_es = sync::StationEventStream::{
-    open_live_k: Some(fn(_p, _h, _oh, on_chunk, _on_hub, _k) -> Unit {
+    open_live_k: Some(fn(_p, _h, _oh, on_chunk, _on_hub, _of, _k) -> Unit {
       mesh_chunk[0] = Some(on_chunk)
     }),
     open_k: fn(_p, _h, _oh, _oc, _k) -> Unit {},
@@ -65,7 +65,7 @@ test "b6c1 core_runtime mesh_attach: attach_station_transport wires mesh_health_
   // 2) Hub stream (`on_hub()` invoked): mesh_health_k MUST be skipped
   let hub_chunk : Array[Option[(Bytes) -> Unit]] = [None]
   let hub_es = sync::StationEventStream::{
-    open_live_k: Some(fn(_p, _h, _oh, on_chunk, on_hub, _k) -> Unit {
+    open_live_k: Some(fn(_p, _h, _oh, on_chunk, on_hub, _of, _k) -> Unit {
       on_hub()
       hub_chunk[0] = Some(on_chunk)
     }),

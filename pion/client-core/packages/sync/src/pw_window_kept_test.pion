@@ -1,0 +1,260 @@
+// The `profiles` window read of what is kept: a window of the list whole where it is held, else its accounts and their
+// representatives read together (`pw_page_items`), the same rows, places and cursors either way; what is parsed taken
+// unasked only of the reading of `pc_profile` it was known in, in whichever workspace it was parsed.
+
+fn pwk_must(cond : Bool, what : String) -> Unit {
+  if !cond {
+    panic("pw window kept: " + what)
+  }
+}
+
+fn pwk_window(rows : Int, cursor : Option[String]) -> protocol::Topic {
+  let params : Array[(String, base_codec::Json)] = [("scope", base_codec::json_str(OPS_WS)), ("rows", base_codec::json_int(rows))]
+  match cursor {
+    Some(c) => params.push(("cursor", base_codec::json_str(c)))
+    None => ()
+  }
+  protocol::Topic::{ name: "profiles", params }
+}
+
+fn pwk_value(ev : Option[protocol::CoreEvent], what : String) -> base_codec::Json {
+  match ev {
+    Some(protocol::CoreEvent::Value(_, v, _)) => v
+    _ => panic("pw window kept: " + what + ": no value")
+  }
+}
+
+fn pwk_arr(v : base_codec::Json, k : String) -> Array[base_codec::Json] {
+  match base_codec::json_get(v, k) {
+    Some(base_codec::Json::Arr(xs)) => xs
+    _ => []
+  }
+}
+
+/// The list read a window at a time of `rows` (`mode`: `held`, the list whole held; `kept`, not held; `cold`, nothing
+/// parsed held either), each window's items, cursors and what it says beside them; the statements it asked.
+fn pwk_walk(core : ClientCore, s : sqlite_shell::SqliteShell, rows : Int, mode : String) -> (Array[base_codec::Json], Array[String], Array[String]) {
+  let items : Array[base_codec::Json] = []
+  let said : Array[String] = []
+  let asked : Array[String] = []
+  let mut cursor : Option[String] = None
+  let mut n = 0
+  while true {
+    n += 1
+    pwk_must(n < 1000, "a window walk that does not end")
+    if mode == "held" {
+      let _ = core.pw_profiles_whole(0L, OPS_WS)
+    } else {
+      core.pc.whole.clear()
+      if mode == "cold" { core.pc.forget_parsed_all() }
+    }
+    let from = s.ran.length()
+    let v = pwk_value(core.pw_profiles_window(0L, pwk_window(rows, cursor), OPS_WS), mode + " window")
+    for i in from..<s.ran.length() { asked.push(s.ran[i]) }
+    for x in pwk_arr(v, "items") { items.push(x) }
+    let next = match base_codec::json_get(v, "cursor") {
+      Some(base_codec::Json::Str(c)) => Some(c)
+      _ => None
+    }
+    for k in ["total", "attention", "machineLogins", "manages", "wait"] {
+      said.push(k + "=" + base_codec::json_stringify(base_codec::json_get(v, k).unwrap_or(base_codec::Json::Null)))
+    }
+    said.push("cursor=" + next.unwrap_or(""))
+    match next {
+      Some(c) => cursor = Some(c)
+      None => break
+    }
+  }
+  (items, said, asked)
+}
+
+/// Every way of reading the list a window at a time is the list whole, row by row, and says the same of it.
+fn pwk_same(core : ClientCore, s : sqlite_shell::SqliteShell, what : String, warm : Bool) -> Unit {
+  core.pc.whole.clear()
+  let whole = pwk_arr(pwk_value(core.pw_profiles_whole(0L, OPS_WS), what + ": whole"), "items")
+  for rows in [1, 7, 50] {
+    let (held, held_said, held_asked) = pwk_walk(core, s, rows, "held")
+    let (kept, kept_said, kept_asked) = pwk_walk(core, s, rows, "kept")
+    let (cold, cold_said, _) = pwk_walk(core, s, rows, "cold")
+    let at = what + ", rows " + rows.to_string()
+    let names = ["held", "kept", "cold"]
+    let walks = [held, kept, cold]
+    for w in 0..<3 {
+      let name = names[w]
+      let got = walks[w]
+      pwk_must(got.length() == whole.length(), at + ", " + name + ": " + got.length().to_string() + " rows, whole " + whole.length().to_string())
+      for i in 0..<got.length() {
+        pwk_must(protocol::json_equal(got[i], whole[i]), at + ", " + name + ": row " + i.to_string() + "\nwindow: " + base_codec::json_stringify(got[i]) + "\nwhole: " + base_codec::json_stringify(whole[i]))
+      }
+    }
+    pwk_must(held_said.length() == kept_said.length() && kept_said.length() == cold_said.length(), at + ": windows")
+    for i in 0..<held_said.length() {
+      pwk_must(held_said[i] == kept_said[i] && kept_said[i] == cold_said[i], at + ": said " + held_said[i] + " / " + kept_said[i] + " / " + cold_said[i])
+    }
+    // (a window of the list whole held reads no account's row nor profile; one of what is kept, none one at a time and
+    // no profile parsed held)
+    for q in held_asked {
+      pwk_must(!q.contains("pc_profile") && !q.contains("seed"), at + ", held: " + q)
+    }
+    for q in kept_asked {
+      pwk_must(!q.contains("AND key = ?") && !q.starts_with("SELECT raw FROM pc_profile WHERE"), at + ", kept, one at a time: " + q)
+      // (where every representative's profile is kept: none read, each parsed of this reading)
+      pwk_must(!warm || !q.contains("pc_profile"), at + ", kept: " + q)
+    }
+  }
+}
+
+test "pw window kept: a window of the list whole held, of what is kept, and of nothing parsed are the list whole, shared, in trouble elsewhere, a row gone" {
+  let rt = effect::Runtime::new()
+  let (core, s) = pcs_open(rt, 20)
+  for i in 1..<21 {
+    let ps = pf_many(i, 19)
+    if i == 2 {
+      let _ = ps.pop()
+      ps.push(present::cj_with(pcs_sub("team", "Team", "team@example.com", true), "serving", base_codec::json_obj([("state", base_codec::json_str("failed")), ("error", base_codec::json_str("boom"))])))
+    }
+    pf_station_profiles(core, rt, i, ps)
+  }
+  pwk_same(core, s, "20x20", true)
+  // (written not by a making: each way reads what is kept now)
+  core.pc.whole.clear()
+  let _ = core.pw_profiles_whole(0L, OPS_WS)
+  let _ = pcb_ok(core.db.run("DELETE FROM pc_profile WHERE address = ? AND pid = ?", params=[base_codec::json_str(pcs_address(3)), base_codec::json_str("p-3-1")]))
+  // (the row gone found so by the list made again warm: held no more, and its sum not asked again after)
+  pwk_must(core.pc.parsed_get(OPS_WS, pcs_address(3), "p-3-1").is_some(), "a row gone: held before")
+  let _ = core.pw_profiles_whole(0L, OPS_WS)
+  pwk_must(core.pc.parsed_get(OPS_WS, pcs_address(3), "p-3-1").is_none(), "a row gone let go of")
+  core.pc.whole.clear()
+  let from = s.ran.length()
+  let _ = core.pw_profiles_whole(0L, OPS_WS)
+  for i in from..<s.ran.length() {
+    pwk_must(!s.ran[i].starts_with("SELECT p.address, p.pid, p.sum FROM"), "a row gone asked again: " + s.ran[i])
+  }
+  pwk_same(core, s, "20x20, a row gone", false)
+  let _ = pcb_ok(core.db.run("DELETE FROM pc_profile WHERE address = ? AND pid = 'team'", params=[base_codec::json_str(pcs_address(2))]))
+  pwk_same(core, s, "20x20, troubled member gone", false)
+  let _ = pcb_ok(core.db.run("UPDATE pc_profile SET sum = 'renamed', raw = json_set(raw, '$.name', 'Renamed') WHERE address = ? AND pid = 'p-5-1'", params=[base_codec::json_str(pcs_address(5))]))
+  pwk_same(core, s, "20x20, renamed not by a making", false)
+  let whole = base_codec::json_stringify(pwk_value(core.pw_profiles_whole(0L, OPS_WS), "renamed"))
+  pwk_must(whole.contains("Renamed"), "the rename not by a making shown")
+  // (a profile kept as `null`: no member, either way)
+  let _ = pcb_ok(core.db.run("UPDATE pc_profile SET sum = 'nullraw', raw = 'null' WHERE address = ? AND pid = 'p-6-1'", params=[base_codec::json_str(pcs_address(6))]))
+  pwk_same(core, s, "20x20, a profile kept as null", false)
+  let nk = match core.db.all("SELECT key FROM pc_account WHERE ws = ? AND rep_address = ? AND rep_pid = 'p-6-1'", params=[base_codec::json_str(OPS_WS), base_codec::json_str(pcs_address(6))]) {
+    sql::SqlResult::Ok(rows) => sql::col_text(rows[0], 0)
+    sql::SqlResult::Err(e) => panic(e.message)
+  }
+  let roster = match core.pc_roster(OPS_WS) { Some(r) => r; None => panic("pw window kept: no roster") }
+  pwk_must(core.pw_item(OPS_WS, roster, nk).is_none(), "a profile kept as null: no row one at a time")
+  for x in pwk_arr(pwk_value(core.pw_profiles_whole(0L, OPS_WS), "null"), "items") {
+    pwk_must(present::cj_string(x, "key") != Some(nk), "a profile kept as null left out: " + nk)
+  }
+  // (an account written not by a making, the list whole held: a window reads it as it is kept now)
+  let first = match store::pc_accounts_page(core.db, OPS_WS, None, 1) {
+    sql::SqlResult::Ok(p) => p[0].key
+    sql::SqlResult::Err(e) => panic(e.message)
+  }
+  let held = base_codec::json_stringify(pwk_value(core.pw_profiles_window(0L, pwk_window(1, None), OPS_WS), "first window"))
+  pwk_must(held.contains(first), "the first account in the first window: " + first)
+  let _ = core.pw_profiles_whole(0L, OPS_WS)
+  pwk_must(core.pc.whole.get(OPS_WS).is_some(), "the list whole held")
+  let _ = pcb_ok(core.db.run("UPDATE pc_account SET rep_pid = 'missing' WHERE ws = ? AND key = ?", params=[base_codec::json_str(OPS_WS), base_codec::json_str(first)]))
+  let v = pwk_value(core.pw_profiles_window(0L, pwk_window(1, None), OPS_WS), "first window again")
+  for x in pwk_arr(v, "items") {
+    pwk_must(!base_codec::json_stringify(x).contains(first), "an account written not by a making shown as it was: " + first)
+  }
+  core.stop()
+}
+
+test "pw window kept: a making that wrote a station's profiles lets go of another workspace's list whole of that station, no other" {
+  let rt = effect::Runtime::new()
+  let (core, _) = pcs_open(rt, 3)
+  let roster = match core.pc_roster(OPS_WS) { Some(r) => r; None => panic("pw window kept: no roster") }
+  let w = match core.pw_whole(OPS_WS, roster) { Some(w) => w; None => panic("pw window kept: no list whole") }
+  // (workspaces of another roster planted beside: one naming the station written, one naming none)
+  core.pc.rosters.set("ws-shares", roster)
+  core.pc.whole.set("ws-shares", w)
+  core.pc.rosters.set("ws-apart", PcRoster::{ stamp: "", sig: "", list: [], by_address: Map::new(), by_id: Map::new() })
+  core.pc.whole.set("ws-apart", w)
+  let ps = pcs_profiles(2)
+  ps[0] = pcs_sub("p-2", "Renamed 2", "2@example.com", true)
+  pf_station_profiles(core, rt, 2, ps)
+  pwk_must(core.pc.whole.get("ws-shares").is_none(), "the list whole of a workspace of the station written let go of")
+  pwk_must(core.pc.whole.get("ws-apart").is_some(), "one of no station written kept")
+  let said = base_codec::json_stringify(pwk_value(core.pw_profiles_window(0L, pwk_window(50, None), OPS_WS), "window"))
+  pwk_must(said.contains("Renamed 2"), "the window says what was written")
+  core.stop()
+}
+
+test "pw window kept: the list whole made again of profiles parsed of this reading, none of their stations' sums held, reads no profile" {
+  let rt = effect::Runtime::new()
+  let (core, s) = pcs_open(rt, 20)
+  for i in 1..<21 {
+    pf_station_profiles(core, rt, i, pf_many(i, 7))
+  }
+  let roster = match core.pc_roster(OPS_WS) { Some(r) => r; None => panic("pw window kept: no roster") }
+  let _ = core.pw_whole(OPS_WS, roster)
+  // (its stations' sums let go of, as a station not settled in this run holds none: what is parsed is of this reading)
+  core.pc.profile_sums.clear()
+  core.pc.whole.clear()
+  let parses = core.pc.parses
+  let from = s.ran.length()
+  let w = match core.pw_whole(OPS_WS, roster) { Some(w) => w; None => panic("pw window kept: no list whole") }
+  for i in from..<s.ran.length() {
+    pwk_must(!s.ran[i].contains("pc_profile"), "warm: " + s.ran[i])
+  }
+  pwk_must(core.pc.parses == parses && w.items.length() > 140, "nothing parsed again, " + w.items.length().to_string() + " rows")
+  // (a write not of a making, of no profile: their sums asked again once, together, nothing parsed; then none)
+  let _ = pcb_ok(core.db.exec("DELETE FROM pc_dirty WHERE address = 'none'"))
+  let from = s.ran.length()
+  let _ = core.pw_whole(OPS_WS, roster)
+  let mut sums = 0
+  for i in from..<s.ran.length() {
+    let q = s.ran[i]
+    if q.contains("pc_profile") {
+      pwk_must(q.starts_with("SELECT p.address, p.pid, p.sum FROM"), "asked again: " + q)
+      sums += 1
+    }
+  }
+  pwk_must(sums == 1 && core.pc.parses == parses, "asked again once: " + sums.to_string() + " statements, " + (core.pc.parses - parses).to_string() + " parsed")
+  core.pc.whole.clear()
+  let from = s.ran.length()
+  let _ = core.pw_whole(OPS_WS, roster)
+  for i in from..<s.ran.length() {
+    pwk_must(!s.ran[i].contains("pc_profile"), "asked again, then warm: " + s.ran[i])
+  }
+  core.stop()
+}
+
+test "pw window kept: a profile parsed is one in every workspace: put, dropped or its station's let go of in one, in none other" {
+  let pc = PcState::new()
+  pc.parsed_put("ws1", "st0", "p1", "s1", base_codec::Json::Null)
+  pc.parsed_put("ws1", "st0", "p2", "s2", base_codec::Json::Null)
+  pc.parsed_put("ws1", "st1", "p1", "s3", base_codec::Json::Null)
+  pc.parsed_put("ws2", "st0", "p1", "s4", base_codec::Json::Null)
+  pwk_must(pc.parsed_get("ws1", "st0", "p1").is_none(), "put in another workspace: the first's let go of")
+  pwk_must(match pc.parsed_get("ws2", "st0", "p1") { Some(x) => x.sum == "s4"; None => false }, "put where it is now")
+  pc.parsed_put("ws1", "st0", "p1", "s5", base_codec::Json::Null)
+  pwk_must(pc.parsed_get("ws2", "st0", "p1").is_none(), "put back: the other's let go of")
+  // (read in another workspace of the same sum: both held; of another sum, the other's let go of)
+  pc.parsed_set("ws2", "st0", "p1", PcParsed::{ sum: "s5", seen: 0L, p: base_codec::Json::Null, lang: "", row: None }, keep_same=true)
+  pwk_must(pc.parsed_get("ws1", "st0", "p1").is_some() && pc.parsed_get("ws2", "st0", "p1").is_some(), "read of the same sum: none evicted")
+  pc.parsed_set("ws2", "st0", "p1", PcParsed::{ sum: "s9", seen: 0L, p: base_codec::Json::Null, lang: "", row: None }, keep_same=true)
+  pwk_must(pc.parsed_get("ws1", "st0", "p1").is_none(), "read of another sum: the other's let go of")
+  pc.parsed_put("ws1", "st0", "p1", "s9", base_codec::Json::Null)
+  pwk_must(pc.parsed_get("ws2", "st0", "p1").is_none(), "written of the same sum: the other's let go of all the same")
+  // (held in both of the same sum, dropped in one: in neither)
+  pc.parsed_set("ws1", "st0", "p1", PcParsed::{ sum: "s10", seen: 0L, p: base_codec::Json::Null, lang: "", row: None }, keep_same=true)
+  pc.parsed_set("ws2", "st0", "p1", PcParsed::{ sum: "s10", seen: 0L, p: base_codec::Json::Null, lang: "", row: None }, keep_same=true)
+  pwk_must(pc.parsed_get("ws1", "st0", "p1").is_some() && pc.parsed_get("ws2", "st0", "p1").is_some(), "held in both")
+  pc.parsed_drop("ws2", "st0", "p1")
+  pwk_must(pc.parsed_get("ws1", "st0", "p1").is_none() && pc.parsed_get("ws2", "st0", "p1").is_none(), "dropped in one: in neither")
+  pwk_must(pc.parsed_get("ws1", "st0", "p1").is_none(), "dropped in another workspace: let go of in every one")
+  pc.parsed_put("ws2", "st0", "p3", "s6", base_codec::Json::Null)
+  pc.parsed_put("ws2", "st00", "p1", "s7", base_codec::Json::Null)
+  pc.parsed_drop_station("st0")
+  pwk_must(pc.parsed_get("ws1", "st0", "p2").is_none() && pc.parsed_get("ws2", "st0", "p3").is_none(), "a station let go of in every workspace")
+  pwk_must(pc.parsed_get("ws1", "st1", "p1").is_some() && pc.parsed_get("ws2", "st00", "p1").is_some(), "only that station's")
+  // (one put is of this reading of what is kept; a reading after it is not)
+  pwk_must(match pc.parsed_get("ws1", "st1", "p1") { Some(x) => x.seen == pc.parsed_reading; None => false }, "of this reading")
+}

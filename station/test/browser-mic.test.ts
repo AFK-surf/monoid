@@ -62,7 +62,7 @@ function page() {
       sent.push(method);
       const promise = Promise.resolve().then(() => {
         assert.equal(sid, session);
-        if (method === "Runtime.enable") return {};
+        if (method === "Page.enable") return {};
         if (method === "Runtime.addBinding") {
           context[params.name] = (payload: string) => {
             for (const f of [...listeners]) f({ sessionId: session, method: "Runtime.bindingCalled", params: { name: params.name, payload } });
@@ -275,4 +275,62 @@ test("a new document, the page hidden, or the controller closed ends the demand"
   const sent = p.sent.length;
   mic.feedPcm16(pcm(1, 2));
   assert.equal(p.sent.length, sent);
+});
+
+test("attachBrowserMic avoids Runtime.enable and re-adds binding on top-frame navigation", async () => {
+  const { p, mic } = await attached();
+  assert.equal(p.sent.includes("Page.enable"), true, "attachBrowserMic enables Page for Page.frameNavigated");
+  assert.equal(p.sent.includes("Runtime.enable"), false, "attachBrowserMic must never call Runtime.enable");
+  assert.equal(p.sent.filter((m) => m === "Runtime.addBinding").length, 1);
+  p.emit({ sessionId: p.session, method: "Page.frameNavigated", params: { frame: { id: "main", url: "https://example.org/next" } } });
+  await p.settle();
+  assert.equal(p.sent.filter((m) => m === "Runtime.addBinding").length, 2, "top-frame navigation re-adds mic binding without Runtime.enable");
+  assert.equal(p.sent.includes("Runtime.enable"), false);
+  mic.close();
+  await p.settle();
+});
+
+test("micHook lazily resolves window[BINDING] when addScriptToEvaluateOnNewDocument runs before Runtime.addBinding", async () => {
+  const { micHook } = await import("../src/browser/mic.ts");
+  const p = page();
+  const owner = "lazyowner";
+  const bindingName = `__stillfailMic_${owner}`;
+  // Simulate navigation: new-document script runs BEFORE Page.frameNavigated re-adds Runtime.addBinding.
+  assert.equal(p.run(`typeof window[${JSON.stringify(bindingName)}]`), "undefined");
+  p.run(micHook(owner));
+  // Now Runtime.addBinding attaches window[BINDING] on the new document.
+  p.run(`window.__lazyPayloads = []`);
+  p.run(`window[${JSON.stringify(bindingName)}] = (s) => { window.__lazyPayloads.push(s); }`);
+  await p.run(`navigator.mediaDevices.getUserMedia({ audio: true })`);
+  await p.settle();
+  const got: string[] = p.run(`window.__lazyPayloads`);
+  assert.equal(got.length, 1, "lazy binding lookup must report demand after binding is attached");
+  assert.deepEqual(JSON.parse(got[0]!), { owner, active: true, epoch: 1 });
+});
+
+test("attachBrowserMic syncs early getUserMedia after navigation once Runtime.addBinding completes", async () => {
+  const p = page();
+  let holdBinding = true;
+  const origSend = p.cdp.send.bind(p.cdp);
+  const cdp: Cdp = {
+    ...p.cdp,
+    send(method, params: any = {}, sid) {
+      if (method === "Runtime.addBinding" && holdBinding) return Promise.resolve({});
+      return origSend(method, params, sid);
+    },
+  };
+  const said: { active: boolean; epoch: number }[] = [];
+  const mic = attachBrowserMic(cdp, p.session, { onDemand: (d) => said.push(d) });
+  await p.settle();
+  // Site calls getUserMedia on a navigated document before Runtime.addBinding attaches window[BINDING].
+  await p.run(`navigator.mediaDevices.getUserMedia({ audio: true })`);
+  await p.settle();
+  assert.equal(said.length, 0, "no demand reported yet before Runtime.addBinding");
+  // Top-frame navigation now attaches Runtime.addBinding and calls sync().
+  holdBinding = false;
+  p.emit({ sessionId: p.session, method: "Page.frameNavigated", params: { frame: { id: "main", url: "https://example.org/call" } } });
+  await p.settle();
+  assert.equal(said.at(-1)?.active, true, "sync() after Runtime.addBinding reports live demand");
+  mic.close();
+  await p.settle();
 });

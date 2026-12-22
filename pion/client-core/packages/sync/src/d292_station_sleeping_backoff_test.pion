@@ -1,0 +1,77 @@
+import "effect"
+import "mesh"
+
+fn d292_fail(env : D284Env, why : String) -> Unit {
+  let finish = env.streams[env.streams.length() - 1]
+  finish(effect::Exit::Failed(hub_error(why)))
+  let _ = env.rt.run_ready()
+}
+
+test "d292: the first sleeping reply skips the grace period even after reaching the station" {
+  for reached in [false, true] {
+    let env = d284_env(reached)
+    if reached {
+      d284_fail_last(env)
+      env.rt.advance(d284_wait(env))
+    }
+    d284_must(env.ev.link.reached == reached, "link history")
+    d292_fail(env, "station_sleeping")
+    let delay = d284_wait(env)
+    d284_must(delay == OFFLINE_RETRY_MS, "sleeping wait in ms: " + delay.to_string() + ", link: " + env.ev.link.state)
+    d284_must(env.ev.link.state == "offline", "sleeping link offline")
+  }
+}
+
+test "d292: focus and network recovery leave the sleeping wait intact until its deadline" {
+  let env = d284_env(false)
+  d292_fail(env, "station_sleeping")
+  d284_plain_wake(env, 1)
+  d284_must(!env.ev.note_network_back(), "network recovery ignored")
+  env.rt.advance(OFFLINE_RETRY_MS - 1)
+  d284_must(env.ev.attempts == 1 && env.streams.length() == 1, "no early retry or reset")
+  env.rt.advance(1)
+  d284_must(env.streams.length() == 2, "one retry at the deadline")
+}
+
+test "d292: the Hub serving again or a station answer immediately reconnects a sleeping station" {
+  for hub in [true, false] {
+    let env = d284_env(false)
+    d292_fail(env, "station_sleeping")
+    d284_must(env.ev.woke.hub_sleeping, "asleep until recovery")
+    if hub {
+      env.ev.note_hub_serves_again()
+    } else {
+      env.ev.note_answered(env.rt.now())
+    }
+    d284_must(!env.ev.woke.hub_sleeping, "cleared before redial")
+    let _ = env.rt.run_ready()
+    d284_must(env.streams.length() == 2, "redial without advancing time")
+    let receive = env.chunks[1]
+    receive(": ping\n\n".to_bytes())
+    let _ = env.rt.run_ready()
+    d284_must(env.ev.link.state == "online", "stream reconnected")
+  }
+}
+
+test "d292: a timeout on explicit retry restores the ordinary backoff" {
+  let env = d284_env(false)
+  d292_fail(env, "station_sleeping")
+  env.ev.note_wake(env.rt, 1, true, wake_offline=true)
+  let _ = env.rt.run_ready()
+  d284_must(env.streams.length() == 2, "explicit retry")
+  d292_fail(env, "timeout")
+  d284_must(!env.ev.woke.hub_sleeping, "timeout cleared sleep")
+  d284_must(d284_wait(env) == reconnect_backoff_1based_ms(2), "short second backoff")
+}
+
+test "d292: only an exact sleeping error suppresses a recent wake's immediate retry" {
+  let env = d284_env(false)
+  d284_plain_wake(env, 1)
+  d292_fail(env, "station_sleeping")
+  d284_must(env.streams.length() == 1 && d284_wait(env) == OFFLINE_RETRY_MS, "no hot retry")
+  let other = d284_env(false)
+  d284_plain_wake(other, 1)
+  d292_fail(other, "station_sleeping: extra")
+  d284_must(other.streams.length() == 2 && !other.ev.woke.hub_sleeping, "ordinary wake retry")
+  d284_must(is_station_sleeping_error(mesh::MeshError::new("station_sleeping", "asleep").to_effect_error()), "mesh code")
+}

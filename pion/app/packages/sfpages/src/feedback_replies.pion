@@ -116,7 +116,8 @@ fn feedback_body(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, repo
     sf::style_node(list, fn() { feedback_list().then(sf::panel_words_in_node(list)) }, loc="src/sfpages/feedback_replies.pion@stillfail")
     list.each(fn() { settings::items(report(), "replies") }, fn(x) { settings::text(Some(x), "id") }, fn(row, x) {
       let said = fn(k : String) { settings::text(Some(x.get()), k) }
-      let team = said("from") == "team"
+      // (whose it is, as it was made: a reply never changes hands)
+      let team = settings::text(Some(x.untracked()), "from") == "team"
       row.box(fn(item) {
         sf::style_node(item, fn() { if team { feedback_team() } else { feedback_reply() } }, loc="src/sfpages/feedback_replies.pion@stillfail")
         item.box(fn(head) {
@@ -161,7 +162,7 @@ fn feedback_foot(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, id :
   let words = signals::signal(f.text())
   v.box(fn(col) {
     sf::style_node(col, fn() { feedback_foot_col() }, loc="src/sfpages/feedback_replies.pion@stillfail")
-    sf::textarea_node(col, f, rows=2, most=8, placeholder=sf::t("web-main.feedback.placeholder"), edited=fn(t) { words.set(t) }) |> ignore
+    sf::textarea_node(col, f, rows=2, most=8, placeholder_by=fn() { sf::t("web-main.feedback.placeholder") }, edited=fn(t) { words.set(t) }) |> ignore
     col.box(fn(acts) {
       sf::style_node(acts, fn() { feedback_foot_acts() }, in_row=true, loc="src/sfpages/feedback_replies.pion@stillfail")
       sf::button_node(acts, fn() { sf::t("web-main.feedback.send") }, fn() {

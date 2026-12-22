@@ -168,12 +168,21 @@ fn lws_check_invariants(
   eve_pk : String,
   now_d : Double,
   label : String,
+  c~ : lock::Crypto = mesh_lock_crypto(),
+  checked_heads~ : Array[String] = [],
 ) -> Unit {
-  let c = mesh_lock_crypto()
   for i in 0..<stores.length() {
     if !up[i] { continue }
     match stores[i].chain(ws=ws_opt) {
       Some(kl) => {
+        for e in kl.entries {
+          let h = station_cloud::hash_of_entry(e)
+          lws_must(!forged_hashes.contains(h), label + " s" + i.to_string() + " kept forged entry")
+        }
+        let tip = if kl.entries.length() == 0 { "" } else { kl.entries.length().to_string() + ":" + station_cloud::hash_of_entry(kl.entries[kl.entries.length() - 1]) }
+        if i < checked_heads.length() && checked_heads[i] == tip && tip != "" {
+          continue
+        }
         // Every active chain must fold cleanly and contain zero forged entries.
         let st = match lock::fold(kl.entries, None, c) {
           Ok(s) => s
@@ -181,10 +190,6 @@ fn lws_check_invariants(
             lws_must(false, label + " s" + i.to_string() + " fold failed: " + lock::error_msg(err))
             return
           }
-        }
-        for e in kl.entries {
-          let h = station_cloud::hash_of_entry(e)
-          lws_must(!forged_hashes.contains(h), label + " s" + i.to_string() + " kept forged entry")
         }
         // Eve must never be admitted on any station.
         lws_must(lock::admit(st, "carol", eve_pk, None, None, now_d, c) is Err(_), label + " s" + i.to_string() + " admitted eve")
@@ -198,6 +203,7 @@ fn lws_check_invariants(
             None => ()
           }
         }
+        if i < checked_heads.length() { checked_heads[i] = tip }
       }
       None => ()
     }
@@ -226,7 +232,7 @@ fn lws_check_e2_lock_role(
   for dev in devices {
     let (sub, pk, seed) = dev
     let want = common_st.devices.contains(pk)
-    let viewer = Viewer::{
+    let viewer = Viewer::{ managed_by_org: false, org_mode: "",
       sub: sub,
       email: sub + "@example.com",
       name: sub,
@@ -538,6 +544,10 @@ fn lws_run_drawn_shard(part : Int, parts : Int) -> Unit {
     let gen_ws_h = station_cloud::hash_of_entry(g_ws)
     let gen_wb_h = station_cloud::hash_of_entry(g_wb)
 
+    let c_seed = lw_cached_crypto(c)
+    let ws_checked = ["", "", ""]
+    let wb_checked = ["", ""]
+
     for step in 1..<26 {
       let kind = lfm_next(rng, 7)
       if kind <= 1 {
@@ -626,8 +636,8 @@ fn lws_run_drawn_shard(part : Int, parts : Int) -> Unit {
       }
 
       // Per-step hard invariants on WS and joined WB.
-      lws_check_invariants(stores, up, None, forged_hashes, eve_pk, now_d, "seed=" + seed.to_string() + " step=" + step.to_string() + " WS")
-      lws_check_invariants([stores[0], stores[1]], [up[0], up[1]], Some(wb), forged_hashes, eve_pk, now_d, "seed=" + seed.to_string() + " step=" + step.to_string() + " WB")
+      lws_check_invariants(stores, up, None, forged_hashes, eve_pk, now_d, "seed=" + seed.to_string() + " step=" + step.to_string() + " WS", c=c_seed, checked_heads=ws_checked)
+      lws_check_invariants([stores[0], stores[1]], [up[0], up[1]], Some(wb), forged_hashes, eve_pk, now_d, "seed=" + seed.to_string() + " step=" + step.to_string() + " WB", c=c_seed, checked_heads=wb_checked)
     }
 
     // End phase: restart all stopped stations, heal all mesh lines, settle all peer syncs!

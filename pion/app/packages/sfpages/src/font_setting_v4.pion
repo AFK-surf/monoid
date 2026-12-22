@@ -253,7 +253,7 @@ fn font_preview_v8_node(parent : view::View, ctx : FontPageCtx) -> Unit {
     // (a frame on the page's own ground, which is a chat's: what can be changed is on the cards under it, filled)
     card.padding(.By(fn() { (fp_card_in_narrow, fp_card_corner(ctx) + 1.0, fp_card_in_narrow, fp_card_corner(ctx) + 1.0) }))
     .radius(.By(fn() { fp_card_corner(ctx) }))
-    .edge(.By(fn() { (1.0, sf::theme().p.line) }))
+    .edge(.By(fn() { (sf::surface_edge_w(), sf::theme().p.line) }))
     .gap(.Is(fp_chat_gap))
     |> ignore
     card.box(fn(mine) {
@@ -301,9 +301,16 @@ fn font_preview_v8_node(parent : view::View, ctx : FontPageCtx) -> Unit {
 }
 
 ///|
-/// The page's cards' corner: narrow, a group's card's, as every settings page's there.
+/// The page's cards' corner: narrow, a group's card's, as every settings page's there; in Comma's look Comma's settings
+/// card's (rounded-2xl), as every settings card's there (sf::page_list_corner).
 fn fp_card_corner(ctx : FontPageCtx) -> Double {
-  if (ctx.wide)() { 18.0 } else { sf::group_corner }
+  if sf::comma_look_now() {
+    sf::comma_card_corner
+  } else if (ctx.wide)() {
+    18.0
+  } else {
+    sf::group_corner
+  }
 }
 
 ///|
@@ -437,11 +444,11 @@ fn font_slot_trigger_node(parent : view::View, ctx : FontPageCtx, role_idx : Int
       sf::style_node(btn, fn() {
         if is_open() { fp_v8_slot_on() } else if sf::lit_node(btn) { fp_v8_slot_hot() } else { fp_v8_slot() }
       }, loc="src/sfpages/font_setting_v4.pion@stillfail")
-      btn.min_height(.Is(Some(44.0)), loc="src/sfpages/font_setting_v4.pion@stillfail").radius(.Is(sf::look_corner(sf::small_corner)), loc="src/sfpages/font_setting_v4.pion@stillfail").edge(.By(fn() {
+      btn.min_height(.Is(Some(44.0)), loc="src/sfpages/font_setting_v4.pion@stillfail").radius(.Is(if sf::comma_look_now() { sf::comma_control_corner } else { sf::small_corner }), loc="src/sfpages/font_setting_v4.pion@stillfail").edge(.By(fn() {
         if is_open() { (1.0, sf::theme().p.accent_text) } else if (ctx.wide)() { (0.5, sf::theme().p.line) } else { (0.0, 0L) }
       }), loc="src/sfpages/font_setting_v4.pion@stillfail") |> ignore
       btn.box(fn(col) {
-        col.grow(.Is(1.0), loc="src/sfpages/font_setting_v4.pion@stillfail").shrink(.Is(1.0), loc="src/sfpages/font_setting_v4.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/font_setting_v4.pion@stillfail").gap(.Is(1.0), loc="src/sfpages/font_setting_v4.pion@stillfail") |> ignore
+        col.grow(.Is(1.0), loc="src/sfpages/font_setting_v4.pion@stillfail").shrink(.Is(1.0), loc="src/sfpages/font_setting_v4.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfpages/font_setting_v4.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/font_setting_v4.pion@stillfail").gap(.Is(1.0), loc="src/sfpages/font_setting_v4.pion@stillfail") |> ignore
         sf::words_node(col, script_label, fn() { fp_v8_slot_tag }, loc="src/sfpages/font_setting_v4.pion@stillfail") |> ignore
         sf::words_node(col, fn() { ctx.slot_button_label(role_key, is_cjk).0 }, fn() {
           if ctx.slot_button_label(role_key, is_cjk).1 { fp_v8_slot_val_busy } else { fp_v8_slot_val }
@@ -762,7 +769,7 @@ fn font_advanced_v8_node(parent : view::View, ctx : FontPageCtx) -> Unit {
         }, loc="src/sfpages/font_setting_v4.pion@stillfail") |> ignore
       }, loc="src/sfpages/font_setting_v4.pion@stillfail")
     }, loc="src/sfpages/font_setting_v4.pion@stillfail") |> ignore
-    sec.show(at_once=true, fn() { advanced_open.get() }, fn(card) {
+    sf::fold_part_node(sec, fn() { advanced_open.get() }, fn(card) {
       font_advanced_card_node(card, ctx)
     }, loc="src/sfpages/font_setting_v4.pion@stillfail")
   }, loc="src/sfpages/font_setting_v4.pion@stillfail") |> ignore

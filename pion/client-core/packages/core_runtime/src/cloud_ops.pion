@@ -61,6 +61,46 @@ fn cloud_fence_of(sess : RuntimeSession, sub : String) -> () -> Bool {
   fn() -> Bool { !sess.stopped && sign_in.is_some() && session_now(sess, sub) == sign_in }
 }
 
+/// Live `CloudOpAuth` attached to a slot's `CloudSync` (primary or secondary):
+/// refreshes proactively within 60 s of expiry (via `AccountRefreshCoordinator` single-flight + `.core.lock`)
+/// and preserves manually injected tokens in synthetic tests while keeping `cs.token()` and `auth_store` aligned.
+fn runtime_cloud_sync_auth(sess : RuntimeSession, cs : sync::CloudSync) -> sync::CloudOpAuth {
+  let lang = sess_lang(sess)
+  sync::CloudOpAuth::{
+    token_k: fn(tk : (Result[String, protocol::CoreError]) -> Unit) -> Unit {
+      let target_sub = if cs.bound_sub().length() > 0 { cs.bound_sub() } else { sess.core.membership.effective_sub() }
+      match stored_access_of(sess, target_sub) {
+        Some((access, expires)) => {
+          let now_sec = pion_core_wall_now_ms() / 1000L
+          if expires > 0L && expires - 60L <= now_sec {
+            refreshed_token_k(sess, target_sub, tk)
+          } else if cs.token().length() > 0 {
+            tk(Ok(cs.token()))
+          } else {
+            tk(Ok(access))
+          }
+        }
+        None => if cs.token().length() > 0 {
+          tk(Ok(cs.token()))
+        } else {
+          tk(Err(sync::signed_out_error(lang)))
+        }
+      }
+    },
+    refresh_k: fn(rk : (Result[String, protocol::CoreError]) -> Unit) -> Unit {
+      let target_sub = if cs.bound_sub().length() > 0 { cs.bound_sub() } else { sess.core.membership.effective_sub() }
+      if target_sub.length() == 0 {
+        rk(Err(sync::signed_out_error(lang)))
+        return
+      }
+      refreshed_token_k(sess, target_sub, rk)
+    },
+    still_current: fn() -> Bool {
+      !sess.stopped && !sess.core.membership.is_unauthenticated() && !sess.core.membership.is_session_invalidated()
+    },
+  }
+}
+
 /// The cloud origin, the fence and the account's token for a cloud request as `sub` asked now (`cloud_fence_of`
 /// where no `fence` is given): None where no cloud origin is known (`k` told so).
 fn runtime_cloud_auth(sess : RuntimeSession, sub : String, fence : Option[() -> Bool] = None) -> Option[(String, () -> Bool, sync::CloudOpAuth)] {
@@ -124,9 +164,17 @@ fn runtime_cloud_op_k(
       return
     }
   }
+  let target_slot : Option[RuntimeSession] = if sub == sess.core.membership.effective_sub() {
+    Some(sess)
+  } else {
+    slot_of(sess, sub)
+  }
   // (taken only for a write whose answer waits on what it changed: none else is held as answered)
   let fence = if method != "GET" && after_write {
-    sess.core.cloud_write_fence(path)
+    match target_slot {
+      Some(ts) => ts.core.cloud_write_fence(path)
+      None => sess.core.cloud_write_fence(path)
+    }
   } else {
     sync::CloudWriteFence::{ ws: "", read_gen: 0, cred_epoch: 0L, req_seq: 0L, account_epoch: sess.core.account_epoch }
   }
@@ -141,22 +189,240 @@ fn runtime_cloud_op_k(
         Ok(answer) => if method == "GET" || !after_write || !still_current() {
           k(Ok(answer))
           let _ = drain_and_emit(sess)
-        } else if sub != sess.core.membership.effective_sub() {
-          // (another account signed in here: only its own sign-ins are its to read again, `afterWrite`'s
-          // `/v1/auth/`; its `/v1/me` and workspaces are the mounted account's reads')
-          if sync::cloud_op_rereads(sub, method, path, answer, fn(_ : String) -> String { "" }).sessions {
-            answer_within_reread(sess, answer, k, fn(done : () -> Unit) -> Unit { read_login_sessions_k(sess, sub, done) })
-          } else {
-            k(Ok(answer))
-            let _ = drain_and_emit(sess)
-          }
         } else {
-          answer_after_reread(sess, sub, method, path, answer, fence, k)
+          // If accepting/declining an email-addressed invitation (by ID or by link `/v1/invitations/accept`)
+          // succeeded on one account, notify sibling slots sharing the email (even if their initial `/v1/me`
+          // is still in flight with a pre-accept response!) or already holding that invitation ID.
+          if method == "POST" {
+            match invitation_action_from_path(path) {
+              Some(opt_inv_id) => reconcile_sibling_slots_for_invitation_action(sess, sub, opt_inv_id)
+              None => ()
+            }
+          }
+          let reread_slot : Option[RuntimeSession] = if sub == sess.core.membership.effective_sub() {
+            Some(sess)
+          } else {
+            slot_of(sess, sub)
+          }
+          match reread_slot {
+            Some(ts) => {
+              let reply_k = if physical_equal(ts, sess) {
+                k
+              } else {
+                fn(r : Result[base_codec::Json, protocol::CoreError]) -> Unit {
+                  k(r)
+                  let _ = drain_and_emit(sess)
+                }
+              }
+              answer_after_reread(ts, sub, method, path, answer, fence, reply_k)
+            }
+            None => {
+              let plan = sync::cloud_op_rereads(sub, method, path, answer, fn(_ : String) -> String { "" })
+              if plan.me && slot_dev(sess).slots.failed.contains(sub) {
+                open_account_slot_k(sess, sub, fn(_ : Option[RuntimeSession]) -> Unit {})
+              }
+              if plan.sessions {
+                answer_within_reread(sess, answer, k, fn(done : () -> Unit) -> Unit { read_login_sessions_k(sess, sub, done) })
+              } else {
+                k(Ok(answer))
+                let _ = drain_and_emit(sess)
+              }
+            }
+          }
         }
       }
       fk(effect::Exit::Succeeded(()))
     })
   })
+}
+
+fn invitation_action_from_path(path : String) -> Option[Option[String]] {
+  let parts = path.split("/")
+  if parts.length() == 5 && parts[1] == "v1" && parts[2] == "invitations" &&
+  parts[3].length() > 0 && (parts[4] == "accept" || parts[4] == "decline") {
+    Some(Some(parts[3]))
+  } else if parts.length() == 4 && parts[1] == "v1" && parts[2] == "invitations" && parts[3] == "accept" {
+    Some(None)
+  } else {
+    None
+  }
+}
+
+fn slot_effective_me_doc(slot : RuntimeSession) -> Option[base_codec::Json] {
+  let sub = slot.core.membership.effective_sub()
+  let sid = slot.core.account_sessions.get(sub).unwrap_or("")
+  match slot.core.pending_account_me(sub, sid) {
+    Some(doc) => Some(doc)
+    None => match store::get_account_doc_json(slot.db, "me") {
+      sql::SqlResult::Ok(Some(Ok(j))) => Some(j)
+      _ => None
+    }
+  }
+}
+
+fn slot_invitation_ids(slot : RuntimeSession) -> Array[String] {
+  let out : Array[String] = []
+  match slot_effective_me_doc(slot) {
+    Some(doc) => match base_codec::json_get(doc, "invitations") {
+      Some(base_codec::Json::Arr(xs)) => {
+        for i in 0..<xs.length() {
+          match base_codec::json_get(xs[i], "id") {
+            Some(base_codec::Json::Str(id)) if id.length() > 0 => out.push(id)
+            _ => ()
+          }
+        }
+      }
+      _ => ()
+    }
+    None => ()
+  }
+  out
+}
+
+fn me_json_invitation_ids(raw : base_codec::Json) -> Map[String, Bool] {
+  let out : Map[String, Bool] = Map::new()
+  match base_codec::json_get(raw, "invitations") {
+    Some(base_codec::Json::Arr(xs)) => {
+      for i in 0..<xs.length() {
+        match base_codec::json_get(xs[i], "id") {
+          Some(base_codec::Json::Str(id)) if id.length() > 0 => out.set(id, true)
+          _ => ()
+        }
+      }
+    }
+    _ => ()
+  }
+  out
+}
+
+fn slot_holds_any_invitation_id(slot : RuntimeSession, inv_ids : Array[String]) -> Bool {
+  if inv_ids.length() == 0 {
+    return false
+  }
+  let held = slot_invitation_ids(slot)
+  for i in 0..<held.length() {
+    for j in 0..<inv_ids.length() {
+      if held[i] == inv_ids[j] {
+        return true
+      }
+    }
+  }
+  false
+}
+
+fn slot_account_email_ci(dev : RuntimeSession, slot : Option[RuntimeSession], sub : String) -> String {
+  for i in 0..<dev.accounts.length() {
+    if dev.accounts[i].sub == sub && dev.accounts[i].email.length() > 0 {
+      return ascii_lower_cred(dev.accounts[i].email)
+    }
+  }
+  match slot {
+    Some(s) => {
+      if s.core.viewer_marks.me.length() > 0 {
+        return ascii_lower_cred(s.core.viewer_marks.me)
+      }
+      match slot_effective_me_doc(s) {
+        Some(doc) => {
+          let u_email = match base_codec::json_get(doc, "user") {
+            Some(u) => match base_codec::json_get(u, "email") { Some(base_codec::Json::Str(e)) => e; _ => "" }
+            None => ""
+          }
+          if u_email.length() > 0 {
+            ascii_lower_cred(u_email)
+          } else {
+            match base_codec::json_get(doc, "email") {
+              Some(base_codec::Json::Str(e)) => ascii_lower_cred(e)
+              _ => ""
+            }
+          }
+        }
+        None => ""
+      }
+    }
+    None => ""
+  }
+}
+
+fn reconcile_sibling_slots_for_invitation_action(
+  sess : RuntimeSession,
+  acting_sub : String,
+  opt_inv_id : Option[String],
+) -> Unit {
+  let dev = slot_dev(sess)
+  let acting_slot = if acting_sub == sess.core.membership.effective_sub() { Some(sess) } else { slot_of(sess, acting_sub) }
+  let acting_email = slot_account_email_ci(dev, acting_slot, acting_sub)
+  let one_id : Array[String] = match opt_inv_id { Some(id) => [id]; None => [] }
+  for other in all_slots(dev) {
+    let other_sub = other.core.membership.effective_sub()
+    if !other.stopped && !other.core.membership.is_unauthenticated() && other_sub != acting_sub {
+      let other_email = slot_account_email_ci(dev, Some(other), other_sub)
+      let same_email = acting_email.length() > 0 && other_email == acting_email
+      let unknown_pending = !other.core.membership.has_loaded_cloud_me() && (acting_email.length() == 0 || other_email.length() == 0)
+      let holds_id = slot_holds_any_invitation_id(other, one_id)
+      if same_email || holds_id || unknown_pending {
+        match other.cloud {
+          Some(cs) => cs.request_me_reconcile(false)
+          None => ()
+        }
+      }
+    }
+  }
+}
+
+/// One-way cross-device invitation convergence: when `acting_sub`'s authoritative `/v1/me` drops
+/// invitation IDs that it previously held (e.g., accepted on another device), reconcile sibling
+/// slots on this device that either still hold any of those IDs OR share the email while having an
+/// in-flight/unloaded `/v1/me` (preventing a delayed pre-accept response from resurfacing the invitation).
+fn reconcile_sibling_slots_holding_any_invitation(
+  sess : RuntimeSession,
+  acting_sub : String,
+  removed_inv_ids : Array[String],
+) -> Unit {
+  if removed_inv_ids.length() == 0 {
+    return
+  }
+  let dev = slot_dev(sess)
+  let acting_slot = if acting_sub == sess.core.membership.effective_sub() { Some(sess) } else { slot_of(sess, acting_sub) }
+  let acting_email = slot_account_email_ci(dev, acting_slot, acting_sub)
+  for other in all_slots(dev) {
+    let other_sub = other.core.membership.effective_sub()
+    if !other.stopped && !other.core.membership.is_unauthenticated() && other_sub != acting_sub {
+      let holds_id = slot_holds_any_invitation_id(other, removed_inv_ids)
+      let in_flight_or_unloaded = match other.cloud {
+        Some(cs) => cs.is_me_reconcile_running() || !other.core.membership.has_loaded_cloud_me()
+        None => false
+      }
+      let same_email_or_unknown = {
+        let other_email = slot_account_email_ci(dev, Some(other), other_sub)
+        (acting_email.length() > 0 && other_email == acting_email) ||
+        (!other.core.membership.has_loaded_cloud_me() && (acting_email.length() == 0 || other_email.length() == 0))
+      }
+      if holds_id || (in_flight_or_unloaded && same_email_or_unknown) {
+        match other.cloud {
+          Some(cs) => cs.request_me_reconcile(false)
+          None => ()
+        }
+      }
+    }
+  }
+}
+
+fn notify_sibling_slots_removed_invitations(
+  sess : RuntimeSession,
+  me : sync::CloudMe,
+  prev_inv_ids : Array[String],
+) -> Unit {
+  if prev_inv_ids.length() == 0 {
+    return
+  }
+  let cur_ids = me_json_invitation_ids(me.raw)
+  let removed : Array[String] = []
+  for i in 0..<prev_inv_ids.length() {
+    if !cur_ids.contains(prev_inv_ids[i]) {
+      removed.push(prev_inv_ids[i])
+    }
+  }
+  reconcile_sibling_slots_holding_any_invitation(sess, me.sub, removed)
 }
 
 /// Run one lock request to the cloud as `sub` (`ClientCore::set_cloud_lock_exec`): the reply as it came, any
@@ -292,10 +558,13 @@ fn reread_after_write_k(
             emit_refresh_for(sess, sync::RefreshCause::CloudCommit, workspace=Some(ws))
             let _ = reconcile_station_autodial(sess)
           }
-          Err(msg) => if msg == "reentrant_membership_commit" {
-            match sess.cloud {
-              Some(cs) => schedule_deferred_me_reconcile(sess, cs)
-              None => ()
+          Err(msg) => {
+            log_runtime_warn("took_cloud_write failed (" + ws + "): " + msg)
+            if msg == "reentrant_membership_commit" {
+              match sess.cloud {
+                Some(cs) => cs.trigger_me_reconcile()
+                None => ()
+              }
             }
           }
           _ => ()
@@ -315,7 +584,7 @@ fn reread_after_write_k(
       }
     }
     for i in 0..<plan.workspaces.length() {
-      runtime_reread_workspace_k(sess, plan.workspaces[i], one_done)
+      runtime_reread_workspace_k(sess, plan.workspaces[i], one_done, retry_on_lost=true)
     }
     // (the account's sign-ins, where the write was of them: `afterWrite`'s `/v1/auth/`)
     if plan.sessions {
@@ -329,9 +598,10 @@ fn reread_after_write_k(
   }
 }
 
-/// `/v1/me` read again and committed as `cloud.sync` commits it; `done` once it ended.
-/// On HTTP 401, refreshes the active account's token once and retries `/v1/me` before calling `done()`.
-fn runtime_reread_me_k(sess : RuntimeSession, done : () -> Unit, retried_auth : Bool = false) -> Unit {
+/// `/v1/me` read again through the unified single-flight `MeReconciler` (`user_asked=true` so
+/// foreground post-write rereads bypass `LimitGate`, never eat an older in-flight snapshot, and
+/// automatically retry once on 401 or keep dirty state on transient failures); `done` once settled.
+fn runtime_reread_me_k(sess : RuntimeSession, done : () -> Unit) -> Unit {
   let cs = match sess.cloud {
     Some(c) => c
     None => {
@@ -339,57 +609,72 @@ fn runtime_reread_me_k(sess : RuntimeSession, done : () -> Unit, retried_auth : 
       return
     }
   }
-  let req_gen = sess.session_gen
-  let me_seq = sess.core.membership.next_cloud_seq()
-  let bearer_gen = sess.bearer_gen
-  let token = cs.token()
-  sync::fetch_me_structured_k(sess.sh, cs.origin(), token, fn(ex : effect::Exit[Result[sync::CloudMe, sync::CloudHttpError]]) -> Unit {
-    if sess.session_gen == req_gen && !sess.core.membership.is_session_invalidated() {
-      match ex {
-        effect::Exit::Succeeded(Ok(me)) =>
-        match sess.core.accept_account_me(me, session_now(sess, me.sub).unwrap_or(""), req_seq=me_seq, now_ms=pion_core_wall_now_ms()) {
-          Ok(true) => {
-            keep_account_profile(sess, me)
-            emit_me_changes(sess)
-            let _ = reconcile_station_autodial(sess)
-            read_linked_workspaces(sess)
-            login_sessions_me_came(sess)
-          }
-          Err(msg) => if msg == "reentrant_membership_commit" {
-            schedule_deferred_me_reconcile(sess, cs)
-          }
-          _ => ()
-        }
-        effect::Exit::Succeeded(Err(herr)) => if herr.status == 403 && herr.code == "not_beta" && cs.bearer_matches(bearer_gen,token) {
-          runtime_not_beta(sess, sess.core.membership.effective_sub(), me_seq)
-        } else if herr.status == 401 && !retried_auth {
-          let active_sub = sess.core.membership.effective_sub()
-          if active_sub.length() > 0 {
-            runtime_refresh_account_token(sess, active_sub, fn(refreshed : Result[String, String]) -> Unit {
-              match refreshed {
-                Ok(_) if !sess.stopped && sess.session_gen == req_gen && !sess.core.membership.is_session_invalidated() => {
-                  let _ = sess.core.rt.fork_quiet_named("reread-me-retry", fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
-                    runtime_reread_me_k(sess, fn() -> Unit {
-                      done()
-                      fk(effect::Exit::Succeeded(()))
-                    }, retried_auth=true)
-                  })
-                }
-                _ => done()
-              }
-            })
-            return
-          }
-        }
-        _ => ()
-      }
+  cs.reconcile_me_k(fn(_ : sync::MeOutcome) -> Unit { done() }, full=true, user_asked=true)
+}
+
+/// Workspace `ws`'s view committed in the background (`read_workspace_view`): its pages told and the stations dialled
+/// once a wave of such reads ended, in one task after it, as one: a page of many workspaces read again once and the
+/// stations reconciled once however many views came (8 workspaces' views in one wake were 8 reconciles of every
+/// station and 8 of `workspaceMarks`). A session ended or let go of meanwhile tells nothing.
+fn cloud_commit_told_soon(sess : RuntimeSession, ws : String) -> Unit {
+  sess.cloud_told_soon.set(ws, true)
+  let gen = sess.session_gen
+  if sess.cloud_told_soon_gen == gen {
+    return
+  }
+  sess.cloud_told_soon_gen = gen
+  let _ = sess.core.rt.fork_quiet_named("cloud-workspace-told", fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
+    if sess.session_gen != gen {
+      fk(effect::Exit::Succeeded(()))
+      return
     }
-    done()
+    let wss = sess.cloud_told_soon.keys()
+    sess.cloud_told_soon.clear()
+    sess.cloud_told_soon_gen = -1L
+    if sess.stopped || wss.length() == 0 || sess.core.membership.is_session_invalidated() {
+      fk(effect::Exit::Succeeded(()))
+      return
+    }
+    cloud_committed_told(sess, wss)
+    let _ = reconcile_station_autodial(sess)
+    fk(effect::Exit::Succeeded(()))
   })
 }
 
-/// `/v1/workspaces/<ws>` read again and committed as `cloud.sync` commits it; `done` once it ended.
-fn runtime_reread_workspace_k(sess : RuntimeSession, ws : String, done : () -> Unit, seq : Int64 = 0L) -> Unit {
+/// The pages the views of `wss` committed change told, each once: what each workspace's alone would tell
+/// (`emit_refresh_for` of `CloudCommit`), a page of all of them or of none read again once, not once a workspace.
+fn cloud_committed_told(sess : RuntimeSession, wss : Array[String]) -> Unit {
+  if wss.length() == 1 {
+    emit_refresh_for(sess, sync::RefreshCause::CloudCommit, workspace=Some(wss[0]))
+    return
+  }
+  let of : Map[String, Bool] = Map::new()
+  for ws in wss { of.set(ws, true) }
+  for name in sync::topics_for_refresh(sync::RefreshCause::CloudCommit) {
+    if name == "workspace" {
+      emit_topic_refresh(sess, name, only=fn(topic : protocol::Topic) -> Bool {
+        match topic.param("workspace") {
+          Some(base_codec::Json::Str(ws)) => of.contains(ws)
+          _ => true
+        }
+      })
+    } else if name == "chats" {
+      emit_topic_refresh(sess, name, only=fn(topic : protocol::Topic) -> Bool {
+        match topic.param("scope") {
+          Some(base_codec::Json::Str(asked)) if asked != "" && asked != "all" => of.contains(asked)
+          _ => true
+        }
+      })
+    } else {
+      emit_topic_refresh(sess, name)
+    }
+  }
+}
+
+/// `/v1/workspaces/<ws>` read again and committed as `cloud.sync` commits it; `done` once it ended. `told_soon`: a
+/// read in the background, whose pages are told and stations dialled with the others of its wave
+/// (`cloud_commit_told_soon`); one a person's write waits on tells them before it is answered.
+fn runtime_reread_workspace_k(sess : RuntimeSession, ws : String, done : () -> Unit, seq : Int64 = 0L, told_soon : Bool = false, retry_on_lost : Bool = false) -> Unit {
   let req_gen = sess.session_gen
   // (`seq`: asked as already, `read_workspace_view`; else asked now, held out until it ends)
   let ws_seq = if seq > 0L { seq } else {
@@ -407,53 +692,97 @@ fn runtime_reread_workspace_k(sess : RuntimeSession, ws : String, done : () -> U
   }
   let ws_cred_ep = sess.core.membership.cred_epoch_of(ws)
   let ws_boundary_id = sess.core.membership.pending_auth_boundary_id(ws)
-  let ws_bearer_gen = sess.bearer_gen
-  // (its view not taken, nothing else said of it: read again where a newer `/v1/me` still owes it, `workspace_view_read_lost`)
-  let mut lost = false
-  sync::fetch_workspace_structured_k(sess.sh, cs.origin(), cs.token(), ws, fn(wex : effect::Exit[Result[sync::CloudWorkspace, sync::CloudHttpError]]) -> Unit {
-    workspace_view_read_ended(sess, req_gen, ws, ws_seq)
-    if sess.session_gen == req_gen && !sess.core.membership.is_session_invalidated() {
-      match wex {
-        effect::Exit::Succeeded(Ok(w)) =>
-        match sess.core.commit_cloud_workspace(w, req_seq=ws_seq, now_ms=pion_core_wall_now_ms(), captured_cred_epoch=ws_cred_ep) {
-          Ok(true) => {
-            sess.ws_detail_fetched.set(req_gen.to_string() + "|" + w.id, true)
-            sess.core.limited_done("workspace/" + w.id)
-            clear_ws_confirm_401_state(sess, w.id, committed_req_seq=ws_seq)
-            // (an event's read held back by the account's gate left its hint: this read is the one it asked for)
-            sess.core.memberships_workspace_committed(w.id, same_rev_hint=cs.take_memberships_hint(w.id))
-            emit_refresh_for(sess, sync::RefreshCause::CloudCommit, workspace=Some(w.id))
-            let _ = reconcile_station_autodial(sess)
+  cs.resolve_token_in_fiber_k(fn(tex : effect::Exit[Result[String, protocol::CoreError]]) -> Unit {
+    if sess.stopped || sess.session_gen != req_gen || sess.core.membership.is_session_invalidated() {
+      workspace_view_read_ended(sess, req_gen, ws, ws_seq)
+      done()
+      return
+    }
+    let token = match tex {
+      effect::Exit::Succeeded(Ok(t)) if t.length() > 0 => t
+      effect::Exit::Succeeded(Err(ce)) if ce.code == "signed_out" => {
+        workspace_view_read_ended(sess, req_gen, ws, ws_seq)
+        done()
+        return
+      }
+      effect::Exit::Interrupted => {
+        workspace_view_read_ended(sess, req_gen, ws, ws_seq)
+        done()
+        return
+      }
+      _ => cs.token()
+    }
+    if token.length() == 0 {
+      workspace_view_read_ended(sess, req_gen, ws, ws_seq)
+      done()
+      return
+    }
+    let ws_bearer_gen = sess.bearer_gen
+    // (its view not taken, nothing else said of it: read again where a newer `/v1/me` still owes it, `workspace_view_read_lost`)
+    let mut lost = false
+    sync::fetch_workspace_structured_k(sess.sh, cs.origin(), token, ws, fn(wex : effect::Exit[Result[sync::CloudWorkspace, sync::CloudHttpError]]) -> Unit {
+      workspace_view_read_ended(sess, req_gen, ws, ws_seq)
+      if sess.session_gen == req_gen && !sess.core.membership.is_session_invalidated() {
+        match wex {
+          effect::Exit::Succeeded(Ok(w)) =>
+          match sess.core.commit_cloud_workspace(w, req_seq=ws_seq, now_ms=pion_core_wall_now_ms(), captured_cred_epoch=ws_cred_ep) {
+            Ok(true) => {
+              sess.ws_detail_fetched.set(req_gen.to_string() + "|" + w.id, true)
+              sess.core.limited_done("workspace/" + w.id)
+              clear_ws_confirm_401_state(sess, w.id, committed_req_seq=ws_seq)
+              // (an event's read held back by the account's gate left its hint: this read is the one it asked for)
+              sess.core.memberships_workspace_committed(w.id, same_rev_hint=cs.take_memberships_hint(w.id))
+              rebind_default_if_placeholder(sess, w.id)
+              if told_soon {
+                cloud_commit_told_soon(sess, w.id)
+              } else {
+                emit_refresh_for(sess, sync::RefreshCause::CloudCommit, workspace=Some(w.id))
+                let _ = reconcile_station_autodial(sess)
+              }
+            }
+            Ok(false) => if needs_workspace_cloud_confirm(sess, w.id) || sess.pending_live_ws_replay_seq.get(w.id).is_some() {
+              trigger_workspace_confirm_fetch(sess, w.id)
+            } else {
+              lost = true
+            }
+            Err(msg) => {
+              log_runtime_warn("workspace commit failed (" + ws + "): " + msg)
+              if msg == "reentrant_membership_commit" {
+                cs.trigger_me_reconcile()
+              } else if retry_on_lost && msg != "unauthenticated" && msg != "session_invalidated" {
+                lost = true
+              }
+            }
           }
-          Ok(false) => if needs_workspace_cloud_confirm(sess, w.id) || sess.pending_live_ws_replay_seq.get(w.id).is_some() {
-            trigger_workspace_confirm_fetch(sess, w.id)
+          effect::Exit::Succeeded(Err(herr)) => if herr.status == 403 || herr.status == 404 {
+            // Reconcile through `/v1/me`, never dropping the workspace here (as `cloud.sync`).
+            cs.trigger_me_reconcile()
+          } else if herr.status == 401 {
+            handle_workspace_confirm_401(sess, ws, ws_boundary_id, ws_bearer_gen, req_gen, ws_seq)
+          } else if herr.status == 429 {
+            // (turned away for the account's asks this minute: read again as its gate opens, whether or not a newer
+            // `/v1/me` owes it; the account's other views wait behind the same gate, `cc_account_limited.pion`)
+            sess.core.limited(herr.retry_after_ms)
+            sess.core.limited_later("workspace/" + ws)
           } else {
             lost = true
           }
-          Err(msg) => if msg == "reentrant_membership_commit" {
-            schedule_deferred_me_reconcile(sess, cs)
-          }
+          effect::Exit::Failed(_) => lost = true
+          _ => ()
         }
-        effect::Exit::Succeeded(Err(herr)) => if herr.status == 403 || herr.status == 404 {
-          // Reconcile through `/v1/me`, never dropping the workspace here (as `cloud.sync`).
-          cs.trigger_me_reconcile()
-        } else if herr.status == 401 {
-          handle_workspace_confirm_401(sess, ws, ws_boundary_id, ws_bearer_gen, req_gen, ws_seq)
-        } else if herr.status == 429 {
-          // (turned away for the account's asks this minute: read again as its gate opens, whether or not a newer
-          // `/v1/me` owes it; the account's other views wait behind the same gate, `cc_account_limited.pion`)
-          sess.core.limited(herr.retry_after_ms)
-          sess.core.limited_later("workspace/" + ws)
-        } else {
-          lost = true
-        }
-        effect::Exit::Failed(_) => lost = true
-        _ => ()
       }
-    }
-    done()
-    if lost {
-      workspace_view_read_lost(sess, req_gen, ws, ws_seq)
-    }
+      done()
+      if lost {
+        if retry_on_lost && !sess.stopped && sess.session_gen == req_gen && sess.core.can_read_workspace(ws) {
+          if sess.core.linked_workspaces().contains(ws) || workspace_watched_by_sub(sess, ws) {
+            read_workspace_view(sess, ws)
+          } else {
+            workspace_view_read_lost(sess, req_gen, ws, ws_seq, transient_event=true)
+          }
+        } else {
+          workspace_view_read_lost(sess, req_gen, ws, ws_seq)
+        }
+      }
+    })
   })
 }

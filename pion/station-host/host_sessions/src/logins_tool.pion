@@ -1,3 +1,4 @@
+import "host_native"
 import "base_codec"
 import "host_connects"
 import "host_http"
@@ -71,8 +72,8 @@ fn Logins::cancel(self : Logins, id : String, by : Option[station_devices::Login
 
 // The workspace's station `given` names (peer-http.ts `peerNamed`): its id, or why not.
 fn Logins::station_named(self : Logins, given : String) -> Result[String,String] {
-  let cloud = match station_sys::read_file_strict(self.data + "/mesh/cloud.json") {
-    Ok(raw) => match base_codec::json_parse(raw.to_string()) { Ok(c) => c; _ => return Err("this station is not in a workspace") }
+  let cloud = match host_native::cloud_snapshot(self.data) {
+    Ok(raw) => match base_codec::json_parse(raw.raw) { Ok(c) => c; _ => return Err("this station is not in a workspace") }
     Err(_) => return Err("this station is not in a workspace")
   }
   let peers : Array[base_codec::Json] = []
@@ -184,8 +185,8 @@ fn ended_state(state : String) -> Bool { state == "done" || state == "failed" ||
 fn login_sent_key(station : String, id : String) -> String { station + "\u{0}" + id }
 
 fn home_of(data : String) -> Option[String] {
-  match station_sys::read_file_strict(data + "/mesh/cloud.json") {
-    Ok(raw) => match base_codec::json_parse(raw.to_string()) { Ok(c) if matches_null(prop(c,"removed_at")) => optional(field(c,"workspace")); _ => None }
+  match host_native::cloud_snapshot(data) {
+    Ok(raw) => match base_codec::json_parse(raw.raw) { Ok(c) if matches_null(prop(c,"removed_at")) => optional(field(c,"workspace")); _ => None }
     Err(_) => None
   }
 }
@@ -232,7 +233,7 @@ fn Remoting::login_request(self : Remoting, req : host_mesh::PeerRequest, reques
         let k = login_sent_key(req.peer,login)
         match self.logins.sent.get(k) { Some(p) => self.logins.ended_sent.set(k,p); None => () }
         let _ = self.logins.sent.remove(k)
-        let _ = close_login_cards(self.db,login,login_now(),req.workspace,home_of(self.data).unwrap_or(""),session,Some(req.peer))
+        let _ = close_login_cards(self.db,login,login_now(),req.workspace,home_of(self.data).unwrap_or(""),session,Some(req.peer),on_rows=events_rows_sink(self.events))
       }
       self.notify(session,text)
       req.answer(Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([]),None)))
@@ -249,7 +250,7 @@ fn Remoting::logins_said(self : Remoting) -> Unit {
     match t {
       Here(chat,id,ended,text,ws) => {
         let sessions : Array[String] = if chat != "" { [chat] } else { [] }
-        if ended { for s in close_login_cards(self.db,id,login_now(),ws,home_of(self.data).unwrap_or(""),"",None) { if !sessions.contains(s) { sessions.push(s) } } }
+        if ended { for s in close_login_cards(self.db,id,login_now(),ws,home_of(self.data).unwrap_or(""),"",None,on_rows=events_rows_sink(self.events)) { if !sessions.contains(s) { sessions.push(s) } } }
         for s in sessions { self.notify(s,text) }
       }
       There(p,id,ended,text,from_id) => {
@@ -283,18 +284,18 @@ fn LoginCallbackJob::run(self : LoginCallbackJob, w : World) -> Unit {
   let addrs = match login_listener_addresses(w,self.stop,self.root_pid,self.port) {
     Ok(a) => a
     Err((st,msg)) => {
-      let g = self.relayed_gate.lock()
-      let _ = g.remove(self.login_id)
-      self.relayed_gate.unlock()
-      self.ask.answer(st,"application/json",base_codec::json_stringify(base_codec::json_obj([("error",base_codec::json_str(msg))])))
+      self.relayed_gate.with_lock(fn(g) {
+        let _ = g.remove(self.login_id)
+      })
+      self.ask.answer(st,"application/json",login_refused(st,msg).body)
       return
     }
   }
   let order = login_callback_order(addrs)
   if order.length() == 0 {
-    let g = self.relayed_gate.lock()
-    let _ = g.remove(self.login_id)
-    self.relayed_gate.unlock()
+    self.relayed_gate.with_lock(fn(g) {
+      let _ = g.remove(self.login_id)
+    })
     self.ask.answer(409,"application/json","{\"error\":\"the login command does not listen on a loopback address\"}")
     return
   }
@@ -327,7 +328,7 @@ fn Remoting::login_route(self : Remoting, pool : WaitPool, stop : host_runtime::
   let parts : Array[String] = []
   for p in path.split("/") { if p != "" { parts.push(p) } }
   let out = fn(status : Int, body : base_codec::Json) -> Option[Option[host_http::Reply]] { Some(Some(host_http::Reply::{status:status,body:base_codec::json_stringify(body)})) }
-  let no = fn(status : Int, why : String) -> Option[Option[host_http::Reply]] { out(status,base_codec::json_obj([("error",base_codec::json_str(why))])) }
+  let no = fn(status : Int, why : String) -> Option[Option[host_http::Reply]] { Some(Some(login_refused(status,why))) }
   if parts.length() == 1 && ask.method == "GET" {
     let all : Array[base_codec::Json] = []
     let listed : Array[String] = []
@@ -384,18 +385,19 @@ fn Remoting::login_route(self : Remoting, pool : WaitPool, stop : host_runtime::
       }
       _ => ()
     }
-    let g = self.logins.relayed_gate.lock()
-    let already = g.contains(id)
-    if !already { g.set(id,true) }
-    self.logins.relayed_gate.unlock()
+    let already = self.logins.relayed_gate.with_lock(fn(g) {
+      let already = g.contains(id)
+      if !already { g.set(id,true) }
+      already
+    })
     if already { return no(409,"this login's callback was relayed already") }
     let root_pid = match self.logins.procs.get(id) { Some(p) => p.child.pid(); None => 0 }
     let decoded_body = match cb_body_b64 { Some(b64) if b64 != "" => match base_codec::base64_decode(b64) { Some(b) => b.to_string(); None => "" }; _ => "" }
     let job = LoginCallbackJob::{stop:stop,box:box,login_id:id,by:by,root_pid:root_pid,relayed_gate:self.logins.relayed_gate,port:back.port,method:if back.post { "POST" } else { "GET" },path:cb_path,headers:ImmArray::from_array(filtered),body:decoded_body,ask:ask}
     if !pool.submit(Job::LoginCallback(job)) {
-      let g2 = self.logins.relayed_gate.lock()
-      let _ = g2.remove(id)
-      self.logins.relayed_gate.unlock()
+      self.logins.relayed_gate.with_lock(fn(g2) {
+        let _ = g2.remove(id)
+      })
       return no(503,"the station is busy; try again shortly")
     }
     return Some(None)

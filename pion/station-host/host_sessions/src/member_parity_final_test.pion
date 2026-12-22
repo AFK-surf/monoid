@@ -5,7 +5,7 @@ import "station_ops"
 import "station_sys"
 
 fn pft_viewer(role : String, ws : String, home : Bool = true) -> host_mesh::Viewer {
-  host_mesh::Viewer::{
+  host_mesh::Viewer::{ managed_by_org: false, org_mode: "",
     sub: "u-1",
     email: "alice@example.com",
     name: "Alice",
@@ -23,7 +23,7 @@ fn pft_words() -> host_upkeep::Words {
 }
 
 test "move.tool is in MOVE_SERVED and strip_station_arg strips only station" {
-  debug_assert(MOVE_SERVED.contains("move.tool"), "MOVE_SERVED must register move.tool")
+  debug_assert(base_codec::string_in(MOVE_SERVED, "move.tool"), "MOVE_SERVED must register move.tool")
   let raw = base_codec::json_obj([
     ("action", base_codec::json_str("plan")),
     ("station", base_codec::json_str("st-remote")),

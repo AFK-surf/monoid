@@ -1,0 +1,242 @@
+import "base_codec"
+import "crypto"
+import "station_replica"
+import "station_sys"
+
+// The backoff of a place that failed to be brought level, kept across restarts (station/src/replica/retry-gate.ts):
+// `<data>/replica/retry-gate.json` in Node's form, so a station handed over several times an hour, by either engine,
+// goes on waiting where it was instead of trying a place that does not answer again at RETRY_MS. Written only as a
+// place fails, or as one that failed goes well or is set anew: a station whose places all go well never writes it.
+//
+//   {"v":1,"entries":{"<ws>\ns3:<id>":{"tries":3,"nextAtMs":<wall ms>,"fp":"<sha256 hex>"},"<ws>\nstation:<peer>":...}}
+//
+// `fp` binds an S3 target's backoff to how it is set (`s3_retry_fingerprint`); no secret is kept, only its hash. A
+// wait read back is never longer than RETRY_MOST_MS from now, whichever way the clock moved; one more than a day past
+// is none. Shared by the copies' thread and the S3 worker, each entry written under the one lock.
+
+// An entry whose retry is more than this past is dropped.
+let RETRY_GATE_KEPT_MS : Int64 = 86400000L
+// Most entries kept: past it the ones due soonest go first.
+let RETRY_GATE_MOST : Int = 512
+
+pub struct RetryGate {
+  data : String
+  // Each key with its tries, when it is next due (wall clock ms) and the fingerprint it was kept for, in the order
+  // Node's object keeps them (one noted again goes last), so both engines write the same bytes.
+  entries : Mutex[Array[(String, Int, Int64, String)]]
+}
+
+fn retry_gate_file(data : String) -> String { data + "/replica/retry-gate.json" }
+
+// What an S3 target's backoff is bound to (retry-gate.ts `s3RetryFingerprint`): the SHA-256 hex of each field as
+// `<utf-8 bytes>:<value>\n`.
+pub fn s3_retry_fingerprint(target : station_replica::NormalizedS3Target) -> String {
+  let parts = if target.kind == "broker" {
+    [
+      "broker",
+      target.endpoint,
+      target.region,
+      target.broker_domain,
+      target.prefix,
+      if target.force_path_style { "path" } else { "vhost" },
+      target.broker_token,
+      "",
+      target.encryption_key,
+      if target.include_transcripts { "1" } else { "0" },
+    ]
+  } else {
+    [
+      target.endpoint,
+      target.region,
+      target.bucket,
+      target.prefix,
+      if target.force_path_style { "path" } else { "vhost" },
+      target.access_key_id,
+      target.secret_access_key,
+      target.encryption_key,
+      if target.include_transcripts { "1" } else { "0" },
+    ]
+  }
+  if !target.include_attachments { parts.push("no-attachments") }
+  let sb = StringBuilder::new()
+  for p in parts {
+    sb.write_string(p.to_bytes().length().to_string())
+    sb.write_string(":")
+    sb.write_string(p)
+    sb.write_string("\n")
+  }
+  crypto::sha256_hex(sb.to_string().to_bytes())
+}
+
+// Where `key` is in `m`, or -1.
+fn retry_gate_at(m : Array[(String, Int, Int64, String)], key : String) -> Int {
+  for i in 0..<m.length() {
+    if m[i].0 == key {
+      return i
+    }
+  }
+  -1
+}
+
+// `m` without the entry at `at`, the others in their order.
+fn retry_gate_without(m : Array[(String, Int, Int64, String)], at : Int) -> Unit {
+  let kept : Array[(String, Int, Int64, String)] = []
+  for i in 0..<m.length() {
+    if i != at {
+      kept.push(m[i])
+    }
+  }
+  m.clear()
+  for e in kept {
+    m.push(e)
+  }
+}
+
+// Drops entries more than a day past, then the soonest due while more than RETRY_GATE_MOST are kept.
+fn retry_gate_prune(m : Array[(String, Int, Int64, String)], now_ms : Int64) -> Unit {
+  let kept : Array[(String, Int, Int64, String)] = []
+  for e in m {
+    if now_ms - e.2 <= RETRY_GATE_KEPT_MS {
+      kept.push(e)
+    }
+  }
+  m.clear()
+  for e in kept {
+    m.push(e)
+  }
+  while m.length() > RETRY_GATE_MOST {
+    let mut soonest = 0
+    for i in 1..<m.length() {
+      if m[i].2 < m[soonest].2 {
+        soonest = i
+      }
+    }
+    retry_gate_without(m, soonest)
+  }
+}
+
+// One entry as Node writes it, or none where it is not whole.
+fn retry_gate_entry(e : base_codec::Json) -> Option[(Int, Int64, String)] {
+  let tries = match base_codec::json_get(e, "tries") {
+    Some(Num(d, _)) if d > 0.0 && d <= 2147483647.0 && d.to_int64().to_double() == d => d.to_int()
+    _ => return None
+  }
+  let next = match base_codec::json_get(e, "nextAtMs") {
+    Some(Num(d, _)) if d == d && d - d == 0.0 => d.to_int64()
+    _ => return None
+  }
+  let fp = match base_codec::json_get(e, "fp") {
+    Some(Str(s)) => s
+    _ => return None
+  }
+  Some((tries, next, fp))
+}
+
+// The table kept in `data`: none where the file is missing or not one.
+pub fn RetryGate::load(data : String, now_ms : Int64) -> RetryGate {
+  let entries : Array[(String, Int, Int64, String)] = []
+  let text = match station_sys::read_file_strict(retry_gate_file(data)) {
+    Ok(b) => b.to_string()
+    Err(_) => ""
+  }
+  match base_codec::json_parse(text) {
+    Ok(j) => {
+      let v1 = match base_codec::json_get(j, "v") {
+        Some(Num(v, _)) => v == 1.0
+        _ => false
+      }
+      match base_codec::json_get(j, "entries") {
+        Some(Obj(fields)) if v1 => {
+          for kv in fields {
+            let (key, e) = kv
+            match retry_gate_entry(e) {
+              Some((tries, next, fp)) => {
+                // (a key said twice is the last said, where it was first said, as JSON.parse keeps it)
+                let at = retry_gate_at(entries, key)
+                if at >= 0 {
+                  entries[at] = (key, tries, next, fp)
+                } else {
+                  entries.push((key, tries, next, fp))
+                }
+              }
+              None => ()
+            }
+          }
+        }
+        _ => ()
+      }
+    }
+    _ => ()
+  }
+  retry_gate_prune(entries, now_ms)
+  RetryGate::{ data: data, entries: Mutex::new(entries) }
+}
+
+// The backoff kept for `key` under `fp`: its tries and its retry, no later than RETRY_MOST_MS from now; none where it
+// is not kept, was kept for another `fp` or is more than a day past.
+pub fn RetryGate::get(self : RetryGate, key : String, fp : String, now_ms : Int64) -> Option[(Int, Int64)] {
+  let got = self.entries.with_lock(fn(m) {
+    let at = retry_gate_at(m, key)
+    if at >= 0 { Some((m[at].1, m[at].2, m[at].3)) } else { None }
+  })
+  match got {
+    Some((tries, next, kept)) if tries > 0 && kept == fp && now_ms - next <= RETRY_GATE_KEPT_MS => {
+      let most = now_ms + RETRY_MOST_MS
+      Some((tries, if next < most { next } else { most }))
+    }
+    _ => None
+  }
+}
+
+// `key` failed once more: its tries and next retry, twice as far as the last (up to RETRY_MOST_MS), kept.
+pub fn RetryGate::note_failure(self : RetryGate, key : String, fp : String, now_ms : Int64) -> (Int, Int64) {
+  let tries = match self.get(key, fp, now_ms) {
+    Some((t, _)) => t
+    None => 0
+  }
+  let wait = RETRY_MS * (1L << (if tries > 7 { 7 } else { tries }))
+  let next = now_ms + (if wait > RETRY_MOST_MS { RETRY_MOST_MS } else { wait })
+  self.entries.with_lock(fn(m) {
+    let at = retry_gate_at(m, key)
+    if at >= 0 {
+      retry_gate_without(m, at)
+    }
+    m.push((key, tries + 1, next, fp))
+    retry_gate_prune(m, now_ms)
+    self.save_locked(m)
+  })
+  (tries + 1, next)
+}
+
+// `key` went well: its backoff forgotten (nothing written where none was kept).
+pub fn RetryGate::note_success(self : RetryGate, key : String, now_ms : Int64) -> Unit {
+  self.clear(key, now_ms)
+}
+
+// `key`'s backoff forgotten: it is to be tried at once (set anew, or heard from).
+pub fn RetryGate::clear(self : RetryGate, key : String, now_ms : Int64) -> Unit {
+  self.entries.with_lock(fn(m) {
+    let at = retry_gate_at(m, key)
+    if at >= 0 {
+      retry_gate_without(m, at)
+      retry_gate_prune(m, now_ms)
+      self.save_locked(m)
+    }
+  })
+}
+
+// The table written whole in Node's form, atomically (under the lock: one writer at a time).
+fn RetryGate::save_locked(self : RetryGate, m : Array[(String, Int, Int64, String)]) -> Unit {
+  let fields : Array[(String, base_codec::Json)] = []
+  for e in m {
+    let (k, tries, next, fp) = e
+    fields.push((k, base_codec::json_obj([
+      ("tries", base_codec::json_int(tries)),
+      ("nextAtMs", base_codec::json_int64(next)),
+      ("fp", base_codec::json_str(fp)),
+    ])))
+  }
+  let payload = base_codec::json_stringify(base_codec::json_obj([("v", base_codec::json_int(1)), ("entries", base_codec::json_obj(fields))]))
+  let _ = station_sys::mkdir_p(self.data + "/replica")
+  let _ = station_sys::write_file_atomic(retry_gate_file(self.data), payload.to_bytes())
+}

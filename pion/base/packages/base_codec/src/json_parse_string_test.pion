@@ -90,8 +90,8 @@ fn jps_said(r : Option[String], pos : Int) -> String {
 }
 
 fn jps_same(src : String) -> Unit {
-  let a = JsonParser::{ s: src, n: src.length(), pos: 0, depth: 0 }
-  let b = JsonParser::{ s: src, n: src.length(), pos: 0, depth: 0 }
+  let a = JsonParser::of(src)
+  let b = JsonParser::of(src)
   let before = jps_said(jps_before(a), a.pos)
   let now = jps_said(b.parse_string(), b.pos)
   jps_must(before == now, json_stringify(json_str(src)) + ": " + before + " became " + now)

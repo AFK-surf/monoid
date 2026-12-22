@@ -1,0 +1,162 @@
+// What is kept of usage groups' past days stays where nothing of them changed (readops_local usage_groups_cache.pion):
+// a session deleted by the store (its triggers too), past an entry's most groups (the newest days and today's stay),
+// and many sessions made between two reads. Every ask gives what reading it all gives.
+import "base_codec"
+import "readops_local"
+import "sql_db"
+import "station_store"
+
+/// The 32-day store of `ugc_store` as the station opens it (`station_store::Store`), with `n` more sessions (workspace
+/// W, the home one, another, in turn) each with calls on past days, to be deleted.
+fn ugr_store(w : World, tag : String, n : Int) -> station_store::Store {
+  let db = ugc_store(w, tag)
+  let path = db.path()
+  db.close()
+  let st = match station_store::Store::open(path) { Ok(s) => s; Err(e) => panic(e.message) }
+  let _ = st.db.exec("PRAGMA synchronous = OFF;")
+  for i in 0..<n {
+    let key = "del-" + i.to_string()
+    ugc_session(st.db, key, if i % 3 == 0 { Some("W") } else if i % 3 == 1 { None } else { Some("O") })
+    for d in [2, 9, 17, 30] {
+      ugc_call(st.db, key + "-" + d.to_string(), ugc_midnight(d.to_int64(), 0L) + 3600000L + i.to_int64() * 61000L, key, "claude-opus-5-5", i + d)
+    }
+  }
+  readops_local::clear_usage_groups_cache()
+  st
+}
+
+test "usage_groups_cache: a session the store deletes keeps every past day kept and reads as reading it all gives" (w : World) {
+  let st = ugr_store(w, "ugr-delete", 6)
+  let db = st.db
+  let top = readops_local::i64_top()
+  let offs = [0L, 480L]
+  for off in offs {
+    for v in ugc_viewers() {
+      let what = ugc_viewer_name(v) + " at " + off.to_string()
+      let (f, d, _, _) = ugc_agrees(db, ugc_midnight(0L, off), top, off, v, ugc_today_q(off), what + " cold")
+      debug_assert(f == 1 && d == UGC_TODAY.to_int(), what + ": 31 days filled once")
+    }
+  }
+  for i in 0..<6 {
+    let key = "del-" + i.to_string()
+    let hgen = sql_db::usage_15m_hist_gen()
+    let sgen = sql_db::usage_15m_sess_gen()
+    match st.delete_session(key) {
+      Ok(true) => ()
+      Ok(false) => panic(key + ": not deleted")
+      Err(e) => panic(key + ": " + e.message)
+    }
+    debug_assert(sql_db::usage_15m_hist_gen() == hgen && sql_db::usage_15m_sess_gen() == sgen, key + ": no usage generation moved")
+    debug_assert(db.first("SELECT 1 FROM sessions WHERE key = ?1", [base_codec::json_str(key)]) is Ok(None), key + ": gone")
+    debug_assert(db.first("SELECT 1 FROM usage_15m WHERE session = ?1 LIMIT 1", [base_codec::json_str(key)]) is Ok(Some(_)), key + ": its calls stay")
+    for off in offs {
+      for v in ugc_viewers() {
+        let what = key + " " + ugc_viewer_name(v) + " at " + off.to_string()
+        let (f, d, h, past) = ugc_agrees(db, ugc_midnight(0L, off), top, off, v, ugc_today_q(off), what)
+        debug_assert(f == 0 && d == 0 && h == 1 && past == 0, what + ": every past day kept, " + f.to_string() + " " + h.to_string())
+      }
+    }
+  }
+  st.db.close()
+}
+
+test "usage_groups_cache: more past groups than were the most before are kept whole, a call of today reading no past day" (w : World) {
+  let db = ugc_store(w, "ugr-wide")
+  // 20,000 groups over the 31 past days (each call its own model), more than 16,384.
+  let seeded = db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+    // ugc_call with n = i. Keep the same insertion order and fire all usage triggers.
+    let rows = t.run(
+      "WITH RECURSIVE seq(i) AS (VALUES(0) UNION ALL SELECT i+1 FROM seq WHERE i<19999) " +
+      "INSERT INTO usage (id,at,session,runtime,thread,person,profile,model,fast,input,cache_read,cache_write,cache_write_long,output,calls) " +
+      "SELECT 'wide-'||i,?1+(i%31)*?2+7200000+(i/31)*1000,'sw','claude'," +
+      "CASE WHEN i%4!=0 THEN i%3 END,CASE WHEN i%5!=0 THEN 'p'||(i%2) END," +
+      "CASE WHEN i%3=0 THEN '' ELSE 'cc' END,'m-'||i,i%2,10+i,i*7,3,1,i+1,1 FROM seq",
+      [sql_db::int64_to_json(ugc_midnight(0L, 0L)), sql_db::int64_to_json(UGC_DAY_MS)],
+    )?
+    debug_assert(rows == 20000, "seed all wide calls")
+    Ok(())
+  })
+  debug_assert(seeded.is_ok(), "seeded")
+  let top = readops_local::i64_top()
+  let from = ugc_midnight(0L, 0L)
+  let past_q = ugc_today_q(0L)
+  readops_local::clear_usage_groups_cache()
+  let (f0, d0, _, _) = ugc_agrees(db, from, top, 0L, None, past_q, "wide cold")
+  debug_assert(f0 == 1 && d0 == UGC_TODAY.to_int(), "31 days filled once")
+  debug_assert(readops_local::usage_groups_kept_rows() > 20000, "kept whole: " + readops_local::usage_groups_kept_rows().to_string())
+  for i in 0..<3 {
+    ugc_record(db, ugc_write("wide-today-" + i.to_string(), (ugc_midnight(UGC_TODAY, 0L) + 50000000L + i.to_int64() * 1000L).to_double(), 7.0, 0.0))
+    let (f, d, h, past) = ugc_agrees(db, from, top, 0L, None, past_q, "wide warm " + i.to_string())
+    debug_assert(f == 0 && d == 0 && h >= 1 && past == 0, "no past day read again: " + f.to_string() + " " + past.to_string())
+  }
+  db.close()
+}
+
+/// The scans of `usage_15m` an ask ran from today's first quarter on.
+fn ugr_today_scans(scans : Array[(Int64, Int64)], today_q : Int64) -> Int {
+  let mut n = 0
+  for s in scans { if s.0 >= today_q { n += 1 } }
+  n
+}
+
+test "usage_groups_cache: past an entry's most groups the newest days and today's stay" (w : World) {
+  let db = ugc_store(w, "ugr-trim")
+  let top = readops_local::i64_top()
+  let from = ugc_midnight(0L, 0L)
+  let past_q = ugc_today_q(0L)
+  let today_q = ugc_today_q(0L)
+  readops_local::set_usage_groups_cache_rows(40, 0)
+  readops_local::clear_usage_groups_cache()
+  let (f0, d0, _, _) = ugc_agrees(db, from, top, 0L, None, past_q, "trim cold")
+  debug_assert(f0 == 1 && d0 == UGC_TODAY.to_int(), "31 days filled once")
+  let kept0 = readops_local::usage_groups_kept_rows()
+  debug_assert(kept0 > 0 && kept0 <= 40 + 8192, "within the most: " + kept0.to_string())
+  // The last 4 days, as kept: read from what is kept alone.
+  for _ in 0..<2 {
+    let (f, d, h, past) = ugc_agrees(db, ugc_midnight(UGC_TODAY - 4L, 0L), top, 0L, None, past_q, "trim newest days")
+    debug_assert(f == 0 && d == 0 && h == 1 && past == 0, "the newest days kept: " + f.to_string() + " " + h.to_string())
+  }
+  // All 31: one scan of the oldest days let go of, fewer than 31, and none of today's quarters.
+  let (s1, f1, d1, _) = ugc_scans(db, from, top, 0L, None, "trim whole")
+  debug_assert(f1 == 1 && d1 > 0 && d1 < UGC_TODAY.to_int() && s1.length() == 1 && ugr_today_scans(s1, today_q) == 0, "the oldest alone read again: " + d1.to_string() + " " + s1.length().to_string())
+  // A day later: the newest days still read from what is kept, yesterday once.
+  ugc_record(db, ugc_write("trim-tmr", (ugc_midnight(UGC_TODAY + 1L, 0L) + 60000L).to_double(), 5.0, 0.0))
+  let tmr_q = ugc_midnight(UGC_TODAY + 1L, 0L) / 900000L
+  let (_, fy, dy, _) = ugc_scans(db, ugc_midnight(UGC_TODAY - 3L, 0L), top, 0L, None, "trim a day later")
+  debug_assert(fy == 1 && dy == 1, "yesterday alone read: " + fy.to_string() + " " + dy.to_string())
+  let (f2, d2, h2, past2) = ugc_agrees(db, ugc_midnight(UGC_TODAY - 3L, 0L), top, 0L, None, tmr_q, "trim a day later warm")
+  debug_assert(f2 == 0 && d2 == 0 && h2 == 1 && past2 == 0, "then kept")
+  // No past day within the most: today's quarters are still kept.
+  readops_local::set_usage_groups_cache_rows(1, 0)
+  readops_local::clear_usage_groups_cache()
+  let tq = ugc_midnight(UGC_TODAY + 1L, 0L) / 900000L
+  let _ = ugc_scans(db, from, top, 0L, None, "no day fits cold")
+  debug_assert(readops_local::usage_groups_kept_entries() == 1, "today's kept")
+  let (s3, f3, _, _) = ugc_scans(db, from, top, 0L, None, "no day fits warm")
+  debug_assert(f3 == 1 && ugr_today_scans(s3, tq) == 0, "today's quarters not read again: " + ugr_today_scans(s3, tq).to_string())
+  readops_local::set_usage_groups_cache_rows(0, 0)
+  db.close()
+}
+
+test "usage_groups_cache: 100 sessions made between two reads keep every past day, 257 read it again" (w : World) {
+  let db = ugc_store(w, "ugr-many")
+  let top = readops_local::i64_top()
+  let from = ugc_midnight(0L, 0L)
+  let past_q = ugc_today_q(0L)
+  let v_w = Some(readops_local::Viewer::{ workspace: "W", home: false })
+  readops_local::clear_usage_groups_cache()
+  let _ = ugc_agrees(db, from, top, 0L, v_w, past_q, "many cold")
+  let hgen = sql_db::usage_15m_hist_gen()
+  for i in 0..<100 { ugc_session(db, "many-" + i.to_string(), Some("W")) }
+  debug_assert(sql_db::usage_15m_hist_gen() == hgen, "no past usage groups' generation moved")
+  let (f1, d1, h1, past1) = ugc_agrees(db, from, top, 0L, v_w, past_q, "after 100 sessions")
+  debug_assert(f1 == 0 && d1 == 0 && h1 == 1 && past1 == 0, "every past day kept: " + f1.to_string())
+  ugc_call(db, "c-many-orphan", ugc_midnight(UGC_TODAY - 3L, 0L) + 5000L, "many-late-0", "claude-opus-5-5", 2)
+  let (_, _, _, _) = ugc_agrees(db, from, top, 0L, v_w, past_q, "after an orphan call")
+  for i in 0..<257 { ugc_session(db, "many-late-" + i.to_string(), Some("W")) }
+  let (f2, _, h2, _) = ugc_agrees(db, from, top, 0L, v_w, past_q, "after 257 sessions")
+  debug_assert(f2 == 1 && h2 == 0, "read again past the most named")
+  let (f3, _, h3, p3) = ugc_agrees(db, from, top, 0L, v_w, past_q, "warm after 257")
+  debug_assert(f3 == 0 && h3 == 1 && p3 == 0, "kept again")
+  db.close()
+}

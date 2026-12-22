@@ -1,0 +1,280 @@
+// `legacy_ws_other_query`: the cross-workspace candidates of `verify_legacy_workspace_db` read by ranges of
+// `sessions_of_ws` (no `SCAN sessions` on the production schema), the same rows as the expression it replaced
+// (`COALESCE(NULLIF(ws, ''), home_ws) != eff_ws`) for every kind of `ws`, with the index and without it.
+
+import "base_codec"
+import "host_shim"
+import "sql_db"
+import "station_jobs"
+import "station_store"
+import "station_sys"
+
+/// The statement `legacy_ws_other_query` replaced, kept here as the reference its rows are held to.
+let LWI_OLD_SQL : String = "SELECT workspace FROM sessions WHERE workspace != '' AND COALESCE(NULLIF(ws, ''), ?1) != ?2 AND (workspace = ?3 OR substr(workspace, 1, ?4) = ?5 OR (length(workspace) < ?6 AND substr(?3, 1, length(workspace) + 1) = workspace || '/') OR workspace = ?7 OR substr(workspace, 1, ?8) = ?9 OR (length(workspace) < ?10 AND substr(?7, 1, length(workspace) + 1) = workspace || '/')) LIMIT 1001"
+
+/// `(home_ws, sess_ws)`: the same workspace, a session with none, another one, a station with none, and a
+/// station with none whose session has one.
+let LWI_COMBOS : Array[(String, String)] = [("ws-a", "ws-a"), ("ws-a", ""), ("ws-a", "ws-b"), ("", ""), ("", "ws-b")]
+
+/// Every kind of `ws` a row can have (`None` is NULL), `ws-0` below `ws-a` and `ws-b` above it.
+let LWI_WS : Array[Option[String]] = [None, Some(""), Some("ws-0"), Some("ws-a"), Some("ws-b")]
+
+fn lwi_must(ok : Bool, what : String) -> Unit {
+  if !ok { panic(what) }
+}
+
+fn lwi_dir(prefix : String) -> String {
+  let dir = station_sys::tmpdir() + "/" + prefix + "-" + host_shim::pid().to_string() + "-" + clock_monotonic_us().to_string()
+  lwi_must(station_sys::mkdir_p(dir), "mkdir_p " + dir)
+  dir
+}
+
+fn lwi_ws_json(ws : Option[String]) -> base_codec::Json {
+  match ws { Some(w) => base_codec::json_str(w); None => base_codec::json_null() }
+}
+
+/// Whether a row of `ws` is another workspace's, as the replaced expression says.
+fn lwi_is_other(ws : Option[String], home_ws : String, eff_ws : String) -> Bool {
+  let w = match ws { Some(v) if v != "" => v; _ => home_ws }
+  w != eff_ws
+}
+
+fn lwi_eff(home_ws : String, sess_ws : String) -> String {
+  if sess_ws != "" { sess_ws } else { home_ws }
+}
+
+fn lwi_plan(db : sql_db::Db, sql : String, n : Int) -> String {
+  let params : Array[base_codec::Json] = []
+  for i in 0..<n { params.push(if i == 2 || i == 4 || i == 6 || i == 8 { base_codec::json_int(1) } else { base_codec::json_str("x") }) }
+  let rows = match db.all("EXPLAIN QUERY PLAN " + sql, params) {
+    Ok(rs) => rs
+    Err(e) => panic("plan failed: " + e.message + " sql=" + sql)
+  }
+  let parts : Array[String] = []
+  for r in rows { parts.push(text_column(r, "detail")) }
+  parts.join(" | ")
+}
+
+fn lwi_new_params(eff_ws : String, trimmed : String, canon : String) -> Array[base_codec::Json] {
+  let tc = if trimmed.ends_with("/") { trimmed } else { trimmed + "/" }
+  let cc = if canon.ends_with("/") { canon } else { canon + "/" }
+  [
+    base_codec::json_str(eff_ws), base_codec::json_str(trimmed), base_codec::json_int(tc.length()), base_codec::json_str(tc),
+    base_codec::json_int(trimmed.length()), base_codec::json_str(canon), base_codec::json_int(cc.length()), base_codec::json_str(cc),
+    base_codec::json_int(canon.length()),
+  ]
+}
+
+fn lwi_old_params(home_ws : String, eff_ws : String, trimmed : String, canon : String) -> Array[base_codec::Json] {
+  let tc = if trimmed.ends_with("/") { trimmed } else { trimmed + "/" }
+  let cc = if canon.ends_with("/") { canon } else { canon + "/" }
+  [
+    base_codec::json_str(home_ws), base_codec::json_str(eff_ws), base_codec::json_str(trimmed), base_codec::json_int(tc.length()),
+    base_codec::json_str(tc), base_codec::json_int(trimmed.length()), base_codec::json_str(canon), base_codec::json_int(cc.length()),
+    base_codec::json_str(cc), base_codec::json_int(canon.length()),
+  ]
+}
+
+/// The workspaces a statement reads, sorted, and the VM steps the meter counted for it.
+fn lwi_rows(db : sql_db::Db, sql : String, params : Array[base_codec::Json]) -> (Array[String], Int) {
+  let out : Array[String] = []
+  let mut steps = -1
+  db.set_query_observer(Some(fn(_sql : String, _p : Array[base_codec::Json], _rows : Int, vm : Int) -> Unit { steps = vm }))
+  match db.each_row(sql, params, fn(cur : sql_db::RowCursor) -> Unit { out.push(cur.str(0)) }) {
+    Ok(_) => ()
+    Err(e) => panic("query failed: " + e.message + " sql=" + sql)
+  }
+  db.set_query_observer(None)
+  out.sort()
+  (out, steps)
+}
+
+fn lwi_minimal_db(root : String) -> sql_db::Db {
+  let db = match sql_db::Db::create(root + "/test.db") { Ok(d) => d; Err(e) => panic(e.message) }
+  let _ = db.exec("PRAGMA synchronous = OFF;")
+  lwi_must(db.exec("CREATE TABLE sessions (key TEXT PRIMARY KEY, ws TEXT, workspace TEXT, cwd TEXT)").is_ok(), "create sessions")
+  lwi_must(db.exec("CREATE INDEX sessions_of_ws ON sessions (COALESCE(ws, ''), key)").is_ok(), "create sessions_of_ws")
+  db
+}
+
+fn lwi_put(db : sql_db::Db, key : String, ws : Option[String], workspace : String) -> Unit {
+  match db.run("INSERT INTO sessions(key, ws, workspace, cwd) VALUES(?1, ?2, ?3, NULL)", [base_codec::json_str(key), lwi_ws_json(ws), base_codec::json_str(workspace)]) {
+    Ok(_) => ()
+    Err(e) => panic("insert " + key + ": " + e.message)
+  }
+}
+
+fn lwi_put_many(db : sql_db::Db, prefix : String, n : Int, ws : Option[String], workspace : (Int) -> String) -> Unit {
+  let done = db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+    for i in 0..<n {
+      let _ = t.run("INSERT INTO sessions(key, ws, workspace, cwd) VALUES(?1, ?2, ?3, NULL)", [base_codec::json_str(prefix + i.to_string()), lwi_ws_json(ws), base_codec::json_str(workspace(i))])?
+    }
+    Ok(())
+  })
+  lwi_must(done.is_ok(), "bulk insert " + prefix)
+}
+
+/// Every combination, with the index or after it was dropped: the old and new statements read the same rows, and
+/// `verify_legacy_workspace_db` refuses exactly the other workspaces' equal, inner and outer paths.
+fn lwi_matrix(with_index : Bool) -> Unit {
+  let root = lwi_dir(if with_index { "lwi-matrix" } else { "lwi-matrix-noidx" })
+  let me = root + "/sessions/chat/c-me/workspace"
+  let parent = root + "/sessions/chat/c-me"
+  let child = me + "/sub"
+  let unrelated = root + "/sessions/chat/c-elsewhere/workspace"
+  lwi_must(station_sys::mkdir_p(me), "mkdir me")
+  lwi_must(station_sys::mkdir_p(unrelated), "mkdir unrelated")
+  let canon = station_sys::realpath(me).unwrap_or(me)
+  let db = lwi_minimal_db(root)
+  if !with_index {
+    lwi_must(db.exec("DROP INDEX sessions_of_ws").is_ok(), "drop sessions_of_ws")
+  }
+  let label = if with_index { "[indexed] " } else { "[no index] " }
+  for combo in LWI_COMBOS {
+    let (home_ws, sess_ws) = combo
+    let eff_ws = lwi_eff(home_ws, sess_ws)
+    let tag = label + "home=" + home_ws + " sess=" + sess_ws + ": "
+    // 1. Old and new statements read the same rows over every kind of ws and path at once.
+    lwi_must(db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+      t.exec("DELETE FROM sessions")?
+      for wi in 0..<LWI_WS.length() {
+        let ws = LWI_WS[wi]
+        lwi_put(t, "eq-" + wi.to_string(), ws, me)
+        lwi_put(t, "in-" + wi.to_string(), ws, child)
+        lwi_put(t, "out-" + wi.to_string(), ws, parent)
+        lwi_put(t, "un-" + wi.to_string(), ws, unrelated)
+        lwi_put(t, "empty-" + wi.to_string(), ws, "")
+      }
+      Ok(())
+    }).is_ok(), "seed combo")
+    let (old_rows, _) = lwi_rows(db, LWI_OLD_SQL, lwi_old_params(home_ws, eff_ws, me, canon))
+    let (new_rows, _) = lwi_rows(db, legacy_ws_other_query(eff_ws, home_ws), lwi_new_params(eff_ws, me, canon))
+    lwi_must(old_rows.join("\n") == new_rows.join("\n"), tag + "rows differ: old=" + old_rows.join(",") + " new=" + new_rows.join(","))
+    let mut expected = 0
+    for ws in LWI_WS { if lwi_is_other(ws, home_ws, eff_ws) { expected = expected + 3 } }
+    lwi_must(new_rows.length() == expected, tag + "expected " + expected.to_string() + " rows, got " + new_rows.length().to_string())
+    // 2. One row at a time: refused exactly where it is another workspace's and its path collides.
+    for wi in 0..<LWI_WS.length() {
+      let ws = LWI_WS[wi]
+      let other = lwi_is_other(ws, home_ws, eff_ws)
+      for p in [(me, "equal"), (child, "inner"), (parent, "outer"), (unrelated, "unrelated")] {
+        lwi_must(db.exec("DELETE FROM sessions").is_ok(), "clear")
+        lwi_put(db, "row", ws, p.0)
+        let res = verify_legacy_workspace_db(db, me, root, sess_ws, home_ws)
+        let want_err = other && p.1 != "unrelated"
+        let ws_name = match ws { Some(v) => "'" + v + "'"; None => "NULL" }
+        match res {
+          Ok(c) => {
+            lwi_must(!want_err, tag + "ws=" + ws_name + " " + p.1 + " path must fail closed")
+            lwi_must(c == canon, tag + "canonical path")
+          }
+          Err(e) => lwi_must(want_err, tag + "ws=" + ws_name + " " + p.1 + " path must pass, got " + e)
+        }
+      }
+    }
+    // 3. Over 1000 sessions: unrelated ones of another workspace and this one's own at the same path pass;
+    // colliding ones of another workspace hit the cap.
+    lwi_must(db.exec("DELETE FROM sessions").is_ok(), "clear")
+    lwi_put_many(db, "bulk-un-", 1001, Some("ws-0"), fn(i : Int) -> String { root + "/sessions/chat/c-bulk-" + i.to_string() + "/workspace" })
+    let own : Option[String] = if eff_ws == "" { None } else { Some(eff_ws) }
+    lwi_put_many(db, "bulk-own-", 1001, own, fn(_i : Int) -> String { me })
+    match verify_legacy_workspace_db(db, me, root, sess_ws, home_ws) {
+      Ok(c) => lwi_must(c == canon, tag + "canonical path with 2002 rows")
+      Err(e) => panic(tag + "1001 unrelated + 1001 own rows must pass: " + e)
+    }
+    lwi_put_many(db, "bulk-hit-", 1001, Some("ws-0"), fn(i : Int) -> String { me + "/n" + i.to_string() })
+    match verify_legacy_workspace_db(db, me, root, sess_ws, home_ws) {
+      Ok(_) => panic(tag + "1001 colliding rows must hit the cap")
+      Err(e) => lwi_must(e == "fail-closed: cross-workspace candidate rows exceeded safety cap", tag + "cap error, got " + e)
+    }
+  }
+  db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(root)
+}
+
+test "legacy_ws indexed: every combination reads the rows the replaced expression read, refused exactly as before" (w : World) {
+  station_sys::set_world(w)
+  lwi_matrix(true)
+}
+
+test "legacy_ws indexed: without sessions_of_ws the same rows pass and fail closed" (w : World) {
+  station_sys::set_world(w)
+  lwi_matrix(false)
+}
+
+test "legacy_ws indexed: the production schema plans every case by sessions_of_ws, no SCAN sessions" {
+  let st = match station_store::Store::open("") { Ok(s) => s; Err(e) => panic(e.message) }
+  for combo in [("", ""), ("ws-a", "ws-a"), ("ws-a", "ws-b")] {
+    let sql = legacy_ws_other_query(lwi_eff(combo.0, combo.1), combo.0)
+    if combo.1 == "ws-b" {
+      lwi_must(sql.contains("COALESCE(ws, '') < ?1") && !sql.contains("> ''"), "another workspace than home reads below and above: " + sql)
+    }
+    let plan = lwi_plan(st.db, sql, 9)
+    lwi_must(plan.contains("sessions_of_ws"), "plan uses sessions_of_ws: " + plan)
+    lwi_must(!plan.contains("SCAN sessions"), "plan scans no sessions: " + plan)
+  }
+  let old_plan = lwi_plan(st.db, LWI_OLD_SQL, 10)
+  lwi_must(old_plan.contains("SCAN sessions"), "the replaced statement scanned sessions: " + old_plan)
+  st.db.close()
+}
+
+test "legacy_ws indexed: bench 1,500 home sessions (50 with no ws) and 3 others, old vs new" (w : World) {
+  station_sys::set_world(w)
+  let root = lwi_dir("lwi-bench")
+  let st = match station_store::Store::open(root + "/stillfail.db") { Ok(s) => s; Err(e) => panic(e.message) }
+  let db = st.db
+  let _ = db.exec("PRAGMA synchronous = OFF;")
+  let me = root + "/sessions/chat/c-me/workspace"
+  lwi_must(station_sys::mkdir_p(me), "mkdir me")
+  let canon = station_sys::realpath(me).unwrap_or(me)
+  let done = db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+    let _ = t.run(
+      "WITH RECURSIVE seq(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM seq WHERE i + 1 < 1503) " +
+      "INSERT INTO sessions(key,ws,connect,scope,runtime,profile,workspace,token,created_at,last_active_at) " +
+      "SELECT 'chat:c-' || i, CASE WHEN i = 1500 THEN 'ws-0' WHEN i = 1501 THEN 'ws-b' WHEN i = 1502 THEN 'ws-c' WHEN i < 50 THEN NULL ELSE 'ws-a' END, " +
+      "'ember','thread','claude','cc', ?1 || '/sessions/chat/c-' || i || '/workspace', 'chat:c-' || i, 1, 1 FROM seq",
+      [base_codec::json_str(root)],
+    )?
+    Ok(())
+  })
+  lwi_must(done.is_ok(), "bench insert")
+  let bench_out = station_sys::env_get("LEGACY_WS_BENCH_OUT").unwrap_or("")
+  let rounds = if bench_out != "" { 200 } else { 0 }
+  let report : Array[String] = []
+  for combo in [("ws-a", "ws-a"), ("ws-a", "ws-b"), ("", "")] {
+    let (home_ws, sess_ws) = combo
+    let eff_ws = lwi_eff(home_ws, sess_ws)
+    let old_sql = LWI_OLD_SQL
+    let new_sql = legacy_ws_other_query(eff_ws, home_ws)
+    let old_p = lwi_old_params(home_ws, eff_ws, me, canon)
+    let new_p = lwi_new_params(eff_ws, me, canon)
+    let (old_rows, old_steps) = lwi_rows(db, old_sql, old_p)
+    let (new_rows, new_steps) = lwi_rows(db, new_sql, new_p)
+    lwi_must(old_rows.join("\n") == new_rows.join("\n"), "bench rows equal")
+    if rounds > 0 {
+      let t0 = clock_monotonic_us()
+      for _ in 0..<rounds { let _ = lwi_rows(db, old_sql, old_p) }
+      let t1 = clock_monotonic_us()
+      for _ in 0..<rounds { let _ = lwi_rows(db, new_sql, new_p) }
+      let t2 = clock_monotonic_us()
+      let old_us = (t1 - t0).to_double() / rounds.to_double()
+      let new_us = (t2 - t1).to_double() / rounds.to_double()
+      report.push(
+        "bench legacy_ws home=" + home_ws + " sess=" + sess_ws + ": vm steps old=" + old_steps.to_string() + " new=" + new_steps.to_string() +
+        " (" + ((new_steps - old_steps).to_double() * 100.0 / old_steps.to_double()).to_string() + "%), us/query old=" + old_us.to_string() +
+        " new=" + new_us.to_string() + " (" + ((new_us - old_us) * 100.0 / old_us).to_string() + "%)",
+      )
+      report.push("  old plan: " + lwi_plan(db, old_sql, 10))
+      report.push("  new plan: " + lwi_plan(db, new_sql, 9))
+    }
+    lwi_must(old_steps > 0 && new_steps >= 0, "meter counted steps")
+    // The home workspace's 1,500 rows are never stepped through: a tenth of the old steps at most.
+    if eff_ws == home_ws && eff_ws != "" { lwi_must(new_steps * 10 < old_steps, "new steps a tenth of the old at most") }
+  }
+  // (timings are not held to anything: `LEGACY_WS_BENCH_OUT` names a file the figures are written to, for a person)
+  if bench_out != "" {
+    lwi_must(station_sys::write_file_atomic(bench_out, (report.join("\n") + "\n").to_bytes()), "write bench report")
+  }
+  db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(root)
+}

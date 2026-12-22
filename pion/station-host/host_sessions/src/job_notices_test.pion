@@ -1,7 +1,13 @@
+import "host_http"
+import "host_runtime"
+import "station_sys"
 import "base_codec"
 import "sql_db"
 import "station_jobs"
 import "station_store"
+import "job_runs"
+import "readops_local"
+import "builders_core"
 
 fn notices_store() -> sql_db::Db {
   let db = match sql_db::Db::create(":memory:") { Ok(d) => d; Err(e) => panic(e.message) }
@@ -19,7 +25,8 @@ fn entries_count(db : sql_db::Db) -> Int {
   }
 }
 
-test "a watch's words and a job's end are station notices for the agent, never entries of its chat" {
+test "a watch's words and a job's end are station notices for the agent, never entries of its chat" (w : World) {
+  station_sys::set_world(w)
   let db = notices_store()
   let dir = scratch("job-notices")
   let job = station_store::JobRecord::{
@@ -31,8 +38,7 @@ test "a watch's words and a job's end are station notices for the agent, never e
   let said : Array[String] = []
   let jobs = station_jobs::JobManager::new(dir,station_jobs::sys_fs(),station_jobs::real_proc_backend(),"",jobs_tell(db,notices,fn(e : String) -> Unit { said.push(e) }),fn(_ : station_jobs::JobRecord) -> Unit {})
   let record = stored_job(job)
-  jobs.jobs.set(record.id,record)
-  jobs.token_to_job.set(record.token,record.id)
+  let _ = jobs.load_from_store(record)
   let before = entries_count(db)
   let answer = job_notice_at(db,jobs,"Bearer tok-1","  the run went green  ",50L)
   debug_assert(answer.status == 200,answer.body)
@@ -82,4 +88,538 @@ test "the live status follows the last message a person can see, a letter before
   debug_assert(lb.length() == 1 && lb[0].trigger_ts == "" && base_codec::json_stringify(lb[0].live_thread) == "null","none followed")
   db.close()
   only.close()
+}
+
+fn runs_of(db : sql_db::Db, job : String) -> Array[Map[String,base_codec::Json]] {
+  match db.all("SELECT id,trigger_kind,outcome,summary,turn_id,bound_at,message_seq,trigger_text,ended_at FROM job_runs WHERE job_id=? ORDER BY started_at DESC, rowid DESC",[base_codec::json_str(job)]) { Ok(r) => r; Err(e) => panic(e.message) }
+}
+
+fn insert_turn(db : sql_db::Db, id : String, at : Int64, need~ : String = "") -> Unit {
+  debug_assert(db.run("INSERT INTO turns(id,session_key,kind,started_at,need) VALUES(?,'live','input',?,?)",[base_codec::json_str(id),sql_db::int64_to_json(at),base_codec::json_str(need)]).is_ok(),"turn")
+}
+
+// Turn `turn` ends `outcome` saying `declared`: what its statement settles (actor_store `endTurn`), then ended.
+fn end_turn(db : sql_db::Db, turn : String, outcome : String, detail : Option[String], declared : Option[String], at : Int64) -> Array[String] {
+  let jobs = match job_runs::job_runs_turn_ended(job_runs::RunsDb::of(db),turn,outcome,detail,declared,at) { Ok(j) => j; Err(e) => panic(e.message) }
+  debug_assert(db.run("UPDATE turns SET ended_at=?2, outcome=?3, declared=?4 WHERE id=?1",[base_codec::json_str(turn),sql_db::int64_to_json(at),base_codec::json_str(outcome),match declared { Some(d) => base_codec::json_str(d); None => base_codec::json_null() }]).is_ok(),"ended")
+  jobs
+}
+
+fn take_notices(db : sql_db::Db, notices : InboxNotices, turn : String, at : Int64) -> Unit {
+  let upto = match notices.pending.get("live") { Some(ns) if ns.length() > 0 => ns[ns.length() - 1].id; _ => 0L }
+  let pending = PendingInput::{deliveries:[],choices:[],widgets:[],moved:false,notices_upto:upto,newest:""}
+  debug_assert(commit_pending_input(db,notices,"live",pending,at,turn=turn).is_ok(),"taken")
+}
+
+fn agent_posts(db : sql_db::Db, thread : Int, n : Int, text : String, at : Int64) -> Unit {
+  debug_assert(db.run("INSERT INTO entries(thread,n,ts,kind,author_kind,author,text,at) VALUES(?1,?2,?5,'message','agent','live',?3,?4)",[base_codec::json_int(thread),base_codec::json_int(n),base_codec::json_str(text),sql_db::int64_to_json(at),base_codec::json_str("1." + n.to_string())]).is_ok(),"post")
+}
+
+fn watch_jobs(db : sql_db::Db, dir : String, id : String, token : String, notices : InboxNotices) -> station_jobs::JobManager {
+  let job = station_store::JobRecord::{
+    id:id,session_key:"live",name:"reflect",command:"true",cwd:dir,port:None,token:token,state:"running",pgid:None,
+    exit_code:None,started_at:1L,ended_at:None,restarts:0L,log:dir+"/"+id+".log",watch:true,queued:None,screen:None,size:None,small:None,ran_at:None,
+  }
+  debug_assert(station_store::insert_job(db,job).is_ok(),"job kept")
+  let jobs = station_jobs::JobManager::new(dir,station_jobs::sys_fs(),station_jobs::real_proc_backend(),"",jobs_tell(db,notices,fn(_ : String) -> Unit {}),fn(_ : station_jobs::JobRecord) -> Unit {})
+  let _ = jobs.load_from_store(stored_job(job))
+  jobs
+}
+
+test "a watch's notify opens a run bound to the turn its notice is handed to; that turn's end says what came of it" (w : World) {
+  station_sys::set_world(w)
+  let db = notices_store()
+  let notices = InboxNotices::new()
+  let jobs = watch_jobs(db,scratch("job-runs"),"j1","tok-1",notices)
+  // (1) a notice handed to a turn whose agent posted: changed, its post's first sentence and place
+  debug_assert(job_notice_at(db,jobs,"Bearer tok-1","定时反思 (12): 读 ledger.md 并审方向",100L,notices=Some(notices)).status == 200,"notify")
+  let first = runs_of(db,"j1")
+  debug_assert(first.length() == 1 && text_column(first[0],"outcome") == "running" && text_column(first[0],"trigger_kind") == "notify","a run under way")
+  debug_assert(text_column(first[0],"trigger_text").contains("ledger.md"),"what woke it kept")
+  debug_assert(notices.pending["live"][0].run == text_column(first[0],"id"),"the notice carries its run")
+  insert_turn(db,"t1",110L)
+  take_notices(db,notices,"t1",111L)
+  debug_assert(text_column(runs_of(db,"j1")[0],"turn_id") == "t1","bound to its turn")
+  debug_assert(match sql_db::row_val(runs_of(db,"j1")[0],"bound_at") { Num(n,_) => n == 111.0; _ => false },"as of when it was handed to its turn")
+  agent_posts(db,1,7,"**合入** PR #13428，更新 ledger 3 项。其余无变化。",120L)
+  debug_assert(end_turn(db,"t1","completed",None,Some("waiting"),130L) == ["j1"],"one job settled")
+  let done = runs_of(db,"j1")[0]
+  debug_assert(text_column(done,"outcome") == "changed","changed")
+  debug_assert(text_column(done,"summary") == "合入 PR #13428，更新 ledger 3 项。",text_column(done,"summary"))
+  debug_assert(match sql_db::row_val(done,"message_seq") { Num(n,_) => n == 7.0; _ => false },"its post's place")
+  // (2) one that went back to waiting saying nothing: noop
+  debug_assert(job_notice_at(db,jobs,"Bearer tok-1","定时反思 (14)",200L,notices=Some(notices)).status == 200,"notify 2")
+  insert_turn(db,"t2",210L)
+  take_notices(db,notices,"t2",211L)
+  debug_assert(end_turn(db,"t2","completed",None,Some("waiting"),230L).length() == 1,"settled")
+  debug_assert(text_column(runs_of(db,"j1")[0],"outcome") == "noop" && text_column(runs_of(db,"j1")[0],"summary") == "","noop")
+  // (3) a failed turn: failed with why
+  debug_assert(job_notice_at(db,jobs,"Bearer tok-1","定时反思 (16)",300L,notices=Some(notices)).status == 200,"notify 3")
+  insert_turn(db,"t3",310L)
+  take_notices(db,notices,"t3",311L)
+  let _ = end_turn(db,"t3","failed",Some("rate limited\nretry later"),None,330L)
+  debug_assert(text_column(runs_of(db,"j1")[0],"outcome") == "failed" && text_column(runs_of(db,"j1")[0],"summary") == "rate limited","failed")
+  // (4) all_done with no post: changed with what it said was done
+  debug_assert(job_notice_at(db,jobs,"Bearer tok-1","定时反思 (18)",400L,notices=Some(notices)).status == 200,"notify 4")
+  insert_turn(db,"t4",410L,need="Updated ledger.md and filed #13500")
+  take_notices(db,notices,"t4",411L)
+  let _ = end_turn(db,"t4","completed",None,Some("all_done"),430L)
+  debug_assert(text_column(runs_of(db,"j1")[0],"summary") == "Updated ledger.md and filed #13500",text_column(runs_of(db,"j1")[0],"summary"))
+  // (5) a report from its turn says it outright, and the turn's end leaves it so
+  debug_assert(job_notice_at(db,jobs,"Bearer tok-1","定时反思 (20)",500L,notices=Some(notices)).status == 200,"notify 5")
+  insert_turn(db,"t5",510L)
+  take_notices(db,notices,"t5",511L)
+  match db.tx(fn(t : sql_db::Db) -> Result[Bool,sql_db::SqlError] { job_runs::job_run_report_in_tx(t,"j1","changed","更新 ledger，合入 PR #13428",515L) }) { Ok(b) => debug_assert(b,"reported"); Err(e) => panic(e.message) }
+  debug_assert(end_turn(db,"t5","completed",None,Some("waiting"),530L).length() == 0,"a reported run left as it is")
+  debug_assert(text_column(runs_of(db,"j1")[0],"outcome") == "changed" && text_column(runs_of(db,"j1")[0],"summary") == "更新 ledger，合入 PR #13428","the report stands")
+  // (6) a report with no run under way is a run of its own
+  match db.tx(fn(t : sql_db::Db) -> Result[Bool,sql_db::SqlError] { job_runs::job_run_report_in_tx(t,"j1","noop","nothing new",600L) }) { Ok(_) => (); Err(e) => panic(e.message) }
+  debug_assert(runs_of(db,"j1").length() == 6 && text_column(runs_of(db,"j1")[0],"trigger_kind") == "report","its own run")
+  debug_assert(job_runs::job_set_summary(db,"j1","每两小时反思一次并更新 ledger") is Ok(true),"summary")
+  db.close()
+}
+
+test "a notice waiting while another turn runs is that turn's never: it is settled by the turn it is handed to, by what came after" (w : World) {
+  station_sys::set_world(w)
+  let db = notices_store()
+  let notices = InboxNotices::new()
+  let jobs = watch_jobs(db,scratch("job-runs-queue"),"j5","tok-5",notices)
+  // (turn A from 100 posts at 120; B's notice comes at 130, while A runs, and waits)
+  insert_turn(db,"tA",100L)
+  agent_posts(db,1,3,"A 的结论。",120L)
+  debug_assert(job_notice_at(db,jobs,"Bearer tok-5","B",130L,notices=Some(notices)).status == 200,"notify while busy")
+  debug_assert(end_turn(db,"tA","completed",None,Some("waiting"),140L).length() == 0,"A's end settles nothing of B's")
+  debug_assert(text_column(runs_of(db,"j5")[0],"outcome") == "running" && text_column(runs_of(db,"j5")[0],"turn_id") == "","B waits, bound to none")
+  // (B handed to the next turn, from 150, which says nothing and waits: noop, A's post before it not its)
+  insert_turn(db,"tB",150L)
+  take_notices(db,notices,"tB",151L)
+  debug_assert(end_turn(db,"tB","completed",None,Some("waiting"),160L) == ["j5"],"B's own turn settles it")
+  debug_assert(text_column(runs_of(db,"j5")[0],"outcome") == "noop","not A's post")
+  db.close()
+}
+
+test "a notice steered into a turn is settled by what its agent said after it came, never a post before" (w : World) {
+  station_sys::set_world(w)
+  let db = notices_store()
+  let notices = InboxNotices::new()
+  let jobs = watch_jobs(db,scratch("job-runs-steer"),"j6","tok-6",notices)
+  insert_turn(db,"t1",100L)
+  agent_posts(db,1,4,"之前的帖子。",120L)
+  debug_assert(job_notice_at(db,jobs,"Bearer tok-6","tick",130L,notices=Some(notices)).status == 200,"notify mid-turn")
+  take_notices(db,notices,"t1",131L)
+  debug_assert(match sql_db::row_val(runs_of(db,"j6")[0],"bound_at") { Num(n,_) => n == 131.0; _ => false },"as of when it came")
+  let _ = end_turn(db,"t1","completed",None,Some("waiting"),150L)
+  debug_assert(text_column(runs_of(db,"j6")[0],"outcome") == "noop","the post before it not its")
+  // (one posted in another of its threads after it: changed, but no place outside its chat's own thread)
+  debug_assert(db.run("UPDATE threads SET home=NULL WHERE id=2",[]).is_ok(),"thread 2 another's")
+  debug_assert(job_notice_at(db,jobs,"Bearer tok-6","tick 2",200L,notices=Some(notices)).status == 200,"notify 2")
+  insert_turn(db,"t2",210L)
+  take_notices(db,notices,"t2",211L)
+  agent_posts(db,2,5,"在 Slack 里说了结论。",220L)
+  let _ = end_turn(db,"t2","completed",None,Some("waiting"),230L)
+  let done = runs_of(db,"j6")[0]
+  debug_assert(text_column(done,"outcome") == "changed" && sql_db::row_val(done,"message_seq") is Null,"its words, no place in another chat")
+  db.close()
+}
+
+test "a turn that says no state hands its runs to the next, which settles them as of when they were first taken; a stop or a restart's cut fails them" (w : World) {
+  station_sys::set_world(w)
+  let db = notices_store()
+  let notices = InboxNotices::new()
+  let jobs = watch_jobs(db,scratch("job-runs-nudge"),"j4","tok-4",notices)
+  // (notified at 100; turn 1 from 110 posts at 120 and says no state; its nudge, turn 2 from 150, says waiting)
+  debug_assert(job_notice_at(db,jobs,"Bearer tok-4","tick",100L,notices=Some(notices)).status == 200,"notify")
+  insert_turn(db,"t1",110L)
+  take_notices(db,notices,"t1",111L)
+  agent_posts(db,1,9,"合入 PR #13500。",120L)
+  debug_assert(end_turn(db,"t1","completed",None,None,140L).length() == 0,"no state: nothing settled")
+  insert_turn(db,"t2",150L)
+  match job_runs::job_runs_inherit(job_runs::RunsDb::of(db),"live","t2","nudge") { Ok(n) => debug_assert(n == 1,"taken over"); Err(e) => panic(e.message) }
+  debug_assert(match sql_db::row_val(runs_of(db,"j4")[0],"bound_at") { Num(n,_) => n == 111.0; _ => false },"as of when first taken")
+  debug_assert(end_turn(db,"t2","completed",None,Some("waiting"),170L) == ["j4"],"settled")
+  let done = runs_of(db,"j4")[0]
+  debug_assert(text_column(done,"outcome") == "changed","changed, not noop")
+  debug_assert(match sql_db::row_val(done,"message_seq") { Num(n,_) => n == 9.0; _ => false },"its post's place")
+  // (a stopped turn: failed, stopped)
+  debug_assert(job_notice_at(db,jobs,"Bearer tok-4","tick 2",200L,notices=Some(notices)).status == 200,"notify 2")
+  insert_turn(db,"t3",210L)
+  take_notices(db,notices,"t3",211L)
+  let _ = end_turn(db,"t3","aborted",Some("user"),Some("stopped"),220L)
+  debug_assert(text_column(runs_of(db,"j4")[0],"outcome") == "failed" && text_column(runs_of(db,"j4")[0],"summary") == "stopped","stopped")
+  // (a turn a restart cut off: failed with why, in the cut's own transaction)
+  debug_assert(job_notice_at(db,jobs,"Bearer tok-4","tick 3",300L,notices=Some(notices)).status == 200,"notify 3")
+  insert_turn(db,"t4",310L)
+  take_notices(db,notices,"t4",311L)
+  match end_cut_off_in_db(db,"live","t4",320L,bind_notice=false) { Ok(b) => debug_assert(b,"cut"); Err(e) => panic(e.message) }
+  debug_assert(text_column(runs_of(db,"j4")[0],"outcome") == "failed" && text_column(runs_of(db,"j4")[0],"summary") == "cut off by restart","cut off")
+  // (a title's turn takes none)
+  debug_assert(job_notice_at(db,jobs,"Bearer tok-4","tick 4",400L,notices=Some(notices)).status == 200,"notify 4")
+  insert_turn(db,"t5",410L)
+  take_notices(db,notices,"t5",411L)
+  let _ = end_turn(db,"t5","completed",None,None,420L)
+  match job_runs::job_runs_inherit(job_runs::RunsDb::of(db),"live","t6","title") { Ok(n) => debug_assert(n == 0,"none to a title"); Err(e) => panic(e.message) }
+  db.close()
+}
+
+test "a report settles the run its turn took, never one no turn was handed yet; the job's own one only where it is its one run under way" (w : World) {
+  station_sys::set_world(w)
+  let db = notices_store()
+  let notices = InboxNotices::new()
+  let jobs = watch_jobs(db,scratch("job-runs-report"),"j7","tok-7",notices)
+  // (a notice waiting, handed to no turn yet: the agent's report is a run of its own)
+  debug_assert(job_notice_at(db,jobs,"Bearer tok-7","queued",100L,notices=Some(notices)).status == 200,"notify")
+  insert_turn(db,"t1",110L)
+  match db.tx(fn(t : sql_db::Db) -> Result[Bool,sql_db::SqlError] { job_runs::job_run_report_in_tx(t,"j7","ok","done elsewhere",115L) }) { Ok(_) => (); Err(e) => panic(e.message) }
+  let rs = runs_of(db,"j7")
+  debug_assert(rs.length() == 2 && text_column(rs[0],"trigger_kind") == "report" && text_column(rs[1],"outcome") == "running","the waiting run left")
+  // (the job's own report takes it where it is the one under way)
+  match db.tx(fn(t : sql_db::Db) -> Result[Bool,sql_db::SqlError] { job_runs::job_run_report_in_tx(t,"j7","changed","by the job",120L,cli=true) }) { Ok(_) => (); Err(e) => panic(e.message) }
+  debug_assert(runs_of(db,"j7").length() == 2 && text_column(runs_of(db,"j7")[1],"summary") == "by the job","its one run")
+  // (two waiting: a run of its own)
+  debug_assert(job_notice_at(db,jobs,"Bearer tok-7","q1",200L,notices=Some(notices)).status == 200,"notify")
+  debug_assert(job_notice_at(db,jobs,"Bearer tok-7","q2",201L,notices=Some(notices)).status == 200,"notify")
+  match db.tx(fn(t : sql_db::Db) -> Result[Bool,sql_db::SqlError] { job_runs::job_run_report_in_tx(t,"j7","noop","x",210L,cli=true) }) { Ok(_) => (); Err(e) => panic(e.message) }
+  debug_assert(runs_of(db,"j7").length() == 5 && text_column(runs_of(db,"j7")[0],"trigger_kind") == "report","neither taken")
+  db.close()
+}
+
+test "a run's summary is a person's line: no Markdown, its first sentence, at most its length" {
+  debug_assert(job_runs::job_run_summary_of("## 结论\n- [PR #12](https://x/y) 已合入。下一步...", 160) == "结论","heading first")
+  debug_assert(job_runs::job_run_summary_of("  \n> Merged `ledger.md` fix. More later", 160) == "Merged ledger.md fix.","a name's dot is no end")
+  debug_assert(job_runs::job_run_summary_of("[CI] [PR #12](https://x/y) failed", 160) == "[CI] PR #12 failed",job_runs::job_run_summary_of("[CI] [PR #12](https://x/y) failed", 160))
+  let long = job_runs::job_run_summary_of("这是一段没有句号的很长很长的文字这是一段没有句号的很长很长的文字", 10)
+  debug_assert(long == "这是一段没有句号的…",long)
+  let pair = job_runs::job_run_summary_of("abcdefgh😀😀", 10)
+  debug_assert(pair == "abcdefgh…",pair)
+}
+test "job_manage reports and updates a job's runs and purpose; POST /jobs/report by its token" (w : World) {
+  station_sys::set_world(w)
+  let db = notices_store()
+  let dir = scratch("job-report")
+  let job = station_store::JobRecord::{
+    id:"j2",session_key:"live",name:"build",command:"true",cwd:dir,port:None,token:"tok-2",state:"running",pgid:None,
+    exit_code:None,started_at:1L,ended_at:None,restarts:0L,log:dir+"/j2.log",watch:false,queued:None,screen:None,size:None,small:None,ran_at:None,
+  }
+  debug_assert(station_store::insert_job(db,job).is_ok(),"job kept")
+  let jobs = station_jobs::JobManager::new(dir,station_jobs::sys_fs(),station_jobs::real_proc_backend(),"",jobs_tell(db,InboxNotices::new(),fn(_ : String) -> Unit {}),fn(_ : station_jobs::JobRecord) -> Unit {})
+  let told : Array[String] = []
+  jobs.on_notice_committed = fn(id : String) -> Unit { told.push(id) }
+  let said = job_manage(db,jobs,"j2",base_codec::json_obj([("action",base_codec::json_str("report")),("outcome",base_codec::json_str("ok")),("summary",base_codec::json_str("产物已上传"))]),10L)
+  debug_assert(base_codec::json_stringify(said).contains("Reported ok."),base_codec::json_stringify(said))
+  debug_assert(text_column(runs_of(db,"j2")[0],"outcome") == "ok" && text_column(runs_of(db,"j2")[0],"summary") == "产物已上传","its run")
+  let bad = job_manage(db,jobs,"j2",base_codec::json_obj([("action",base_codec::json_str("report")),("outcome",base_codec::json_str("great"))]),11L)
+  debug_assert(base_codec::json_stringify(bad).contains("outcome is"),"an outcome it does not know refused")
+  let up = job_manage(db,jobs,"j2",base_codec::json_obj([("action",base_codec::json_str("update")),("summary",base_codec::json_str("编译安装包"))]),12L)
+  debug_assert(base_codec::json_stringify(up).contains("Updated."),"updated")
+  match db.first("SELECT summary FROM jobs WHERE id='j2'",[]) { Ok(Some(r)) => debug_assert(text_column(r,"summary") == "编译安装包","its purpose"); _ => panic("no job") }
+  debug_assert(job_report_at(db,jobs,"Bearer tok-2","{\"outcome\":\"failed\",\"summary\":\"测试失败 3 项\"}",20L).status == 200,"a report by its token")
+  debug_assert(text_column(runs_of(db,"j2")[0],"outcome") == "failed" && text_column(runs_of(db,"j2")[0],"summary") == "测试失败 3 项","reported failed")
+  debug_assert(job_report_at(db,jobs,"Bearer tok-2","just words",30L).status == 200,"plain words a changed report")
+  debug_assert(text_column(runs_of(db,"j2")[0],"outcome") == "changed" && text_column(runs_of(db,"j2")[0],"summary") == "just words","plain words")
+  debug_assert(job_report_at(db,jobs,"Bearer nobody","x",40L).status == 400,"an unknown token refused")
+  debug_assert(job_report_at(db,jobs,"Bearer tok-2","   ",40L).status == 400,"nothing said refused")
+  debug_assert(told.length() == 4,"each change told")
+  db.close()
+}
+
+test "a job's runs past the 200 kept and the 20 shown are counted in all: 205 had, 200 kept, its view says 205 showing its newest 20" (w : World) {
+  station_sys::set_world(w)
+  let db = notices_store()
+  let dir = scratch("job-runs-count")
+  let job = station_store::JobRecord::{
+    id:"j3",session_key:"live",name:"watch",command:"true",cwd:dir,port:None,token:"tok-3",state:"running",pgid:None,
+    exit_code:None,started_at:1L,ended_at:None,restarts:0L,log:dir+"/j3.log",watch:true,queued:None,screen:None,size:None,small:None,ran_at:None,
+  }
+  debug_assert(station_store::insert_job(db,job).is_ok(),"job kept")
+  for i in 0..<205 {
+    // (two a millisecond: the newest by when it was made too)
+    match db.tx(fn(t : sql_db::Db) -> Result[String,sql_db::SqlError] { job_runs::job_run_open_in_tx(t,"j3","notify",10L + (i / 2).to_int64(),"tick " + i.to_string()) }) { Ok(_) => (); Err(e) => panic(e.message) }
+  }
+  debug_assert(runs_of(db,"j3").length() == 200,"200 kept")
+  debug_assert(text_column(runs_of(db,"j3")[0],"trigger_text") == "tick 204","the newest first, of two in its millisecond")
+  match db.first("SELECT run_count FROM jobs WHERE id='j3'",[]) { Ok(Some(r)) => debug_assert(match sql_db::row_val(r,"run_count") { Num(n,_) => n == 205.0; _ => false },"205 had"); _ => panic("no job") }
+  let row = match readops_local::job_row(db,base_codec::json_str("j3")) { Ok(r) => r; Err(_) => panic("no job") }
+  let shown = match readops_local::shown(db,builders_core::ShellClient::new(),row) { Ok(v) => v; Err(_) => panic("not shown") }
+  debug_assert(match base_codec::json_get(shown,"runs") { Some(Arr(rs)) => rs.length() == 20; _ => false },"its newest 20")
+  debug_assert(match base_codec::json_get(shown,"runCount") { Some(Num(n,_)) => n == 205.0; _ => false },"205 in all")
+  db.close()
+}
+
+test "a list's job with runs says a line of its newest 3 notices beside them, never what woke each: its own read says it all" (w : World) {
+  station_sys::set_world(w)
+  let db = notices_store()
+  let dir = scratch("job-runs-brief")
+  let job = station_store::JobRecord::{
+    id:"j8",session_key:"live",name:"watch",command:"true",cwd:dir,port:None,token:"tok-8",state:"running",pgid:None,
+    exit_code:None,started_at:1L,ended_at:None,restarts:0L,log:dir+"/j8.log",watch:true,queued:None,screen:None,size:None,small:None,ran_at:None,
+  }
+  debug_assert(station_store::insert_job(db,job).is_ok(),"job kept")
+  let sb = StringBuilder()
+  for _ in 0..<3000 { sb.write_string("x") }
+  let long = sb.to_string()
+  // (each run settled with a summary as long as one is: 160 characters)
+  let said = StringBuilder()
+  for _ in 0..<160 { said.write_string("总") }
+  for i in 0..<20 {
+    match db.tx(fn(t : sql_db::Db) -> Result[String,sql_db::SqlError] {
+      station_store::add_job_notice_in_tx(t,"j8",10L + i.to_int64(),long)?
+      job_runs::job_run_open_in_tx(t,"j8","notify",10L + i.to_int64(),long,outcome="changed",summary=said.to_string(),ended_at=Some(20L + i.to_int64()))
+    }) { Ok(_) => (); Err(e) => panic(e.message) }
+  }
+  let row = match readops_local::job_row(db,base_codec::json_str("j8")) { Ok(r) => r; Err(_) => panic("no job") }
+  let listed = base_codec::json_stringify(match readops_local::shown(db,builders_core::ShellClient::new(),row) { Ok(v) => v; Err(_) => panic("not shown") })
+  debug_assert(listed.length() < 16384,"a list's job " + listed.length().to_string() + " bytes")
+  debug_assert(!listed.contains("triggerText"),"what woke each not in a list")
+  let ns = match base_codec::json_parse(listed) { Ok(v) => match base_codec::json_get(v,"notices") { Some(Arr(xs)) => xs; _ => [] }; Err(_) => panic("json") }
+  debug_assert(ns.length() == 3,"its newest 3")
+  for n in ns { debug_assert(match base_codec::json_get(n,"text") { Some(Str(t)) => t.length() == 160; _ => false },"a line each") }
+  let own = base_codec::json_stringify(match readops_local::shown(db,builders_core::ShellClient::new(),row,detail=true) { Ok(v) => v; Err(_) => panic("not shown") })
+  debug_assert(own.contains("triggerText") && own.length() > 60000,"its own read says it all")
+  db.close()
+}
+
+fn store_said(e : SessionEngine, at : Int64, f : String, args : Array[base_codec::Json]) -> Unit {
+  e.app.gen().counters.now = at.to_double()
+  match e.store(f, args) { Ok(_) => (); Err(err) => panic(f + ": " + err) }
+}
+
+test "the turns' own statements bind, settle, hand over and fail a job's runs (actor_store: bindJobRuns, endTurn, startTurnFor, endCutOff)" (w : World) {
+  station_sys::set_world(w)
+  let dir = scratch("job-runs-store")
+  let (e, db) = clear_engine(dir)
+  let job = station_store::JobRecord::{
+    id:"j9",session_key:"chat:c1",name:"watch",command:"true",cwd:dir,port:None,token:"tok-9",state:"running",pgid:None,
+    exit_code:None,started_at:1L,ended_at:None,restarts:0L,log:dir+"/j9.log",watch:true,queued:None,screen:None,size:None,small:None,ran_at:None,
+  }
+  debug_assert(station_store::insert_job(db,job).is_ok(),"job kept")
+  let open = fn(at : Int64) -> String { match db.tx(fn(t : sql_db::Db) -> Result[String,sql_db::SqlError] { job_runs::job_run_open_in_tx(t,"j9","notify",at,"tick") }) { Ok(r) => r; Err(err) => panic(err.message) } }
+  let k = base_codec::json_str("chat:c1")
+  let by = base_codec::json_obj([("profile", base_codec::json_str("p"))])
+  let first = open(100L)
+  debug_assert(e.start_turn_for(110L,"t1",k,"input",by).is_ok(),"t1")
+  store_said(e,111L,"bindJobRuns",[base_codec::json_arr([base_codec::json_str(first)]),base_codec::json_str("t1")])
+  debug_assert(db.run("INSERT INTO entries(thread,n,ts,kind,author_kind,author,text,at) VALUES(5,3,'100.000003','message','agent','chat:c1','合入 PR #13600。',120)",[]).is_ok(),"post")
+  // (no state said: its nudge takes the run over, and its end says what came of it as of when it was first taken)
+  store_said(e,130L,"endTurn",[base_codec::json_str("t1"),base_codec::json_str("completed"),base_codec::json_null(),base_codec::json_null(),base_codec::json_null()])
+  debug_assert(text_column(runs_of(db,"j9")[0],"outcome") == "running","left to the next")
+  debug_assert(e.start_turn_for(150L,"t2",k,"nudge",by).is_ok(),"t2")
+  debug_assert(text_column(runs_of(db,"j9")[0],"turn_id") == "t2","taken over")
+  store_said(e,170L,"endTurn",[base_codec::json_str("t2"),base_codec::json_str("completed"),base_codec::json_null(),base_codec::json_str("waiting"),base_codec::json_int(60)])
+  let done = runs_of(db,"j9")[0]
+  debug_assert(text_column(done,"outcome") == "changed" && text_column(done,"summary") == "合入 PR #13600。","changed by its post")
+  debug_assert(match sql_db::row_val(done,"message_seq") { Num(n,_) => n == 3.0; _ => false },"its place in the chat's own thread")
+  // (a turn a restart cut off fails what it took)
+  let second = open(200L)
+  debug_assert(e.start_turn_for(210L,"t3",k,"input",by).is_ok(),"t3")
+  store_said(e,211L,"bindJobRuns",[base_codec::json_arr([base_codec::json_str(second)]),base_codec::json_str("t3")])
+  store_said(e,220L,"endCutOff",[k])
+  debug_assert(text_column(runs_of(db,"j9")[0],"outcome") == "failed" && text_column(runs_of(db,"j9")[0],"summary") == "cut off by restart","cut off")
+  // (a stopped one: failed, stopped)
+  let third = open(300L)
+  debug_assert(e.start_turn_for(310L,"t4",k,"input",by).is_ok(),"t4")
+  store_said(e,311L,"bindJobRuns",[base_codec::json_arr([base_codec::json_str(third)]),base_codec::json_str("t4")])
+  store_said(e,320L,"endTurn",[base_codec::json_str("t4"),base_codec::json_str("aborted"),base_codec::json_str("other: stopped"),base_codec::json_null(),base_codec::json_null()])
+  debug_assert(text_column(runs_of(db,"j9")[0],"outcome") == "failed" && text_column(runs_of(db,"j9")[0],"summary") == "stopped","stopped")
+  e.close()
+}
+
+test "a run's post is looked for in its session's threads and its home thread, past a post with no words; nothing said before it was handed is its" (w : World) {
+  station_sys::set_world(w)
+  let db = notices_store()
+  let notices = InboxNotices::new()
+  let jobs = watch_jobs(db,scratch("job-runs-threads"),"j10","tok-10",notices)
+  // (nine more threads joined since, all newer than its home thread: its post in its home thread still found)
+  for i in 0..<9 {
+    let t = 10 + i
+    debug_assert(db.run("INSERT INTO threads(id,surface,channel,thread_ts,created_at) VALUES(?1,'chat','CHAT',?2,1)",[base_codec::json_int(t),base_codec::json_str(t.to_string())]).is_ok(),"thread")
+    debug_assert(db.run("INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(?1,'live','ember',1)",[base_codec::json_int(t)]).is_ok(),"joined")
+  }
+  debug_assert(job_notice_at(db,jobs,"Bearer tok-10","tick",100L,notices=Some(notices)).status == 200,"notify")
+  insert_turn(db,"t1",110L)
+  take_notices(db,notices,"t1",111L)
+  agent_posts(db,1,20,"在家里说了结论。",120L)
+  // (then a file alone, no words, after it in the same thread)
+  agent_posts(db,1,21,"  ",125L)
+  let _ = end_turn(db,"t1","completed",None,Some("waiting"),130L)
+  let done = runs_of(db,"j10")[0]
+  debug_assert(text_column(done,"outcome") == "changed" && text_column(done,"summary") == "在家里说了结论。",text_column(done,"summary"))
+  debug_assert(match sql_db::row_val(done,"message_seq") { Num(n,_) => n == 20.0; _ => false },"the post with words, in its home thread")
+  // (a turn from 200, the notice in at 230 while it runs, a post at 240 about something else, the notice steered in at
+  // 250, nothing said after: noop)
+  insert_turn(db,"t2",200L)
+  debug_assert(job_notice_at(db,jobs,"Bearer tok-10","tick 2",230L,notices=Some(notices)).status == 200,"notify 2")
+  agent_posts(db,1,22,"别的事情。",240L)
+  take_notices(db,notices,"t2",250L)
+  let _ = end_turn(db,"t2","completed",None,Some("waiting"),260L)
+  debug_assert(text_column(runs_of(db,"j10")[0],"outcome") == "noop","the post before it was handed not its")
+  // (a card closed while it waited: final, its need)
+  debug_assert(job_notice_at(db,jobs,"Bearer tok-10","tick 3",300L,notices=Some(notices)).status == 200,"notify 3")
+  insert_turn(db,"t3",310L,need="all set")
+  take_notices(db,notices,"t3",311L)
+  let _ = end_turn(db,"t3","completed",None,Some("final"),320L)
+  debug_assert(text_column(runs_of(db,"j10")[0],"summary") == "all set","final as all_done")
+  db.close()
+}
+
+test "a run whose notice was steered into a turn that never read it is handed back: that turn's end settles none, the next turn's does" (w : World) {
+  station_sys::set_world(w)
+  let dir = scratch("job-runs-unread")
+  let (e, db) = clear_engine(dir)
+  let job = station_store::JobRecord::{
+    id:"j11",session_key:"chat:c1",name:"watch",command:"true",cwd:dir,port:None,token:"tok-11",state:"running",pgid:None,
+    exit_code:None,started_at:1L,ended_at:None,restarts:0L,log:dir+"/j11.log",watch:true,queued:None,screen:None,size:None,small:None,ran_at:None,
+  }
+  debug_assert(station_store::insert_job(db,job).is_ok(),"job kept")
+  let run = match db.tx(fn(t : sql_db::Db) -> Result[String,sql_db::SqlError] { job_runs::job_run_open_in_tx(t,"j11","notify",100L,"tick") }) { Ok(r) => r; Err(err) => panic(err.message) }
+  let k = base_codec::json_str("chat:c1")
+  let by = base_codec::json_obj([("profile", base_codec::json_str("p"))])
+  let runs = base_codec::json_arr([base_codec::json_str(run)])
+  debug_assert(e.start_turn_for(110L,"tA",k,"input",by).is_ok(),"A")
+  store_said(e,120L,"bindJobRuns",[runs,base_codec::json_str("tA")])
+  // (its process ended before it read it: handed back, then A ends)
+  store_said(e,130L,"unbindJobRuns",[runs,base_codec::json_str("tA")])
+  store_said(e,140L,"endTurn",[base_codec::json_str("tA"),base_codec::json_str("failed"),base_codec::json_str("process ended"),base_codec::json_null(),base_codec::json_null()])
+  debug_assert(text_column(runs_of(db,"j11")[0],"outcome") == "running" && text_column(runs_of(db,"j11")[0],"turn_id") == "","A's end settled none of it")
+  debug_assert(e.start_turn_for(150L,"tB",k,"input",by).is_ok(),"B")
+  store_said(e,151L,"bindJobRuns",[runs,base_codec::json_str("tB")])
+  store_said(e,170L,"endTurn",[base_codec::json_str("tB"),base_codec::json_str("completed"),base_codec::json_null(),base_codec::json_str("waiting"),base_codec::json_int(60)])
+  debug_assert(text_column(runs_of(db,"j11")[0],"outcome") == "noop" && text_column(runs_of(db,"j11")[0],"turn_id") == "tB","B settles it")
+  e.close()
+}
+
+test "a turn's end binds the runs whose binding was owed as of when they were handed; one handed back after its turn ended is under way again; a stop before any turn fails one handed to none" (w : World) {
+  station_sys::set_world(w)
+  let dir = scratch("job-runs-owed")
+  let (e, db) = clear_engine(dir)
+  let job = station_store::JobRecord::{
+    id:"j12",session_key:"chat:c1",name:"watch",command:"true",cwd:dir,port:None,token:"tok-12",state:"running",pgid:None,
+    exit_code:None,started_at:1L,ended_at:None,restarts:0L,log:dir+"/j12.log",watch:true,queued:None,screen:None,size:None,small:None,ran_at:None,
+  }
+  debug_assert(station_store::insert_job(db,job).is_ok(),"job kept")
+  let open = fn(at : Int64) -> String { match db.tx(fn(t : sql_db::Db) -> Result[String,sql_db::SqlError] { job_runs::job_run_open_in_tx(t,"j12","notify",at,"tick") }) { Ok(r) => r; Err(err) => panic(err.message) } }
+  let of = fn(id : String) -> Map[String,base_codec::Json] { match db.first("SELECT outcome,turn_id FROM job_runs WHERE id=?1",[base_codec::json_str(id)]) { Ok(Some(r)) => r; _ => panic("no run") } }
+  let k = base_codec::json_str("chat:c1")
+  let by = base_codec::json_obj([("profile", base_codec::json_str("p"))])
+  let post = fn(n : Int, text : String, at : Int64) { debug_assert(db.run("INSERT INTO entries(thread,n,ts,kind,author_kind,author,text,at) VALUES(5,?1,?2,'message','agent','chat:c1',?3,?4)",[base_codec::json_int(n),base_codec::json_str("100." + n.to_string()),base_codec::json_str(text),sql_db::int64_to_json(at)]).is_ok(),"post") }
+  // (its binding refused at 1010, a post at 1020, its turn's end at 1050: bound as of 1010, so changed)
+  let owed = open(1000L)
+  debug_assert(e.start_turn_for(1005L,"t1",k,"input",by).is_ok(),"t1")
+  post(40,"合入 PR #13700。",1020L)
+  let runs = base_codec::json_obj([("bind",base_codec::json_arr([base_codec::json_obj([("id",base_codec::json_str(owed)),("at",base_codec::json_int(1010))])]))])
+  store_said(e,1050L,"endTurn",[base_codec::json_str("t1"),base_codec::json_str("completed"),base_codec::json_null(),base_codec::json_str("waiting"),base_codec::json_int(60),runs])
+  debug_assert(text_column(of(owed),"outcome") == "changed" && text_column(of(owed),"turn_id") == "t1","the owed one bound as of when it was handed")
+  // (handed back unread after its turn ended noop: under way again, bound to none; the next turn's then)
+  let back = open(2000L)
+  debug_assert(e.start_turn_for(2005L,"tA",k,"input",by).is_ok(),"tA")
+  store_said(e,2006L,"bindJobRuns",[base_codec::json_arr([base_codec::json_str(back)]),base_codec::json_str("tA"),base_codec::json_int(2006)])
+  store_said(e,2050L,"endTurn",[base_codec::json_str("tA"),base_codec::json_str("completed"),base_codec::json_null(),base_codec::json_str("waiting"),base_codec::json_int(60)])
+  debug_assert(text_column(of(back),"outcome") == "noop","tA's end settled it")
+  store_said(e,2060L,"unbindJobRuns",[base_codec::json_arr([base_codec::json_str(back)]),base_codec::json_str("tA")])
+  debug_assert(text_column(of(back),"outcome") == "running" && text_column(of(back),"turn_id") == "","under way again")
+  debug_assert(e.start_turn_for(3000L,"tB",k,"input",by).is_ok(),"tB")
+  store_said(e,3001L,"bindJobRuns",[base_codec::json_arr([base_codec::json_str(back)]),base_codec::json_str("tB")])
+  post(41,"这次说了。",3010L)
+  store_said(e,3050L,"endTurn",[base_codec::json_str("tB"),base_codec::json_str("completed"),base_codec::json_null(),base_codec::json_str("waiting"),base_codec::json_int(60)])
+  debug_assert(text_column(of(back),"outcome") == "changed","the next turn's")
+  // (a stop before any turn began fails one handed to none)
+  let none = open(4000L)
+  store_said(e,4010L,"stopJobRuns",[base_codec::json_arr([base_codec::json_str(none)])])
+  debug_assert(text_column(of(none),"outcome") == "failed","stopped")
+  e.close()
+}
+
+test "a run its job reported is left as it said, whatever is handed back or ends after" (w : World) {
+  station_sys::set_world(w)
+  let dir = scratch("job-runs-reported")
+  let (e, db) = clear_engine(dir)
+  let job = station_store::JobRecord::{
+    id:"j13",session_key:"chat:c1",name:"watch",command:"true",cwd:dir,port:None,token:"tok-13",state:"running",pgid:None,
+    exit_code:None,started_at:1L,ended_at:None,restarts:0L,log:dir+"/j13.log",watch:true,queued:None,screen:None,size:None,small:None,ran_at:None,
+  }
+  debug_assert(station_store::insert_job(db,job).is_ok(),"job kept")
+  let run = match db.tx(fn(t : sql_db::Db) -> Result[String,sql_db::SqlError] { job_runs::job_run_open_in_tx(t,"j13","notify",100L,"tick") }) { Ok(r) => r; Err(err) => panic(err.message) }
+  let k = base_codec::json_str("chat:c1")
+  let by = base_codec::json_obj([("profile", base_codec::json_str("p"))])
+  let runs = base_codec::json_arr([base_codec::json_str(run)])
+  debug_assert(e.start_turn_for(110L,"tA",k,"input",by).is_ok(),"tA")
+  store_said(e,111L,"bindJobRuns",[runs,base_codec::json_str("tA")])
+  match db.tx(fn(t : sql_db::Db) -> Result[Bool,sql_db::SqlError] { job_runs::job_run_report_in_tx(t,"j13","failed","CI failed",120L) }) { Ok(b) => debug_assert(b,"reported"); Err(err) => panic(err.message) }
+  let of = fn() -> Map[String,base_codec::Json] { match db.first("SELECT outcome,summary,turn_id FROM job_runs WHERE id=?1",[base_codec::json_str(run)]) { Ok(Some(r)) => r; _ => panic("no run") } }
+  debug_assert(text_column(of(),"outcome") == "failed" && text_column(of(),"turn_id") == "tA","its own turn's, reported")
+  store_said(e,130L,"unbindJobRuns",[runs,base_codec::json_str("tA")])
+  debug_assert(text_column(of(),"outcome") == "failed" && text_column(of(),"summary") == "CI failed","not handed back")
+  store_said(e,140L,"endTurn",[base_codec::json_str("tA"),base_codec::json_str("completed"),base_codec::json_null(),base_codec::json_str("waiting"),base_codec::json_int(60)])
+  debug_assert(e.start_turn_for(150L,"tB",k,"input",by).is_ok(),"tB")
+  store_said(e,151L,"bindJobRuns",[runs,base_codec::json_str("tB")])
+  store_said(e,170L,"endTurn",[base_codec::json_str("tB"),base_codec::json_str("completed"),base_codec::json_null(),base_codec::json_str("waiting"),base_codec::json_int(60)])
+  debug_assert(text_column(of(),"outcome") == "failed" && text_column(of(),"summary") == "CI failed","as it said")
+  e.close()
+}
+
+test "rig mailbox accepts a job report only with its token" (w : World) {
+  station_sys::set_world(w)
+  let db = notices_store()
+  let dir = scratch("rig-report")
+  let job = station_store::JobRecord::{
+    id:"j2",session_key:"live",name:"build",command:"true",cwd:dir,port:None,token:"tok-2",state:"running",pgid:None,
+    exit_code:None,started_at:1L,ended_at:None,restarts:0L,log:dir+"/j2.log",watch:false,queued:None,screen:None,size:None,small:None,ran_at:None,
+  }
+  debug_assert(station_store::insert_job(db,job).is_ok(),"job kept")
+  let jobs = station_jobs::JobManager::new(dir,station_jobs::sys_fs(),station_jobs::real_proc_backend(),"",jobs_tell(db,InboxNotices::new(),fn(_ : String) -> Unit {}),fn(_ : station_jobs::JobRecord) -> Unit {})
+  let box : Result[host_runtime::Mailbox[Request], String] = host_runtime::Mailbox::new(8)
+  let requests = match box { Ok(v) => v; Err(e) => panic(e) }
+  for token in ["tok-2", "nobody"] {
+    let ch : Channel[host_http::Reply] = Channel::new(1)
+    debug_assert(requests.try_send(Request::Http(Command::JobReport("Bearer " + token, "build passed"), host_http::Pending::waiting(ch))), "queued")
+    drain_rig_requests(requests, fn(_, _, _) { panic("unexpected notice") }, fn(_, _) {},
+      on_report=fn(auth, text, done) { let _ = done.send(job_report_at(db, jobs, auth, text, 20L)) },
+    )
+    match ch.try_recv() {
+      Ok(Some(r)) => debug_assert(r.status == (if token == "tok-2" { 200 } else { 400 }), "report status")
+      _ => panic("missing report reply")
+    }
+  }
+  let runs = runs_of(db, "j2")
+  debug_assert(runs.length() == 1 && text_column(runs[0], "summary") == "build passed", "one report")
+  db.close()
+}
+
+test "resolve_job_spawn_options maps /bin/sh to Git Bash on Windows and leaves POSIX or other programs intact" {
+  let dir = scratch("job-win-shell")
+  let fake_sh = dir + "/sh.exe"
+  let base_opts = station_sys::SpawnOptions::{
+    program: "/bin/sh",
+    args: ["-c", "echo hi"],
+    env: Some(["CLAUDE_CODE_GIT_BASH_PATH=" + fake_sh, "PATH=" + dir]),
+    cwd: dir,
+    new_pgid: true,
+    strip_malloc_space_efficient: true,
+    pipe_stdin: false,
+    pipe_stdout: false,
+    pipe_stderr: false,
+  }
+  let resolve = fn(env : Map[String, String]) -> Result[String, String] {
+    match host_runtime::git_shell(fn(k) { env.get(k).unwrap_or("") }, fn(p) { p == fake_sh }) {
+      Some(sh) => Ok(sh)
+      None => Err("no git bash")
+    }
+  }
+  match resolve_job_spawn_options(base_opts, false, resolve) {
+    Ok(o) => debug_assert(o.program == "/bin/sh", "posix keeps /bin/sh, got " + o.program)
+    Err(e) => panic("posix failed: " + e)
+  }
+  match resolve_job_spawn_options(base_opts, true, resolve) {
+    Ok(o) => debug_assert(o.program == fake_sh, "windows resolves /bin/sh to Git Bash, got " + o.program)
+    Err(e) => panic("windows resolve failed: " + e)
+  }
+  let direct = station_sys::SpawnOptions::{ ..base_opts, program: "node.exe" }
+  match resolve_job_spawn_options(direct, true, resolve) {
+    Ok(o) => debug_assert(o.program == "node.exe", "non-/bin/sh untouched, got " + o.program)
+    Err(e) => panic("direct failed: " + e)
+  }
+  let missing = station_sys::SpawnOptions::{ ..base_opts, env: Some(["PATH=" + dir]) }
+  match resolve_job_spawn_options(missing, true, resolve) {
+    Ok(o) => panic("expected missing shell error, got " + o.program)
+    Err(e) => debug_assert(e == "no git bash", "propagates resolver error: " + e)
+  }
 }

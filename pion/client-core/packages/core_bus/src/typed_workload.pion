@@ -1,0 +1,51 @@
+import "base_codec"
+
+// A workload bucket carries just the measurements and labels that pages read.
+#derive(Eq)
+pub struct TypedWorkloadBucket {
+  pub at : Double
+  pub label : String
+  pub tick : String
+  pub agent : Double
+  pub job : Double
+  pub task : Double
+  pub peak : Option[Double]
+  pub cpu : Option[Double]
+  pub cpu_peak : Option[Double]
+  pub mem : Option[Double]
+  pub mem_peak : Option[Double]
+  pub st : String
+}
+
+pub struct TypedWorkloadView {
+  pub buckets : ImmArray[TypedWorkloadBucket]
+  pub head : BusJson
+}
+
+pub fn typed_workload_from_base(j : base_codec::Json) -> TypedWorkloadView {
+  let rows = bitems(Some(j), "buckets")
+  let buckets : Array[TypedWorkloadBucket] = Array::with_capacity(rows.length())
+  for row in rows {
+    let v = Some(row)
+    buckets.push(TypedWorkloadBucket::{
+      at: bnumber(v, "at"), label: btext(v, "label"), tick: btext(v, "tick"),
+      agent: bnumber(v, "agent"), job: bnumber(v, "job"), task: bnumber(v, "task"),
+      peak: bnum_of(bfield(v, "peak")), cpu: bnum_of(bfield(v, "cpu")), cpu_peak: bnum_of(bfield(v, "cpuPeak")),
+      mem: bnum_of(bfield(v, "mem")), mem_peak: bnum_of(bfield(v, "memPeak")), st: btext(v, "st"),
+    })
+  }
+  TypedWorkloadView::{ buckets: buckets.take_imm(), head: head_of_value(j, ["buckets"]) }
+}
+
+pub fn typed_workload_same(a : TypedWorkloadView, b : TypedWorkloadView) -> Bool {
+  if a.buckets.length() != b.buckets.length() { return false }
+  for i in 0..<a.buckets.length() {
+    let x = a.buckets[i]
+    let y = b.buckets[i]
+    if x.label != y.label || x.tick != y.tick || x.st != y.st ||
+    !bdouble_eq(x.at, y.at) || !bdouble_eq(x.agent, y.agent) || !bdouble_eq(x.job, y.job) || !bdouble_eq(x.task, y.task) ||
+    !bopt_double_eq(x.peak, y.peak) || !bopt_double_eq(x.cpu, y.cpu) || !bopt_double_eq(x.cpu_peak, y.cpu_peak) ||
+    !bopt_double_eq(x.mem, y.mem) || !bopt_double_eq(x.mem_peak, y.mem_peak) { return false }
+  }
+  bus_json_equal(a.head, b.head)
+}

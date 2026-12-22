@@ -259,3 +259,219 @@ test "core-flows: a shared removal and an unrelated update settle only the rearc
   ch_must(b6e1a_cc_chats_row(core, CH_WS, "k1").is_none(), "only the scoped absence retires the restored row")
   ch_must(b6e1a_cc_chats_row(core, CH_WS, "k2").is_some(), "the unrelated shared row remains")
 }
+
+fn flow_archive_ack(core : ClientCore, station : ChStation, address : String, early : Bool) -> Unit {
+  core.events.viewer_email = "a@example.com"
+  core.events.shared_viewer = Some(SharedViewer::{ me: "a@example.com", selves: ["a@example.com"], hidden_known: true, muted_known: true })
+  core.events.marks_pending = false
+  ch_must(b6e1a_cc_chats_row(core, CH_WS, "k1").is_some(), "starts listed")
+  flow_archive(core, 1, address, true)
+  let _ = core.rt.run_ready()
+  if early {
+    let _ = batch_ok(core.events.apply_sse_batch([wire::Event::{ id: None, name: "chat-shared-removed", data: "{\"id\":\"k1\"}" }]))
+    ch_must(core.local_outbox.chat_overlays(address, Some(7)).length() == 1, "still waiting for the POST")
+  }
+  station.answer("POST", "/threads/7/archive", 200, "{}")
+  let _ = core.rt.run_ready()
+  ch_must(b6e1a_cc_chats_row(core, CH_WS, "k1").is_none(), "hidden after the archive reply")
+}
+
+test "archive survives both unrelated and late shared rows until its removal" {
+  let rt = effect::Runtime::new()
+  let (core, _, station, address) = b6e1a_cc_rig(rt, "archive-race")
+  flow_archive_ack(core, station, address, false)
+  for row in [flow_shared_event("k2", 8, "Other changed"), flow_shared_event("k1", 7, "Stale")] {
+    let before = core.local_outbox.rows_rev_of(address)
+    let _ = batch_ok(core.events.apply_sse_batch([row]))
+    let _ = rt.run_ready()
+    ch_must(core.local_outbox.rows_rev_of(address) > before, "row actually committed")
+    ch_must(core.local_outbox.chat_overlays(address, Some(7)).length() == 1, "archive retained")
+    ch_must(b6e1a_cc_chats_row(core, CH_WS, "k1").is_none(), "no flash in chats")
+  }
+  let _ = batch_ok(core.events.apply_sse_batch([wire::Event::{ id: None, name: "chat-shared-removed", data: "{\"id\":\"k1\"}" }]))
+  let _ = rt.run_ready()
+  ch_must(core.local_outbox.chat_overlays(address, Some(7)).length() == 0, "removal retires the archive")
+  ch_must(b6e1a_cc_chats_row(core, CH_WS, "k1").is_none(), "removed from the list")
+}
+
+test "archive removal before acknowledgement releases the overlay and keeps undo" {
+  let rt = effect::Runtime::new()
+  let (core, _, station, address) = b6e1a_cc_rig(rt, "archive-early")
+  flow_archive_ack(core, station, address, true)
+  ch_must(core.local_outbox.chat_overlays(address, Some(7)).length() == 0, "no further row change needed")
+  flow_archive(core, 2, address, false)
+  ch_must(b6e1a_cc_chats_row(core, CH_WS, "k1").is_some(), "undo still has its saved row")
+}
+
+test "archive is superseded only by a successful immediate undo" {
+  for status in [200, 403] {
+    let rt = effect::Runtime::new()
+    let (core, _, station, address) = b6e1a_cc_rig(rt, "archive-undo")
+    flow_archive_ack(core, station, address, false)
+    flow_archive(core, 2, address, false)
+    let _ = rt.run_ready()
+    ch_must(b6e1a_cc_chats_row(core, CH_WS, "k1").is_some(), "undo shows immediately")
+    station.answer("DELETE", "/threads/7/archive", status, "{}")
+    let _ = rt.run_ready()
+    let left = core.local_outbox.chat_overlays(address, Some(7))
+    ch_must(left.length() == 1 && left[0].is_restore == (status == 200), "only the successful write remains")
+    if status == 200 {
+      ch_must(core.local_outbox.restore_settled(address, left[0].op_id), "restore clears")
+    }
+    ch_must(b6e1a_cc_chats_row(core, CH_WS, "k1").is_some() == (status == 200), "undo result survives settlement")
+  }
+}
+
+test "archive reconciliation uses the read start across whole, delta and unchanged lists" {
+  for kind in ["whole", "delta", "unchanged"] {
+    let rt = effect::Runtime::new()
+    let (core, _, station, address) = b6e1a_cc_rig(rt, "archive-reconcile")
+    let ev = core.events
+    let old = ev.reconcile_read_epoch()
+    flow_archive_ack(core, station, address, false)
+    let fresh = ev.reconcile_read_epoch()
+    ch_must(old == Some(0) && fresh == Some(1), "read epochs straddle the archive")
+    let row = b6e1a_cc_parse(flow_shared_event("k1", 7, "Listed").data)
+    for epoch in [old, fresh] {
+      if kind == "whole" {
+        let _ = batch_ok(ev.apply_snapshot(base_codec::json_arr([row]), shared_fence=Some("f"), archive_epoch=epoch))
+      } else {
+        let rows = if kind == "delta" { [row] } else { [] }
+        let _ = batch_ok(ev.apply_shared_changed_delta(rows, [], shared_fence=Some("f"), archive_epoch=epoch))
+      }
+      let _ = rt.run_ready()
+      ch_must(b6e1a_cc_chats_row(core, CH_WS, "k1").is_some() == (epoch == fresh), kind + " only a later read confirms a remote undo")
+    }
+  }
+}
+
+test "archive metadata excludes pinned chats from chats and Arc and marks the chat detail" {
+  for archived in [false, true] {
+    let rt = effect::Runtime::new()
+    let (core, _, _, address) = b6e1a_cc_rig(rt, "archive-object")
+    let flag = if archived { "{\"at\":1700000000000,\"by\":\"manual\"}" } else { "false" }
+    sc_put_chat(core, address, "meta", 1.0, "meta", "{\"id\":\"meta\",\"session\":\"meta\",\"title\":\"Metadata\",\"pinned\":123,\"archived\":" + flag + "}")
+    let live = core.arc_key_live(CH_WS)
+    ch_must(live("pin:" + address + "/meta") != archived, "Arc honors archive metadata")
+    ch_must(b6e1a_cc_chats_row(core, CH_WS, "meta").is_none() == archived, "chats honors archive metadata")
+    let detail = b6e1a_cc_wire(core, "{\"id\":70,\"subscribe\":{\"topic\":\"chat\",\"station\":\"" + address + "\",\"session\":\"meta\"}}")
+    ch_must(detail.contains("\"archived\":" + archived.to_string()), "chat detail honors archive metadata: " + detail)
+  }
+}
+
+test "archive by thread is superseded by undo via the same session without a thread" {
+  let rt = effect::Runtime::new()
+  let (core, _, station, address) = b6e1a_cc_rig(rt, "archive-mixed")
+  flow_archive_ack(core, station, address, false)
+  sc_put_chat(core, address, "k1", 1.0, "k1", #|{"id":"k1","session":"k1","thread":null,"title":"Session only"}
+  )
+  ch_start(core, 2, "chat.archive", "{\"station\":\"" + address + "\",\"session\":\"k1\",\"archived\":false}")
+  let _ = rt.run_ready()
+  let both = core.local_outbox.chat_overlays(address, None)
+  ch_must(both.length() == 2 && both[0].lane_key != both[1].lane_key, "different archive lanes")
+  station.answer("DELETE", "/sessions/k1/archive", 200, "{}")
+  let _ = rt.run_ready()
+  let left = core.local_outbox.chat_overlays(address, None)
+  ch_must(left.length() == 1 && left[0].is_restore, "session restore supersedes the thread archive")
+}
+
+test "archive reconciliation waits for marks and consumes the staged epoch once" {
+  let rt = effect::Runtime::new()
+  let (core, _, station, address) = b6e1a_cc_rig(rt, "archive-staged")
+  let ev = core.events
+  let old = ev.reconcile_read_epoch()
+  flow_archive_ack(core, station, address, false)
+  let fresh = ev.reconcile_read_epoch()
+  let row = b6e1a_cc_parse(flow_shared_event("k1", 7, "Listed").data)
+  let marks = b6e1a_cc_parse(#|{"selves":["a@example.com"],"reads":{},"pins":{},"hidden":[],"muted":[]}
+  )
+  for epoch in [old, fresh] {
+    ev.marks_pending = true
+    let _ = batch_ok(ev.apply_snapshot(base_codec::json_arr([row]), shared_fence=Some("f"), archive_epoch=epoch))
+    ch_must(ev.has_staged_shared() && ev.woke.staged_archive_epoch == epoch, "held until marks")
+    ch_must(b6e1a_cc_chats_row(core, CH_WS, "k1").is_none(), "pending snapshot cannot release archive")
+    let _ = batch_ok(ev.apply_marks_to_db(marks, true, shared_fence="f"))
+    ch_must(!ev.has_staged_shared() && ev.woke.staged_archive_epoch.is_none(), "marks consume epoch")
+    ch_must(b6e1a_cc_chats_row(core, CH_WS, "k1").is_some() == (epoch == fresh), "staged read keeps original start")
+  }
+}
+
+fn flow_archive_restart(sim : SimAccountDb, name : String, address : String, station : ChStation) -> ClientCore {
+  let rt = effect::Runtime::new()
+  let db = batch_ok(sql::Sql::open(sim.sh, name))
+  let core = ClientCore::new(CH_WS, address, rt, db, station.transport(), fn() -> Unit {})
+  core.set_viewer("a@example.com", sub="s1", role="owner")
+  core.set_online(true)
+  core.note_station_link(address, ConnectionState::Connected)
+  let _ = rt.run_ready()
+  core
+}
+
+test "archive acknowledgement survives restart until first removal or a new authoritative list" {
+  for remove in [true, false] {
+    let rt = effect::Runtime::new()
+    let (core, sim, station, address) = b6e1a_cc_rig(rt, "archive-restart")
+    core.local_outbox.settle_rows_changed(address)
+    flow_archive_ack(core, station, address, false)
+    let peer = ChStation::new()
+    let next = flow_archive_restart(sim, "archive-restart", address, peer)
+    let box = next.local_outbox
+    let kept = box.chat_overlays(address, Some(7))
+    ch_must(kept.length() == 1 && kept[0].done && kept[0].done_rev == Some(0) && kept[0].done_reconcile_epoch == 0, "kept against the restarted clocks")
+    ch_must(peer.count("POST", "/threads/7/archive") == 0, "never resend an acknowledged archive")
+    ch_must(b6e1a_cc_chats_row(next, CH_WS, "k1").is_none(), "still hidden after restart")
+    if remove {
+      let _ = batch_ok(next.events.apply_sse_batch([wire::Event::{ id: None, name: "chat-shared-removed", data: "{\"id\":\"k1\"}" }]))
+    } else {
+      let row = b6e1a_cc_parse(flow_shared_event("k1", 7, "Restored").data)
+      next.events.marks_pending = false
+      next.events.shared_viewer = Some(SharedViewer::{ me: "a@example.com", selves: ["a@example.com"], hidden_known: true, muted_known: true })
+      let _ = batch_ok(next.events.apply_snapshot(base_codec::json_arr([row]), shared_fence=Some("f"), archive_epoch=next.events.reconcile_read_epoch()))
+    }
+    let _ = next.rt.run_ready()
+    ch_must(box.chat_overlays(address, Some(7)).length() == 0, "first confirmation retires the restarted archive")
+    ch_must(b6e1a_cc_chats_row(next, CH_WS, "k1").is_none() == remove, "list follows confirmation")
+  }
+}
+
+test "archive DELETE without a saved restore row remains an undo across restart and acknowledgement" {
+  let rt = effect::Runtime::new()
+  let (core, sim, _, address) = b6e1a_cc_rig(rt, "archive-delete")
+  let raw = #|{"kind":"chat.archive","method":"DELETE","path":"/sessions/k1/archive","session":"k1","chat":"k1"}
+  batch_ok(core.local_outbox.write_changing(address, 41, Some(raw)))
+  let peer = ChStation::new()
+  let next = flow_archive_restart(sim, "archive-delete", address, peer)
+  let box = next.local_outbox
+  let loaded = box.chat_overlays(address, None)
+  ch_must(loaded.length() == 1 && loaded[0].is_restore && !is_archive_overlay(loaded[0]), "DELETE identifies a restore")
+  box.flush_station_offline(next.rt, address)
+  let _ = next.rt.run_ready()
+  peer.answer("DELETE", "/sessions/k1/archive", 200, "{}")
+  let _ = next.rt.run_ready()
+  ch_must(loaded[0].done && box.reconcile_epoch == 1, "restore ACK advances the shared reconciliation clock")
+  ch_must(box.restores_of(address).length() == 0, "no snapshot to guard")
+  box.settle_rows_changed(address)
+  ch_must(box.chat_overlays(address, None).length() == 0 && b6e1a_cc_chats_row(next, CH_WS, "k1").is_some(), "listed row settles the undo")
+}
+
+test "archive reply overtaken by a successful session undo cannot hide the row" {
+  let rt = effect::Runtime::new()
+  let (core, _, station, address) = b6e1a_cc_rig(rt, "archive-overtaken")
+  flow_archive(core, 1, address, true)
+  let _ = rt.run_ready()
+  sc_put_chat(core, address, "k1", 1.0, "k1", #|{"id":"k1","session":"k1","thread":null,"title":"Session only"}
+  )
+  ch_start(core, 2, "chat.archive", "{\"station\":\"" + address + "\",\"session\":\"k1\",\"archived\":false}")
+  let _ = rt.run_ready()
+  station.answer("DELETE", "/sessions/k1/archive", 200, "{}")
+  let _ = rt.run_ready()
+  let box = core.local_outbox
+  let both = box.chat_overlays(address, None)
+  ch_must(both.length() == 2 && !both[0].done && both[1].done, "newer undo answered first")
+  station.answer("POST", "/threads/7/archive", 200, "{}")
+  let _ = rt.run_ready()
+  let left = box.chat_overlays(address, None)
+  ch_must(left.length() == 1 && left[0].is_restore && box.reconcile_epoch == 2, "both answers counted, superseded archive never confirmed")
+  ch_must(box.restore_settled(address, left[0].op_id), "clear the undo")
+  ch_must(b6e1a_cc_chats_row(core, CH_WS, "k1").is_some(), "old archive cannot return")
+}

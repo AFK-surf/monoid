@@ -6,7 +6,7 @@ import { wall } from "../ops/fibers.ts";
 import { log } from "../ops/log.ts";
 import { fileName, samePath, segments, within } from "../ops/paths.ts";
 import { MbProcess, readerBinary } from "../read/mb-reader.ts";
-import { type TelemetryEngine, readerTelemetry } from "../read/reader-telemetry.ts";
+import { type TelemetryEngine, cpuMsOf, readerTelemetry } from "../read/reader-telemetry.ts";
 
 /// Path::starts_with: `path` is `dir` or under it.
 export { within };
@@ -506,7 +506,7 @@ export class FootprintProgram {
         settled = true;
         cleanup();
         const parsed = parseMeasureMessage(raw);
-        readerTelemetry.recordCall(p.engine, p.mode, wall.now() - logicalStartedAt, parsed.ok);
+        readerTelemetry.recordCall(p.engine, p.mode, wall.now() - logicalStartedAt, parsed.ok, cpuMsOf(raw));
         if (parsed.ok) {
           this.#parkIdle(worker);
           resolve(parsed.value);

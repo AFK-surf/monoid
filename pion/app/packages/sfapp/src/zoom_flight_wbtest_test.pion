@@ -31,7 +31,18 @@ fn zf_pic(t : ui::Tester) -> Option[ZfPic] {
       out = Some(ZfPic::{
         at: (i[0], i[1], i[2], i[3]),
         whole: (i[0] - i[12] * w, i[1] - i[13] * h, w, h),
-        clip: (i[16], i[17], i[18], i[19]),
+        // (cut by rounded shapes, where it cuts is the square cut, the first shape (60..63) and a second (40..43, its
+        // corners 44..47 over 0) together: the square one is grown 1pt round them for their AA ramp, invar f2c5cf78)
+        clip: if cut.0 > 0.0 || cut.1 > 0.0 || cut.2 > 0.0 || cut.3 > 0.0 {
+          let c = (sf::dmax(i[16], i[60]), sf::dmax(i[17], i[61]), sf::dmin(i[18], i[62]), sf::dmin(i[19], i[63]))
+          if sf::dmax(sf::dmax(i[44], i[45]), sf::dmax(i[46], i[47])) > 0.0 {
+            (sf::dmax(c.0, i[40]), sf::dmax(c.1, i[41]), sf::dmin(c.2, i[42]), sf::dmin(c.3, i[43]))
+          } else {
+            c
+          }
+        } else {
+          (i[16], i[17], i[18], i[19])
+        },
         corners: if cut.0 > 0.0 || cut.1 > 0.0 || cut.2 > 0.0 || cut.3 > 0.0 { cut } else { (i[4], i[4], i[4], i[4]) },
       })
     }
@@ -336,4 +347,301 @@ test "a picture's and a film's flight out and back: its four corners as round as
     zf_closed(t, film, false) |> ignore
     zf_none(zf_uneven_frames(t, pic_flight_end(t, v)), "film \{film}, back")
   }
+}
+
+///|
+/// The pictures drawn seen over the page, 60 wide at least (what zf_pic reads the last of), where each is (x, y, w, h).
+fn zf_drawn(t : ui::Tester) -> Array[(Double, Double, Double, Double)] {
+  let out = []
+  for i in t.drawn_instances() {
+    if i[5] == 4.0 && i[2] > 60.0 && i[11] > 0.5 {
+      out.push((i[0], i[1], i[2], i[3]))
+    }
+  }
+  out
+}
+
+///|
+/// How many of the pictures drawn are none of `others` (the chat's other pictures, where they lay at rest): the one
+/// opened, its thumbnail or what flies of it, counted each time it is drawn.
+fn zf_pics(t : ui::Tester, others : Array[(Double, Double, Double, Double)]) -> Int {
+  let mut n = 0
+  for p in zf_drawn(t) {
+    let mut other = false
+    for o in others {
+      if zf_apart(p, o) < 0.5 {
+        other = true
+      }
+    }
+    if !other {
+      n += 1
+    }
+  }
+  n
+}
+
+///|
+/// How far apart two places (x, y, w, h) are, at their farthest edge.
+fn zf_apart(a : (Double, Double, Double, Double), b : (Double, Double, Double, Double)) -> Double {
+  sf::dmax(sf::dmax((a.0 - b.0).abs(), (a.1 - b.1).abs()), sf::dmax((a.0 + a.2 - b.0 - b.2).abs(), (a.1 + a.3 - b.1 - b.3).abs()))
+}
+
+///|
+/// The preview's ground drawn in the last frame, of colour `ink`, over the whole window `w` by `h`: where it was drawn
+/// among what was (its index) and how much of it (its alpha); (-1, 0) where none is.
+fn zf_ground(t : ui::Tester, ink : Int64, w : Double, h : Double) -> (Int, Double) {
+  let (r, g, b) = (((ink >> 24) & 0xFFL).to_double() / 255.0, ((ink >> 16) & 0xFFL).to_double() / 255.0, ((ink >> 8) & 0xFFL).to_double() / 255.0)
+  let mut out = (-1, 0.0)
+  for k, i in t.drawn_instances() {
+    if i[5] == 0.0 && i[0] <= 0.5 && i[1] <= 0.5 && i[0] + i[2] >= w - 0.5 && i[1] + i[3] >= h - 0.5 &&
+    (i[8] - r).abs() < 0.004 && (i[9] - g).abs() < 0.004 && (i[10] - b).abs() < 0.004 && i[11] > 0.0 {
+      out = (k, i[11])
+    }
+  }
+  out
+}
+
+///|
+/// The chat's picture (`film`: its recording) at (`x`, `y`) in `t` (a window `w` by `h`) opened and at rest, then,
+/// `rounds` times over, closed (`pull`: taken down that share of the window's height and let go) and opened again by
+/// its thumbnail as its way back is `share` gone (or `after` ms in, if that is said and comes before its end), every
+/// frame walked till all rests: what went wrong (two pictures drawn at once, the picture jumping as it opens again, a
+/// hole while it flies, its ground drawn lighter or darker as it opens again or going down as it comes back, anything
+/// left over at the end); none, as it should be.
+fn zf_reopen_faults(t : ui::Tester, x : Double, y : Double, film : Bool, wide : Bool, share : Double, w : Double, h : Double, after? : Double, rounds? : Int, pull? : Double) -> Array[String] {
+  let after = after.unwrap_or(-1.0)
+  let rounds = rounds.unwrap_or(1)
+  let pull = pull.unwrap_or(0.0)
+  let faults = []
+  let step = ui::frame_period_default
+  // (the chat's other pictures, where they lie: never counted)
+  let others = collections::arr_filter(zf_drawn(t), fn(p) { !(p.0 <= x && x <= p.0 + p.2 && p.1 <= y && y <= p.1 + p.3) })
+  let frame = fn(what : String, last : Option[ZfPic], flying : Bool) -> Option[ZfPic] {
+    let n = zf_pics(t, others)
+    // (a film landed: its player's opaque ground drawn over the whole window after its still, its hole in it; invar's
+    // overlay occlusion may pass over the still that ground hides, so none of it drawn is as right as one)
+    let hidden_ok = film && !flying && n == 0 && !(t.holes() == [])
+    if n != 1 && !hidden_ok {
+      faults.push("\{what}: \{n} pictures drawn")
+    }
+    // (a film's player shown only once it has come: none while it flies)
+    if film && flying && !(t.holes() == []) {
+      faults.push("\{what}: a hole")
+    }
+    let p = zf_pic(t)
+    match (last, p) {
+      (Some(a), Some(b)) if zf_apart(a.at, b.at) > 120.0 => faults.push("\{what}: jumped \{dmath::format_double_shortest(zf_apart(a.at, b.at))}")
+      _ => ()
+    }
+    p
+  }
+  t.tap(x, y)
+  let mut v = collections::opt_unwrap(sfbase::viewer.get())
+  t.run_for(ui::move_most_ms * 2.0)
+  let ink = v.ground_ink()
+  for round in 0..<rounds {
+    let start = if pull > 0.0 {
+      let (px, py) = match zf_pic(t) {
+        Some(p) => (p.at.0 + p.at.2 / 2.0, p.at.1 + p.at.3 / 2.0)
+        Option::None => (w / 2.0, h / 2.0)
+      }
+      t.hold_drag(px, py, px, py + h * pull, steps=6)
+      t.release(px, py + h * pull)
+      if !(sfbase::viewer.get() is Option::None) {
+        faults.push("round \{round}: not closed taken down")
+        return faults
+      }
+      t.time()
+    } else {
+      zf_closed(t, film, wide)
+    }
+    let end = pic_flight_end(t, v)
+    let at = if after > 0.0 && start + after < end - step { start + after } else { start + (end - start) * share }
+    let mut last = zf_pic(t)
+    while t.time() + step <= at {
+      t.advance(step)
+      t.draw()
+      last = frame("round \{round}, going back \{dmath::format_double_shortest(t.time() - start)}", last, true)
+    }
+    let old = v
+    let before = zf_pic(t)
+    let (_, ground_was) = zf_ground(t, ink, w, h)
+    t.tap(x, y)
+    v = match sfbase::viewer.get() {
+      Some(n) => n
+      Option::None => {
+        faults.push("round \{round}: not opened again")
+        return faults
+      }
+    }
+    if physical_equal(v, old) {
+      faults.push("round \{round}: the same viewer")
+    }
+    // (as it opens again: where it was, one picture, as much of its ground drawn as was)
+    let now = frame("round \{round}, opened again", Option::None, true)
+    match (before, now) {
+      (Some(a), Some(b)) if zf_apart(a.at, b.at) > 4.0 => faults.push("round \{round}: opened again \{dmath::format_double_shortest(zf_apart(a.at, b.at))} off where it was flying")
+      _ => ()
+    }
+    let (_, ground_now) = zf_ground(t, ink, w, h)
+    if (ground_now - ground_was).abs() > 0.02 {
+      faults.push("round \{round}: its ground \{dmath::format_double_shortest(ground_now)} as it opened again, \{dmath::format_double_shortest(ground_was)} before")
+    }
+    let mut ground = ground_now
+    last = now
+    let till = sf::dmax(pic_flight_end(t, v), v.fade.ends_at()) + step * 2.0
+    while t.time() < till {
+      t.advance(step)
+      t.draw()
+      let what = "round \{round}, coming back \{dmath::format_double_shortest(t.time() - at)}"
+      last = frame(what, last, t.time() < pic_flight_end(t, v))
+      // (whole: drawn as the page's ground is, none counted)
+      let (k, g) = zf_ground(t, ink, w, h)
+      let g = if k < 0 { 1.0 } else { g }
+      if g < ground - 0.005 {
+        faults.push("\{what}: its ground \{dmath::format_double_shortest(g)} after \{dmath::format_double_shortest(ground)}")
+      }
+      ground = g
+    }
+    t.run_for(ui::move_most_ms * 2.0)
+    if v.fade.value_at(t.time()) < 0.999 {
+      faults.push("round \{round}: its fade \{dmath::format_double_shortest(v.fade.value_at(t.time()))} at rest")
+    }
+    if zf_pics(t, others) != 1 {
+      faults.push("round \{round}: \{zf_pics(t, others)} pictures drawn at rest")
+    }
+  }
+  // closed for good: nothing left over
+  zf_closed(t, film, wide) |> ignore
+  t.run_for(ui::move_most_ms * 3.0)
+  if !(sfbase::viewer.get() is Option::None && sfbase::pv_leaving.get() is Option::None) {
+    faults.push("a viewer left over")
+  }
+  if zf_pics(t, others) != 1 {
+    faults.push("\{zf_pics(t, others)} pictures drawn at rest, closed")
+  }
+  if zf_ground(t, ink, w, h).0 >= 0 {
+    faults.push("its ground still drawn, closed")
+  }
+  faults
+}
+
+///|
+test "a picture opened again by its thumbnail while it flies back (half way, the spring's tail), over and over: one picture all the way, from where it was, its ground on up from as much as was drawn" {
+  // a phone, and a desktop's window 小屏 wide (on 中屏 and 大屏 it opens beside the chat)
+  for each in [(2, 390.0, false), (0, 560.0, true)] {
+    let (platform, w, wide) = each
+    let (t, x, y) = image_in_chat("compare.png", platform=platform, w=w)
+    zf_none(zf_reopen_faults(t, x, y, false, wide, 0.5, w, 844.0, rounds=3), "platform \{platform}, half way")
+    let (t, x, y) = image_in_chat("compare.png", platform=platform, w=w)
+    zf_none(zf_reopen_faults(t, x, y, false, wide, 0.9, w, 844.0, after=220.0, rounds=3), "platform \{platform}, its tail")
+  }
+}
+
+///|
+test "a picture taken down to close it and opened again early on its way back: its ground no lighter than it was drawn, one picture all the way" {
+  for share in [0.15, 0.35] {
+    let (t, x, y) = image_in_chat("compare.png")
+    zf_none(zf_reopen_faults(t, x, y, false, false, share, 390.0, 844.0, rounds=2, pull=0.2), "\{dmath::format_double_shortest(share)} back")
+  }
+}
+
+///|
+test "a film opened again by its thumbnail while it flies back: one picture all the way, from where it was, no hole" {
+  let (t, x, y) = film_in_chat()
+  zf_none(zf_reopen_faults(t, x, y, true, false, 0.5, 390.0, 844.0, rounds=2), "half way")
+  let (t, x, y) = film_in_chat()
+  zf_none(zf_reopen_faults(t, x, y, true, false, 0.9, 390.0, 844.0, after=220.0), "its tail")
+}
+
+///|
+test "a picture closed and another opened while the first still flies back: the first drawn under the second's ground and picture all the way, home at the end" {
+  // a desktop's window 小屏 wide, and a phone
+  let faults = []
+  for each in [(0, 560.0, true), (2, 390.0, false)] {
+    let (platform, w, wide) = each
+    let (t, bx, by) = image_in_chat("compare.png", platform=platform, w=w)
+    // (A: another of the chat's pictures in sight whole, beside B)
+    let whole = collections::arr_filter(zf_drawn(t), fn(p) { !(p.0 <= bx && bx <= p.0 + p.2 && p.1 <= by && by <= p.1 + p.3) && p.1 >= 0.0 && p.1 + p.3 <= 844.0 })
+    if whole.length() == 0 { panic("assertion failed at zoom_flight_wbtest.mbt: no other picture in sight whole: \{repr_array(collections::arr_map(zf_drawn(t), fn(p) { repr_tuple([dmath::format_double_shortest(p.0), dmath::format_double_shortest(p.1), dmath::format_double_shortest(p.2), dmath::format_double_shortest(p.3)]) }))}") }
+    let (ax, ay) = (whole[0].0 + whole[0].2 / 2.0, whole[0].1 + whole[0].3 / 2.0)
+    let all = zf_drawn(t)
+    let holds = fn(p : (Double, Double, Double, Double), x : Double, y : Double) { p.0 <= x && x <= p.0 + p.2 && p.1 <= y && y <= p.1 + p.3 }
+    let others = collections::arr_filter(all, fn(p) { !holds(p, bx, by) && !holds(p, ax, ay) })
+    // (B's thumbnail where it rests: drawn there once it is home, under all)
+    let all_b = collections::arr_filter(all, fn(p) { holds(p, bx, by) })[0]
+    for after in [80.0, 120.0, 160.0] {
+      t.tap(bx, by)
+      let b = collections::opt_unwrap(sfbase::viewer.get())
+      t.run_for(ui::move_most_ms * 2.0)
+      let ink = b.ground_ink()
+      let start = zf_closed(t, false, wide)
+      let end = pic_flight_end(t, b)
+      while t.time() + ui::frame_period_default <= start + after {
+        t.advance(ui::frame_period_default)
+        t.draw()
+      }
+      // (B's picture on its way home, followed frame to frame from where it flew as A was pressed)
+      let mut b_at = match zf_pic(t) {
+        Some(p) => p.at
+        Option::None => all_b
+      }
+      t.tap(ax, ay)
+      let a = collections::opt_unwrap(sfbase::viewer.get())
+      let till = sf::dmax(sf::dmax(end, pic_flight_end(t, a)), a.fade.ends_at()) + ui::frame_period_default * 2.0
+      let mut first = true
+      let mut under = 0
+      while first || t.time() < till {
+        if !first {
+          t.advance(ui::frame_period_default)
+          t.draw()
+        }
+        let what = "platform \{platform}, \{dmath::format_double_shortest(after)}: \{dmath::format_double_shortest(t.time() - start)} after B closed"
+        first = false
+        // (what is drawn over A's ground: A's picture alone; B's on its way home under it)
+        let (g, _) = zf_ground(t, ink, w, 844.0)
+        let mut b_k = -1
+        let mut b_near = 80.0
+        let mut over = 0
+        for k, i in t.drawn_instances() {
+          if i[5] == 4.0 && i[2] > 60.0 && i[11] > 0.5 {
+            let p = (i[0], i[1], i[2], i[3])
+            if !collections::arr_iter(others).any(fn(o) { zf_apart(p, o) < 0.5 }) {
+              if g >= 0 && k > g {
+                over += 1
+              }
+              if zf_apart(p, b_at) < b_near {
+                b_near = zf_apart(p, b_at)
+                b_k = k
+                b_at = p
+              }
+            }
+          }
+        }
+        if over > 1 {
+          faults.push("\{what}: \{over} pictures over its ground")
+        }
+        if g >= 0 && b_k > g {
+          faults.push("\{what}: B drawn over A's ground")
+        } else if g >= 0 && b_k >= 0 && zf_apart(b_at, all_b) > 0.5 {
+          under += 1
+        }
+      }
+      // (B seen on its way home under A's ground, not landed before A opened)
+      if under == 0 {
+        faults.push("platform \{platform}, \{dmath::format_double_shortest(after)}: B's way back never drawn under A's ground")
+      }
+      t.run_for(ui::move_most_ms * 2.0)
+      zf_closed(t, false, wide) |> ignore
+      t.run_for(ui::move_most_ms * 3.0)
+      if !(sfbase::viewer.get() is Option::None && sfbase::pv_leaving.get() is Option::None) {
+        faults.push("platform \{platform}, \{dmath::format_double_shortest(after)}: a viewer left over")
+      }
+      let rest = zf_drawn(t)
+      if rest.length() != all.length() || !collections::arr_iter(all).all(fn(p) { collections::arr_iter(rest).any(fn(q) { zf_apart(p, q) < 0.5 }) }) {
+        faults.push("platform \{platform}, \{dmath::format_double_shortest(after)}: at rest \{rest.length()} pictures drawn, \{all.length()} before")
+      }
+    }
+  }
+  zf_none(faults, "B closed, A opened")
 }

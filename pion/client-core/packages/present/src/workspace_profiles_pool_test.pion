@@ -65,6 +65,14 @@ test "an account pool's copy is its own row, usable by its station's word on the
   wpp_must(!cj_true(away, "usable"), "unusable when the pool is not reached")
   wpp_must(cj_string(cj_at(away, "state"), "text") == Some("AFK Pool 离线"), "the pool named, AFK Pool by default") // non-ui: test data
 
+  let mini_offline = ProfilesStation::{ ..mini, online: false }
+  let offline = wpp_row(cj_arr(workspace_profiles([office, mini_offline], "zh", ""), "items"))
+  wpp_must(cj_string(cj_at(offline, "state"), "text") == Some("离线"), "the first copy is offline") // non-ui: test data
+  let second = wpp_station("a", "office", wpp_copy(",\"reachable\":false,\"poolName\":\"AFK Pool\""))
+  let mixed = wpp_row(cj_arr(workspace_profiles([mini_offline, second], "zh", ""), "items"))
+  wpp_must(cj_string(mixed, "stationId") == Some("b"), "the first copy can still represent the row")
+  wpp_must(cj_string(cj_at(mixed, "state"), "text") == Some("AFK Pool 离线"), "the online copy cannot reach the pool") // non-ui: test data
+
   let info = StationInfo::{ address: "w/b", id: "b", name: "mini", emoji: None, icon: None, os_icon: false, online: true, last_seen: None, version: base_codec::Json::Null, joined: false }
   let shown = wpp_json("{\"profiles\":[" + wpp_copy(",\"reachable\":true") + "]}")
   let (_, states) = station_profile_summary(shown, info, [info], "zh")
@@ -72,4 +80,21 @@ test "an account pool's copy is its own row, usable by its station's word on the
   let unreached = wpp_json("{\"profiles\":[" + wpp_copy(",\"reachable\":false,\"poolName\":\"Team pool\"") + "]}")
   let (_, states2) = station_profile_summary(unreached, info, [info], "zh")
   wpp_must(cj_string(cj_at(states2, "claude-sub-1"), "text") == Some("Team pool 离线"), "the pool named where it is not reached") // non-ui: test data
+}
+
+test "workspace_profiles shareStationCount and stations list both exclude console_only stations" {
+  let host_p = "{\"id\":\"p1\",\"name\":\"Host\",\"email\":\"lin@example.com\",\"runtime\":\"claude\",\"access\":{\"kind\":\"subscription\"},\"checkTone\":\"green\",\"share\":{\"id\":\"sh1\",\"role\":\"host\",\"host\":\"a\",\"allow\":[\"a\",\"b\",\"c\"]}}"
+  let host = wpp_station("a", "Willow", host_p)
+  let co_ov = wpp_json("{\"sharing\":true,\"profileMode\":\"console_only\",\"profiles\":[]}")
+  let co_st = ProfilesStation::{ station: "w/b", id: "b", name: "ConsoleBox", online: true, joined: false, mode: "", unprotected: false, too_old: false, can_protect: false, overview: co_ov }
+  let peer = wpp_station("c", "Maple", "")
+  let items = cj_arr(workspace_profiles([host, co_st, peer], "zh", ""), "items")
+  wpp_must(items.length() == 1, "one shared account")
+  let row = items[0]
+  wpp_must(base_codec::json_eq(cj_at(row, "shareStationCount"), base_codec::json_int(2)), "shareStationCount must exclude console_only station b: " + base_codec::json_stringify(row))
+  let st_ids : Array[String] = []
+  for st in cj_arr(row, "stations") {
+    st_ids.push(cj_string(st, "id").unwrap_or("?"))
+  }
+  wpp_must(st_ids.join(",") == "a,c", "stations list must exclude console_only station b: " + st_ids.join(","))
 }

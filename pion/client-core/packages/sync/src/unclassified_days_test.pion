@@ -1,0 +1,37 @@
+import "base_codec"
+import "effect"
+import "present"
+
+test "unclassified days stay in time order across priority changes and window cuts" {
+  let rt = effect::Runtime::new()
+  rt.advance(464400000)
+  let now = rt.now()
+  let day = 86400000L
+  let core = gp_core_with(rt, FileStation::new(), [
+    gp_chat("today", 1, "", now - 1000L),
+    gp_chat("yesterday", 2, "", now - day, unread=true),
+    gp_chat("two", 3, "", now - 2L * day),
+    gp_chat("five", 4, "", now - 5L * day, running=true),
+  ])
+  core.utc_offset_min = 0
+  for mode in ["arc"] {
+    let read = fn(id : Int, n : Int) -> base_codec::Json {
+      let topic = "\"scope\":\"" + OPS_WS + "\",\"groupBy\":\"" + mode + "\""
+      let f = gp_call(core, id, "chats.window", "{" + topic + ",\"group\":\"unclassified\",\"groupRows\":4,\"rows\":" + n.to_string() + "}")
+      gp_must(base_codec::json_get(f, "ok").is_some(), base_codec::json_stringify(f))
+      if mode == "arc" { arc_groups_of(core, id + 1, n) } else { gp_value(core, id + 1, "") }
+    }
+    let page = read(10, 2)
+    gp_must(arc_shape(page) == "unclassified=today,yesterday" && gp_breaks(page) == "1:昨天", arc_shape(page) + gp_breaks(page))
+    let whole = read(20, 4)
+    gp_must(arc_shape(whole) == "unclassified=today,yesterday,two,five", arc_shape(whole))
+    let breaks = present::cj_arr(arc_group(whole, "unclassified"), "dayBreaks")
+    let labels : Array[String] = []
+    for i in 0..<breaks.length() {
+      let label = present::cj_string(breaks[i], "label").unwrap_or("")
+      gp_must(arc_n(breaks[i], "at") == i + 1 && !labels.contains(label), gp_breaks(whole))
+      labels.push(label)
+    }
+    gp_must(labels.length() == 3, gp_breaks(whole))
+  }
+}

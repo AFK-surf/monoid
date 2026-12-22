@@ -4,16 +4,16 @@
 // - `--station`: `pion/station-main/packages/station_ops/src/i18n_catalog.pion`, every key of `station.json` and `station.refused.json`.
 // - `--client-core`: `pion/client-core/packages/i18n/src/catalog_gen.pion`, only the keys the client core's Pion
 //   sources name as string literals, spread over files (`catalog_gen.pion`, `catalog_gen_2.pion`, …) by ranges of
-//   keys parted at fixed keys (`CLIENT_CORE_SPLITS`), each file's `catalog_entries…` handing what it lacks to the
-//   next's: a key's file never depends on the other keys, so two changes that add different keys touch different lines and merge into what this
+//   keys parted at fixed keys (`CLIENT_CORE_SPLITS`), the first file's `catalog_entries` sending a key past a split
+//   straight to the file holding it: a key's file never depends on the other keys, so two changes that add different keys touch different lines and merge into what this
 //   writes, and no file outgrows check-structure.mjs's limit (it fails a file past `CLIENT_CORE_MAX_LINES` lines),
 //   and every `station.json` and `station.refused.json` key with the words `client/i18n/notice-codes.json` gives a notice's pill: a station's
 //   notice code may be of any of them, nested in another too (`client/i18n/notice-code.ts`). What that table says of
 //   each key is `station_codes_gen.pion` beside the catalog (`notice_code_class`). Every key a `tr(lang, "<key>", …)` / `tr_branded(lang, "<key>", …)` call names
 //   must be in the catalog, and a key built by concatenation in such a call is refused: name each key whole (a table
 //   or a `match`), so scanning the sources finds every key said. A key whose words name still.fail (or `stillfail`)
-//   in any language is refused in a production plain `tr` call: it is said with `tr_branded`. `parity_cli` (the
-//   parity harness) names no keys.
+//   in any language is refused in a production plain `tr` call: it is said with `tr_branded`. `core_gate` (the
+//   gate driver) names no keys.
 //
 // Neither flag: both. `--check`: exit 1 when a target is missing or differs from what would be generated.
 
@@ -278,14 +278,14 @@ function walk(dir, out = []) {
 }
 
 /// The client core's Pion sources: production files name the keys generated; tests may only say keys they name. The
-/// parity harness (`parity_cli`, driven by `pion/client-core/test/parity-*.test.mjs`) ships in no app, so it names none.
+/// gate driver (`core_gate`) ships in no app, so it names none.
 export function clientCoreSources(root = ROOT) {
   const base = join(root, CLIENT_CORE_PACKAGES);
   // (none of what this writes is read back as a source: a key it named would keep itself in the catalog one run more)
   const made = (p) => isClientCoreCatalog(basename(p)) || relative(root, p).split(/[\\/]/).join("/") === CLIENT_CORE_STATION_CODES_OUT;
   return walk(base)
     .filter((p) => p.endsWith(".pion") && relative(base, p).split(/[\\/]/).includes("src") && !made(p))
-    .filter((p) => !relative(base, p).split(/[\\/]/).includes("parity_cli"))
+    .filter((p) => { const parts = relative(base, p).split(/[\\/]/); return !parts.includes("core_gate"); })
     .map((p) => ({ path: relative(root, p), src: readFileSync(p, "utf8"), test: p.endsWith("_test.pion") }));
 }
 
@@ -333,14 +333,102 @@ function formatEntry(v) {
   return `CatalogEntry::Plural(${one}, ${pionStr(v.other)})`;
 }
 
-// One match arm per key carrying all five languages: a key costs one line however many languages exist.
-function lookupFn(keys, merged, name = "catalog_entries", next = null) {
-  const lines = [`pub fn ${name}(key : String) -> Option[LangEntries] {`, "  match key {"];
-  for (const k of keys) {
-    const fields = LANGS.map((l) => `${FIELDS[l]}: ${formatEntry(merged[l][k])}`).join(", ");
-    lines.push(`    ${pionStr(k)} => Some(LangEntries::{ ${fields} })`);
+// Raw #| lines are one static string. RS starts each record, US ends every field (including the last).
+// Keep multiline entries as escaped literals so every key still occupies one source line. GS separates one from other, FS means no one.
+const RS = "\x1e", US = "\x1f", GS = "\x1d", FS = "\x1c";
+function packedRow(key, merged) {
+  const checked = (s) => {
+    if (/[\x1c-\x1f\r]/.test(s)) throw new Error(`gen-pion-i18n: ${key} contains a reserved catalog separator or carriage return`);
+    return s;
+  };
+  const fields = LANGS.map((l) => {
+    const v = merged[l][key];
+    if (typeof v === "string") return checked(v);
+    return (typeof v.one === "string" ? checked(v.one) + GS : FS) + checked(v.other);
+  });
+  return RS + checked(key) + US + fields.join(US) + US;
+}
+
+const packedReader = `/// Read one US-terminated field. A missing plural one differs from an empty one.
+fn packed_field(table : String, start : Int) -> (CatalogEntry, Int) {
+  let mut end = start
+  let mut plural = -1
+  while table.code_unit_at(end) != 0x1F {
+    if table.code_unit_at(end) == 0x1D {
+      plural = end
+    }
+    end = end + 1
   }
-  lines.push(next === null ? "    _ => None" : `    _ => ${next}(key)`, "  }", "}");
+  if plural >= 0 {
+    return (CatalogEntry::Plural(Some(table.slice(start, plural)), table.slice(plural + 1, end)), end + 1)
+  }
+  if table.code_unit_at(start) == 0x1C {
+    return (CatalogEntry::Plural(None, table.slice(start + 1, end)), end + 1)
+  }
+  (CatalogEntry::Plain(table.slice(start, end)), end + 1)
+}
+
+/// Search [lo, hi) by UTF-8 byte offset. Both bounds are record starts or the end of the table.
+/// Read bytes directly: to_bytes would copy the entire table even on a miss.
+fn lookup_packed(table : String, key : String) -> Option[LangEntries] {
+  let mut lo = 0
+  let mut hi = table.length()
+  while lo < hi {
+    let mid = lo + (hi - lo) / 2
+    let mut row = mid
+    while row > lo && table.code_unit_at(row) != 0x1E {
+      row = row - 1
+    }
+    let start = row + 1
+    let mut i = 0
+    while i < key.length() && table.code_unit_at(start + i) != 0x1F && table.code_unit_at(start + i) == key.code_unit_at(i) {
+      i = i + 1
+    }
+    let c = table.code_unit_at(start + i)
+    if c == 0x1F && i == key.length() {
+      let (zh, a) = packed_field(table, start + i + 1)
+      let (zh_tw, b) = packed_field(table, a)
+      let (en, d) = packed_field(table, b)
+      let (ja, e) = packed_field(table, d)
+      let (ko, _) = packed_field(table, e)
+      return Some(LangEntries::{ zh, zh_tw, en, ja, ko })
+    }
+    if i == key.length() || (c != 0x1F && c > key.code_unit_at(i)) {
+      hi = row
+    } else {
+      lo = mid + 1
+      while lo < hi && table.code_unit_at(lo) != 0x1E {
+        lo = lo + 1
+      }
+    }
+  }
+  None
+}`;
+
+// Split boundaries are ASCII. Within each range sort by Pion's UTF-8 order, including non-BMP keys.
+function lookupFn(keys, merged, name = "catalog_entries", ranges = [], hot = new Set()) {
+  const lines = name === "catalog_entries" ? [packedReader, ""] : [];
+  lines.push(`pub fn ${name}(key : String) -> Option[LangEntries] {`);
+  for (const [split, fn] of ranges) lines.push(`  if key >= ${pionStr(split)} {`, `    return ${fn}(key)`, "  }");
+  const literals = [];
+  const packed = [];
+  for (const key of keys.sort((a, b) => Buffer.compare(Buffer.from(a), Buffer.from(b)))) {
+    const row = packedRow(key, merged);
+    if (hot.has(key) || row.includes("\n")) literals.push(key);
+    else packed.push(row);
+  }
+  if (literals.length) {
+    lines.push("  match key {");
+    for (const k of literals) {
+      const fields = LANGS.map((l) => `${FIELDS[l]}: ${formatEntry(merged[l][k])}`).join(", ");
+      lines.push(`    ${pionStr(k)} => return Some(LangEntries::{ ${fields} })`);
+    }
+    lines.push("    _ => ()", "  }");
+  }
+  if (packed.length === 0) return [...lines, "  None", "}"];
+  lines.push("  let table =");
+  for (const row of packed) lines.push("  #|" + row);
+  lines.push("  lookup_packed(table, key)", "}");
   return lines;
 }
 
@@ -413,7 +501,7 @@ export function noticeCodes(catalog, root = ROOT) {
   const problems = [];
   for (const [key, e] of Object.entries(table)) {
     if (catalog.partOf[key] !== "station") problems.push(`${key} is not a key of station.json`);
-    for (const m of Object.keys(e)) if (!["external", "profileAction", "software", "pill", "short", "mark"].includes(m)) problems.push(`${key}: ${m} is read by no client`);
+    for (const m of Object.keys(e)) if (!["external", "profileAction", "software", "pill", "short", "mark", "openedChat"].includes(m)) problems.push(`${key}: ${m} is read by no client`);
     for (const m of ["pill", "short"]) if (e[m] !== undefined && !has(e[m])) problems.push(`${key}: its ${m} ${e[m]} is not in ${CATALOG_DIR}`);
   }
   if (problems.length) throw new Error(`gen-pion-i18n: ${NOTICE_CODES}:\n  ${problems.join("\n  ")}`);
@@ -446,6 +534,7 @@ function noticeClassFn(table) {
       `pill: ${pionStr(e.pill ?? "")}`,
       `short: ${pionStr(e.short ?? "")}`,
       `mark: ${pionStr(e.mark ?? "")}`,
+      `opened_chat: ${e.openedChat === true}`,
     ];
     lines.push(`    ${pionStr(k)} => Some(NoticeCodeClass::{ ${fields.join(", ")} })`);
   }
@@ -461,16 +550,25 @@ export function generateClientCoreFiles(root = ROOT, sources = clientCoreSources
   const table = noticeCodes(catalog, root);
   const keys = [...new Set([...clientCoreKeys(catalog, sources), ...stationCodeKeys(catalog, table)])].sort();
   const brand = parseBrand(readFileSync(join(root, BRAND), "utf8"));
+  // present_times repeatedly formats timestamps, quota windows and credits on every page. Keep these words
+  // immortal: a decoded string would need reference counting even on a cache hit (core-alloc-gate).
+  const timeSources = sources.filter(({ path, test }) => !test &&
+    /\/packages\/(present\/src\/present_times|views\/src\/(format_view|window_name_view|credits_text_view))\.pion$/.test(path.replaceAll("\\", "/")));
+  const hot = new Set(clientCoreKeys(catalog, timeSources));
   const unordered = splits.findIndex((s, i) => i > 0 && !(splits[i - 1] < s));
   if (unordered > 0) {
     throw new Error(`gen-pion-i18n: CLIENT_CORE_SPLITS is not strictly increasing (${JSON.stringify(splits[unordered - 1])} then ${JSON.stringify(splits[unordered])}): put them in order, each once`);
   }
+  // (Pion compares strings by their UTF-8 bytes, JavaScript by UTF-16 units: the two orders agree on a key against a
+  // split of ASCII alone, whatever the key)
+  const wide = splits.find((s) => !/^[\x20-\x7e]+$/.test(s));
+  if (wide !== undefined) throw new Error(`gen-pion-i18n: CLIENT_CORE_SPLITS ${JSON.stringify(wide)} is not printable ASCII: choose a split of ASCII alone`);
   const chunks = Array.from({ length: splits.length + 1 }, () => []);
   for (const k of keys) chunks[clientCoreFileOf(k, splits) - 1].push(k);
   const fnOf = (n) => (n === 1 ? "catalog_entries" : `catalog_entries_${n}`);
   const parts = chunks.map((chunk, i) => {
     const n = i + 1;
-    const next = n < chunks.length ? fnOf(n + 1) : null;
+    const ranges = n === 1 ? splits.map((s, j) => [s, fnOf(j + 2)]).reverse() : [];
     const head = n === 1
       ? [
           "// Code generated by `node scripts/gen-pion-i18n.mjs --client-core`. DO NOT EDIT.",
@@ -483,10 +581,10 @@ export function generateClientCoreFiles(root = ROOT, sources = clientCoreSources
         ]
       : [
           "// Code generated by `node scripts/gen-pion-i18n.mjs --client-core`. DO NOT EDIT.",
-          `// The client core's catalog from \`${splits[n - 2]}\`, asked when \`${fnOf(n - 1)}\` lacks a key (\`catalog_gen.pion\`).`,
+          `// The client core's catalog from \`${splits[n - 2]}\`${n <= splits.length ? ` up to \`${splits[n - 1]}\`` : ""}, asked by \`catalog_entries\` (\`catalog_gen.pion\`) for its keys.`,
           "",
         ];
-    return { out: clientCorePartOut(n), text: [...head, ...lookupFn(chunk, catalog.merged, fnOf(n), next), ""].join("\n") };
+    return { out: clientCorePartOut(n), text: [...head, ...lookupFn(chunk, catalog.merged, fnOf(n), ranges, hot), ""].join("\n") };
   });
   const over = parts.map((p) => [p.out, lineCount(p.text)]).filter(([, n]) => n > CLIENT_CORE_MAX_LINES);
   if (over.length) {

@@ -40,7 +40,8 @@ fn cp_profiles(dir : String) -> Array[String] {
   out
 }
 
-test "parity(cpu-profile): parse_cpu_profile_request validates id, rejects non-finite numbers, and clamps out-of-range seconds" {
+test "parity(cpu-profile): parse_cpu_profile_request validates id, rejects non-finite numbers, and clamps out-of-range seconds" (w : World) {
+  station_sys::set_world(w)
   debug_assert(parse_cpu_profile_request("") == (30, None), "empty defaults to 30")
   debug_assert(parse_cpu_profile_request("not-json") == (30, None), "invalid json defaults to 30")
   debug_assert(parse_cpu_profile_request("9999") == (300, None), "bare number clamped high to 300")
@@ -75,7 +76,8 @@ test "parity(cpu-profile): parse_cpu_profile_request validates id, rejects non-f
   let _ = station_sys::rmdir(dir)
 }
 
-test "parity(cpu-profile): single-flight concurrency guard refuses second request, enforces 0600 latest-only retention, and aborts on stop" {
+test "parity(cpu-profile): single-flight concurrency guard refuses second request, enforces 0600 latest-only retention, and aborts on stop" (w : World) {
+  station_sys::set_world(w)
   let dir = cp_test_dir("conc")
   let coord = CpuProfileCoordinator::new()
   let mut captures = 0
@@ -199,7 +201,8 @@ test "parity(cpu-profile): single-flight concurrency guard refuses second reques
   let _ = station_sys::rmdir(dir)
 }
 
-test "parity(cpu-profile): real supervise_loop_with handles EMFILE, mid-run watcher EOF, stop abort, and CLI cpu-profile dispatch" {
+test "parity(cpu-profile): real supervise_loop_with handles EMFILE, mid-run watcher EOF, stop abort, and CLI cpu-profile dispatch" (w : World) {
+  station_sys::set_world(w)
   // 1. Real CLI command table recognizes `cpu-profile` and dispatches invalid/valid durations.
   debug_assert(is_cli_command("cpu-profile"), "cpu-profile is wired in host_main is_cli_command")
   let cli_invalid = station_cli::run_cpu_profile_command(["cpu-profile", "0"])

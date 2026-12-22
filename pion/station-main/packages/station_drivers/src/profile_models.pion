@@ -48,6 +48,12 @@ pub fn profile_all_models_disabled(p : Profile) -> Bool {
   p.models.length() == 0 && ((p.allowed_models is Some(_)) || ((p.model is None) && p.disabled_models.length() > 0))
 }
 
+fn profile_has_agy_runtime(p : Profile) -> Bool {
+  if p.runtime is Some(RuntimeKind::Agy) { return true }
+  if !(p.access_kind is AccessKind::ApiProvider) { return false }
+  profile_runtimes(p).contains(RuntimeKind::Agy)
+}
+
 pub fn profile_model_disabled_for(p : Profile, runtime : String, model : String) -> Bool {
   match p.allowed_models {
     Some(allowed) => {
@@ -58,7 +64,7 @@ pub fn profile_model_disabled_for(p : Profile, runtime : String, model : String)
     None => ()
   }
   if p.disabled_models.length() == 0 { return false }
-  let is_acp = runtime == "acp" || match p.runtime { Some(RuntimeKind::Acp) => true, _ => false }
+  let is_acp = runtime == "acp" || (p.runtime is Some(RuntimeKind::Acp))
   if is_acp {
     for i in 0..<p.disabled_models.length() { if p.disabled_models[i] == model { return true } }
     return false
@@ -69,14 +75,14 @@ pub fn profile_model_disabled_for(p : Profile, runtime : String, model : String)
     let base = station_sessions::base_model_key(model)
     for i in 0..<p.disabled_models.length() { if station_sessions::same_model(p.disabled_models[i], base) { return true } }
   }
-  let is_agy = runtime == "agy" || match p.runtime { Some(RuntimeKind::Agy) => true, _ => false }
+  let is_agy = runtime == "agy" || profile_has_agy_runtime(p)
   if is_agy {
     let (agy_base, agy_eff) = station_sessions::agy_base_model(model)
     if agy_eff is Some(_) {
       for i in 0..<p.disabled_models.length() { if station_sessions::same_model(p.disabled_models[i], agy_base) { return true } }
     }
   }
-  let is_devin = runtime == "devin" || match p.runtime { Some(RuntimeKind::Devin) => true, _ => false }
+  let is_devin = runtime == "devin" || (p.runtime is Some(RuntimeKind::Devin))
   if is_devin {
     match station_sessions::split_devin_fusion(model) {
       Some((lead, side)) => {
@@ -114,7 +120,7 @@ pub fn profile_serves_model(p : Profile, model : Option[String]) -> Bool {
       return true
     }
   }
-  let is_acp = match p.runtime { Some(RuntimeKind::Acp) => true, _ => false }
+  let is_acp = p.runtime is Some(RuntimeKind::Acp)
   if is_acp {
     match p.model { Some(pm) if pm == m => return true, _ => () }
     for i in 0..<p.models.length() { if p.models[i] == m { return true } }
@@ -122,14 +128,14 @@ pub fn profile_serves_model(p : Profile, model : Option[String]) -> Bool {
   }
   match p.model { Some(pm) if station_sessions::same_model(pm, m) => return true, _ => () }
   for i in 0..<p.models.length() { if station_sessions::same_model(p.models[i], m) { return true } }
-  if match p.runtime { Some(RuntimeKind::Agy) => true, _ => false } {
+  if profile_has_agy_runtime(p) {
     let (base, _) = station_sessions::agy_base_model(m)
     for i in 0..<p.models.length() {
       let (mb, _) = station_sessions::agy_base_model(p.models[i])
       if station_sessions::same_model(p.models[i], base) || station_sessions::same_model(mb, base) { return true }
     }
   }
-  if match p.runtime { Some(RuntimeKind::Devin) => true, _ => false } {
+  if p.runtime is Some(RuntimeKind::Devin) {
     match station_sessions::split_devin_fusion(m) {
       Some((lead, side)) => {
         let base = "fusion-" + lead + "-sidekick-" + side
@@ -142,4 +148,14 @@ pub fn profile_serves_model(p : Profile, model : Option[String]) -> Bool {
     }
   }
   false
+}
+
+// A chat with no explicit model will run the chosen profile's default. Serving the
+// former default in a catalog alone would still change the model it starts with.
+pub fn keeps_default_model(p : Profile, previous : Option[String]) -> Bool {
+  match (p.model, previous) {
+    (Some(a), Some(b)) => station_sessions::same_model(a, b) && profile_serves_model(p, Some(a))
+    (None, None) => profile_serves_model(p, None)
+    _ => false
+  }
 }

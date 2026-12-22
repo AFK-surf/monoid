@@ -1,4 +1,5 @@
 import "collections"
+import "comma_ui"
 import "headless"
 import "motion"
 import "paint"
@@ -6,8 +7,8 @@ import "signals"
 import "ui"
 import "view"
 
-// A checkbox (mbui kit's checkbox, in still.fail's look: checkbox_look) as a node of the window's tree, made once: its
-// look over mbui's headless toggle (@headless.toggle), whose it is that it is read out a checkbox, on or off, pressed
+// A checkbox (Invar's kit checkbox, in still.fail's look: checkbox_look) as a node of the window's tree, made once: its
+// look over Invar's headless toggle (@headless.toggle), whose it is that it is read out a checkbox, on or off, pressed
 // and focused only while not disabled.
 
 ///|
@@ -43,6 +44,11 @@ pub fn check_node_of(parent : view::View, on : () -> Bool, turn : (Bool) -> Unit
 /// `@motion.press_feel`, stroke tick, disabled fade, and `focus_ring_node`.
 
 fn check_box_node_by(parent : view::View, on : () -> Bool, turn : (Bool) -> Unit, label : () -> String, disabled : () -> Bool, side : () -> Double, corner : () -> Double, edge : Option[() -> Int64], loc~ : String = "") -> view::View {
+  if comma_look_set.untracked() {
+    let v = comma_ui::check_node(parent, on, turn, label, size=if signals::untracked(side) <= 16.0 { .ControlSm } else { .ControlMd }, disabled=disabled, loc=loc, focus_ring=false)
+    focus_ring_node(v)
+    return v
+  }
   headless::toggle(made_for=loc, parent, .Checkbox, label, on, turn, disabled=disabled, fn(b, _) {
     let checked_w = motion::NodeWay::new(if signals::untracked(on) { 1.0 } else { 0.0 })
     b.reacts(on, at_start=false, fn(now) { checked_w.go_ms(b, if now { 1.0 } else { 0.0 }, dur_ms, loc="src/controls/check_node.pion@ui") })

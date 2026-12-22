@@ -21,7 +21,11 @@ policy core, the guest SDK, the deterministic test host, the `monoid-plugin` CLI
 - Host functions are `#wasm_import("monoid", …)` and must match `plugin_proto`'s `HOST_IMPORTS` exactly. Network,
   timers, connect messages, schedule signals and UI are effects, never imports.
 - Handlers take the clock from `Ctx.now_ms`, never from `host_now_ms`: native tests cannot link the imports, and
-  schedule hooks get no clock at all.
+  schedule hooks read only the supplied `nowMs`.
+- A speech-to-text session's `state` is what the host keeps (at most 4096 bytes, longer is dropped) and only a
+  `Done` answer sets it: a handler making effects and moving its state answers `then("keep:<next>")` and `resume`
+  says `stt_done(<next>)`. Audio a provider must hold before its service is ready waits in the module's memory, which
+  an app's host keeps for the session but a station's does not (it begins an instance an op).
 - What `parse_json_memo` hands out is shared with later parses: the SDK gives plugin code only strings and numbers
   read from it or a `json_copy`, never the value itself (copying every hit costs more than parsing again).
 
@@ -61,10 +65,20 @@ policy core, the guest SDK, the deterministic test host, the `monoid-plugin` CLI
 - Example plugins are reproducible: their committed `manifest.json` carries the SHA-256 of the module built by the
   pinned toolchain and the pinned `wasm-opt` (`scripts/wasm-opt.sh`; pionc otherwise takes any it finds, or none). After changing the
   SDK, `plugin_proto`'s guest code (`json.pion` included), an example or the toolchain pin, run
-  `scripts/examples.sh --stamp <out>`, commit the manifests and copy `<out>/sched_vn_affinity.wasm` over
-  `pion/sched/packages/sched_plugin/testdata/sched_vn_affinity.wasm` and `<out>/tool_linear_demo.wasm` and
-  `<out>/kv_counter.wasm`, `<out>/hook_audit.wasm`, `<out>/connect_echo_demo.wasm` and `<out>/provider_cred_demo.wasm` into `pion/station-host/host_plugins/testdata/` (the hosts' fixtures, held to the manifests'
-  hashes), and write the app's copy of `view_counter_demo` again (`scripts/check-app-fixture.py <out> --write`; `ci.sh` checks it). Each example's test keeps a copy of its manifest; change both together (the copy keeps a zero hash).
+  `scripts/examples.sh --stamp <out>` and commit the manifests. Copy `sched_vn_affinity.wasm` and
+  `sched_model_router.wasm` to `pion/sched/packages/sched_plugin/testdata/`. Copy `tool_linear_demo.wasm`,
+  `kv_counter.wasm`, `hook_audit.wasm`, `connect_echo_demo.wasm`, `provider_cred_demo.wasm`,
+  `provider_stt_stream_demo.wasm` and `provider_stt_batch_demo.wasm` to `pion/station-host/host_plugins/testdata/`.
+  Run `scripts/check-app-fixture.py <out> --write` for the app and client core. Keep each example test's manifest
+  in sync with its example, with a zero hash.
+- A scheduler with `decide` must declare `apiVersions.sched` at least `v2.1`. Protocol 2 alone means `v2.0`.
+  Keep `filter` and `score` compatible with the original v2 batches. A decision uses the whole world and no pairs.
+- Bytes on the wire (a `base64` HTTP body, a `binary` WebSocket message, a speech-to-text session's audio) are
+  `wire_b64.pion`'s one strict spelling; a host checks them with `check_effect` before it decodes anything, and holds
+  the decoded bytes, never their spelling, to `MAX_HTTP_BODY` / `MAX_WS_PAYLOAD`.
+- The loopback is out of every plugin's reach on a station (`NetOpts::station()`, whatever a manifest says); only an
+  app running a speech-to-text provider for its own person passes `NetOpts::local` with the ports that person named,
+  and a name resolving to the loopback stays refused there too (`check_resolved_for`).
 - A view's tree (`UiSetTree`) is an `.mbui` widget's `root` (the app draws it with the mini-programs' renderer), and a
   view keeps nothing of its own between calls: the host hands its whole state with `OP_UI_INIT` and every `OP_UI_EVENT`
   (`event.state`), and may begin its instance again between them.

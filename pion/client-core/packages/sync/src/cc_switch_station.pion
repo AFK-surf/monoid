@@ -1,0 +1,563 @@
+// Single-station stuck native chat switch prompt derivation (`ChatView.switchStation`)
+// and local dismissal persistence (`chat.dismissSwitchStation` -> `meta['switchStationDismissed']`).
+
+import "base_codec"
+import "present"
+import "protocol"
+import "sql"
+import "store"
+import "vault_core"
+
+/// Where dismissed switch-station prompts are kept in the account's database:
+/// `[[station, session, at], ...]`, newest first.
+let SWITCH_STATION_DISMISSED_META : String = "switchStationDismissed"
+
+let SWITCH_STATION_DISMISSED_LIMIT : Int = 200
+
+/// Classify a session's last turn failure detail as a local account unavailability stuck reason.
+fn switch_station_stuck_reason(outcome : String, detail : String) -> Option[String] {
+  if outcome != "failed" {
+    return None
+  }
+  let low = vault_core::js_lower(detail.trim())
+  if low.starts_with("rate_limit:") {
+    return Some("rate_limit")
+  }
+  if low.starts_with("limit:") {
+    return Some("limit")
+  }
+  if low.starts_with("auth:") {
+    return Some("auth")
+  }
+  if low.starts_with("other: session profile disabled") {
+    return Some("profile_disabled")
+  }
+  if low.starts_with("other: unknown session profile") {
+    return Some("profile_unknown")
+  }
+  if low.starts_with("other: no usable profile") {
+    return Some("no_usable_profile")
+  }
+  None
+}
+
+fn switch_station_is_native(connect : String) -> Bool {
+  connect == "chat" || connect == "stillfail" || connect == "ember"
+}
+
+fn ClientCore::switch_station_dismissed_all(self : ClientCore) -> Array[(String, String, Double)] {
+  let raw = match store::get_meta(self.db, SWITCH_STATION_DISMISSED_META) {
+    sql::SqlResult::Ok(Some(s)) => s
+    _ => return []
+  }
+  let list = match base_codec::json_parse(raw) {
+    base_codec::JsonParseResult::Ok(base_codec::Json::Arr(xs)) => xs
+    _ => return []
+  }
+  let out : Array[(String, String, Double)] = []
+  for item in list {
+    match item {
+      base_codec::Json::Arr(xs) if xs.length() >= 3 =>
+      match (xs[0], xs[1], xs[2]) {
+        (base_codec::Json::Str(st), base_codec::Json::Str(sess), base_codec::Json::Num(ts, _)) if ts > 0.0 && ts == ts && ts < 1.0e308 =>
+        out.push((st, sess, ts))
+        _ => ()
+      }
+      _ => ()
+    }
+  }
+  out
+}
+
+fn ClientCore::switch_station_dismissed_at(self : ClientCore, station : String, session : String) -> Double {
+  let mut best = 0.0
+  for e in self.switch_station_dismissed_all() {
+    if e.0 == station && e.1 == session && e.2 > best {
+      best = e.2
+    }
+  }
+  best
+}
+
+fn switch_window_applies(w : base_codec::Json, model : String, has_group_scope : Bool) -> Bool {
+  let sc = match cj_string(w, "scope") {
+    Some(s) => s.trim()
+    None => return true
+  }
+  if sc == "" {
+    return true
+  }
+  let mkey = vault_core::js_lower(model.trim())
+  if has_group_scope && (sc == "gemini" || sc == "3p") {
+    if mkey == "" {
+      return true
+    }
+    let want = if mkey.starts_with("gemini") || mkey.starts_with("gemma") { "gemini" } else { "3p" }
+    return sc == want
+  }
+  if mkey == "" {
+    return false
+  }
+  let low_sc = vault_core::js_lower(sc)
+  mkey.contains(low_sc)
+}
+
+fn profile_quota_exhausted(quota : base_codec::Json, model : String, now_ms : Double) -> Bool {
+  if !present::cj_is_obj(quota) {
+    return false
+  }
+  if cj_string(quota, "state") == Some("blocked") {
+    return true
+  }
+  if present::overage_credits(quota) {
+    return false
+  }
+  let wins = present::cj_arr(quota, "windows")
+  let mut has_group_scope = false
+  for w in wins {
+    let sc = cj_string(w, "scope")
+    if sc == Some("gemini") || sc == Some("3p") {
+      has_group_scope = true
+    }
+  }
+  for w in wins {
+    if !switch_window_applies(w, model, has_group_scope) {
+      continue
+    }
+    match present::cj_num(w, "usedPercent") {
+      Some(u) if u >= 100.0 =>
+      match present::cj_num(w, "resetsAt") {
+        Some(ra) => if ra > now_ms { return true }
+        None => return true
+      }
+      _ => ()
+    }
+  }
+  false
+}
+
+fn profile_list_fit(profiles : Array[base_codec::Json], runtime : String, model : String, now_ms : Double) -> Option[(Int, String)] {
+  let mut runtime_match = false
+  let mut any_usable = false
+  for p in profiles {
+    if base_codec::json_get(p, "enabled") is Some(base_codec::Json::Bool(false)) {
+      continue
+    }
+    if base_codec::json_get(p, "serves") is Some(base_codec::Json::Bool(false)) {
+      continue
+    }
+    let chk_state = cj_string(present::cj_get(p, "check").unwrap_or(base_codec::Json::Null), "state").unwrap_or("")
+    if chk_state == "failed" || chk_state == "login" || chk_state == "error" || chk_state == "invalid" || chk_state == "disabled" {
+      continue
+    }
+    if present::cj_is_obj(present::cj_at(p, "trouble")) {
+      continue
+    }
+    if profile_quota_exhausted(present::cj_at(p, "quota"), model, now_ms) {
+      continue
+    }
+    any_usable = true
+    let rts = present::ch_strings(present::cj_arr(p, "runtimes"))
+    if runtime != "" && rts.length() > 0 && !rts.contains(runtime) {
+      continue
+    }
+    let models = present::ch_strings(present::cj_arr(p, "models"))
+    if model != "" && models.length() > 0 {
+      if models.contains(model) {
+        return Some((0, "ready"))
+      }
+      runtime_match = true
+    } else if runtime == "" || rts.contains(runtime) {
+      return Some((0, "ready"))
+    } else {
+      runtime_match = true
+    }
+  }
+  if runtime_match {
+    Some((1, "compatible"))
+  } else if any_usable {
+    Some((2, "other"))
+  } else {
+    None
+  }
+}
+
+fn switch_find_row_agent(row_agents : Array[base_codec::Json], key : String) -> Option[base_codec::Json] {
+  if key == "" {
+    return None
+  }
+  for r in row_agents {
+    if cj_string(r, "key") == Some(key) {
+      return Some(r)
+    }
+  }
+  None
+}
+
+fn switch_opt_bool(j : base_codec::Json, key : String) -> Option[Bool] {
+  match base_codec::json_get(j, key) {
+    Some(base_codec::Json::Bool(b)) => Some(b)
+    _ => None
+  }
+}
+
+fn switch_obj_or_none(j : base_codec::Json, key : String) -> Option[base_codec::Json] {
+  match base_codec::json_get(j, key) {
+    Some(base_codec::Json::Obj(fs)) => Some(base_codec::Json::Obj(fs))
+    _ => None
+  }
+}
+
+/// Derive `ChatView.switchStation` when all preconditions hold:
+/// - live, non-archived, non-offline, non-moving native chat
+/// - session explicitly carries `stationAuto == false` (older stations omitting it yield `None`)
+/// - latest turn failed with local account unavailability
+/// - workspace has >= 1 other online non-tasks station (best-fit first)
+/// - `last_turn_at > switchStationDismissed(station, session)`
+fn ClientCore::switch_station_view(
+  self : ClientCore,
+  station : String,
+  out : base_codec::Json,
+  row_agents : Array[base_codec::Json],
+  host : TopicHost,
+) -> Option[base_codec::Json] {
+  if present::cj_true(out, "archived") || present::cj_true(out, "offline") {
+    return None
+  }
+  if base_codec::json_get(out, "moving").is_some() {
+    return None
+  }
+  let chat_connect = cj_string(out, "connect").unwrap_or("")
+  let thread_surface = cj_string(present::cj_at(out, "thread"), "surface").unwrap_or("")
+  let out_agents = present::cj_arr(out, "agents")
+  if out_agents.length() > 1 || (out_agents.length() == 0 && row_agents.length() > 1) {
+    return None
+  }
+  let mut sess_key = ""
+  let mut runtime = ""
+  let mut model = ""
+  let mut reason = ""
+  let mut last_turn_at = 0.0
+  let mut matched = false
+  let resolve_candidate_turn = fn(key : String, r_turn : Option[base_codec::Json], fb_opt : Option[base_codec::Json], rt_in : String, md_in : String) -> Option[(String, Double, String, String)] {
+    let mut rt = rt_in
+    let mut md = md_in
+    let lt = match r_turn {
+      Some(t) => t
+      None => {
+        let src_opt = match fb_opt {
+          Some(s) => Some(s)
+          None => match store::session_summary(self.db, station, key) {
+            Some(sum) => Some(sum)
+            None => store::session_detail_session(self.db, station, key)
+          }
+        }
+        match src_opt {
+          Some(src) => {
+            if rt == "" { rt = cj_string(src, "runtime").unwrap_or("") }
+            if md == "" { md = cj_string(src, "model").unwrap_or("") }
+            match switch_obj_or_none(src, "lastTurn") {
+              Some(t) => t
+              None => return None
+            }
+          }
+          None => return None
+        }
+      }
+    }
+    let out_s = cj_string(lt, "outcome").unwrap_or("")
+    let det_s = cj_string(lt, "detail").unwrap_or("")
+    let r = match switch_station_stuck_reason(out_s, det_s) {
+      Some(x) => x
+      None => return None
+    }
+    let ended_at = present::cj_num(lt, "endedAt").unwrap_or(0.0)
+    let started_at = present::cj_num(lt, "startedAt").unwrap_or(0.0)
+    let at = if ended_at > 0.0 { ended_at } else { started_at }
+    if at <= 0.0 {
+      return None
+    }
+    Some((r, at, rt, md))
+  }
+  if out_agents.length() > 0 {
+    for a in out_agents {
+      let sess = present::cj_at(a, "session")
+      let a_key = cj_string(sess, "key").unwrap_or("")
+      if a_key == "" {
+        continue
+      }
+      let row_opt = switch_find_row_agent(row_agents, a_key)
+      let row_j = row_opt.unwrap_or(base_codec::Json::Null)
+      // Read `stationAuto` from shown agent first, then row agent.
+      let mut st_auto = match switch_opt_bool(a, "stationAuto") {
+        Some(b) => Some(b)
+        None => switch_opt_bool(row_j, "stationAuto")
+      }
+      if st_auto == Some(true) {
+        continue
+      }
+      let r_turn = switch_obj_or_none(row_j, "lastTurn")
+      // When `stationAuto` is absent on both `out.agents` and `row_agents`, only touch SQLite
+      // if `lastTurn` is already a stuck local-account failure (zero extra reads on healthy chats).
+      let mut fb_src : Option[base_codec::Json] = None
+      if st_auto.is_none() {
+        match r_turn {
+          Some(lt) => {
+            if switch_station_stuck_reason(cj_string(lt, "outcome").unwrap_or(""), cj_string(lt, "detail").unwrap_or("")).is_none() {
+              continue
+            }
+            fb_src = match store::session_summary(self.db, station, a_key) {
+              Some(sum) => Some(sum)
+              None => store::session_detail_session(self.db, station, a_key)
+            }
+            match fb_src {
+              Some(src) => st_auto = switch_opt_bool(src, "stationAuto")
+              None => ()
+            }
+          }
+          None => continue
+        }
+      }
+      if st_auto != Some(false) {
+        continue
+      }
+      // Native check: sess.connect -> r.connect -> fb_src.connect -> out.connect;
+      // when empty/null require thread.surface native.
+      let fb_conn = match fb_src {
+        Some(src) => cj_string(src, "connect").unwrap_or("")
+        None => ""
+      }
+      let conn = {
+        let c1 = cj_string(sess, "connect").unwrap_or("")
+        if c1 != "" {
+          c1
+        } else {
+          let c2 = cj_string(row_j, "connect").unwrap_or("")
+          if c2 != "" {
+            c2
+          } else if fb_conn != "" {
+            fb_conn
+          } else {
+            chat_connect
+          }
+        }
+      }
+      let is_native = if conn != "" {
+        switch_station_is_native(conn)
+      } else {
+        switch_station_is_native(thread_surface)
+      }
+      if !is_native {
+        continue
+      }
+      let rt0 = cj_string(sess, "runtime").unwrap_or(cj_string(row_j, "runtime").unwrap_or(""))
+      let md0 = cj_string(sess, "model").unwrap_or(cj_string(row_j, "model").unwrap_or(""))
+      match resolve_candidate_turn(a_key, r_turn, fb_src, rt0, md0) {
+        Some((r, at, rt, md)) => {
+          sess_key = a_key
+          reason = r
+          last_turn_at = at
+          runtime = rt
+          model = md
+          matched = true
+          break
+        }
+        None => continue
+      }
+    }
+  } else {
+    for r in row_agents {
+      let r_key = cj_string(r, "key").unwrap_or("")
+      if r_key == "" {
+        continue
+      }
+      let mut st_auto = switch_opt_bool(r, "stationAuto")
+      if st_auto == Some(true) {
+        continue
+      }
+      let r_turn = switch_obj_or_none(r, "lastTurn")
+      let mut fb_src : Option[base_codec::Json] = None
+      if st_auto.is_none() {
+        match r_turn {
+          Some(lt) => {
+            if switch_station_stuck_reason(cj_string(lt, "outcome").unwrap_or(""), cj_string(lt, "detail").unwrap_or("")).is_none() {
+              continue
+            }
+            fb_src = match store::session_summary(self.db, station, r_key) {
+              Some(sum) => Some(sum)
+              None => store::session_detail_session(self.db, station, r_key)
+            }
+            match fb_src {
+              Some(src) => st_auto = switch_opt_bool(src, "stationAuto")
+              None => ()
+            }
+          }
+          None => continue
+        }
+      }
+      if st_auto != Some(false) {
+        continue
+      }
+      let fb_conn = match fb_src {
+        Some(src) => cj_string(src, "connect").unwrap_or("")
+        None => ""
+      }
+      let c_r = {
+        let c1 = cj_string(r, "connect").unwrap_or("")
+        if c1 != "" { c1 } else if fb_conn != "" { fb_conn } else { chat_connect }
+      }
+      let is_native = if c_r != "" {
+        switch_station_is_native(c_r)
+      } else {
+        switch_station_is_native(thread_surface)
+      }
+      if !is_native {
+        continue
+      }
+      let rt0 = cj_string(r, "runtime").unwrap_or("")
+      let md0 = cj_string(r, "model").unwrap_or("")
+      match resolve_candidate_turn(r_key, r_turn, fb_src, rt0, md0) {
+        Some((rs, at, rt, md)) => {
+          sess_key = r_key
+          reason = rs
+          last_turn_at = at
+          runtime = rt
+          model = md
+          matched = true
+          break
+        }
+        None => continue
+      }
+    }
+  }
+  if !matched || sess_key == "" {
+    return None
+  }
+  if last_turn_at <= self.switch_station_dismissed_at(station, sess_key) {
+    return None
+  }
+  let ws = choose_scope_of(station)
+  let here_id = present::choose_station_id(station)
+  let now_ms = host.now_ms.to_double()
+  let ranked : Array[(Int, String, String, String)] = []
+  for s in self.choose_ws_stations(ws) {
+    let id = cj_string(s, "id").unwrap_or("")
+    if id == "" || id == here_id {
+      continue
+    }
+    if cj_string(s, "mode") == Some("tasks") {
+      continue
+    }
+    let addr = ws + "/" + id
+    if !self.can_read_station_key(addr, "chats:" + addr) {
+      continue
+    }
+    if self.station_link_shown(addr, host_link_up(host, addr)).down {
+      continue
+    }
+    let name = cj_string(s, "name").unwrap_or(id)
+    let (rank, fit) = match self.choose_readable_profiles(addr) {
+      Some(profiles) => match profile_list_fit(profiles, runtime, model, now_ms) {
+        Some(rf) => rf
+        None => continue
+      }
+      None => (3, "other")
+    }
+    ranked.push((rank, name, id, fit))
+  }
+  if ranked.length() == 0 {
+    return None
+  }
+  // Stable insertion sort by (rank, name, id).
+  for i in 1..<ranked.length() {
+    let cur = ranked[i]
+    let mut j = i
+    while j > 0 && (ranked[j - 1].0 > cur.0 || (ranked[j - 1].0 == cur.0 && ranked[j - 1].1 > cur.1)) {
+      ranked[j] = ranked[j - 1]
+      j -= 1
+    }
+    ranked[j] = cur
+  }
+  let targets : Array[base_codec::Json] = []
+  for t in ranked {
+    targets.push(base_codec::json_obj([
+      ("id", base_codec::json_str(t.2)),
+      ("name", base_codec::json_str(t.1)),
+      ("fit", base_codec::json_str(t.3)),
+    ]))
+  }
+  Some(base_codec::json_obj([
+    ("session", base_codec::json_str(sess_key)),
+    ("reason", base_codec::json_str(reason)),
+    ("at", base_codec::json_num(last_turn_at)),
+    ("targets", base_codec::json_arr(targets)),
+  ]))
+}
+
+/// `chat.dismissSwitchStation {station, session, at}`: dismiss the inline switch-station prompt
+/// until a newer failing turn arrives, stored in the account database like `moveFailedDismissed`.
+fn ClientCore::call_chat_dismiss_switch_station(self : ClientCore, id : Int64, params : base_codec::Json) -> Option[protocol::CoreEvent] {
+  let p = match read_params(self.lang, params, [
+    param("station", ParamKind::Str, ParamMode::Req),
+    param("session", ParamKind::Str, ParamMode::Req),
+    param("at", ParamKind::U64, ParamMode::Req),
+  ]) {
+    Ok(p) => p
+    Err(e) => return Some(protocol::CoreEvent::Err(id, e))
+  }
+  let station = param_str(p, "station")
+  let session = param_str(p, "session")
+  if station == "" {
+    return Some(protocol::CoreEvent::Err(id, pk_missing(self.lang, "station")))
+  }
+  if session == "" {
+    return Some(protocol::CoreEvent::Err(id, pk_missing(self.lang, "session")))
+  }
+  let at = match p.get("at") {
+    Some(base_codec::Json::Num(n, _)) => n
+    _ => 0.0
+  }
+  if !self.move_failed_writable(station) {
+    return Some(protocol::CoreEvent::Ok(id, base_codec::Json::Null, None))
+  }
+  let all = self.switch_station_dismissed_all()
+  let mut prev = 0.0
+  for e in all {
+    if e.0 == station && e.1 == session && e.2 > prev {
+      prev = e.2
+    }
+  }
+  if at <= prev {
+    return Some(protocol::CoreEvent::Ok(id, base_codec::Json::Null, None))
+  }
+  let entries : Array[(String, String, Double)] = [(station, session, at)]
+  for e in all {
+    if e.0 == station && e.1 == session {
+      continue
+    }
+    let mut seen = false
+    for x in entries {
+      if x.0 == e.0 && x.1 == e.1 {
+        seen = true
+      }
+    }
+    if !seen {
+      entries.push(e)
+    }
+  }
+  sort_newest_first(entries)
+  let kept : Array[base_codec::Json] = []
+  for i in 0..<entries.length() {
+    if i >= SWITCH_STATION_DISMISSED_LIMIT {
+      break
+    }
+    let e = entries[i]
+    kept.push(base_codec::json_arr([base_codec::json_str(e.0), base_codec::json_str(e.1), base_codec::json_num(e.2)]))
+  }
+  match store::put_meta(self.db, SWITCH_STATION_DISMISSED_META, base_codec::json_stringify(base_codec::json_arr(kept))) {
+    sql::SqlResult::Err(e) => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "storage_error", message: e.to_string() }))
+    sql::SqlResult::Ok(_) => ()
+  }
+  self.chat_told_again()
+  Some(protocol::CoreEvent::Ok(id, base_codec::Json::Null, None))
+}

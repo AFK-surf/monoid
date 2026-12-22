@@ -11,20 +11,13 @@
 // reach as it starts), nothing written. FAKE_AGY_UNREACHED: session/new and session/load never answered, its --log-file
 // saying the lookups of its backend failed (as 1.5.18 does with its way out down: 20 s a lookup); "exit": the process
 // writes that as initialize comes and ends by itself, nothing answered.
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { appendFileSync, existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { randomUUID } from 'node:crypto';
 const dump = process.env.FAKE_DUMP;
 const args = process.argv.slice(2);
-if (args[0] === '--version') {
-  if (dump) appendFileSync(dump + '.version', '1\n');
-  const v = process.env.FAKE_AGY_CLI_VERSION ?? process.env.FAKE_AGY_VERSION ?? '1.5.20';
-  if (v === 'fail') process.exit(1);
-  process.stdout.write(`${v}\n`);
-  process.exit(0);
-}
 const promptAt = args.indexOf('-p');
 if (promptAt >= 0 && args[promptAt + 1] === '/usage') await printUsage();
 if (args[0] === 'models') renew();
@@ -32,7 +25,7 @@ if (args[0] !== 'acp') await signIn();
 // `agy models` on a sign-in that ran out: renewed in place, written back with its token and way of signing in alone (as
 // a renewal may leave the rest out).
 function renew() {
-  if (dump) appendFileSync(dump, JSON.stringify({ args, home: process.env.HOME ?? null, userProfile: process.env.USERPROFILE ?? null, geminiDir: process.env.ANTIGRAVITY_GEMINI_DIR ?? null }) + '\n');
+  if (dump) appendFileSync(dump, JSON.stringify({ args, home: process.env.HOME ?? null, userProfile: process.env.USERPROFILE ?? null, geminiDir: process.env.ANTIGRAVITY_GEMINI_DIR ?? null, updates: process.env.AGY_CLI_DISABLE_AUTO_UPDATE ?? null }) + '\n');
   const path = join(process.env.ANTIGRAVITY_GEMINI_DIR, 'antigravity-cli', 'antigravity-oauth-token');
   const had = JSON.parse(readFileSync(path, 'utf8'));
   writeFileSync(path, JSON.stringify({ token: { ...had.token, access_token: 'renewed', expiry: new Date(Date.now() + 3600_000).toISOString() }, auth_method: had.auth_method }));
@@ -40,6 +33,14 @@ function renew() {
   process.exit(0);
 }
 async function printUsage() {
+  // FAKE_AGY_CHILD (a FIFO): a process of its own left running as `agy`'s updater is (1.5.30: `--bg-updater`, then
+  // `agy --version`), holding the FIFO open for writing until it ends, started before anything is said.
+  if (process.env.FAKE_AGY_CHILD) {
+    const child = spawn(process.execPath, ['-e', "require('fs').openSync(process.argv[1], 'w'); process.stdout.write('ready\\n'); setInterval(() => {}, 1 << 30);", process.env.FAKE_AGY_CHILD], { stdio: ['ignore', 'pipe', 'ignore'] });
+    await new Promise((ready) => child.stdout.once('data', ready));
+    child.stdout.destroy();
+    child.unref();
+  }
   if (dump) appendFileSync(dump, JSON.stringify({ args, home: process.env.HOME ?? null, userProfile: process.env.USERPROFILE ?? null, geminiDir: process.env.ANTIGRAVITY_GEMINI_DIR ?? null, cloudCodeUrl: process.env.CLOUD_CODE_URL ?? null, key: process.env.GEMINI_API_KEY ?? null, updates: process.env.AGY_CLI_DISABLE_AUTO_UPDATE ?? null, fileTokens: process.env.SSH_CLIENT ?? null, forceFileTokens: process.env.AGY_CLI_FORCE_FILE_TOKEN_STORAGE ?? null }) + '\n');
   if (process.env.FAKE_AGY_SIGNED_OUT) {
     process.stdout.write('Authentication required. Please visit the URL to log in:\n  https://accounts.google.com/o/oauth2/auth\n\nWaiting for authentication (timeout 60s)...\n');
@@ -55,6 +56,49 @@ async function printUsage() {
   if (!existsSync(tokenPath)) {
     process.stdout.write('Authentication required. Please visit the URL to log in:\n  https://accounts.google.com/o/oauth2/auth\n\nWaiting for authentication (timeout 60s)...\n');
     await new Promise(() => {});
+  }
+  if (process.env.FAKE_AGY_USAGE_3P_ADMIN_ONLY) {
+    process.stdout.write(JSON.stringify({
+      conversation_id: '',
+      status: 'SUCCESS',
+      command: {
+        name: 'usage',
+        data: {
+          groups: [
+            {
+              name: 'Third-Party Models',
+              description: 'Not included in base quota. Usage is billed pay-as-you-go. Contact your administrator for access.',
+              buckets: [],
+            },
+          ],
+        },
+      },
+    }) + '\n');
+    process.exit(0);
+  }
+  if (process.env.FAKE_AGY_USAGE_TEAM_MANAGED) {
+    process.stdout.write(JSON.stringify({
+      conversation_id: '',
+      status: 'SUCCESS',
+      command: {
+        name: 'usage',
+        data: {
+          groups: [
+            {
+              name: 'Gemini Models',
+              description: 'Your Gemini usage draws from your quota, with optional pay-as-you-go overages managed by your administrator. Contact your administrator for usage details.',
+              buckets: [],
+            },
+            {
+              name: 'Third-Party Models',
+              description: 'Not included in base quota. Usage is billed pay-as-you-go. Contact your administrator for access.',
+              buckets: [],
+            },
+          ],
+        },
+      },
+    }) + '\n');
+    process.exit(0);
   }
   // A company's account paying as it goes: no windows.
   if (process.env.FAKE_AGY_USAGE_EMPTY) {
@@ -91,28 +135,63 @@ async function printUsage() {
   process.exit(0);
 }
 async function signIn() {
-  if (dump) appendFileSync(dump, JSON.stringify({ args, home: process.env.HOME, remote: process.env.SSH_CONNECTION ?? null, key: process.env.GEMINI_API_KEY ?? null, fileTokens: process.env.SSH_CLIENT ?? null, forceFileTokens: process.env.AGY_CLI_FORCE_FILE_TOKEN_STORAGE ?? null }) + '\n');
+  if (dump) appendFileSync(dump, JSON.stringify({ args, home: process.env.HOME, unifiedLogin: process.env.AGY_UNIFIED_LOGIN ?? null, updates: process.env.AGY_CLI_DISABLE_AUTO_UPDATE ?? null, remote: process.env.SSH_CONNECTION ?? null, key: process.env.GEMINI_API_KEY ?? null, fileTokens: process.env.SSH_CLIENT ?? null, forceFileTokens: process.env.AGY_CLI_FORCE_FILE_TOKEN_STORAGE ?? null }) + '\n');
   if (!process.stdin.isTTY) { process.stderr.write('not a terminal\n'); process.exit(1); }
   process.stdin.setRawMode(true);
   if (process.env.SSH_CLIENT) {
-    process.stdout.write('\u001b[>q\u001b[c\u001b[>c');
-    let heard = '';
-    await new Promise((resolve) => {
-      const take = (chunk) => {
-        heard += chunk.toString('utf8');
-        if (!heard.includes('\u001b[?1;2c')) return;
-        process.stdin.off('data', take);
-        resolve();
-      };
-      process.stdin.on('data', take);
-    });
-    if (dump) appendFileSync(dump + '.terminal', JSON.stringify(heard) + '\n');
+    if (process.env.FAKE_AGY_DA2_FIRST) {
+      process.stdout.write('\u001b[>c');
+      let heard1 = '';
+      await new Promise((resolve) => {
+        const take = (chunk) => {
+          heard1 += chunk.toString('utf8');
+          if (!heard1.includes('\u001b[>0;276;0c')) return;
+          process.stdin.off('data', take);
+          resolve();
+        };
+        process.stdin.on('data', take);
+      });
+      if (dump) appendFileSync(dump + '.terminal', JSON.stringify(heard1) + '\n');
+      process.stdout.write('\u001b[>q\u001b[c');
+      let heard2 = '';
+      await new Promise((resolve) => {
+        const take = (chunk) => {
+          heard2 += chunk.toString('utf8');
+          if (!heard2.includes('\u001b[?1;2c')) return;
+          process.stdin.off('data', take);
+          resolve();
+        };
+        process.stdin.on('data', take);
+      });
+      if (dump) appendFileSync(dump + '.terminal', JSON.stringify(heard2) + '\n');
+    } else {
+      process.stdout.write('\u001b[>q\u001b[c\u001b[>c');
+      let heard = '';
+      await new Promise((resolve) => {
+        const take = (chunk) => {
+          heard += chunk.toString('utf8');
+          if (!heard.includes('\u001b[?1;2c')) return;
+          process.stdin.off('data', take);
+          resolve();
+        };
+        process.stdin.on('data', take);
+      });
+      if (dump) appendFileSync(dump + '.terminal', JSON.stringify(heard) + '\n');
+    }
   }
   if (existsSync(join(process.env.HOME, '.gemini', 'antigravity-cli', 'antigravity-oauth-token'))) {
     process.stdout.write('\u001b[2J Welcome to Antigravity CLI!\n');
     await new Promise(() => {});
   }
   const url = 'https://accounts.google.com/o/oauth2/auth?access_type=offline&client_id=1071006060591-tmhssin2h21lcre235vtolojh4g403ep.apps.googleusercontent.com&code_challenge=311aMcnjlIZigwJvlJ11zPjRZcH3mLzipvgAYB_hEgc&code_challenge_method=S256&prompt=consent&redirect_uri=https%3A%2F%2Fantigravity.google%2Foauth-callback&response_type=code&scope=openid&state=Jn-JRaj4nQfYyaCSr9NcnA';
+  // FAKE_AGY_UNIFIED: as a later `agy` that no longer heeds AGY_UNIFIED_LOGIN=0. "menu": its unified sign-in asked instead
+  // of the way to sign in; "plan" / "plan-for": the old way, but once its code went in a plan to pick (without or with
+  // the account named).
+  const unified = process.env.FAKE_AGY_UNIFIED ?? '';
+  if (unified === 'menu') {
+    process.stdout.write('\u001b[?1049h Sign in to your account\n\n > 1. Continue with Google\n   2. Use enterprise SSO\n');
+    await new Promise(() => {});
+  }
   process.stdout.write('\u001b[?1049h Welcome to the Antigravity CLI. You are currently not signed in.\n\n Select login method:\n > 1. Google OAuth\n2. Use a Google Cloud project\n');
   let typed = '';
   let step = 'menu';
@@ -175,6 +254,9 @@ async function signIn() {
       } else if (step === 'cloud') {
         step = 'gcp-code';
         codeAsked();
+      } else if (step === 'code' && line !== 'bad' && unified.startsWith('plan')) {
+        step = 'plan';
+        process.stdout.write(`\u001b[2J ${unified === 'plan-for' ? 'Select a plan for lin@example.com:' : 'Select a plan:'}\n > 1. Google AI Pro\n   2. Google AI Ultra\n`);
       } else if (step === 'code' && line !== 'bad') {
         token({ token: { access_token: `ya29.${line}`, token_type: 'Bearer' }, auth_method: 'oauth', id_token_email: 'someone@gmail.com' });
         step = 'in';
@@ -256,6 +338,7 @@ let deaf = false;
 const wentDeaf = () => { deaf = true; if (dump) appendFileSync(dump + '.went-deaf', '1\n'); };
 let loaded = false;
 let loadReplayCount = 0;
+let pendingSuperseded = [];
 const update = (u) => say({ method: 'session/update', params: { sessionId, update: u } });
 const dir = args[args.indexOf('--gemini-dir') + 1];
 const logFileAt = args.indexOf('--log-file');
@@ -277,7 +360,7 @@ function runStopHooks(convId, fullyIdle) {
     }
   }
 }
-if (dump) appendFileSync(dump, JSON.stringify({ args, cwd: process.cwd(), pid: process.pid, key: process.env.GEMINI_API_KEY ?? null, adcAuth: process.env.AGY_ADC_AUTH ?? null, project: process.env.GOOGLE_CLOUD_PROJECT ?? null, location: process.env.GOOGLE_CLOUD_LOCATION ?? null, credentials: process.env.GOOGLE_APPLICATION_CREDENTIALS ?? null, updates: process.env.AGY_CLI_DISABLE_AUTO_UPDATE ?? null, fileTokens: process.env.SSH_CLIENT ?? null, forceFileTokens: process.env.AGY_CLI_FORCE_FILE_TOKEN_STORAGE ?? null, stateDir: process.env.STILLFAIL_AGY_STATE_DIR ?? null, cloudCodeUrl: process.env.CLOUD_CODE_URL ?? null, agyProxyUrl: process.env.AGY_LLM_GATEWAY_PROXY_URL ?? null, agyCaCert: process.env.AGY_CA_CERT ?? null, httpsProxy: process.env.HTTPS_PROXY ?? null, nodeDebug: process.env.NODE_DEBUG ?? null, nodeOptions: process.env.NODE_OPTIONS ?? null, nodeExtraCaCerts: process.env.NODE_EXTRA_CA_CERTS ?? null }) + '\n');
+if (dump) appendFileSync(dump, JSON.stringify({ args, cwd: process.cwd(), pid: process.pid, key: process.env.GEMINI_API_KEY ?? null, adcAuth: process.env.AGY_ADC_AUTH ?? null, project: process.env.GOOGLE_CLOUD_PROJECT ?? null, location: process.env.GOOGLE_CLOUD_LOCATION ?? null, credentials: process.env.GOOGLE_APPLICATION_CREDENTIALS ?? null, updates: process.env.AGY_CLI_DISABLE_AUTO_UPDATE ?? null, fileTokens: process.env.SSH_CLIENT ?? null, forceFileTokens: process.env.AGY_CLI_FORCE_FILE_TOKEN_STORAGE ?? null, stateDir: process.env.STILLFAIL_AGY_STATE_DIR ?? null, cloudCodeUrl: process.env.CLOUD_CODE_URL ?? null }) + '\n');
 const models = process.env.FAKE_AGY_SUBSCRIPTION
   ? {
       currentModelId: 'gemini-4-carbon-high',
@@ -333,6 +416,14 @@ const opening = () => {
   const seen = existsSync(counter) ? Number(readFileSync(counter, 'utf8')) : 0;
   writeFileSync(counter, String(seen + 1));
   offline = seen < most;
+  if (offline && logFile) {
+    if (process.env.FAKE_AGY_OFFLINE_LOG === 'unreached') {
+      writeUnreachedLog();
+    } else if (process.env.FAKE_AGY_OFFLINE_LOG === 'error') {
+      mkdirSync(dirname(logFile), { recursive: true });
+      appendFileSync(logFile, 'E1210 17:16:40.437252     176 errorreport.go:282] failed to get load code assist response: HTTP 503 Service Unavailable\n');
+    }
+  }
   return offline ? null : models;
 };
 for await (const line of createInterface({ input: process.stdin })) {
@@ -376,6 +467,17 @@ for await (const line of createInterface({ input: process.stdin })) {
     update({ sessionUpdate: 'tool_call', toolCallId: 'fg2', title: 'run_command', kind: 'execute', status: 'in_progress', rawInput: { CommandLine: 'echo fg' } });
   } else if (m.method === 'test/finish-fg') {
     update({ sessionUpdate: 'tool_call_update', toolCallId: 'fg2', status: 'completed', content: [] });
+  } else if (m.method === 'test/ack-superseded') {
+    if (pendingSuperseded.length > 0) {
+      const sid = pendingSuperseded.shift();
+      reply(sid, { stopReason: 'end_turn', usage: { totalTokens: 510, inputTokens: 500, outputTokens: 10, thoughtTokens: 0, cachedReadTokens: 0 } });
+    }
+  } else if (m.method === 'test/finish-held') {
+    if (held) {
+      const sid = held;
+      held = null;
+      reply(sid, { stopReason: 'end_turn', usage: { totalTokens: 1700, inputTokens: 1200, outputTokens: 300, thoughtTokens: 100, cachedReadTokens: 200 } });
+    }
   } else if (m.method === 'session/cancel') {
     // Stuck in a request upstream that never answers (FB-80): it reads the cancel and does nothing.
     if (deaf) continue;
@@ -386,6 +488,18 @@ for await (const line of createInterface({ input: process.stdin })) {
     const text = p.prompt[0].text;
     const prev = held;
     held = m.id;
+    if (prev && text === 'steer-slow-ack') {
+      pendingSuperseded.push(prev);
+      update({ sessionUpdate: 'user_message_chunk', content: { type: 'text', text } });
+      update({ sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: 'steer-slow-ack-seen' } });
+      continue;
+    }
+    if (prev && text === 'steer-ooo') {
+      held = prev;
+      reply(m.id, { stopReason: 'end_turn' });
+      update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'from-prev-after-ooo' } });
+      continue;
+    }
     if (prev) {
       reply(prev, { stopReason: 'end_turn', usage: { totalTokens: 510, inputTokens: 500, outputTokens: 10, thoughtTokens: 0, cachedReadTokens: 0 } });
       update({ sessionUpdate: 'user_message_chunk', content: { type: 'text', text } });

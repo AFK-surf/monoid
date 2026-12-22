@@ -23,7 +23,7 @@ import { HUB_PEER } from "../mesh/hub-protocol.ts";
 import { PrivateFile } from "../ops/files.ts";
 import { log } from "../ops/log.ts";
 import type { ChatEvent, ChatMessage, ChatSurface, InboundFile, Member, Person, Place, ThreadRef } from "../sessions/chat.ts";
-import type { Connect, ConnectKind, ConnectMode } from "../sessions/config.ts";
+import { type AutoBind, type Connect, type ConnectKind, type ConnectMode, TIERS, autoBindOf } from "../sessions/config.ts";
 import type { Attachment } from "../store/rows.ts";
 import type { CardEnd } from "./card-ends.ts";
 import type { BotIdentity } from "./connections.ts";
@@ -85,7 +85,7 @@ export type Described = {
   mode: ConnectMode;
   requireMention: boolean;
   botNameSaid?: string;
-  bind: { runtime: string; model?: string; effort?: string };
+  bind: { runtime: string; model?: string; effort?: string; auto?: AutoBind };
   botUserId: string;
   botId?: string;
   botName: string;
@@ -111,6 +111,19 @@ const OPTIONAL = ["cardEnded", "download", "userName", "working", "standsAt", "a
 /// What a station a chat runs on may call of a connect's surface here: those, and the names of people and channels.
 const CALLS = new Set<string>(["post", "person", "channel", ...OPTIONAL]);
 
+function remoteAutoBind(auto: AutoBind): AutoBind {
+  const tiers = {} as AutoBind["tiers"];
+  for (const tier of TIERS) {
+    const t = auto.tiers[tier];
+    tiers[tier] = {
+      runtime: t.runtime,
+      ...(t.model !== undefined ? { model: t.model } : {}),
+      ...(t.effort !== undefined ? { effort: t.effort } : {}),
+    };
+  }
+  return { decisionModel: auto.decisionModel, tiers };
+}
+
 /// `surface` of `connect` (config.json's entry, as the hub reads it), as it is described to another station.
 export function describe(connect: Connect, workspace: string, surface: ChatSurface): Described {
   const mention = surface.mention?.("\u0001") ?? "<@\u0001>";
@@ -122,7 +135,12 @@ export function describe(connect: Connect, workspace: string, surface: ChatSurfa
     mode: connect.mode,
     requireMention: connect.requireMention,
     ...(connect.slack.botName ? { botNameSaid: connect.slack.botName } : {}),
-    bind: { runtime: connect.bind.runtime, ...(connect.bind.model ? { model: connect.bind.model } : {}), ...(connect.bind.effort ? { effort: connect.bind.effort } : {}) },
+    bind: {
+      runtime: connect.bind.runtime,
+      ...(connect.bind.model ? { model: connect.bind.model } : {}),
+      ...(connect.bind.effort ? { effort: connect.bind.effort } : {}),
+      ...(connect.bind.auto !== undefined ? { auto: remoteAutoBind(connect.bind.auto) } : {}),
+    },
     botUserId: surface.botUserId(),
     ...(botId !== "" ? { botId } : {}),
     botName: surface.botName?.() ?? "",
@@ -144,6 +162,7 @@ export function describe(connect: Connect, workspace: string, surface: ChatSurfa
 /// A described connect as the hub of a station its chats run on reads it (sessions/config.ts `Connect`): no profile of its
 /// own (its station's are not this one's), its runtime and model as there.
 export function connectOf(id: string, d: Described): Connect {
+  const parsedAuto = autoBindOf(d.bind.auto).auto;
   return {
     id,
     kind: d.kind,
@@ -151,7 +170,12 @@ export function connectOf(id: string, d: Described): Connect {
     mode: d.mode,
     requireMention: d.requireMention,
     slack: { botName: d.botNameSaid },
-    bind: { runtime: d.bind.runtime as Connect["bind"]["runtime"], model: d.bind.model, effort: d.bind.effort },
+    bind: {
+      runtime: d.bind.runtime as Connect["bind"]["runtime"],
+      model: d.bind.model,
+      effort: d.bind.effort,
+      ...(parsedAuto !== undefined ? { auto: remoteAutoBind(parsedAuto) } : {}),
+    },
     workspace: d.workspace,
     remote: true,
   };
@@ -247,7 +271,8 @@ export class RemoteSurface implements ChatSurface {
     return this.d.platform ?? this.d.kind;
   }
   mention(user: string): string {
-    return `${this.d.mention[0]}${user}${this.d.mention[1]}`;
+    // (a Telegram mention says the person twice: `[<name>](tg://user?id=<id>)`, so `\u0001` may stand in the suffix too)
+    return `${this.d.mention[0]}${user}${this.d.mention[1].replaceAll("\u0001", user)}`;
   }
   workspace(): string | null {
     return this.d.team;
@@ -263,7 +288,7 @@ export class RemoteSurface implements ChatSurface {
   }
 
   /// Each file sent to the connect's station as the bytes after a call of its own: the files as that station keeps them.
-  protected async uploadFiles(files: Attachment[], _channel: string): Promise<unknown[]> {
+  protected async uploadFiles(files: Attachment[], _channel: string, _threadTs?: string): Promise<unknown[]> {
     const there: Attachment[] = [];
     for (const file of files) {
       const size = (await stat(file.path)).size;
@@ -276,7 +301,7 @@ export class RemoteSurface implements ChatSurface {
 
   /// Its files go first, and the post names them as that station keeps them.
   async post(thread: ThreadRef, message: string, files: Attachment[], card?: Json | null): Promise<string> {
-    const there = await this.uploadFiles(files, thread.channel);
+    const there = await this.uploadFiles(files, thread.channel, thread.threadTs);
     return String(await this.call("post", [thread, message, there, card ?? null]));
   }
 

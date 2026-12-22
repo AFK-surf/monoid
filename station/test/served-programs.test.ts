@@ -2,6 +2,9 @@
 // messages it claims from 0, so a claim is settled by the program that made it alone, and one that ends settles all it
 // had; one that ends is taken off the routes at once and put back as the next one listens, started again at once where
 // it had run a while and a second later where it ends as it starts. The programs are the test's, and so is the time.
+import { Events } from "../src/api/events.ts";
+import type { StoreChange } from "../src/store/rows.ts";
+import { settle, testClock } from "./hub-fakes.ts";
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
 import { mkdtempSync } from "node:fs";
@@ -9,6 +12,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import {
+  FRONT_ROUTES,
+  SERVED_ROUTES,
   SERVED_CONFIRM_MS,
   SERVED_KILL_MS,
   SERVED_PROBE_EVERY_MS,
@@ -95,6 +100,19 @@ const turns = async () => {
   for (let i = 0; i < 5; i++) await new Promise<void>((r) => setImmediate(r));
 };
 
+test("the front leaves chat writes with Admin except for reader claims and read progress", () => {
+  const viaAdmin = [
+    "PUT /admin/api/threads/*/hidden", "PUT /admin/api/threads/*/muted", "PUT /admin/api/threads/*/keep", "DELETE /admin/api/threads/*/keep",
+    "PUT /admin/api/sessions/*/pin", "DELETE /admin/api/sessions/*/pin", "POST /admin/api/sessions/*/title",
+    "PUT /admin/api/threads/*/title", "PUT /admin/api/threads/*/dismissed",
+  ];
+  assert.deepEqual([...FRONT_ROUTES, ...viaAdmin].sort(), [...SERVED_ROUTES].sort());
+  assert.deepEqual(FRONT_ROUTES.filter((r) => !r.startsWith("GET ")), [
+    "POST /admin/api/changed/chats", "POST /admin/api/changed/shared", "POST /admin/api/changed/sessions", "POST /admin/api/changed/threads",
+    "PUT /admin/api/threads/*/read", "POST /admin/api/threads/*/messages",
+  ]);
+});
+
 test("two programs each claim their message 0: each is settled by its own, and those of one that ends with nothing", async () => {
   const { s, programs, settled } = served();
   const started = s.start();
@@ -117,6 +135,33 @@ test("two programs each claim their message 0: each is settled by its own, and t
   b.say({ said: null, of: 0 });
   assert.equal(settled.length, 2);
   await s.close();
+});
+
+test("a failed notification cannot lose a committed claim or repeat it, including an older program's", async () => {
+  const { s, programs, settled } = served();
+  const started = s.start();
+  for (const p of programs) p.listen();
+  await started;
+  s.viewer(7, { email: "lin@example.com" });
+  const p = programs[0]!;
+  const notified: unknown[] = [];
+  s.says!.said = (_thread, _n, _text, _row, targets) => {
+    notified.push(targets);
+    throw new Error("database is locked");
+  };
+  for (const n of [0, 1]) {
+    p.say({ claim: n, conn: 7, path: "/chat", ...(n ? { enqueue: true, candidate: "<@A> -STOP" } : {}) });
+    await turns();
+    assert.deepEqual(p.told.find((m) => m.claimed === n), { claimed: n, ts: "/chat#" + n, ...(n ? { command: true } : {}) });
+    const message = { thread: 8, n, text: "<@A> -STOP", row: {}, ...(n ? { targets: [] } : {}) };
+    const reply = { said: message, of: n, answer: { status: 200, headers: {}, text: "saved" } };
+    p.say(reply);
+    p.say(reply);
+    assert.deepEqual(settled[n], { by: "/chat#" + n, answer: { status: 200, headers: {}, body: Buffer.from("saved") } });
+  }
+  await s.close();
+  assert.deepEqual(notified, [undefined, []]);
+  assert.equal(settled.length, 2);
 });
 
 test("a claim answered after its program ended is let go at once", async () => {
@@ -449,5 +494,56 @@ test("a read a program took long on is logged as the readers' slow reads are, it
     assert.deepEqual(warned.filter((w) => w.message === "a read went slowly"), [{ at: "readers", message: "a read went slowly", fields: { mode: "serve", ...slow } }]);
   } finally {
     log.warn = warn;
+  }
+});
+
+test("shared slim batches the same chat separately for full and slim served streams", async () => {
+  const programs: Program[] = [];
+  const rows: unknown[] = [];
+  let change: (c: StoreChange) => void = () => {};
+  const events = new Events({
+    readers: { read: async (op: string) => op === "sharedOf" ? JSON.stringify({ rows, scope: null }) : "{}" } as any,
+    subscribe: (cb) => { change = cb; return () => {}; },
+    said: () => [], clock: testClock().clock, host: async () => ({}),
+    jobLog: () => null, logNow: async () => null, sessionExists: () => true,
+  });
+  const s = new Served(
+    "stillfail-reader", mkdtempSync(join(tmpdir(), "served-")),
+    async () => ({ status: 200, headers: {}, body: Buffer.alloc(0) }),
+    () => {},
+    (viewer, head) => events.open(viewer, "en", false, [], [], null, false, [], false, null, { headers: head.headers }),
+    {
+      spawn: (_binary, args) => { const p = new Program(args); programs.push(p); return p; },
+      now: () => 1_000_000,
+      after: () => () => {},
+    },
+  );
+  try {
+    const started = s.start();
+    for (const p of programs) p.listen();
+    await started;
+    const lin = { sub: "lin", email: "lin@example.com", name: "Lin", workspace: "w", role: "member", device: "d" };
+    s.viewer(7, lin);
+    const a = programs[0]!;
+    for (const [fallback, flag] of [[10, "1"], [11, "0"], [12, "1"], [13, "01"]] as const) {
+      a.say({ fallback, conn: 7, stream: true, head: { method: "GET", path: "/events", headers: { "Stillfail-Shared-Slim": flag } } });
+    }
+    await turns();
+    const row = { id: "2", ws: "w", opened: [{ led: true, active: true }] };
+    rows.push(row);
+    change({ type: "session", key: "2" });
+    await settle();
+    await turns();
+    const batches = a.told.filter((m) => m.pieces?.includes("event: chat-shared"));
+    assert.equal(batches.length, 2);
+    const data = (id: number) => {
+      const batch = batches.find((m) => m.to.includes(id));
+      assert.deepEqual(batch.to, [id, id + 2]);
+      return JSON.parse(batch.pieces.split("\ndata: ")[1]);
+    };
+    assert.deepEqual(data(10).openedCounts, [1, 1, 0]);
+    assert.deepEqual(data(11), row);
+  } finally {
+    await s.close();
   }
 });

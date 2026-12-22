@@ -1,6 +1,6 @@
 # Session actors (for agents)
 
-- A failure that passes (the model service not reached, a startup that timed out) is tried again by the station after a
+- A failure that passes (the model service not reached, a startup that timed out or failed with a network error) is tried again by the station after a
   backoff, never left waiting on a person's reply (`pion/station/packages/sessions_actors/src/actor_run_transient.pion`). It goes on as a person's 重试
   would: in the same runtime session, nothing handed or done again. While a runtime's model is not reached, one of its
   sessions tries at a time and the others wait on it, all woken once a turn there reaches its model. A start whose

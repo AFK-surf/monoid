@@ -12,8 +12,8 @@ let STATION_LABELS_MOST : Int = 64
 let STATION_TAINTS_MOST : Int = 32
 let STATION_CPU_SLOTS_MOST : Int64 = 1024L
 let STATION_SESSIONS_MOST : Int64 = 100000L
-let STATION_SCHEDULING_KEYS : Array[String] = ["labels", "taints", "egressGroup", "taskCpuSlots", "maxSessions", "hasScreen"]
-let STATION_TAINT_KEYS : Array[String] = ["key", "value", "effect", "expiresAtMs"]
+let STATION_SCHEDULING_KEYS : ImmArray[String] = ["labels", "taints", "egressGroup", "taskCpuSlots", "maxSessions", "hasScreen"]
+let STATION_TAINT_KEYS : ImmArray[String] = ["key", "value", "effect", "expiresAtMs"]
 
 fn sched_error(path : String, message : String) -> base_codec::Json {
   base_codec::json_obj([("path", base_codec::json_str(path)), ("message", base_codec::json_str(message))])
@@ -27,9 +27,9 @@ fn whole_at_most(j : base_codec::Json, most : Int64) -> Option[Int64] {
   }
 }
 
-fn unknown_keys(fields : Array[(String, base_codec::Json)], known : Array[String], path : String, errors : Array[base_codec::Json]) -> Unit {
+fn unknown_keys(fields : Array[(String, base_codec::Json)], known : ImmArray[String], path : String, errors : Array[base_codec::Json]) -> Unit {
   for kv in fields {
-    if !known.contains(kv.0) { errors.push(sched_error(path + "." + kv.0, "unknown field")) }
+    if !base_codec::string_in(known, kv.0) { errors.push(sched_error(path + "." + kv.0, "unknown field")) }
   }
 }
 

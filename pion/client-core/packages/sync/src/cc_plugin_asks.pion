@@ -450,7 +450,10 @@ fn ClientCore::call_plugin_ask(self : ClientCore, id : Int64, a : PluginAsk, f :
     }
     self.rig_call_k(st, "POST", "/plugins/asks/" + a.ask + "/reject", base_codec::json_null(), "plugins-reject", fn(r : Result[base_codec::Json, (protocol::CoreError, Int)]) -> Unit {
       match r {
-        Ok(_) => self.reply_later(protocol::CoreEvent::Ok(id, base_codec::json_obj([("ask", base_codec::json_str(a.ask))]), None))
+        Ok(_) => {
+          self.ask_answered(st, "plugin:" + a.ask)
+          self.reply_later(protocol::CoreEvent::Ok(id, base_codec::json_obj([("ask", base_codec::json_str(a.ask))]), None))
+        }
         Err(e) => self.plugin_fail(id, a, self.plugin_ask_refused(e))
       }
     }, may=fn() -> Option[protocol::CoreError] { self.plugin_fence_err(f) })
@@ -646,6 +649,7 @@ fn ClientCore::plugin_ask_install_k(self : ClientCore, id : Int64, a : PluginAsk
   ])
   let may = fn() -> Option[protocol::CoreError] { self.plugin_fence_err(f) }
   let answer = fn(closed : Bool) -> Unit {
+    if closed { self.ask_answered(st, "plugin:" + row.id) }
     self.reply_later(protocol::CoreEvent::Ok(id, base_codec::json_obj([
       ("epoch", base_codec::json_int64(made.epoch)),
       ("ask", base_codec::json_str(row.id)),

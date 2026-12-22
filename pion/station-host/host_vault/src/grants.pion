@@ -244,7 +244,14 @@ fn enqueue_vault_outcome_in_tx(
     Ok(v) => v
     Err(_) => return Err(Storage)
   }
-  if !has_outbox { return Ok(()) }
+  // A vault can settle the first card on a new station before any other feature installs the outbox.
+  if !has_outbox {
+    match tx.has_schema("table", "entries") {
+      Ok(false) => return Ok(())
+      Ok(true) => ()
+      Err(_) => return Err(Storage)
+    }
+  }
   let row = match tx.first("SELECT thread, card_ts FROM vault_requests WHERE ws=? AND id=?", [text(ws), text(req_id)]) {
     Ok(Some(r)) => r
     Ok(None) => return Ok(())
@@ -256,9 +263,11 @@ fn enqueue_vault_outcome_in_tx(
   }
   let card_ts = row_text(row, "card_ts")
   if tid <= 0L || card_ts == "" { return Ok(()) }
-  match tx.run(
+  if !has_outbox && station_store::install_card_outbox(tx).is_err() { return Err(Storage) }
+  match tx.run_thread_entry(
     "INSERT OR IGNORE INTO closed_cards(thread,n,viewer,at) SELECT thread,n,'',?1 FROM entries WHERE thread=?2 AND ts=?3 AND kind='message' AND card IS NOT NULL",
     [base_codec::json_int64(now_ms), base_codec::json_int64(tid), text(card_ts)],
+    tid,
   ) {
     Ok(_) => ()
     Err(_) => return Err(Storage)

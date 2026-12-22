@@ -1,0 +1,65 @@
+import "crypto"
+import "form"
+import "plugin_registry" as reg
+import "station_sys"
+
+let ROUTER_ID : String = "example.sched_model_router"
+
+fn router_input(kind : String, fault : String) -> form::Json {
+  let text = "{\"policy\":{\"version\":1,\"mode\":\"enforce\",\"defaultScheduler\":\"" + ROUTER_ID + "\",\"onSchedulerFault\":\"" + fault + "\"},\"world\":{\"targets\":[{\"id\":\"a\"},{\"id\":\"b\",\"labels\":{\"pool\":\"claude-pool\"}}],\"accounts\":[{\"id\":\"p\",\"hostStationId\":\"b\",\"runtime\":\"claude\",\"models\":[\"m\"]}]},\"request\":{\"kind\":\"" + kind + "\",\"stationId\":\"a\",\"runtime\":\"claude\",\"model\":\"m\",\"event\":\"model_change\"},\"nowMs\":1000}"
+  match form::parse_json(text) { Ok(v) => v; Err(e) => panic(e) }
+}
+
+test "v2.1 decide-only: replace the installed module, quarantine only live decisions" (w : World) {
+  station_sys::set_world(w)
+  let data = temp_data("router")
+  let dir = "pion/sched/packages/sched_plugin/testdata/"
+  let router = repo_file(dir + "sched_model_router.wasm")
+  let manifest = repo_file("pion/plugin_sdk/examples/sched_model_router/manifest.json").to_string()
+  let install = fn(m : String, bytes : Bytes, epoch : Int64) -> Unit {
+    let r = next_registry(data,m,bytes,0,"")
+    ck(r.entries[0].granted_caps.contains("sched.hooks"),"schedule hook granted")
+    ck(status_of(install_here(data,WS,reg::canonical_json(r),blobs_of([bytes]),epoch,open_policy(),admitted(),BlobCache::new())) == 200,"installed")
+  }
+  install(manifest,router,0L)
+  let box = SyncBox::new()
+  let tools = PluginTools::new(data,box)
+  let cache = CompiledSchedCache::new()
+  let load = fn() -> SchedPlugins { tools.sched_plugins_at(WS,reg::SafeModePolicy::Open,1000L,cache) }
+  for pair in [("session_handoff","handoff"),("chat_placement","admit_now")] {
+    let sp = load()
+    ck(sp.ids() == [ROUTER_ID],"loaded")
+    let out = form::json_stringify(sp.decide(router_input(pair.0,"reject")))
+    ck(out.contains("\"action\":\"" + pair.1 + "\"") && out.contains("\"targetId\":\"b\"") && out.contains("\"schedulerPlugin\":\"" + ROUTER_ID + "\""),out)
+    ck(sp.done().length() == 0,"memory released")
+  }
+  ck(cache.counts().0 == 1,"reused compiled router")
+  let trap = repo_file(dir + "decide_trap.wasm")
+  let changed = repo_file(dir + "decide_trap.manifest.json").to_string().replace("test.sched.decide-trap",ROUTER_ID).replace("0.1.0","0.2.0")
+  install(changed,trap,1L)
+  for live in [false,true] {
+    for _ in 0..<3 {
+      let sp = load()
+      ck(sp.ids() == [ROUTER_ID],"not quarantined early")
+      if live { sp.keep_faults() }
+      let reject = form::json_stringify(sp.decide(router_input("session_handoff","reject")))
+      ck(reject.contains("\"action\":\"reject\"") && reject.contains("scheduler_fault"),reject)
+      let fallback = form::json_stringify(sp.decide(router_input("session_handoff","fallback")))
+      ck(fallback.contains("\"action\":\"handoff\""),fallback)
+      ck(sp.done().length() == 0,"trap released memory")
+    }
+    if !live { ck(box.claim_traps() is None,"dry runs kept nothing") }
+  }
+  ck(cache.counts().0 == 2,"compiled replacement once")
+  let isolated = load()
+  ck(isolated.ids().length() == 0 && isolated.done().length() == 0,"quarantined")
+  keep_box(data,box)
+  ck(reg::quarantine_of(must(load_local(data,WS),"local"),ROUTER_ID) is Some(q) && q.trap_count == 3L,"one trap per placement")
+  install(manifest.replace("0.1.0","0.3.0"),router,2L)
+  let restored = load()
+  ck(restored.ids() == [ROUTER_ID] && restored.done().length() == 0,"replacement not quarantined")
+  ck(station_sys::write_file_atomic(blob_path(data,WS,crypto::sha256_hex(router)),trap,mode=384),"replace bytes without changing registry")
+  let bad = load()
+  ck(bad.ids().length() == 0 && bad.done().length() == 0,"changed blob must hash to its name")
+  remove_tree(data)
+}

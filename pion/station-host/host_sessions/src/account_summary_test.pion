@@ -1,10 +1,11 @@
+import "station_sys"
 import "base_codec"
 
 // `describe.scheduling.accountSummary` as account_summary.pion counts it, over made-up accounts.
 
 fn summary_account(runtime : String, egress : String, billing : String, cap : Option[Int], active : Int, labels : String = "", taints : String = "", models : Array[String] = [], disabled : Array[String] = []) -> SummaryAccount {
   SummaryAccount::{
-    runtime:runtime,egress:egress,billing:billing,cap:cap,active:active,priority:base_codec::json_null(),models:models,disabled:disabled,circuit:CIRCUIT_CLOSED,
+    runtime:runtime,egress:egress,billing:billing,cap:cap,active:active,priority:base_codec::json_null(),models:models,disabled:disabled,ultrafast:[],circuit:CIRCUIT_CLOSED,
     labels:if labels == "" { base_codec::json_null() } else { sched_j(labels) },
     taints:if taints == "" { base_codec::json_null() } else { sched_j(taints) },
   }
@@ -32,7 +33,7 @@ fn summary_pick(db : sql_db::Db, owner : TurnOwner, cfg : base_codec::Json, ids 
   for p in candidates { accounts.set(p.id, resolve_account_key(db, p)) }
   let caps = fn(id : String) -> Option[Int] { for p in candidates { if p.id == id { return p.max_concurrent_sessions } }; None }
   let signals = station_drivers::PoolSignals::{ ..wire_signals(db, active), max_sessions_fn: caps }
-  match pick_among(db, owner.data, cfg, "w1", values(prop(cfg, "profiles")), candidates, "claude", None, false, signals, Map::new(), accounts, fn() -> Map[String, Int] { account_loads(db, cfg, owner.data, active, view) }, uncapped=uncapped) {
+  match pick_among(db, owner.data, cfg, "w1", values(prop(cfg, "profiles")), candidates, "claude", None, false, signals, Map::new(), accounts, fn() -> Map[String, Int] { account_loads(ProfileStatusSnapshot::load(db), cfg, owner.data, active, view) }, uncapped=uncapped) {
     Ok(p) => Ok(p.id)
     Err(e) => Err(e)
   }
@@ -45,8 +46,8 @@ fn summary_enforced(db : sql_db::Db, epoch : Int64) -> Unit {
 fn summary_station(tag : String, cfg : base_codec::Json, joined : String = "") -> (sql_db::Db, TurnOwner) {
   let db = sched_db()
   let dir = sched_scratch(tag)
-  sched_must(station_sys::mkdir_p(dir + "/mesh") && station_sys::write_file_atomic(dir + "/mesh/cloud.json", ("{\"station\":\"station-a\",\"workspace\":\"w1\"" + joined + "}").to_bytes(), 384), "cloud.json")
-  sched_must(station_sys::write_file_atomic(dir + "/config.json", base_codec::json_stringify(cfg).to_bytes(), 384), "config.json")
+  sched_must(station_sys::mkdir_p(dir + "/mesh") && station_sys::write_file_mode(dir + "/mesh/cloud.json", ("{\"station\":\"station-a\",\"workspace\":\"w1\"" + joined + "}").to_bytes(), 384), "cloud.json")
+  sched_must(station_sys::write_file_mode(dir + "/config.json", base_codec::json_stringify(cfg).to_bytes(), 384), "config.json")
   (db, wt_test_owner(dir))
 }
 
@@ -125,11 +126,12 @@ fn summary_cfg() -> base_codec::Json {
     "]}")
 }
 
-test "the station counts its usable accounts for each workspace from config.json and what it knows of them, the workspace's policy folded in" {
+test "the station counts its usable accounts for each workspace from config.json and what it knows of them, the workspace's policy folded in" (w : World) {
+  station_sys::set_world(w)
   let db = sched_db()
   let dir = sched_scratch("summary")
-  sched_must(station_sys::mkdir_p(dir + "/mesh") && station_sys::write_file_atomic(dir + "/mesh/cloud.json", "{\"station\":\"station-a\",\"workspace\":\"w1\",\"joined\":[{\"workspace\":\"w2\"}]}".to_bytes(), 384), "cloud.json")
-  sched_must(station_sys::write_file_atomic(dir + "/config.json", base_codec::json_stringify(summary_cfg()).to_bytes(), 384), "config.json")
+  sched_must(station_sys::mkdir_p(dir + "/mesh") && station_sys::write_file_mode(dir + "/mesh/cloud.json", "{\"station\":\"station-a\",\"workspace\":\"w1\",\"joined\":[{\"workspace\":\"w2\"}]}".to_bytes(), 384), "cloud.json")
+  sched_must(station_sys::write_file_mode(dir + "/config.json", base_codec::json_stringify(summary_cfg()).to_bytes(), 384), "config.json")
   let owner = wt_test_owner(dir)
   // One account asks to be signed in again: not usable.
   sched_must(db.run("INSERT INTO profile_status(profile,check_json,checked_at) VALUES('acct-login','{\"state\":\"login\"}',1)", []) is Ok(_), "a check kept")
@@ -139,26 +141,26 @@ test "the station counts its usable accounts for each workspace from config.json
   active.set("acct-key", 3)
   let cfg = summary_cfg()
   let w1 = summary_in(db, owner, cfg, "w1", "w1", active)
-  // The two subscriptions of the east together, 15 of 16 (one past its cap); the key apart, with no cap; the disabled
-  // one, the one to sign in, the one of a runtime turned off and the other workspace's left out.
-  sched_must(base_codec::json_stringify(w1) == "[{\"runtime\":\"claude\",\"billing\":\"metered\",\"priority\":2,\"usableCount\":1},{\"runtime\":\"claude\",\"billing\":\"prepaid\",\"egressGroup\":\"egress-east\",\"usableCount\":2,\"maxConcurrent\":16,\"activeSessions\":15}]", "w1's summary: " + base_codec::json_stringify(w1))
+  // The two subscriptions of the east together, 15 of 16 (one past its cap); the key apart (for claude and mar), with
+  // no cap; the disabled one, the one to sign in, the one of a runtime turned off and the other workspace's left out.
+  sched_must(base_codec::json_stringify(w1) == "[{\"runtime\":\"claude\",\"billing\":\"metered\",\"priority\":2,\"usableCount\":1},{\"runtime\":\"claude\",\"billing\":\"prepaid\",\"egressGroup\":\"egress-east\",\"usableCount\":2,\"maxConcurrent\":16,\"activeSessions\":15},{\"runtime\":\"mar\",\"billing\":\"metered\",\"priority\":2,\"usableCount\":1}]", "w1's summary: " + base_codec::json_stringify(w1))
   let w2 = summary_in(db, owner, cfg, "w1", "w2", active)
-  sched_must(base_codec::json_stringify(w2) == "[{\"runtime\":\"codex\",\"billing\":\"prepaid\",\"usableCount\":1,\"maxConcurrent\":2,\"activeSessions\":0}]", "w2's own account alone: " + base_codec::json_stringify(w2))
+  sched_must(base_codec::json_stringify(w2) == "[{\"runtime\":\"codex\",\"billing\":\"prepaid\",\"usableCount\":1,\"maxConcurrent\":2,\"activeSessions\":0},{\"runtime\":\"mar\",\"billing\":\"prepaid\",\"usableCount\":1,\"maxConcurrent\":2,\"activeSessions\":0}]", "w2's own account alone: " + base_codec::json_stringify(w2))
   // The world this station decides over takes its own accounts in full, the usable ones alone, each with the sessions
   // on it and its cap: it judges itself by what it tells the others, and an account that is full is full here too.
   let own = values(prop(sched_world_input([sched_j("{\"id\":\"station-a\",\"here\":true}")], cfg, "station-a", "w1", Some("w1"), usable=Some(usable_accounts(db, owner, cfg, Some("w1"), "w1", active, 1800000000000L))), "accounts"))
-  sched_must(own.length() == 3 && field(own[0], "id") == "acct-a" && sched_num(prop(prop(own[0], "health"), "globalActiveSessions")) == 9.0 && sched_num(prop(prop(own[0], "health"), "maxConcurrentSessions")) == 8.0 && field(own[1], "id") == "acct-b" && sched_num(prop(prop(own[1], "health"), "globalActiveSessions")) == 7.0, "its own accounts with their sessions: " + base_codec::json_stringify(base_codec::json_arr(own)))
-  sched_must(field(own[2], "id") == "acct-key" && base_codec::json_get(prop(own[2], "health"), "maxConcurrentSessions").is_none(), "a key billed per use has no cap")
+  sched_must(own.length() == 4 && field(own[0], "id") == "acct-a" && sched_num(prop(prop(own[0], "health"), "globalActiveSessions")) == 9.0 && sched_num(prop(prop(own[0], "health"), "maxConcurrentSessions")) == 8.0 && field(own[1], "id") == "acct-b" && sched_num(prop(prop(own[1], "health"), "globalActiveSessions")) == 7.0, "its own accounts with their sessions: " + base_codec::json_stringify(base_codec::json_arr(own)))
+  sched_must(field(own[2], "id") == "acct-key" && field(own[2], "runtime") == "claude" && base_codec::json_get(prop(own[2], "health"), "maxConcurrentSessions").is_none() && field(own[3], "id") == "acct-key" && field(own[3], "runtime") == "mar" && base_codec::json_get(prop(own[3], "health"), "maxConcurrentSessions").is_none(), "a key billed per use has no cap")
   // What the plane is told: each workspace's, and the station's turns since config.json caps its sessions.
   let told = match account_summaries_text(None, db, owner, 1800000000000L) { Some(t) => sched_j(t); None => panic("config.json reads") }
-  sched_must(values(prop(prop(told, "summaries"), "w1")).length() == 2 && values(prop(prop(told, "summaries"), "w2")).length() == 1 && sched_num(prop(told, "activeSessions")) == 0.0, "told: " + base_codec::json_stringify(told))
+  sched_must(values(prop(prop(told, "summaries"), "w1")).length() == 3 && values(prop(prop(told, "summaries"), "w2")).length() == 2 && sched_num(prop(told, "activeSessions")) == 0.0, "told: " + base_codec::json_stringify(told))
   // The workspace's policy in force says one subscription is metered and never borrowed: it leaves the subscriptions'
   // bucket for one of its own, as the hub and the apps (which see no profile id) must read it.
   let policy = SchedPolicy::{ ..sched_kept("{\"version\":1,\"mode\":\"enforce\",\"pools\":[],\"rules\":[],\"accountPolicies\":[{\"profileId\":\"acct-b\",\"billing\":\"metered\",\"priority\":5,\"noBorrow\":true}]}"), epoch: 7L }
   sched_must(sched_policy_merge(db, "w1", policy) is Ok((_, true)), "the policy kept")
   let folded = summary_in(db, owner, cfg, "w1", "w1", active)
   let rows = values(folded)
-  sched_must(rows.length() == 3, "three buckets once folded: " + base_codec::json_stringify(folded))
+  sched_must(rows.length() == 4, "four buckets once folded: " + base_codec::json_stringify(folded))
   let mut moved = false
   let mut left = false
   for r in rows {
@@ -178,16 +180,17 @@ test "the station counts its usable accounts for each workspace from config.json
   db.close()
 }
 
-test "two profiles of one subscription are one account in the summary: one cap, the sessions of both" {
+test "two profiles of one subscription are one account in the summary: one cap, the sessions of both" (w : World) {
+  station_sys::set_world(w)
   let db = sched_db()
   let dir = sched_scratch("summary-one-account")
-  sched_must(station_sys::mkdir_p(dir + "/mesh") && station_sys::write_file_atomic(dir + "/mesh/cloud.json", "{\"station\":\"station-a\",\"workspace\":\"w1\"}".to_bytes(), 384), "cloud.json")
+  sched_must(station_sys::mkdir_p(dir + "/mesh") && station_sys::write_file_mode(dir + "/mesh/cloud.json", "{\"station\":\"station-a\",\"workspace\":\"w1\"}".to_bytes(), 384), "cloud.json")
   let cfg = sched_j("{\"profiles\":[" +
     "{\"id\":\"acct-a\",\"runtime\":\"claude\",\"home\":\"homes/acct-a\",\"access\":{\"kind\":\"subscription\"},\"maxConcurrentSessions\":8}," +
     "{\"id\":\"acct-a-again\",\"runtime\":\"claude\",\"home\":\"homes/acct-a-again\",\"access\":{\"kind\":\"subscription\"},\"maxConcurrentSessions\":8}," +
     "{\"id\":\"acct-other\",\"runtime\":\"claude\",\"home\":\"homes/acct-other\",\"access\":{\"kind\":\"subscription\"},\"maxConcurrentSessions\":8}" +
     "]}")
-  sched_must(station_sys::write_file_atomic(dir + "/config.json", base_codec::json_stringify(cfg).to_bytes(), 384), "config.json")
+  sched_must(station_sys::write_file_mode(dir + "/config.json", base_codec::json_stringify(cfg).to_bytes(), 384), "config.json")
   let owner = wt_test_owner(dir)
   // The first two are signed in to one subscription (what their checks said: failover.pion `resolve_account_key`).
   for id in ["acct-a", "acct-a-again"] {
@@ -276,7 +279,8 @@ fn summary_copy(share : String, more : String) -> String {
   "{\"id\":\"" + share + "\",\"runtime\":\"claude\",\"home\":\"homes/" + share + "\",\"access\":{\"kind\":\"subscription\"},\"maxConcurrentSessions\":8" + more + ",\"share\":{\"id\":\"" + share + "\",\"borrowed\":true,\"host\":\"station-b\",\"workspaces\":[\"w1\"]}}"
 }
 
-test "a copy lent here that may not run here is no account of this station's in its summary, nor one its policy picks" {
+test "a copy lent here that may not run here is no account of this station's in its summary, nor one its policy picks" (w : World) {
+  station_sys::set_world(w)
   // This station egresses through the east. Five copies: one of the east, one whose host said it has no group, one
   // of the west, one whose host said nothing (a station from before), and one of the east its host's workspace says
   // is not to be borrowed (by the id it has on its host).
@@ -333,7 +337,8 @@ fn summary_same_account(db : sql_db::Db, ids : Array[String]) -> Unit {
   }
 }
 
-test "an account's sessions are one count, over the whole station and once for those elsewhere: what the summary says is what the pick does" {
+test "an account's sessions are one count, over the whole station and once for those elsewhere: what the summary says is what the pick does" (w : World) {
+  station_sys::set_world(w)
   // One subscription under two profiles: the first serves w1 alone, the second w2 alone.
   let split = sched_j("{\"profiles\":[" +
     "{\"id\":\"acct-w1\",\"runtime\":\"claude\",\"home\":\"homes/acct-w1\",\"access\":{\"kind\":\"subscription\"},\"maxConcurrentSessions\":8,\"withheld\":[\"w2\"]}," +
@@ -367,7 +372,7 @@ test "an account's sessions are one count, over the whole station and once for t
   // The pick with the policy in force holds the same 4 against the cap: it starts a session there. (Adding up what
   // each share says would make it 8 of 8 and refuse a chat the summary says there is room for.)
   sched_must(summary_pick(db2, owner2, twice, ["acct-a", "acct-a-again"], idle, view) is Ok(_), "4 of 8: the pick starts a session, as the summary says it may")
-  sched_must(sched_num(sched_j(base_codec::json_stringify(base_codec::json_int(account_loads(db2, twice, owner2.data, idle, view).get(account_of("claude", "lin@example.com")).unwrap_or(-1))))) == 4.0, "the one count: 4")
+  sched_must(sched_num(sched_j(base_codec::json_stringify(base_codec::json_int(account_loads(ProfileStatusSnapshot::load(db2), twice, owner2.data, idle, view).get(account_of("claude", "lin@example.com")).unwrap_or(-1))))) == 4.0, "the one count: 4")
   // With 3 turns here on one profile and 1 on the other: 4 here and 4 elsewhere, full, and the pick starts none.
   idle.set("acct-a", 3)
   idle.set("acct-a-again", 1)
@@ -399,7 +404,8 @@ test "an account's sessions are one count, over the whole station and once for t
   db4.close()
 }
 
-test "profiles of one account that differ are each said, with the account's sessions, the same whatever their order" {
+test "profiles of one account that differ are each said, with the account's sessions, the same whatever their order" (w : World) {
+  station_sys::set_world(w)
   let one = fn(id : String, more : String) -> String { "{\"id\":\"" + id + "\",\"runtime\":\"claude\",\"home\":\"homes/" + id + "\",\"access\":{\"kind\":\"subscription\"}" + more + "}" }
   let both = fn(first : String, second : String) -> base_codec::Json { sched_j("{\"profiles\":[" + first + "," + second + "]}") }
   let said = fn(tag : String, cfg : base_codec::Json, turns : Int) -> String {
@@ -451,7 +457,8 @@ test "profiles of one account that differ are each said, with the account's sess
   sched_must(caps == "[{\"runtime\":\"claude\",\"billing\":\"prepaid\",\"usableCount\":1,\"maxConcurrent\":8,\"activeSessions\":3}]", "alike but for the cap: one account, the larger cap, " + caps)
 }
 
-test "a full account that takes any model but one it turned off is refused for that model, never spilled as full" {
+test "a full account that takes any model but one it turned off is refused for that model, never spilled as full" (w : World) {
+  station_sys::set_world(w)
   // The main station's one account lists no models, turned model-off off, and runs 8 of 8. The rule spills over on
   // capacity alone.
   let policy = sched_j("{\"version\":1,\"mode\":\"enforce\",\"pools\":[{\"name\":\"main\",\"labels\":{\"role\":\"main\"}},{\"name\":\"standby\",\"labels\":{\"role\":\"standby\"}}],\"rules\":[{\"id\":\"main-first\",\"match\":{\"kind\":\"chat_placement\"},\"tiers\":[{\"name\":\"main\",\"pool\":\"main\"},{\"name\":\"standby\",\"pool\":\"standby\"}],\"spilloverOn\":[\"capacity\"]}]}")
@@ -506,26 +513,37 @@ test "config.json's scheduling may cap the station's sessions" {
   sched_must(host_upkeep::validate_station_scheduling(sched_j("{\"maxSessions\":null}")) is Ok(_), "null says none")
 }
 
-test "usable_accounts resolves Codex auth.json account_key for spent check without check_json.account" {
+test "usable_accounts resolves Codex auth.json account_key for spent check without check_json.account" (w : World) {
+  station_sys::set_world(w)
   let cfg = sched_j("{\"profiles\":[{\"id\":\"cx\",\"runtime\":\"codex\",\"home\":\"homes/cx\",\"access\":{\"kind\":\"subscription\"}},{\"id\":\"cx2\",\"runtime\":\"codex\",\"home\":\"homes/cx2\",\"access\":{\"kind\":\"subscription\"}}]}")
   let (db, owner) = summary_station("summary-spent-codex", cfg)
   let now : Int64 = 1700000000000L
   // auth.json gives canonical identity ["acct-codex-1","user-1"] while check_json intentionally omits "account".
-  sched_must(station_sys::mkdir_p(owner.data + "/homes/cx") && station_sys::write_file_atomic(owner.data + "/homes/cx/auth.json", "{\"tokens\":{\"account_id\":\"acct-codex-1\",\"id_token\":\"eyJhbGciOiJub25lIn0.eyJzdWIiOiJ1c2VyLTEifQ.sig\"}}".to_bytes(), 384), "write cx auth.json")
-  sched_must(station_sys::mkdir_p(owner.data + "/homes/cx2") && station_sys::write_file_atomic(owner.data + "/homes/cx2/auth.json", "{\"tokens\":{\"account_id\":\"acct-codex-2\",\"id_token\":\"eyJhbGciOiJub25lIn0.eyJzdWIiOiJ1c2VyLTIifQ.sig\"}}".to_bytes(), 384), "write cx2 auth.json")
+  sched_must(station_sys::mkdir_p(owner.data + "/homes/cx") && station_sys::write_file_mode(owner.data + "/homes/cx/auth.json", "{\"tokens\":{\"account_id\":\"acct-codex-1\",\"id_token\":\"eyJhbGciOiJub25lIn0.eyJzdWIiOiJ1c2VyLTEifQ.sig\"}}".to_bytes(), 384), "write cx auth.json")
+  sched_must(station_sys::mkdir_p(owner.data + "/homes/cx2") && station_sys::write_file_mode(owner.data + "/homes/cx2/auth.json", "{\"tokens\":{\"account_id\":\"acct-codex-2\",\"id_token\":\"eyJhbGciOiJub25lIn0.eyJzdWIiOiJ1c2VyLTIifQ.sig\"}}".to_bytes(), 384), "write cx2 auth.json")
   let _ = db.run("INSERT OR REPLACE INTO profile_status(profile, check_json, checked_at, quota_json, quota_at) VALUES('cx', '{\"state\":\"ok\"}', ?1, '{\"state\":\"ok\",\"windows\":[{\"usedPercent\":10,\"minutes\":300}],\"checkedAt\":0}', ?1)", [sql_db::int64_to_json(now)])
   let _ = db.run("INSERT OR REPLACE INTO profile_status(profile, check_json, checked_at, quota_json, quota_at) VALUES('cx2', '{\"state\":\"ok\"}', ?1, '{\"state\":\"ok\",\"windows\":[{\"usedPercent\":20,\"minutes\":300}],\"checkedAt\":0}', ?1)", [sql_db::int64_to_json(now)])
   let codex_acc = "[\"acct-codex-1\",\"user-1\"]"
   owner.failover.mark_spent(codex_acc, false, now)
   let usable = usable_accounts(db, owner, cfg, Some("w1"), "w1", Map::new(), now)
-  // (kept among them, its circuit open: a policy is told why it is not used)
-  sched_must(usable.length() == 2 && usable[0].prof.id == "cx" && usable[0].circuit.open() && usable[0].circuit.spent, "spent Codex account open via resolved auth.json account_key")
-  sched_must(usable[1].prof.id == "cx2" && usable[1].circuit.word == "closed", "the other account is not")
+  // (kept among them, its circuit open: a policy is told why it is not used; each Codex subscription offers codex and mar)
+  sched_must(
+    usable.length() == 4 &&
+    usable[0].prof.id == "cx" && usable[0].runtime == "codex" && usable[0].circuit.open() && usable[0].circuit.spent &&
+    usable[1].prof.id == "cx" && usable[1].runtime == "mar" && usable[1].circuit.open() && usable[1].circuit.spent,
+    "spent Codex account open via resolved auth.json account_key",
+  )
+  sched_must(
+    usable[2].prof.id == "cx2" && usable[2].runtime == "codex" && usable[2].circuit.word == "closed" &&
+    usable[3].prof.id == "cx2" && usable[3].runtime == "mar" && usable[3].circuit.word == "closed",
+    "the other account is not",
+  )
   sched_must(owner.failover.spent_at.get(codex_acc) == Some(now), "spent_at preserved at caller's wall clock")
   db.close()
 }
 
-test "model allowlists with no effective models are absent from scheduling" {
+test "model allowlists with no effective models are absent from scheduling" (w : World) {
+  station_sys::set_world(w)
   let cfg = sched_j("{\"profiles\":[" +
     "{\"id\":\"off\",\"runtime\":\"claude\",\"home\":\"homes/api\",\"access\":{\"kind\":\"subscription\"},\"models\":[\"openai/gpt-oss-120b\"],\"modelPolicy\":\"allowlist\",\"allowedModels\":[]}," +
     "{\"id\":\"on\",\"runtime\":\"claude\",\"home\":\"homes/api\",\"access\":{\"kind\":\"subscription\"},\"models\":[\"openai/gpt-oss-120b\",\"groq/gpt-oss-120b\"],\"modelPolicy\":\"allowlist\",\"allowedModels\":[\"openai/gpt-oss-120b\"]}]}")
@@ -553,4 +571,42 @@ test "model allowlists preserve approved discovery IDs in the world without a li
   let accounts = values(prop(input, "accounts"))
   sched_must(accounts.length() == 1 && field(accounts[0], "id") == "on", "only the non-empty allowlist is projected")
   sched_must(string_items(prop(accounts[0], "models")) == ["openai/gpt-oss-120b"], "only the approved concrete ID is projected")
+}
+
+fn speed_cfg() -> base_codec::Json {
+  sched_j("{\"profiles\":[" +
+    "{\"id\":\"quick\",\"runtime\":\"codex\",\"home\":\"homes/quick\",\"access\":{\"kind\":\"subscription\"},\"model\":\"gpt-6-astra\",\"disabledModels\":[\"off\"]}," +
+    "{\"id\":\"plain\",\"runtime\":\"codex\",\"home\":\"homes/plain\",\"access\":{\"kind\":\"subscription\"},\"model\":\"gpt-6-astra\",\"disabledModels\":[\"off\"]}," +
+    "{\"id\":\"key\",\"runtime\":\"codex\",\"home\":\"homes/key\",\"access\":{\"kind\":\"openai-api\",\"key\":\"sk-test\"}}]}")
+}
+
+fn speed_checks(db : sql_db::Db) -> Unit {
+  for id in ["quick", "key"] {
+    sched_must(db.run("INSERT INTO profile_status(profile,check_json,checked_at) VALUES(?, '{\"state\":\"ok\",\"codexUltrafastModels\":[\"gpt-6-astra\",\"off\"]}',1)", [base_codec::json_str(id)]) is Ok(_), "report Ultrafast")
+  }
+}
+
+test "only checked Codex subscriptions advertise Ultrafast, in a separate bucket" (w : World) {
+  station_sys::set_world(w)
+  let cfg = speed_cfg()
+  let (db, owner) = summary_station("summary-speed", cfg)
+  speed_checks(db)
+  let buckets = summary_in(db, owner, cfg, "w1", "w1", Map::new())
+  let mut quick = 0
+  let mut plain = 0
+  for b in values(buckets) {
+    if field(b, "runtime") == "codex" && field(b, "billing") == "prepaid" {
+      sched_must(sched_num(prop(b, "usableCount")) == 1.0, "separate buckets")
+      if prop(b, "ultrafastModels") is Null { plain += 1 } else {
+        sched_must(string_items(prop(b, "ultrafastModels")) == ["gpt-6-astra"], "disabled model omitted")
+        quick += 1
+      }
+    } else { sched_must(prop(b, "ultrafastModels") is Null, "no API or mar capability") }
+  }
+  sched_must(quick == 1 && plain == 1, base_codec::json_stringify(buckets))
+  let prof = match parse_profile_config(cfg, owner.data, "quick", "codex") { Ok(p) => p; Err(e) => panic(e) }
+  let reported = Some([" gpt-6-astra ", "off", "spent", "gpt-6-astra"])
+  sched_must(profile_ultrafast_models(prof, "codex", reported, None, ["spent"]) == ["gpt-6-astra"], "trimmed, usable models only")
+  sched_must(profile_ultrafast_models(prof, "codex", reported, Some(["gpt-6-astra"]), ["spent"]) == ["gpt-6-astra"], "intersect the remaining catalog")
+  db.close()
 }

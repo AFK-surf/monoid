@@ -13,9 +13,12 @@ import "ui"
 //
 // - `item` (an item's link, a session's in Slack: /o/<workspace>/<station>/<session>, maybe `?service=<job>`): its
 //   chat, with its web service over it; tapped in the chat it is about (or in one whose agent it is), only the
-//   service over this chat; from outside the app (a notification, another app), the chat over its workspace's Home.
+//   service over this chat; from outside the app, the chat over its workspace's Home, except a notification on a
+//   phone's stack opens in a bottom sheet over the current page (or pushes over it when carrying service/history,
+//   notice_over_stack) so dismissing/Back returns to it.
 // - `chat` (a chat's reference, /w/<workspace>/s/<station>/chats/<key>): that chat over this one; another
-//   workspace's, the workspace switched to and the chat over its Home.
+//   workspace's, the workspace switched to and the chat over its Home (a notification on a phone's stack opens in a
+//   bottom sheet over the current page, keeping the workspace in view).
 // - `history` (`?history=<key>`, maybe with `entry`): that agent's execution history over the chat it is in, at the
 //   entry; alone, over the chat the link is in.
 // - `invite` (/invite#<token>): what the invitation leads to, before it is accepted, as the frame shows it.
@@ -41,6 +44,8 @@ pub struct LinkTarget {
   pub message : Option[Double]
   pub screen : String
   pub login : String
+  /// Where a service named by an address of its own machine opens (local_page_link).
+  pub path : String
 }
 
 ///|
@@ -73,6 +78,7 @@ pub fn link_target(v : codec::Json) -> LinkTarget {
       }
     },
     login: settings::text(j, "login"),
+    path: settings::text(j, "path"),
   }
 }
 
@@ -102,6 +108,7 @@ fn links_later_said() -> Unit {
 ///|
 /// A link the system opened the app with (app_frame.mbt's system_said), kept for the frame to open (links_wait).
 pub fn link_opened_with(url : String) -> Unit {
+  if activity_send_url(url) { return }
   link_later.push(url)
   links_later_said()
 }
@@ -162,29 +169,57 @@ pub fn signed_out_links(src : Source) -> Unit {
   }
 }
 
+// A browser can open another tab, but a notification belongs in the current one.
+pub fn notice_windows_here() -> Bool {
+  let p = ui::platform()
+  (p == 0 || p == 3 || p == 5) && ui::windows_here()
+}
+
+// A cached target bypasses link.parse and has no claim yet. Keep a prior claim, including a refusal, on every resume.
+fn notice_wait_for(t : LinkTarget, at : Option[Double], claimed : Option[Bool]) -> Unit {
+  let taken = match claimed { Some(b) => b; None => hostapi::notice_claim() }
+  notice_waiting.push((t, at, taken))
+}
+
 ///|
 /// Opens one of still.fail's links (AppState.openLink): what the core says it opens (`link.parse`), else `or_else`.
 /// `outside`: a link from outside the app; `notice`: one a notification opened; `at`: the message it is about.
-pub fn open_link_in(src : Source, url : String, outside? : Bool, at? : Option[Double], notice? : Bool, or_else? : () -> Unit) -> Unit {
+pub fn open_link_in(src : Source, url : String, outside? : Bool, at? : Option[Double], notice? : Bool, or_else? : () -> Unit, from_chat~ : Bool = false, chat? : Option[ChatRef]) -> Unit {
+  let chat = chat.unwrap_or(None)
   let outside = match outside { Some(v) => v, None => false }
   let at = match at { Some(v) => v, None => Option::None }
   let notice = match notice { Some(v) => v, None => false }
   let or_else = match or_else { Some(v) => v, None => fn() { } }
 
-  (src.call)("link.parse", codec::Json::Object(collections::ordered_map_from_array([("url", codec::Json::String(url))])), fn(r) {
-    match r {
-      Result::Ok(t) if (match t { .Object(_) => true, _ => false }) => if !open_target(src, link_target(t), outside, at, notice=notice) { or_else() }
-      Ok(_) => {
-        web_place_led_over()
-        or_else()
+  // Only the synchronous outside-notice callback can take responsibility for showing a window.
+  let claimed = notice && outside && notice_windows_here() && hostapi::notice_claim()
+  let parse = fn() {
+    let asked : Array[(String, codec::Json)] = [("url", codec::Json::String(url))]
+    match chat {
+      Some(r) => {
+        asked.push(("station", codec::Json::String(r.station)))
+        asked.push(("session", codec::Json::String(r.session)))
       }
-      Err(e) => {
-        hostapi::log("link.parse failed: " + settings::text(Some(e), "message"))
-        web_place_led_over()
-        or_else()
+      None => ()
+    }
+    let params = codec::Json::Object(collections::ordered_map_from_array(asked))
+    let parsed = fn(r : Result[codec::Json, codec::Json]) {
+      match r {
+        Ok(t) if (match t { .Object(_) => true, _ => false }) => {
+          if !open_target(src, link_target(t), outside, at, notice=notice, claimed=claimed) { or_else() }
+        }
+        _ => {
+          if r is Err(e) { hostapi::log("link.parse failed: " + settings::text(Some(e), "message")) }
+          if claimed { first_window_back() }
+          web_place_led_over()
+          or_else()
+        }
       }
     }
-  })
+    if from_chat { display_call(src, "link.parse", params, parsed) } else { (src.call)("link.parse", params, parsed) }
+  }
+  // Bind the reply to the first shell's lifetime without showing it.
+  if claimed { ui::as_window(0, fn() { in_shell(0, parse) }) } else { parse() }
 }
 
 fn mark_notice_immediate_stay() -> Unit {
@@ -206,42 +241,140 @@ pub fn take_notice_immediate_stay(stay : (Int, Int)) -> Bool {
 ///|
 /// What a link opens, opened (AppState.open): false when it opens nothing here. One act, all its steps (a workspace
 /// switched, the stack put down, a page opened): an entry for where it left from, of where it lands (history_act).
-pub fn open_target(src : Source, t : LinkTarget, outside : Bool, at : Option[Double], notice? : Bool) -> Bool {
+pub fn open_target(src : Source, t : LinkTarget, outside : Bool, at : Option[Double], notice? : Bool, claimed? : Bool) -> Bool {
   let notice = match notice { Some(x) => x, None => false }
 
+  let at = match at { Some(_) => at; Option::None => t.message }
+  if t.service != "" && t.path != "" {
+    service_opens_at(t.workspace + "/" + t.station, t.service, t.path)
+  }
+  // Opening a chat from a notification keeps it in the Notification Center when `inbox` is ON,
+  // even if another device already marked it read before this click.
+  let keep_params : Option[codec::Json] = if notice && t.workspace != "" && t.station != "" && t.service == "" && target_chat(t) is Some(r) &&
+  signals::untracked(fn() { inbox_on(src) }) {
+    let pairs : Array[(String, codec::Json)] = [
+      ("workspace", codec::Json::String(t.workspace)),
+      ("key", codec::Json::String("chat:" + r.station + "/" + r.session)),
+    ]
+    match at {
+      Some(seq) if seq >= 0.0 => pairs.push(("seq", codec::Json::Number(seq.floor(), Option::None)))
+      _ => ()
+    }
+    Some(codec::Json::Object(collections::ordered_map_from_array(pairs)))
+  } else {
+    None
+  }
+  let flush_keep = fn() {
+    if keep_params is Some(p) { after_page_opens(fn() { (src.call)("inbox.keep", p, answer_unread) }) }
+  }
+  // Open before any shell records history, changes workspace or brings its window forward.
+  if notice && outside && t.workspace != "" && t.station != "" && t.service == "" &&
+  notice_windows_here() && target_chat(t) is Some(r) {
+    let prefs = signals::untracked(fn() { src.topic("prefs", collections::ordered_map_new()).get() })
+    if prefs.value is None && prefs.error is None && !workspace_is_revoked(t.workspace) && !window_has_chat(r.station, r.session) {
+      notice_wait_for(t, at, claimed)
+      flush_keep()
+      return true
+    }
+    let open_new = prefs.value is Some(_) && settings::pref_from(prefs.value, "noticeWindow") == "on"
+    if open_new && workspace_explicit_owner_of(t.workspace) is Some(_) {
+      if chat_window_front_at(r, at) { flush_keep(); return true }
+      // It goes in the window the last notice's chat is in, where that one is free (chat_window_open).
+      // A tap or its reply can arrive in a chat's runtime. Only its full shell can open another window. Tapped outside
+      // the app, the system may bring the app forward first: the window goes to the display under the pointer.
+      let made = signals::ref_new(false)
+      ui::as_window(current_shell(), fn() { made.v = chat_window_open(src, r, notice=true, at_cursor=true) })
+      if made.v {
+        if chat_window_front_at(r, at) {
+          // A new chat window builds its own reader next frame without changing the shell's top page.
+          if keep_params is Some(_) { declare_page_topic(src, "chat", chat_params(r)) }
+          flush_keep()
+          return true
+        }
+        // Give the reader back before the regular route opens it in its workspace.
+        window_hand_back(.Chat(r)) |> ignore
+      }
+    } else if open_new && !workspace_is_revoked(t.workspace) {
+      // Another account may still own the chat. The ordinary link route would replace the current stack.
+      let ws = signals::untracked(fn() { src.topic("workspaces", collections::ordered_map_new()).get().snapshot() })
+      if ws.error is None && ws.value is Some(codec::Json::Array(accounts)) && !accounts.is_empty() && !workspaces_of(ws.value).1 {
+        // A cached tap skips link.parse. Ask only when it first has to wait, never on a workspace update.
+        notice_wait_for(t, at, claimed)
+        flush_keep()
+        return true
+      }
+    }
+  }
   let opened = signals::ref_new(false)
-  history_act(fn() { opened.v = open_target_now(src, t, outside, at, notice) })
+  let taken = claimed.unwrap_or(false)
+  let route = fn() { history_act(fn() { opened.v = open_target_now(src, t, outside, at, notice, taken) }) }
+  if taken { ui::as_window(0, route) } else { route() }
+  flush_keep()
   opened.v
 }
 
 ///|
-fn open_target_now(src : Source, t : LinkTarget, outside : Bool, at : Option[Double], notice : Bool) -> Bool {
-  let at = match at { Some(_) => at; Option::None => t.message }
-  let ws = t.workspace
-  let address = ws + "/" + t.station
-  let current = link_workspace.v
-  // (a workspace another window shows live: all of it done there, that window to the front, but a chat in a window of
-  // its own, which goes there itself below, and what is the page here's own (its history, an invitation's sheet):
-  // window_workspace.pion)
-  let alone_session = if t.opens == "chat" && t.chat != "" && t.history == "" {
+fn target_chat(t : LinkTarget) -> Option[ChatRef] {
+  let session = if t.opens == "chat" && t.history == "" {
     t.chat
-  } else if t.opens == "item" && t.session != "" && t.service == "" && t.history == "" {
+  } else if t.opens == "item" && t.service == "" && t.history == "" {
     t.session
   } else {
     ""
   }
-  let chat_alone = alone_session != "" && signals::untracked(fn() { chat_window_of(address, alone_session) }) is Some(_)
-  if ws != "" && t.opens != "history" && t.opens != "invite" && !chat_alone &&
-  in_workspace_window(ws, fn() { history_act(fn() { open_target_now(src, t, outside, at, notice) |> ignore }) }) {
+  if session == "" { None } else { Some(chat_ref(t.workspace + "/" + t.station, session)) }
+}
+
+///|
+fn open_target_now(src : Source, t : LinkTarget, outside : Bool, at : Option[Double], notice : Bool, claimed : Bool) -> Bool {
+  let ws = t.workspace
+  let address = ws + "/" + t.station
+  let current = link_workspace.v
+  // A registered chat can still fail to come forward. In that case, continue in its workspace.
+  if target_chat(t) is Some(r) && chat_window_front_at(r, at) { return true }
+  if ws != "" && t.opens != "history" && t.opens != "invite" &&
+  in_workspace_window(ws, fn() {
+    let route = fn() { history_act(fn() { open_target_now(src, t, outside, at, notice, false) |> ignore }) }
+    if claimed { ui::as_window(current_shell(), route) } else { route() }
+  }) {
     return true
+  }
+  // No window took the tap. Restore the first window if the host left that to us.
+  if claimed { first_window_back() }
+  let notice_chat = if !outside { signals::untracked(fn() { (shell.v.notice_sheet_chat)() }) } else { Option::None }
+  let promote_notice = fn() {
+    match notice_chat {
+      Some(c) => {
+        (shell.v.close_overlays)()
+        let same = match app.nav.top() {
+          .Chat(top) => top.station == c.station && top.session == c.session
+          _ => false
+        }
+        if !same {
+          history_act(fn() { stack_open(Page::Chat(c)) })
+        }
+      }
+      Option::None => ()
+    }
   }
   match t.opens {
     // `?history=…` alone, as a chat's notes link to it: in the chat it is in
-    // `?history=…` alone, as a chat's notes link to it: in the chat it is in
-    "history" =>
-    match app.nav.top() {
-      .Chat(top) if t.history != "" => push_history(top, t.history, t.entry)
-      _ => return false
+    "history" => {
+      let at_page = if chat_display() {
+        window_here_page(display_in.v)
+      } else {
+        match notice_chat {
+          Some(c) => Some(Page::Chat(c))
+          Option::None => Some(app.nav.top())
+        }
+      }
+      match at_page {
+        Some(.Chat(top)) if t.history != "" => {
+          promote_notice()
+          push_history(top, t.history, t.entry)
+        }
+        _ => return false
+      }
     }
     // an invitation's link: what it leads to, in a sheet, before it is accepted
     // an invitation's link: what it leads to, in a sheet, before it is accepted
@@ -258,30 +391,42 @@ fn open_target_now(src : Source, t : LinkTarget, outside : Bool, at : Option[Dou
         return false
       }
       let r = chat_ref(address, t.chat)
-      // (shown in a window of its own: that window to the front, at the message where one is said, nothing here)
-      if t.history == "" && chat_window_front_at(r, at) {
-        return true
-      }
       if notice && ws == current && t.history == "" && notice_on_board(r) {
         (shell.v.close_overlays)()
-        match at { Some(seq) => go_to(r, seq, keep_place=false); Option::None => () }
+        match at { Some(seq) => go_to(r, seq, keep_place=false, ask=notice); Option::None => () }
         return true
       }
-      match at { Some(seq) => go_to(r, seq); Option::None => () }
-      match app.nav.top() {
-        .Chat(top) if top.station == address && top.session == t.chat =>
+      if notice && outside && notice_over_stack(src, address, t.chat, Option::None, t.history != "", at) {
+        if t.history != "" {
+          push_history(r, t.history, t.entry)
+        }
+        return true
+      }
+      match at { Some(seq) => go_to(r, seq, ask=notice); Option::None => () }
+      let top_chat = match notice_chat {
+        Some(c) => Some(c)
+        Option::None => match app.nav.top() {
+          .Chat(top) => Some(top)
+          _ => Option::None
+        }
+      }
+      match top_chat {
+        Some(top) if top.station == address && top.session == t.chat =>
         if outside {
           (shell.v.close_overlays)()
-          match at { Some(seq) => go_to(top, seq, keep_place=false); Option::None => () }
+          match at { Some(seq) => go_to(top, seq, keep_place=false, ask=notice); Option::None => () }
+        } else if t.history != "" {
+          promote_notice()
         }
-        // (another workspace's chat tapped here: over this one as this workspace's are, the workspace in view kept, back
-        // to this chat; switching took the whole stack down to that workspace's Home and slid the chat in over it)
         // (another workspace's chat tapped here: over this one as this workspace's are, the workspace in view kept, back
         // to this chat; switching took the whole stack down to that workspace's Home and slid the chat in over it)
         _ =>
         if ws != current && outside && workspace_joined(src, ws) {
-          open_item(src, ws, address, t.chat, Option::None, Option::None, notice=notice)
+          open_item(src, ws, address, t.chat, Option::None, at, notice=notice)
         } else {
+          if !outside {
+            promote_notice()
+          }
           (shell.v.close_overlays)()
           if outside {
             (shell.v.home)()
@@ -303,27 +448,31 @@ fn open_target_now(src : Source, t : LinkTarget, outside : Bool, at : Option[Dou
         return false
       }
       let r = chat_ref(address, t.session)
-      if t.service == "" && t.history == "" && chat_window_front_at(r, at) {
-        return true
-      }
       if notice && ws == current && t.service == "" && t.history == "" && notice_on_board(r) {
         (shell.v.close_overlays)()
-        match at { Some(seq) => go_to(r, seq, keep_place=false); Option::None => () }
+        match at { Some(seq) => go_to(r, seq, keep_place=false, ask=notice); Option::None => () }
         return true
       }
-      match at { Some(seq) => go_to(r, seq); Option::None => () }
+      match at { Some(seq) => go_to(r, seq, ask=notice); Option::None => () }
       let service = if t.service == "" { None } else { Some(t.service) }
       let top = app.nav.top()
-      let here = match top {
-        .Chat(r) => r.station == address && (r.session == t.session || works_in(src, r, t.session))
-        _ => false
+      let active_chat = match notice_chat {
+        Some(c) => Some(c)
+        Option::None => match top {
+          .Chat(r) => Some(r)
+          _ => Option::None
+        }
+      }
+      let here = match active_chat {
+        Some(r) => r.station == address && (r.session == t.session || works_in(src, r, t.session))
+        Option::None => false
       }
       if outside && ws == current && here {
         (shell.v.close_overlays)()
         match (top, at) {
           (Chat(top_r), Some(seq)) => {
             hostapi::log("notice opens \{address}|\{t.session} at \{seq.to_int()}")
-            go_to(top_r, seq, keep_place=false)
+            go_to(top_r, seq, keep_place=false, ask=notice)
           }
           _ => ()
         }
@@ -332,14 +481,18 @@ fn open_target_now(src : Source, t : LinkTarget, outside : Bool, at : Option[Dou
           Option::None => ()
         }
       } else if outside && (ws == current || workspace_joined(src, ws)) {
-        open_item(src, ws, address, t.session, service, at, notice=notice)
+        open_item(src, ws, address, t.session, service, at, notice=notice, has_history=t.history != "")
       } else if here {
+        if service is Some(_) || t.history != "" {
+          promote_notice()
+        }
         match service {
           Some(job) => open_page(Page::Service(address, job))
           Option::None => ()
         }
       } else {
         // (another workspace's too: over this chat, the workspace in view kept, as a chat's link of it is)
+        promote_notice()
         (shell.v.close_overlays)()
         open_page_over(Page::Chat(chat_ref(address, t.session)))
         match service {
@@ -349,8 +502,8 @@ fn open_target_now(src : Source, t : LinkTarget, outside : Bool, at : Option[Dou
       }
       // here: over this chat, whose agent it is
       if t.history != "" {
-        match (here, top) {
-          (true, Chat(r)) => push_history(r, t.history, t.entry)
+        match (here, active_chat) {
+          (true, Some(r)) => push_history(r, t.history, t.entry)
           _ => push_history(chat_ref(address, t.session), t.history, t.entry)
         }
       }
@@ -393,13 +546,12 @@ fn open_target_now(src : Source, t : LinkTarget, outside : Bool, at : Option[Dou
       }
       open_page(Page::Setting(route))
     }
-    // a station's Profiles page (/w/<ws>/s/<station>/profiles), e.g. from a pay-as-you-go fallback notice
-    // a station's Profiles page (/w/<ws>/s/<station>/profiles), e.g. from a pay-as-you-go fallback notice
-    "profiles" => {
+    // A station mention opens its settings. Its /profiles link opens the Profiles page.
+    "profiles" | "station" => {
       if t.station == "" {
         return false
       }
-      let route : settings::Route = settings::Route::Profiles(address)
+      let route : settings::Route = if t.opens == "station" { settings::Route::Station(address) } else { settings::Route::Profiles(address) }
       if app.nav.top() == Setting(route) {
         if outside {
           bring_chosen()
@@ -445,20 +597,23 @@ fn open_target_now(src : Source, t : LinkTarget, outside : Bool, at : Option[Dou
       }
       open_page(Page::Setting(route))
     }
-    // a station's web service on a page of its own (its "open on its own", /w/…/s/…/services/<job>): the service over
-    // whatever page is open, its workspace's Home under it when it is another workspace's or from outside
-    // a station's web service on a page of its own (its "open on its own", /w/…/s/…/services/<job>): the service over
-    // whatever page is open, its workspace's Home under it when it is another workspace's or from outside
+    // a station's web service on a page of its own (its "open on its own", /w/…/s/…/services/<job>): opened over the
+    // page in view without switching workspace when tapped inside the app (so back returns to the originating chat);
+    // from outside in a joined workspace, its workspace's Home under it
     "service" => {
       if t.service == "" || t.station == "" {
         return false
       }
       let away = ws != current
-      if away {
+      let joined = !away || workspace_joined(src, ws)
+      if outside && away && joined {
         pick_workspace(src, ws)
       }
+      if !outside {
+        promote_notice()
+      }
       (shell.v.close_overlays)()
-      if outside || away {
+      if outside && joined {
         (shell.v.home)()
         if app.nav.top() != Home {
           app.nav.replace(Home)
@@ -468,17 +623,25 @@ fn open_target_now(src : Source, t : LinkTarget, outside : Bool, at : Option[Dou
     }
     // one of a station's screens, as its agent asks a person to take over: the viewer over
     // whatever page is open (back comes back to it)
-    // one of a station's screens, as its agent asks a person to take over: the viewer over
-    // whatever page is open (back comes back to it)
     "screen" => {
       if t.screen == "" || t.station == "" {
         return false
+      }
+      if outside {
+        (shell.v.close_overlays)()
+      } else {
+        promote_notice()
       }
       open_screen(address, t.screen, Option::None)
     }
     "terminal" => {
       if t.screen == "" || t.station == "" {
         return false
+      }
+      if outside {
+        (shell.v.close_overlays)()
+      } else {
+        promote_notice()
       }
       open_terminal(address, t.screen, "", "")
     }
@@ -511,8 +674,12 @@ pub fn chat_ref(station : String, session : String) -> ChatRef {
 ///|
 /// Whether `session` is one of the agents of the chat `r` shows (AppState.chatAgents): a link to an agent's own item
 /// tapped in the chat it works in.
-fn works_in(src : Source, r : ChatRef, session : String) -> Bool {
+pub fn chat_works_in(src : Source, r : ChatRef, session : String) -> Bool {
   agent_json(src.topic("chat", chat_params(r)).get().value, session) is Some(_)
+}
+
+fn works_in(src : Source, r : ChatRef, session : String) -> Bool {
+  chat_works_in(src, r, session)
 }
 
 ///|
@@ -542,24 +709,64 @@ pub fn pick_workspace(src : Source, ws : String) -> Unit {
 }
 
 ///|
-/// A notification's chat (`station`, `session`, at `at`) opened over the chat open now on a phone's stack where that is
-/// of its workspace `ws`, in view: the same chat gone to the message alone. Whether it was (none open, or another workspace's: no).
-fn notice_over_chat(src : Source, ws : String, station : String, session : String, at : Option[Double]) -> Bool {
+/// A notification's chat (`station`, `session`, optional `service`, `has_history`, at `at`) opened over the current
+/// page on a phone's stack without clearing the stack or switching `workspace_in_view`:
+/// - Plain chat notifications (`service is None && !has_history`) open in a bottom sheet drawer (`open_notice_sheet`),
+///   unless that chat is already on top of `app.nav` (in which case overlays—including any open notice drawer—close
+///   and it only jumps to `at`).
+/// - Notifications carrying `service` or `has_history` push directly over the current page via `open_over`.
+/// - Cold start with no workspace in view yet on Home returns false so the regular route selects the target workspace.
+fn notice_over_stack(src : Source, station : String, session : String, service : Option[String], has_history : Bool, at : Option[Double]) -> Bool {
   guard shell.v.stacked else { return false }
-  guard signals::untracked(fn() { workspace_in_view(src).0 }) is Some(w) && w.id == ws else { return false }
-  guard app.nav.top() is .Chat(open) else { return false }
-  // (what is over the chat put down first: the notification's chat is not opened under a sheet or menu)
-  (shell.v.close_overlays)()
-  let r = chat_ref(station, session)
-  match at {
-    Some(seq) => {
-      hostapi::log("notice opens \{station}|\{session} at \{seq.to_int()}")
-      go_to(r, seq, keep_place=false)
-    }
-    Option::None => ()
+  if app.nav.depth() == 1 && app.nav.top() == .Home && signals::untracked(fn() { workspace_in_view(src).0 }) is None {
+    return false
   }
-  if open.station != r.station || open.session != r.session {
-    history_act(fn() { (shell.v.open_over)(.Chat(r)) })
+  let r = chat_ref(station, session)
+  let (same_top, target_r) = match app.nav.top() {
+    .Chat(open) if open.station == r.station && (open.session == r.session || works_in(src, open, r.session)) => (true, open)
+    _ => (false, r)
+  }
+  let mut jumped = false
+  let jump_to = fn(dest : ChatRef) {
+    jumped = true
+    match at {
+      Some(seq) => {
+        hostapi::log("notice opens \{station}|\{session} at \{seq.to_int()}")
+        go_to(dest, seq, keep_place=false, ask=true)
+      }
+      Option::None => ()
+    }
+  }
+  if same_top && service is None && !has_history {
+    (shell.v.close_overlays)()
+    jump_to(target_r)
+    mark_notice_immediate_stay()
+    bring_chosen()
+    return true
+  }
+  if service is None && !has_history {
+    jump_to(r)
+    if (shell.v.open_notice_sheet)(src, r) {
+      mark_notice_immediate_stay()
+      bring_chosen()
+      return true
+    }
+  }
+  // (what is over the current page put down first: the notification's chat is not opened under a sheet or menu)
+  (shell.v.close_overlays)()
+  if !jumped {
+    jump_to(target_r)
+  }
+  if !same_top || service is Some(_) {
+    history_act(fn() {
+      if !same_top {
+        (shell.v.open_over)(.Chat(r))
+      }
+      match service {
+        Some(job) => open_page(Page::Service(station, job))
+        Option::None => ()
+      }
+    })
   }
   mark_notice_immediate_stay()
   bring_chosen()
@@ -568,20 +775,22 @@ fn notice_over_chat(src : Source, ws : String, station : String, session : Strin
 
 ///|
 /// An item's chat from outside (AppState.openItem): its workspace in view, nothing over Home but the chat (and its
-/// web service over it), opened at `at` (the message a notification is about).
-pub fn open_item(src : Source, ws : String, station : String, session : String, service : Option[String], at : Option[Double], notice? : Bool) -> Unit {
+/// web service over it), opened at `at` (the message a notification is about). On a phone's stack, a notification
+/// opens in a bottom sheet drawer (or pushes over the current page when carrying service/history) via `notice_over_stack`.
+pub fn open_item(src : Source, ws : String, station : String, session : String, service : Option[String], at : Option[Double], notice? : Bool, has_history? : Bool) -> Unit {
   let notice = match notice { Some(v) => v, None => false }
+  let has_history = match has_history { Some(v) => v, None => false }
   // (the chat in a window of its own: there, at that message; else its workspace another window shows live: opened in
   // that window, never here too: window_chat.pion, window_workspace.pion)
   if service is None && chat_window_front_at(chat_ref(station, session), at) {
     return
   }
-  if in_workspace_window(ws, fn() { open_item(src, ws, station, session, service, at, notice=notice) }) {
+  if in_workspace_window(ws, fn() { open_item(src, ws, station, session, service, at, notice=notice, has_history=has_history) }) {
     return
   }
-  // (a notification tapped while a chat of its workspace is open: over it, Back going to it again, not to the list;
-  // the same chat, only to the message)
-  if notice && service is None && notice_over_chat(src, ws, station, session, at) {
+  // (a notification tapped on a phone's stack: bottom sheet drawer for plain chat notices, or pushed over the current
+  // page for service/history notices, without switching workspace or clearing the stack)
+  if notice && notice_over_stack(src, station, session, service, has_history, at) {
     return
   }
   // (one act, all its steps: an entry for where it left from, of where it lands)
@@ -597,7 +806,7 @@ pub fn open_item(src : Source, ws : String, station : String, session : String, 
         // (what the end-to-end flows of a notification tapped look for: e2e/flows/40-notice-wait.check)
         hostapi::log("notice opens \{station}|\{session} at \{seq.to_int()}")
         // (one that opens the chat: no place kept to go back to)
-        go_to(r, seq, keep_place=false)
+        go_to(r, seq, keep_place=false, ask=notice)
       }
       Option::None => ()
     }
@@ -654,8 +863,10 @@ pub fn open_slack(app : String, web : String) -> Bool {
 /// A link tapped in a message (AppState.openLink): one of still.fail's opens here as the core
 /// says (open_link_in); any other a page of the open web in the app's browser, or the system's (its browser, or the
 /// app that takes it: open_web_link), said when nothing took it, any it refuses said so; one of a scheme that runs or
-/// reads something here (web_scheme_refused) never even asked of the core.
-pub fn open_link(href : String) -> Unit {
+/// reads something here (web_scheme_refused) never even asked of the core. An address of the machine itself
+/// (local_page_link) is that of the station of `chat`, the chat it is tapped in (else the one in view), where its agent
+/// runs: opened as that station's service; tapped in no chat, or in one that cannot be read, the system's.
+pub fn open_link(href : String, chat? : ChatRef) -> Unit {
   if web_scheme_refused(href) {
     toast_later(sf::t("web-pages.webPage.refused"))
     return
@@ -665,9 +876,35 @@ pub fn open_link(href : String) -> Unit {
   let tap = web_tap_now()
   let elsewhere = fn() { open_web_link(href, tap) }
   match link_src.v {
-    Some(src) => open_link_in(src, href, or_else=elsewhere)
+    Some(src) => open_link_in(src, href, or_else=elsewhere, from_chat=chat_display(), chat=if local_page_link(href) { if chat is Some(_) { chat } else { chat_in_view() } } else { None })
     Option::None => elsewhere()
   }
+}
+
+///|
+/// The chat in view: the one a window of its own shows, else the one on top.
+fn chat_in_view() -> Option[ChatRef] {
+  if chat_display() && window_here_page(display_in.v) is Some(.Chat(r)) {
+    return Some(r)
+  }
+  match app.nav.top() {
+    .Chat(r) => Some(r)
+    _ => None
+  }
+}
+
+///|
+/// Whether `href` is a plain-http address of the machine it is said on (`http://localhost:5173/x`): in a chat's words
+/// the machine its agent runs on, never the device it is read on. (Which port, and whose, is the core's to say:
+/// `link.parse`.)
+pub fn local_page_link(href : String) -> Bool {
+  let s = utf16::to_lower(href.trim())
+  // (one with a user in it none, as the core has it: its host is what is after the @)
+  if !s.starts_with("http://") || web_host(s).contains("@") {
+    return false
+  }
+  let host = web_host_name(s)
+  host == "localhost" || host == "127.0.0.1" || host == "0.0.0.0" || host == "[::1]"
 }
 
 ///|
@@ -678,10 +915,10 @@ pub fn open_link_in_app(href : String) -> Unit {
     toast_later(sf::t("web-pages.webPage.refused"))
     return
   }
-  let tap = web_tap_now()
+  let tap = web_tap_now(in_app=true)
   let elsewhere = fn() { open_web_link(href, tap, in_app=true) }
   match link_src.v {
-    Some(src) => open_link_in(src, href, or_else=elsewhere)
+    Some(src) => open_link_in(src, href, or_else=elsewhere, from_chat=chat_display())
     Option::None => elsewhere()
   }
 }

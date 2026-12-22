@@ -54,19 +54,151 @@ fn memory_read(owner : TurnOwner, ask : host_mesh::MemberAsk) -> host_http::Repl
 // The station's agent home (config.json `agentHome`, in the data directory where it is not absolute).
 fn skills_agent_home(w : World, data : String) -> String {
   let agent = match disk_json(w, data + "/config.json") { Ok(c) => match base_codec::json_get(c, "agentHome") { Some(Str(a)) if a != "" => a; _ => "agent" }; Err(_) => "agent" }
-  if agent.starts_with("/") { agent } else { data + "/" + agent }
+  station_sys::resolve_under(data, agent)
 }
 
-fn skill_fs() -> station_sessions::SkillFs {
+let SKILL_HEAD_CACHE_MAX : Int = 512
+
+struct SkillHeadEntry {
+  path : String
+  sig : String
+  text : String
+}
+
+struct SkillHeadCache {
+  entries : Array[SkillHeadEntry]
+  mut reads : Int
+  mut hits : Int
+}
+
+let SKILL_HEAD_CACHE : Mutex[SkillHeadCache] = Mutex::new(SkillHeadCache::{ entries: [], reads: 0, hits: 0 })
+
+fn skill_head_cache_reset_for_test() -> Unit {
+  SKILL_HEAD_CACHE.with_lock(fn(c) {
+    c.entries.clear()
+    c.reads = 0
+    c.hits = 0
+  })
+}
+
+fn skill_head_cache_stats_for_test() -> (Int, Int, Int) {
+  let out = SKILL_HEAD_CACHE.with_lock(fn(c) {
+    let out = (c.reads, c.hits, c.entries.length())
+    out
+  })
+  out
+}
+
+fn skill_head_cache_get(path : String, sig : String) -> Option[String] {
+  SKILL_HEAD_CACHE.with_lock(fn(c) {
+    let mut hit = None
+    let n = c.entries.length()
+    for i in 0..<n {
+      if c.entries[i].path == path {
+        if c.entries[i].sig == sig {
+          let entry = c.entries[i]
+          if i < n - 1 {
+            for j in i..<(n - 1) {
+              c.entries[j] = c.entries[j + 1]
+            }
+            c.entries[n - 1] = entry
+          }
+          c.hits = c.hits + 1
+          hit = Some(entry.text)
+        }
+        break
+      }
+    }
+    hit
+  })
+}
+
+fn skill_head_cache_put(path : String, sig : String, text : String) -> Unit {
+  SKILL_HEAD_CACHE.with_lock(fn(c) {
+    c.reads = c.reads + 1
+    let n = c.entries.length()
+    let mut replaced = false
+    for i in 0..<n {
+      if c.entries[i].path == path {
+        let entry = SkillHeadEntry::{ path: path, sig: sig, text: text }
+        for j in i..<(n - 1) {
+          c.entries[j] = c.entries[j + 1]
+        }
+        c.entries[n - 1] = entry
+        replaced = true
+        break
+      }
+    }
+    if !replaced {
+      let entry = SkillHeadEntry::{ path: path, sig: sig, text: text }
+      if n >= SKILL_HEAD_CACHE_MAX {
+        for j in 0..<(n - 1) {
+          c.entries[j] = c.entries[j + 1]
+        }
+        c.entries[n - 1] = entry
+      } else {
+        c.entries.push(entry)
+      }
+    }
+  })
+}
+
+fn skill_fs_cached() -> station_sessions::SkillFs {
+  let real_cache : Map[String, Option[String]] = Map::new()
+  let lstat_cache : Map[String, Option[String]] = Map::new()
+  let real_of = fn(p : String) -> Option[String] {
+    match real_cache.get(p) {
+      Some(hit) => hit
+      None => {
+        let r = station_sys::realpath(p)
+        real_cache.set(p, r)
+        r
+      }
+    }
+  }
+  let lstat_of = fn(real : String) -> Option[String] {
+    match lstat_cache.get(real) {
+      Some(hit) => hit
+      None => {
+        let s = station_sys::lstat_raw(real)
+        lstat_cache.set(real, s)
+        s
+      }
+    }
+  }
   let kind = fn(p : String) -> String {
-    match station_sys::realpath(p) { Some(real) => match station_sys::lstat_raw(real) { Some(raw) => raw.split("|")[0]; None => "" }; None => "" }
+    match real_of(p) {
+      Some(real) => match lstat_of(real) { Some(raw) => raw.split("|")[0]; None => "" }
+      None => ""
+    }
   }
   station_sessions::SkillFs::{
     list_dir: fn(d : String) -> Array[String] { station_sys::read_dir(d).unwrap_or([]) },
     is_file: fn(p : String) -> Bool { kind(p) == "file" },
     is_dir: fn(p : String) -> Bool { kind(p) == "dir" },
-    read_head: fn(p : String, most : Int) -> Option[String] { match station_sys::read_range(p, 0L, most.to_int64()) { Some(b) => Some(b.to_string()); None => None } },
-    canonical: fn(p : String) -> String { station_sys::realpath(p).unwrap_or(p) },
+    read_head: fn(p : String, most : Int) -> Option[String] {
+      match real_of(p) {
+        Some(real) => match lstat_of(real) {
+          Some(raw) => {
+            let sig = raw + "|" + most.to_string()
+            match skill_head_cache_get(real, sig) {
+              Some(cached) => Some(cached)
+              None => match station_sys::read_range(real, 0L, most.to_int64()) {
+                Some(b) => {
+                  let text = b.to_string()
+                  skill_head_cache_put(real, sig, text)
+                  Some(text)
+                }
+                None => None
+              }
+            }
+          }
+          None => match station_sys::read_range(real, 0L, most.to_int64()) { Some(b) => Some(b.to_string()); None => None }
+        }
+        None => match station_sys::read_range(p, 0L, most.to_int64()) { Some(b) => Some(b.to_string()); None => None }
+      }
+    },
+    canonical: fn(p : String) -> String { real_of(p).unwrap_or(p) },
   }
 }
 
@@ -89,7 +221,7 @@ fn skills_profile(w : World, data : String, ws : String, home : String, runtime 
   }
   let allowed : Array[base_codec::Json] = []
   for p in profiles { if !(base_codec::json_get(p, "enabled") is Some(Bool(false))) && serves(p) { allowed.push(p) } }
-  let home_of = fn(p : base_codec::Json) -> String { let h = field(p, "home"); if h.starts_with("/") { h } else { data + "/" + h } }
+  let home_of = fn(p : base_codec::Json) -> String { let h = field(p, "home"); station_sys::resolve_under(data, h) }
   let agy : Array[String] = []
   if runtime == Some("agy") { for p in allowed { if runtimes_of(p).contains("agy") { agy.push(home_of(p)) } } }
   if profile != "" { for p in profiles { if field(p, "id") == profile && serves(p) { return (Some(p), agy) } } }
@@ -123,13 +255,13 @@ fn skills_listed(w : World, data : String, viewer : host_mesh::Viewer, query : S
   let ws = viewer.workspace
   let (profile, agy) = skills_profile(w, data, ws, home, runtime, param("profile"))
   let agent_home = skills_agent_home(w, data)
-  let ws_home = match station_sessions::workspace_agent_home_path(agent_home, if ws == "" { None } else { Some(ws) }, if home == "" { None } else { Some(home) }) { Ok(h) => h; Err(_) => agent_home }
+  let ws_home = match station_sessions::workspace_agent_home_path(agent_home, if ws == "" { None } else { Some(ws) }, if home == "" { None } else { Some(home) }) { Ok(h) => Some(h); Err(_) => None }
   // (a preset asked for: the skills its folders bring, presets.ts `get` of the workspace's presets.json)
-  let (preset_dirs, preset_name) = preset_skill_dirs(w, ws_home, param("preset"))
-  let profile_home = match profile { Some(p) => { let h = field(p, "home"); Some(if h.starts_with("/") { h } else { data + "/" + h }) }; None => None }
-  let resolved = station_sessions::collect_skills(skill_fs(), station_sessions::CollectSkillsOptions::{
+  let (preset_dirs, preset_name) = match ws_home { Some(h) => preset_skill_dirs(w, h, param("preset")); None => ([], "") }
+  let profile_home = match profile { Some(p) => { let h = field(p, "home"); Some(station_sys::resolve_under(data, h)) }; None => None }
+  let resolved = station_sessions::collect_skills(skill_fs_cached(), station_sessions::CollectSkillsOptions::{
     runtime: runtime, profile_home: profile_home, profile_is_machine: match profile { Some(p) => base_codec::json_get(p, "machine") is Some(Bool(true)); None => false },
-    fallback_agy_homes: agy, cwd: None, workspace_skills_dir: Some(ws_home + "/skills"), preset_dirs: preset_dirs, site_skills_dir: match env_get(w, "STILLFAIL_SITE_SKILLS") { Some(s) if s != "" => Some(s); _ => None },
+    fallback_agy_homes: agy, cwd: None, workspace_skills_dir: match ws_home { Some(h) => Some(h + "/skills"); None => None }, preset_dirs: preset_dirs, site_skills_dir: match session_env_get(w, "STILLFAIL_SITE_SKILLS") { Some(s) if s != "" => Some(s); _ => None },
     home_dir: station_sys::homedir(),
   })
   let listed = station_sessions::ListedSkills::{ runtime: runtime, skills: station_sessions::to_listed_skills(resolved, preset_name) }
@@ -158,7 +290,7 @@ fn session_resolved_skills(w : World, data : String, row : Map[String, base_code
   let ws = if row_ws != "" { row_ws } else { ws_fallback }
   let (profile, agy) = skills_profile(w, data, ws, home, runtime, text_column(row, "profile"))
   let agent_home = skills_agent_home(w, data)
-  let ws_home = match station_sessions::workspace_agent_home_path(agent_home, if ws == "" { None } else { Some(ws) }, if home == "" { None } else { Some(home) }) { Ok(h) => h; Err(_) => agent_home }
+  let ws_home = match station_sessions::workspace_agent_home_path(agent_home, if ws == "" { None } else { Some(ws) }, if home == "" { None } else { Some(home) }) { Ok(h) => Some(h); Err(_) => None }
   let wd = text_column(row, "workspace")
   let cwd_col = text_column(row, "cwd")
   let eff_cwd = if cwd_col != "" { Some(cwd_col) } else if wd != "" { Some(wd) } else { None }
@@ -173,11 +305,11 @@ fn session_resolved_skills(w : World, data : String, row : Map[String, base_code
       Err(_) => ()
     }
   }
-  let profile_home = match profile { Some(p) => { let h = field(p, "home"); Some(if h.starts_with("/") { h } else { data + "/" + h }) }; None => None }
-  let ws_skills_dir = if cwd_col != "" { None } else { Some(ws_home + "/skills") }
-  let resolved = station_sessions::collect_skills(skill_fs(), station_sessions::CollectSkillsOptions::{
+  let profile_home = match profile { Some(p) => { let h = field(p, "home"); Some(station_sys::resolve_under(data, h)) }; None => None }
+  let ws_skills_dir = if cwd_col != "" { None } else { match ws_home { Some(h) => Some(h + "/skills"); None => None } }
+  let resolved = station_sessions::collect_skills(skill_fs_cached(), station_sessions::CollectSkillsOptions::{
     runtime: runtime, profile_home: profile_home, profile_is_machine: match profile { Some(p) => base_codec::json_get(p, "machine") is Some(Bool(true)); None => false },
-    fallback_agy_homes: agy, cwd: eff_cwd, workspace_skills_dir: ws_skills_dir, preset_dirs: preset_dirs, site_skills_dir: match env_get(w, "STILLFAIL_SITE_SKILLS") { Some(s) if s != "" => Some(s); _ => None },
+    fallback_agy_homes: agy, cwd: eff_cwd, workspace_skills_dir: ws_skills_dir, preset_dirs: preset_dirs, site_skills_dir: match session_env_get(w, "STILLFAIL_SITE_SKILLS") { Some(s) if s != "" => Some(s); _ => None },
     home_dir: station_sys::homedir(),
   })
   (runtime, resolved, preset_name)

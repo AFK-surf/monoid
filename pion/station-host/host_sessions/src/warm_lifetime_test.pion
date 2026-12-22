@@ -1,0 +1,91 @@
+import "host_runtime"
+import "station_drivers"
+import "station_sys"
+
+fn check_warm_replacement(w : World, turn : String, warm_only : Bool) -> Unit {
+  station_sys::set_world(w)
+  let dir = rl_temp_dir("warm-replacement")
+  let owner = wt_test_owner(dir)
+  let key = "session-a"
+  // Hold the first worker at the previous runner's join until both slots exist.
+  // Neither worker can launch a process before the assertions.
+  let gate = osr_make_warm(key, "gate")
+  owner.warm.set(key, gate)
+  let first = warm_turn_for_test(dir, key, turn, warm_only)
+  let second = warm_turn_for_test(dir, key, turn, warm_only)
+  scope(w, fn(s : Scope) -> Unit {
+    let spec = warm_spec(station_drivers::RuntimeKind::Claude)
+    match warm_start(w, s, owner, Map::new(), "", spec, false, first) { Ok(_) => (); Err(e) => panic(e) }
+    let old = owner.warm[key]
+    host_runtime::cancel(old.stop)
+    match warm_start(w, s, owner, Map::new(), "", spec, false, second) { Ok(_) => (); Err(e) => panic(e) }
+    let current = owner.warm[key]
+    debug_assert(old.stamp != "" && current.stamp != "" && old.stamp != current.stamp)
+    handle_warm_closed(owner, key, old.stamp, false)
+    debug_assert(owner.warm.contains(key) && owner.warm[key].stamp == current.stamp)
+    host_runtime::cancel(owner.stop)
+    debug_assert(!host_runtime::cancelled(current.stop))
+    host_runtime::cancel(current.leave)
+    host_runtime::cancel(current.stop)
+    debug_assert(!host_runtime::cancelled(owner.runners_stop))
+    let _ = gate.joined.send(true)
+  })
+  for t in [first, second] {
+    if !warm_only { t.input.inbox.release(w) }
+    t.input.sessions.release(w)
+    t.input.events.release(w)
+  }
+  gate.box.release(w)
+  owner.box.release(w)
+  owner.events.release(w)
+  rl_rm_tree(dir)
+}
+
+test "warm lifetime: a late close cannot remove a failover using the same turn" (w : World) {
+  check_warm_replacement(w, "turn-1", false)
+}
+
+test "warm lifetime: a late close cannot remove a new prewarm without a turn" (w : World) {
+  check_warm_replacement(w, "", true)
+}
+
+test "warm lifetime: final cancellation wakes an untracked idle worker" (w : World) {
+  station_sys::set_world(w)
+  if station_sys::os_name() == "win32" { return }
+  let bin = match rl_runner_bin() { Some(b) => b; None => return }
+  let dir = rl_temp_dir("warm-orphan")
+  let owner = wt_test_owner(dir)
+  let key = "session-a"
+  let first = warm_turn_for_test(dir, key, "turn-1", false)
+  let script = "read -r prompt\necho '{\"type\":\"result\",\"result\":\"done\"}'\nread -r next\n"
+  let spec = station_drivers::DriverLaunchSpec::{
+    ..warm_spec(station_drivers::RuntimeKind::Claude),
+    program: "/bin/sh", args: ["-c", script], cwd: dir,
+  }
+  scope(w, fn(s : Scope) -> Unit {
+    let t = WarmTurn::{ ..first, prompt: user_line("first") }
+    match warm_start(w, s, owner, Map::new(), bin, spec, false, t) { Ok(_) => (); Err(e) => panic(e) }
+    let slot = owner.warm[key]
+    // Ended is sent after the reactor registers and before the next indefinite wait.
+    while true {
+      match first.input.sessions.recv_timeout(5000L) {
+        Ok(Some(Ended(_, _, None, _))) => break
+        Ok(Some(Ended(_, _, Some(e), _))) => panic(e)
+        Ok(Some(_)) => ()
+        _ => panic("missing turn end")
+      }
+    }
+    let _ = owner.warm.remove(key)
+    host_runtime::cancel(owner.stop)
+    debug_assert(!host_runtime::cancelled(slot.stop))
+    host_runtime::cancel(owner.runners_stop)
+    debug_assert(host_runtime::cancelled(slot.stop) && !host_runtime::cancelled(slot.leave))
+    debug_assert(slot.joined.recv_timeout(5000L) is Ok(Some(true)))
+  })
+  first.input.inbox.release(w)
+  first.input.sessions.release(w)
+  first.input.events.release(w)
+  owner.box.release(w)
+  owner.events.release(w)
+  rl_rm_tree(dir)
+}

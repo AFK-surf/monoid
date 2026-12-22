@@ -200,7 +200,7 @@ pub fn transfers_key_node(parent : view::View, src : sfbase::Source, ws : () -> 
 }
 
 ///|
-/// The list open over the sidebar's foot (a fixture's: MBUI_FIXTURE=home-transfers).
+/// The list open over the sidebar's foot (a fixture's: STILLFAIL_FIXTURE=home-transfers).
 pub fn open_transfers() -> Unit {
   ftransfers.open.set(true)
 }
@@ -379,8 +379,32 @@ fn transfer_row(row : view::View, src : sfbase::Source, x : signals::Signal[code
       way
     }
   }
+  // (which of its tools was pressed and is on its way: a ring in its place till answered)
+  let asking : signals::Signal[String] = signals::signal("")
   let call = fn(name : String) {
-    (src.call)(name, codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(station)), ("id", codec::Json::String(tid))])), sfpages::act_said(sf::t("web-pages.files.transferWhat")))
+    if asking.untracked() != "" {
+      return
+    }
+    asking.set(name)
+    let said = sfpages::act_said(sf::t("web-pages.files.transferWhat"))
+    (src.call)(name, codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(station)), ("id", codec::Json::String(tid))])), fn(r) {
+      asking.set("")
+      said(r)
+    })
+  }
+  let tool = fn(k : view::View, name : String, icon : String, label : () -> String) {
+    k.pick(fn() { asking.get() == name }, fn(t, on) {
+      if on {
+        t.box(fn(ring) {
+          ring.width(.Is(Some(transfer_tool_side)), loc="src/sfdesk/transfers.pion@stillfail").height(.Is(Some(transfer_tool_side)), loc="src/sfdesk/transfers.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfdesk/transfers.pion@stillfail").lies_along(.Is(.Middle), loc="src/sfdesk/transfers.pion@stillfail") |> ignore
+          sf::spinner_node(ring, size=sf::spinner_inline, loc="src/sfdesk/transfers.pion@stillfail") |> ignore
+        }, loc="src/sfdesk/transfers.pion@stillfail")
+        |> ignore
+      } else {
+        sf::icon_button_node(t, icon, label, fn() { call(name) }, tips?=sf::panel_tips_of(t), size=transfer_tool_side, icon_size=sf::panel_icon_size, loc="src/sfdesk/transfers.pion@stillfail")
+        |> ignore
+      }
+    }, loc="src/sfdesk/transfers.pion@stillfail")
   }
   let mark = fn() {
     let t = sf::theme()
@@ -413,12 +437,10 @@ fn transfer_row(row : view::View, src : sfbase::Source, x : signals::Signal[code
     }, fn() { if state() == "failed" { ftransfer_failed } else { ftransfer_status } })
   }, fn(a) {
     a.show(fn() { settings::flag(j(), "active") }, fn(k) {
-      sf::icon_button_node(k, "close", fn() { sf::t("web-pages.files.cancelTransfer") }, fn() { call("drive.transfer.cancel") }, tips?=sf::panel_tips_of(k), size=transfer_tool_side, icon_size=sf::panel_icon_size, loc="src/sfdesk/transfers.pion@stillfail")
-      |> ignore
+      tool(k, "drive.transfer.cancel", "close", fn() { sf::t("web-pages.files.cancelTransfer") })
     }, loc="src/sfdesk/transfers.pion@stillfail")
     a.show(fn() { state() == "failed" }, fn(k) {
-      sf::icon_button_node(k, "retry", fn() { sf::t("web-pages.drive.retry") }, fn() { call("drive.transfer.retry") }, tips?=sf::panel_tips_of(k), size=transfer_tool_side, icon_size=sf::panel_icon_size, loc="src/sfdesk/transfers.pion@stillfail")
-      |> ignore
+      tool(k, "drive.transfer.retry", "retry", fn() { sf::t("web-pages.drive.retry") })
     }, loc="src/sfdesk/transfers.pion@stillfail")
     a.show(fn() { state() == "done" }, fn(k) {
       sf::panel_button_node(k, fn() { sf::t("web-pages.files.show") }, fn() {
@@ -443,7 +465,13 @@ fn download_row(row : view::View, src : sfbase::Source, d : signals::Signal[code
     sf::icon_node(m, if signals::untracked(failed) { "retry" } else { coming_mark(signals::untracked(j)) }, transfer_icon, .By(fn() { if failed() { sf::theme().p.red } else { sf::theme().p.muted } }), name_now=fn() { if failed() { "retry" } else { coming_mark(j()) } }, loc="src/sfdesk/transfers.pion@stillfail")
     |> ignore
   }, fn(w) {
-    opened_title(w, j, Some(fn() { sf::t("web-pages.files.toDevice") }))
+    opened_title(w, j, Some(fn() {
+      match settings::text(j(), "purpose") {
+        "install" => sf::t("android-chat.file.install")
+        "share" => sf::t("android-misc.drive.share")
+        _ => sf::t("web-pages.files.toDevice")
+      }
+    }))
     w.show(active, fn(p) { transfer_bar(p, fn() { settings::number(j(), "progress") }) }, loc="src/sfdesk/transfers.pion@stillfail")
     transfer_words(w, fn() { settings::text(j(), "statusText") }, fn() { if failed() { ftransfer_failed } else { ftransfer_status } })
   }, fn(a) {

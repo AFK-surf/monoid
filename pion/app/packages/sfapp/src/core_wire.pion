@@ -3,8 +3,8 @@ import "sf"
 import "sfbase"
 
 ///|
-/// Production Core client wiring shared by `apps/mbui/src/stillfail/main.mbt` and
-/// `apps/mbui/src/sfcoldstart`: topic sensitivity policies, kept-value sanitization,
+/// Production Core client wiring shared by `stillfail/main.mbt` and
+/// `sfcoldstart`: topic sensitivity policies, kept-value sanitization,
 /// auth-boundary cache invalidation, and kept/prefetch hooks.
 pub fn wire_core_client(client : core::Client, src : sfbase::Source) -> () -> Unit {
   client.sensitive(sfbase::topic_policy_sensitive)
@@ -28,6 +28,11 @@ pub fn wire_core_client(client : core::Client, src : sfbase::Source) -> () -> Un
       core::topic_matches_scope_params(name, params, scope_)
     })
   })
+  let unsub_delivered = client.on_topic_delivered(fn(name, value, has_err) {
+    if name == "workspaces" && !has_err {
+      sfbase::workspace_owners_sync_json(value)
+    }
+  })
   core::auth_stale_message.v = fn() { sf::t("core-misc.auth.stale") }
   sfbase::mask_vault_all.v = fn() { client.mask_scope(core::AuthScope::VaultAll) }
   sfbase::mask_global.v = fn() { client.mask_scope(core::AuthScope::Global) }
@@ -36,12 +41,21 @@ pub fn wire_core_client(client : core::Client, src : sfbase::Source) -> () -> Un
   client.show_kept_params(sfbase::topic_shown_kept_params)
   // (a chat list's first window told the core before the list is asked, each time it is; a chat's before the chat)
   client.tells_before(sfbase::chats_told_before)
-  unsub
+  // (a chats list's rows handed typed, found by the value they came with: core::typed_views)
+  sfbase::chats_typed_lookup.v = core::typed_of
+  // (a chat's messages handed typed beside its keyed list, each read into JSON only as it shows: core::typed_views)
+  sfbase::chat_typed_beside.v = core::typed_messages_beside
+  sfbase::chat_typed_decode.v = core::bus_json_to_codec
+  sfbase::chat_typed_decode_prev.v = core::bus_json_to_codec_prev
+  fn() {
+    unsub()
+    unsub_delivered()
+  }
 }
 
 ///|
-/// Shared `@core` topic/lifecycle `Source` wiring used by `apps/mbui/src/stillfail/main.mbt`
-/// and `apps/mbui/src/sfcoldstart`: routes topic reads, keyed lookups, waits, generations,
+/// Shared `@core` topic/lifecycle `Source` wiring used by `stillfail/main.mbt`
+/// and `sfcoldstart`: routes topic reads, keyed lookups, waits, generations,
 /// fatal state, leave/release/refresh, and default calls through the production `@core`
 /// singleton (`@core.follow_topic`, `@core.keyed_of`, `@core.fatal`, `@core.call`).
 pub fn core_base_source() -> sfbase::Source {

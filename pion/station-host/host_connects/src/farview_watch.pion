@@ -47,10 +47,10 @@ fn watch_farview_tab(w : World, box : host_runtime::Mailbox[BrowserCmd], session
 }
 
 fn farview_record_page_change(latest_page : Mutex[FarviewPageState], url : String, title : String) -> Unit {
-  let state = latest_page.lock()
-  state.title = title
-  if url != "" { state.url = url }
-  latest_page.unlock()
+  latest_page.with_lock(fn(state) {
+    state.title = title
+    if url != "" { state.url = url }
+  })
 }
 
 fn hear_farview_tab(w : World, link : SocketStream, box : host_runtime::Mailbox[BrowserCmd], session : String, tab : String, latest_page : Mutex[FarviewPageState]) -> Result[Unit,String] {

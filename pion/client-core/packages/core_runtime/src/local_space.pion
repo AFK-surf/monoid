@@ -1,0 +1,229 @@
+// This device's own space, with no account: the chats of the station beside the app, reached over its local door
+// (`pion/station-host/host_main/src/local_door.pion`), as an account of its own beside those signed in here.
+//
+// It is an account's slot like any other (`account_slots.pion`): its own database, one workspace (`sync::LOCAL_WORKSPACE`)
+// with one station. What the cloud says of an account is said here instead (`local_space_bind`): it has no token, no
+// cloud and no lock, it is never written to `<dir>/accounts`, and its station is never dialed over the mesh.
+//
+// The app says where the door is as it starts and again as that changes (`local.open`). Beside an account signed in it
+// stays only while it holds chats: whoever signs in before writing any sees their workspaces alone.
+
+import "base_codec"
+import "effect"
+import "i18n"
+import "protocol"
+import "sql"
+import "sync"
+import "views"
+
+let LOCAL_SUB : String = "local"
+
+/// The station's local door as it last said it: where it answers, what to show it and whose door it is.
+struct LocalDoor {
+  port : Int
+  token : String
+  station : String
+}
+
+fn local_door_of(v : Option[base_codec::Json]) -> Option[LocalDoor] {
+  let j = match v { Some(j) => j; None => return None }
+  let port = match base_codec::json_get(j, "port") {
+    Some(base_codec::Json::Num(n, _)) => n.to_int()
+    _ => 0
+  }
+  let text = fn(key : String) -> String {
+    match base_codec::json_get(j, key) { Some(base_codec::Json::Str(s)) => s; _ => "" }
+  }
+  let token = text("token")
+  let station = text("station")
+  if port <= 0 || port > 65535 || token == "" || station == "" { return None }
+  Some(LocalDoor::{ port, token, station })
+}
+
+fn local_account() -> AccountInfo {
+  AccountInfo::{ sub: LOCAL_SUB, email: "", name: "", picture: "", access: "", refresh: "", access_expires: 0L, session: LOCAL_SUB }
+}
+
+/// Whether anyone is signed in here beside this device's own space.
+fn real_accounts(sess : RuntimeSession) -> Int {
+  let mut n = 0
+  for a in sess.accounts { if a.sub != LOCAL_SUB { n += 1 } }
+  n
+}
+
+/// Whether this device's own space holds a chat.
+fn local_space_used(sess : RuntimeSession) -> Bool {
+  match slot_of(sess, LOCAL_SUB) {
+    Some(s) => match s.db.all("SELECT 1 AS n FROM chat LIMIT 1", []) { sql::SqlResult::Ok(rows) => rows.length() > 0; _ => true }
+    None => local_space_kept(sess)
+  }
+}
+
+/// Whether it held one when an account was last signed in beside it, kept on the device: read where it is not open.
+fn local_space_kept(sess : RuntimeSession) -> Bool {
+  match slot_dev(sess).core.device_choice_doc() {
+    Some(doc) => base_codec::json_get(doc, "localSpace") is Some(base_codec::Json::Bool(true))
+    None => false
+  }
+}
+
+fn keep_local_space(sess : RuntimeSession, kept : Bool) -> Unit {
+  let dev = slot_dev(sess)
+  if local_space_kept(dev) == kept { return }
+  match dev.core.keep_device_choice("localSpace", if kept { base_codec::json_bool(true) } else { base_codec::json_null() }) {
+    Ok(_) => ()
+    Err(e) => log_runtime_warn("local space not kept: " + e)
+  }
+}
+
+/// The accounts as they are said to every slot, with this device's own space after them while it is open
+/// (`sync_mem_accounts_from_list`, whose list is `<dir>/accounts`' and never names it).
+fn with_local_account(sess : RuntimeSession, list : Array[views::StoredAccount], sessions : Map[String, String]) -> Unit {
+  if !slot_dev(sess).slots.local_open { return }
+  for a in list { if a.sub == LOCAL_SUB { return } }
+  let a = local_account()
+  list.push(stored_of(a))
+  sessions.set(a.sub, a.session)
+}
+
+/// `local.open {door}`: this device's own space opened, its station the one behind `door` (none: not running now, what
+/// is kept of it shown). Answered `{open}`: false where an account is signed in and the space was never used. `back`:
+/// its station just left a workspace, whose chats are this device's own again, so it is opened beside an account too (one
+/// with none after all is let go of as any emptied is).
+fn handle_local_open_call(sess : RuntimeSession, id : Int64, params : base_codec::Json) -> Unit {
+  let dev = slot_dev(sess)
+  let answer = fn(open : Bool) -> Unit {
+    emit_reply(sess, protocol::CoreEvent::Ok(id, base_codec::json_obj([("open", base_codec::json_bool(open))]), None))
+    let _ = drain_and_emit(slot_dev(sess))
+  }
+  // (the accounts signed in here not read yet: asked again once they are, never taken for none)
+  if dev.comma.is_some() || dev.startup_sync_pending || dev.core.push_only { answer(false); return }
+  dev.slots.local_door = local_door_of(base_codec::json_get(params, "door"))
+  let back = base_codec::json_get(params, "back") is Some(base_codec::Json::Bool(true)) && dev.slots.local_door.is_some()
+  if let Some(s) = slot_of(dev, LOCAL_SUB) {
+    // (its chats given to a workspace of who signed in: none left, the space is let go of)
+    if real_accounts(dev) > 0 && !back && !local_space_used(dev) {
+      local_space_settle(dev)
+      answer(false)
+      return
+    }
+    local_space_bind(s)
+    answer(true)
+    return
+  }
+  if real_accounts(dev) > 0 && !back && !local_space_kept(dev) { answer(false); return }
+  if back { keep_local_space(dev, true) }
+  dev.slots.local_open = true
+  let list : Array[views::StoredAccount] = []
+  let sessions : Map[String, String] = Map::new()
+  for a in dev.accounts {
+    list.push(stored_of(a))
+    if a.session.length() > 0 { sessions.set(a.sub, a.session) }
+  }
+  sync_mem_accounts_from_list(dev, list, sessions)
+  if real_accounts(dev) > 0 {
+    open_account_slot_k(dev, LOCAL_SUB, fn(s : Option[RuntimeSession]) -> Unit { answer(s.is_some()) })
+    return
+  }
+  switch_mounted_account_k(dev, local_account(), fn(r : Result[Unit, (String, String)]) -> Unit {
+    match r {
+      Ok(_) => emit_account_mount_refresh(slot_dev(dev))
+      Err((code, msg)) => log_runtime_warn("local space not opened (" + code + "): " + msg)
+    }
+    answer(r is Ok(_))
+  })
+}
+
+/// Someone signed in, or the last one out: the space kept beside them only where it holds a chat.
+fn local_space_settle(sess : RuntimeSession) -> Unit {
+  let dev = slot_dev(sess)
+  if !dev.slots.local_open || real_accounts(dev) == 0 { return }
+  let used = local_space_used(dev)
+  keep_local_space(dev, used)
+  if used || slot_of(dev, LOCAL_SUB).is_none() { return }
+  dev.slots.local_open = false
+  let list : Array[views::StoredAccount] = []
+  let sessions : Map[String, String] = Map::new()
+  for a in dev.accounts {
+    if a.sub == LOCAL_SUB { continue }
+    list.push(stored_of(a))
+    if a.session.length() > 0 { sessions.set(a.sub, a.session) }
+  }
+  sync_mem_accounts_from_list(dev, list, sessions)
+  if sign_out_slot(dev, LOCAL_SUB) { emit_account_mount_refresh(slot_dev(dev)) }
+}
+
+/// The features of a workspace that are of several people, stations or services: none here.
+let LOCAL_HIDDEN : Array[String] = [
+  "attention", "chat_share", "presets", "stations", "vault", "remote", "connects", "mcp", "plugins", "backup",
+]
+
+fn local_me(name : String) -> base_codec::Json {
+  let hidden : Array[base_codec::Json] = []
+  for k in LOCAL_HIDDEN { hidden.push(base_codec::json_str(k)) }
+  base_codec::json_obj([
+    ("sub", base_codec::json_str(LOCAL_SUB)),
+    ("workspaces", base_codec::json_arr([base_codec::json_obj([
+      ("id", base_codec::json_str(sync::LOCAL_WORKSPACE)),
+      ("name", base_codec::json_str(name)),
+      ("role", base_codec::json_str("owner")),
+      ("created_at", base_codec::json_int(0)),
+      ("stations", base_codec::json_int(1)),
+      ("members", base_codec::json_int(1)),
+      ("ui_config", base_codec::json_obj([("hidden", base_codec::json_arr(hidden))])),
+    ])])),
+  ])
+}
+
+fn local_workspace_view(name : String, station : String) -> base_codec::Json {
+  base_codec::json_obj([
+    ("id", base_codec::json_str(sync::LOCAL_WORKSPACE)),
+    ("name", base_codec::json_str(name)),
+    ("role", base_codec::json_str("owner")),
+    ("members", base_codec::json_arr([base_codec::json_obj([
+      ("sub", base_codec::json_str(LOCAL_SUB)), ("email", base_codec::json_str(LOCAL_SUB)), ("role", base_codec::json_str("owner")),
+    ])])),
+    ("stations", base_codec::json_arr(if station == "" { [] } else {
+      [base_codec::json_obj([("id", base_codec::json_str(station)), ("name", base_codec::json_str(name))])]
+    })),
+  ])
+}
+
+/// What the cloud would say of the account, said by this device, and its station's transport over the local door: as the
+/// slot is mounted (`rebind_cloud_for_account`) and as the door changes.
+fn local_space_bind(sess : RuntimeSession) -> Unit {
+  let core = sess.core
+  let name = i18n::tr(sess_lang(sess), "core-logic.local.name")
+  match sync::parse_cloud_me_strict(local_me(name)) {
+    Ok(me) => {
+      let _ = core.accept_account_me(me, LOCAL_SUB, req_seq=core.membership.next_cloud_seq(), now_ms=pion_core_wall_now_ms())
+    }
+    Err(e) => log_runtime_warn("local space: " + e)
+  }
+  // (its station not up: what was last kept of it stands)
+  if let Some(door) = slot_dev(sess).slots.local_door {
+    match sync::parse_cloud_workspace_strict(local_workspace_view(name, door.station), sync::LOCAL_WORKSPACE) {
+      Ok(ws) => { let _ = core.commit_cloud_workspace(ws, req_seq=core.membership.next_cloud_seq()) }
+      Err(e) => log_runtime_warn("local space: " + e)
+    }
+    let address = sync::LOCAL_WORKSPACE + "/" + door.station
+    let url = "http://127.0.0.1:" + door.port.to_string() + "/app"
+    let auth = Some("Bearer " + door.token)
+    if core.is_default_placeholder() { core.rebind_default_station(address, sync::LOCAL_WORKSPACE) }
+    core.attach_station_transport(
+      address,
+      sync::shell_http_transport(sess.sh, url, auth_header=auth),
+      workspace=sync::LOCAL_WORKSPACE,
+      event_stream=Some(sync::shell_http_event_stream(sess.sh, url, auth_header=auth)),
+      streams=Some(sync::shell_http_streams(sess.sh, url, auth_header=auth)),
+    )
+    core.set_station_way_reader(address, fn() -> Option[(Option[String], Option[String])] { Some((Some("direct"), None)) })
+    let _ = core.membership.persist_station_bindings(sess.db)
+    sess.desired_live_sync = true
+    if !sess.live_sync_enabled {
+      sess.live_sync_enabled = true
+      core.start()
+    }
+  }
+  emit_me_changes(sess)
+}

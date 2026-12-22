@@ -66,7 +66,8 @@ fn oo_insert_session(db : sql_db::Db, key : String, connect : String, ws : Optio
 
 // ── overview-count-maintained.test.ts ─────────────────────────────────────────
 
-test "parity(overview-count-maintained): new station reads maintained session counts without scanning sessions, and old DB backfills in bounded steps" {
+test "parity(overview-count-maintained): new station reads maintained session counts without scanning sessions, and old DB backfills in bounded steps" (w : World) {
+  station_sys::set_world(w)
   let db = oo_open_db()
   debug_assert(station_store::install_session_counts(db).is_ok(), "install_session_counts")
   debug_assert(oo_int(db, "SELECT complete AS n FROM session_count_meta WHERE id = 1") == 1, "empty store complete=1")
@@ -134,10 +135,11 @@ test "parity(overview-count-maintained): new station reads maintained session co
   debug_assert(scoped_session_counts(db, Some(OverviewScope::{ ws: "mine", home: false }), ["a"]).is_err(), "missing groups table must error")
 
   // Old DB background worker path + non-blocking write-lock contention (P1-1):
-  let dir = "/tmp/sf-wave4-o-sc-" + host_shim::wall_ms().to_string()
+  let dir = station_sys::tmpdir() + "/sf-wave4-o-sc-" + host_shim::wall_ms().to_string()
   let _ = station_sys::mkdir_p(dir)
   let db_path = dir + "/old.db"
   let old = match sql_db::Db::create(db_path, wait_ms=50) { Ok(d) => d; Err(e) => panic(e.message) }
+  let _ = old.exec("PRAGMA synchronous = OFF;")
   debug_assert(station_store::init_schema(old, 1).is_ok(), "init old")
   let _ = old.tx_err(
     fn(tx : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
@@ -184,13 +186,15 @@ test "parity(overview-count-maintained): new station reads maintained session co
   db.close()
 }
 
-test "prewarm_session_counts readies empty/small DB before door and skips non-blocking under write lock" {
+test "prewarm_session_counts readies empty/small DB before door and skips non-blocking under write lock" (w : World) {
+  station_sys::set_world(w)
   let dir = station_sys::tmpdir() + "/sf-prewarm-sc-" + host_shim::wall_ms().to_string()
   let _ = station_sys::mkdir_p(dir)
 
   // 1. Fresh empty DB: prewarm completes synchronously so scoped_session_counts is immediately ready.
   let empty_path = dir + "/empty.db"
   let empty = match sql_db::Db::create(empty_path, wait_ms=50) { Ok(d) => d; Err(e) => panic(e.message) }
+  let _ = empty.exec("PRAGMA synchronous = OFF;")
   debug_assert(station_store::init_schema(empty, 1).is_ok(), "init empty")
   debug_assert(prewarm_session_counts(empty_path) == Ok(true), "empty DB prewarm completes in 1 step")
   debug_assert(session_counts_meta_status(empty) is Ready(_), "empty DB meta ready immediately")
@@ -201,6 +205,7 @@ test "prewarm_session_counts readies empty/small DB before door and skips non-bl
   // 2. Small DB (<= limit): prewarm completes synchronously; bounded limit (< rows) returns Ok(false).
   let small_path = dir + "/small.db"
   let small = match sql_db::Db::create(small_path, wait_ms=50) { Ok(d) => d; Err(e) => panic(e.message) }
+  let _ = small.exec("PRAGMA synchronous = OFF;")
   debug_assert(station_store::init_schema(small, 1).is_ok(), "init small")
   let _ = small.tx_err(
     fn(tx : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
@@ -221,6 +226,7 @@ test "prewarm_session_counts readies empty/small DB before door and skips non-bl
   // 3. Another connection holds BEGIN IMMEDIATE write lock: prewarm returns Ok(false) immediately without blocking.
   let locked_path = dir + "/locked.db"
   let locked = match sql_db::Db::create(locked_path, wait_ms=50) { Ok(d) => d; Err(e) => panic(e.message) }
+  let _ = locked.exec("PRAGMA synchronous = OFF;")
   debug_assert(station_store::init_schema(locked, 1).is_ok(), "init locked")
   let holder = match sql_db::Db::create(locked_path, wait_ms=20) { Ok(d) => d; Err(e) => panic(e.message) }
   debug_assert(holder.exec("BEGIN IMMEDIATE").is_ok(), "holder acquires write lock")
@@ -238,7 +244,8 @@ test "prewarm_session_counts readies empty/small DB before door and skips non-bl
   rl_rm_tree(dir)
 }
 
-test "prewarm_session_counts 255/256/257 rowid boundary completes exact-limit batch on first step" {
+test "prewarm_session_counts 255/256/257 rowid boundary completes exact-limit batch on first step" (w : World) {
+  station_sys::set_world(w)
   let dir = station_sys::tmpdir() + "/sf-prewarm-boundary-" + host_shim::wall_ms().to_string()
   let _ = station_sys::mkdir_p(dir)
   for n in [255, 256, 257] {
@@ -271,7 +278,8 @@ test "prewarm_session_counts 255/256/257 rowid boundary completes exact-limit ba
   rl_rm_tree(dir)
 }
 
-test "prewarm_session_counts never blocks on full sink mailbox and preserves completion notice" {
+test "prewarm_session_counts never blocks on full sink mailbox and preserves completion notice" (w : World) {
+  station_sys::set_world(w)
   let dir = station_sys::tmpdir() + "/sf-prewarm-fullbox-" + host_shim::wall_ms().to_string()
   let _ = station_sys::mkdir_p(dir)
   let p = dir + "/full.db"
@@ -333,7 +341,8 @@ test "prewarm_session_counts never blocks on full sink mailbox and preserves com
   rl_rm_tree(dir)
 }
 
-test "PendingOverviews parks local GET /admin-api/overview with bounded expiry, reclaims disconnected slots, and matches immediate elevation payload" {
+test "PendingOverviews parks local GET /admin-api/overview with bounded expiry, reclaims disconnected slots, and matches immediate elevation payload" (w : World) {
+  station_sys::set_world(w)
   let po = PendingOverviews::new()
   let ch_ok : Channel[host_http::Reply] = Channel::new(1)
   let ch_exp : Channel[host_http::Reply] = Channel::new(1)
@@ -403,7 +412,8 @@ test "PendingOverviews parks local GET /admin-api/overview with bounded expiry, 
 
 // ── overview-count-scope.test.ts ──────────────────────────────────────────────
 
-test "parity(overview-count-scope): counts only sessions visible in viewer's workspace, including archived and empty connect" {
+test "parity(overview-count-scope): counts only sessions visible in viewer's workspace, including archived and empty connect" (w : World) {
+  station_sys::set_world(w)
   let db = oo_open_db()
   debug_assert(station_store::install_session_counts(db).is_ok(), "install_session_counts")
   let names = ["", "a", "å", "中"]
@@ -434,7 +444,7 @@ test "parity(overview-count-scope): counts only sessions visible in viewer's wor
   debug_assert(oo_counts(db, Some(OverviewScope::{ ws: "absent", home: false }), names).0 == 0, "absent ws 0")
 
   // P2-2: real connects overview config reader preserves empty-string connect id.
-  let cfg_dir = "/tmp/sf-wave4-o-cfg-" + host_shim::wall_ms().to_string()
+  let cfg_dir = station_sys::tmpdir() + "/sf-wave4-o-cfg-" + host_shim::wall_ms().to_string()
   let _ = station_sys::mkdir_p(cfg_dir)
   let cfg_path = cfg_dir + "/config.json"
   let _ = station_sys::write_file_atomic(
@@ -711,7 +721,7 @@ test "PendingOverviews::admit_write bounds detached_writes including parked keye
   let p = PendingOverviews::new()
   let book = host_mesh::OnceBook::new()
   let inbox = host_mesh::PlaneInbox::new()
-  let viewer = host_mesh::Viewer::{
+  let viewer = host_mesh::Viewer::{ managed_by_org: false, org_mode: "",
     sub: "u1",
     email: "lin@example.com",
     name: "Lin",

@@ -1,4 +1,4 @@
-// still.fail's `secure.*` for the Pion core on Windows (core_secure.h), as apps/mbui/src/host/win_core.c answers them
+// still.fail's `secure.*` for the Pion core on Windows (core_secure.h), as host/win_core.c answers them
 // for the Hermes core, kept where that one keeps them so either app reads what the other kept: sealed with DPAPI for
 // this Windows user (CryptProtectData, entropy "fail.still.mbui.core", no prompt of DPAPI's) in files of
 // <data>\secure, one a key (its UTF-8 in hex, `.user` after a `user` one's: read only as it was kept), written whole or
@@ -279,9 +279,21 @@ static HWND own_window(void) {
   if (w) GetWindowThreadProcessId(w, &pid);
   return w && pid == GetCurrentProcessId() ? w : NULL;
 }
-// NULL once the person said yes (or no Hello is set up: DPAPI alone), else why not.
+// (what a test stands in for: the window in front and whether Hello is set up)
+#ifndef CORE_SECURE_FRONT_WINDOW
+#define CORE_SECURE_FRONT_WINDOW() own_window()
+#endif
+#ifndef CORE_SECURE_HELLO_ABSENT
+#define CORE_SECURE_HELLO_ABSENT() win_hello_definitely_no_lock()
+#endif
+// NULL once the person said yes (or no Hello is set up: DPAPI alone), else why not. With none of this process's
+// windows in front (the person went to another while it waited) nothing can be asked over, but where Windows says
+// Hello is surely not set up there is nothing to ask: DPAPI alone keeps the key, so it is not refused as not_in_front.
+// Anything less sure (set up, busy, Windows not asked) stays not_in_front.
 static const char *person_ask(const char *reason) {
-  const char *no = win_hello_ask(own_window(), reason);
+  HWND w = CORE_SECURE_FRONT_WINDOW();
+  if (!w) return CORE_SECURE_HELLO_ABSENT() ? NULL : "not_in_front";
+  const char *no = win_hello_ask(w, reason);
   return no && strcmp(no, "no_device_lock") == 0 ? NULL : no;
 }
 static const char *person_cannot(void) {
@@ -579,7 +591,7 @@ void pion_core_secure_ask(int64_t id, const char *reason, int64_t reason_len) {
 // kept.read, listen.* and picked.* (core_app_calls.h): win_core.c's, a saved file read on the core's thread.
 #include "core_app_calls.h"
 
-#include "../../../../../client/hermes-host/win_collate.h"
+#include "win_collate.h"
 
 void *pion_core_collate_names(const char *ask, int64_t ask_len, int64_t *out_len) {
   *out_len = 0;

@@ -1,14 +1,14 @@
 #!/bin/bash
-# still.fail's app in a browser, on the web's own core (web/mbui.html, web/src/mbui/core.ts): the pure-Pion app
-# (build-stillfail.sh web: host.js and app.js, which web/src/mbui/core.ts loads, the wasm and the modules they import)
+# still.fail's app in a browser, on the web's own core (web/app.html, web/src/app/core.ts): the pure-Pion app
+# (build-stillfail.sh web: host.js and app.js, which web/src/app/core.ts loads, the wasm and the modules they import)
 # and the files it carries (scripts/assets) put where the web's build serves them, web/public/mbui (ignored);
 # `pnpm run build:cloud` then makes it every page of the web app's (web/vite.config.ts), `pnpm dev:web` serves it at
-# /mbui.html. MBUI_WEB_OUT: another directory than web/public/mbui.
+# /app.html. STILLFAIL_WEB_OUT: another directory than web/public/mbui.
 #   scripts/web-app.sh
 set -e
 D="$(cd "$(dirname "$0")" && pwd)"
 . "$D/env.sh"
-out=${MBUI_WEB_OUT:-$SF_SRC/web/public/mbui}
+out=${STILLFAIL_WEB_OUT:-$SF_SRC/web/public/mbui}
 case ${STILLFAIL_UI:-pion} in
   pion) ;;
   *) echo "web-app.sh: the UI is pion's alone, not $STILLFAIL_UI" >&2; exit 1 ;;

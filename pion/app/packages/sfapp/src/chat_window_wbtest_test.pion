@@ -23,7 +23,8 @@ import "utf16"
 /// The made-up core of a long chat: its window into 200 messages (`first` to `last`), what it was asked in order
 /// (`asked`: `window <rows>`, `sub`, `older`, `around <seq>`, `newer`), its answers held till the next frame (`held`),
 /// where it opens as the core does: about its first unread (`unread`, 0 none) whatever it was told, else at its end
-/// with as many as it was told (50 untold); what waits to be decided in it (`asks`, their seqs).
+/// with as many as it was told (50 untold); what waits to be decided in it (`asks`, their seqs); its last the viewer's
+/// own (`mine_last`: 0 not, 1 its agents yet to take it, 2 taken, its time said).
 struct LongChat {
   first : signals::Signal[Int]
   last : signals::Signal[Int]
@@ -33,6 +34,7 @@ struct LongChat {
   asks : Array[Int]
   notices : Bool
   pieced : Array[Int]
+  mine_last : Int
 }
 
 ///|
@@ -88,9 +90,18 @@ fn long_value(base : codec::Json, l : LongChat) -> codec::Json {
     }
     m.set("md", md)
     if l.notices {
-      m.set("notice", codec::Json::Object(collections::ordered_map_from_array([("failed", codec::Json::False), ("words", codec::Json::String(words)), ("md", md)])))
+      // Standalone non-foldable notices (openedChat) remain the shortest un-folded row (38pt) for window-height sizing.
+      m.set("notice", codec::Json::Object(collections::ordered_map_from_array([("failed", codec::Json::False), ("words", codec::Json::String(words)), ("md", md), ("openedChat", codec::Json::True)])))
     }
     m.set("joined", (if (n > first && (l.notices || n % 4 != 1)) { codec::Json::True } else { codec::Json::False }))
+    if l.mine_last > 0 && n == long_count {
+      m.set("mine", codec::Json::True)
+      m.set("authorKind", codec::Json::String("person"))
+      m.set("author", codec::Json::String("lin@example.com"))
+      m.set("joined", codec::Json::False)
+      m.set("waiting", if l.mine_last == 1 { codec::Json::True } else { codec::Json::False })
+      m.set("time", sffixture::ago("刚刚", "10/19 06:40:00"))
+    }
     for k in ["said", "attachments", "card", "options", "quotes"] {
       m.remove(k)
     }
@@ -215,7 +226,7 @@ fn long_source(l : LongChat, mode? : String) -> sfbase::Source {
 
 ///|
 /// A long chat that opens at its end (`unread`: about that message, unread), its asks.
-fn long_chat(unread? : Int, asks? : Array[Int], notices? : Bool, pieced? : Array[Int]) -> LongChat {
+fn long_chat(unread? : Int, asks? : Array[Int], notices? : Bool, pieced? : Array[Int], mine_last? : Int) -> LongChat {
   let unread = match unread { Some(v) => v, None => 0 }
   let asks = match asks { Some(v) => v, None => [] }
   let notices = match notices { Some(v) => v, None => false }
@@ -231,6 +242,7 @@ fn long_chat(unread? : Int, asks? : Array[Int], notices? : Bool, pieced? : Array
     asks: asks,
     notices: notices,
     pieced: pieced,
+    mine_last: mine_last.unwrap_or(0),
   }
 }
 
@@ -566,6 +578,59 @@ test "what waits to be decided before a chat's told window: the bell to it shows
 }
 
 ///|
+/// What waits to be decided past all a chat at its end holds (its row named it, the core's window not yet: a stream that
+/// came back missed it): the bell pressed asks the core for what is after (chat.latest) though the window says it is at
+/// its end, never says it gone, and goes to it as it comes; an ask that failed is asked again by the bell pressed again.
+test "the bell to what waits past a chat's end, pressed: the core asked for what is after, never said gone, gone to as it comes; asked again after it failed" {
+  let k = long_ref.station + "\u{1}" + long_ref.session
+  for s in long_screens {
+    let (name, w, h, platform) = s
+    let past = long_count + 3
+    let l = long_chat(asks=[past])
+    new_run()
+    let base = long_source(l)
+    let latest : Array[String] = []
+    let src : sfbase::Source = sfbase::Source::{ ..base, call: fn(call, params, done) {
+      guard call == "chat.latest" else { return (base.call)(call, params, done) }
+      latest.push(settings::text(Some(params), "station") + " " + settings::number(Some(params), "thread").to_int().to_string())
+      // (the first fails as an unreached station's would, the rest are answered with nothing moved)
+      if latest.length() == 1 {
+        done(Err(codec::Json::String("offline")))
+      } else {
+        done(Ok(codec::Json::Null))
+      }
+    } }
+    sfbase::open_chat(long_ref)
+    let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=w, h=h, platform=platform, begun=fn() {
+      sfbase::window_tall.v = h
+    }, loc="src/sfapp/chat_window_wbtest.mbt:571:13-573:7@stillfail")
+    long_run(t, l, long_opened_ms)
+    if !(latest.length() == 0) { panic("\{name}: chat.latest asked before the bell: \{ui::list_text(latest)}") }
+    let bell = sf::t("web-main.chat.asks.go")
+    t.click(.Button, label=bell)
+    long_run(t, l, long_rest_ms)
+    if !(latest.length() == 1) { panic("\{name}: the bell asked chat.latest \{latest.length()} times") }
+    if !(sfbase::toast_words() != sf::t("web-main.chat.messageGone")) { panic("\{name}: said gone before it came") }
+    if !(collections::ordered_map_contains_mapkey(sfbase::go_tos, k)) { panic("\{name}: let go of as chat.latest failed") }
+    // (rows that move nothing past the window ask nothing more of the core for the same ask)
+    long_run(t, l, long_rest_ms)
+    if !(latest.length() == 1) { panic("\{name}: asked again unpressed: \{latest.length()}") }
+    // (pressed again: asked again)
+    t.click(.Button, label=bell)
+    long_run(t, l, long_rest_ms)
+    if !(latest.length() == 2) { panic("\{name}: the bell pressed again asked chat.latest \{latest.length()} times") }
+    if !(collections::ordered_map_contains_mapkey(sfbase::go_tos, k)) { panic("\{name}: let go of before it came") }
+    // (it comes: the window's end at it, gone to)
+    l.last.set(past)
+    ui::came_from_outside()
+    long_run(t, l, long_rest_ms)
+    if !(long_drawn(t, past, h)) { panic("\{name}: \{repr_array(collections::arr_map(collections::arr_map(t.words(), fn(w) { w.0 }), fn(x) { utf16::debug_quote(x) }))}") }
+    if !(!collections::ordered_map_contains_mapkey(sfbase::go_tos, k)) { panic("\{name}: still to go to once there") }
+    if !(sfbase::toast_words() != sf::t("web-main.chat.messageGone")) { panic("\{name}: said gone") }
+  }
+}
+
+///|
 test "a chat with something unread further back than its told window opens at its unread line, as wide as the core's window about it" {
   for s in long_screens {
     let l = long_chat(unread=60)
@@ -779,5 +844,473 @@ test "a chat's page made as nodes gone to a message before its told window, 小�
     if !(l.asked.contains("around 20")) { panic("assertion failed at chat_window_wbtest.mbt:773: \{name}: \{ui::list_text(l.asked)}") }
     if !(!collections::arr_iter(l.asked).any(fn(a) { a.starts_with("older") })) { panic("assertion failed at chat_window_wbtest.mbt:774: \{name}: \{ui::list_text(l.asked)}") }
     if !(long_drawn(t, 20, h)) { panic("assertion failed at chat_window_wbtest.mbt:775: \{name}: \{repr_array(collections::arr_map(collections::arr_map(t.words(), fn(w) { w.0 }), fn(x) { utf16::debug_quote(x) }))}") }
+  }
+}
+
+///|
+test "comma look: the bell to what waits past a phone's screen stands clear of what is said under the viewer's last message, at 1 and 1.3" {
+  for scale in [1.0, 1.3] {
+    for mine_last in [1, 2] {
+      let l = long_chat(asks=[20], mine_last=mine_last)
+      new_run()
+      // (made once the Tester's env is in: STILLFAIL_LOOK is read as a fixture is made)
+      let kept : signals::Ref[Option[sfbase::Source]] = signals::ref_new(Option::None)
+      let made = fn() {
+        match kept.v {
+          Some(s) => s
+          Option::None => {
+            let s = long_source(l)
+            sfbase::open_chat(long_ref)
+            kept.v = Some(s)
+            s
+          }
+        }
+      }
+      let t = ui::Tester::new(fn(c) { view(c, made()) }, tree=fn(root) { app_tree(made())(root) }, w=390.0, h=844.0, platform=2, corners_held=false, env=[("STILLFAIL_LOOK", "comma")], begun=fn() {
+        sfbase::window_tall.v = 844.0
+      }, loc="src/sfapp/chat_window_wbtest.pion:0@stillfail")
+      t.set_font_scale(scale)
+      let bell = sf::t("web-main.chat.asks.go")
+      long_run(t, l, long_opened_ms)
+      let at = "words at \{scale}, " + (if mine_last == 1 { "waiting" } else { "its time" })
+      let fail = fn(s : String) {
+        sf::set_comma_look(false)
+        panic(at + ": " + s)
+      }
+      if !sf::comma_look_now() {
+        fail("not drawn in Comma's look")
+      }
+      // (the composer focused, opened up as it is to be written in)
+      t.tap_text("发消息")
+      long_run(t, l, ui::move_most_ms)
+      let said = if mine_last == 1 { sf::t("web-main.chat.waitingAgent") } else { "刚刚" }
+      let mut said_r : Option[(Double, Double, Double, Double)] = Option::None
+      for x in t.words() {
+        if x.0 == said && x.5 > 0.99 {
+          said_r = Some((x.1, x.2, x.3, x.4))
+        }
+      }
+      let b = match t.try_get(.Button, label=bell) {
+        Ok(n) => n.rect
+        Err(e) => {
+          fail("the bell not shown: " + e)
+          (0.0, 0.0, 0.0, 0.0)
+        }
+      }
+      match said_r {
+        Some(r) =>
+        if r.1 + r.3 > b.1 + 0.01 && r.1 < b.1 + b.3 && r.0 + r.2 > b.0 && r.0 < b.0 + b.2 {
+          fail("\{said} at \{r.0},\{r.1} \{r.2}x\{r.3} under the bell at \{b.0},\{b.1} \{b.2}x\{b.3}")
+        }
+        Option::None => fail("\{said} not seen")
+      }
+      t.click(.Button, label=bell)
+      for _ in 0..<6 {
+        long_run(t, l, ui::move_most_ms)
+      }
+      if !(l.first.get() <= 20) {
+        fail("the bell pressed went nowhere: " + ui::list_text(l.asked))
+      }
+      sf::set_comma_look(false)
+    }
+  }
+}
+
+///|
+test "chat.around answering Ok without moving the window lets a repeat go_to retry without duplicating an in-flight call" {
+  let l = long_chat()
+  let (_, w, h, platform) = long_screens[1]
+  new_run()
+  let base = long_source(l)
+  let arounds : Array[Int] = []
+  let pending : Array[(Int, (Result[codec::Json, codec::Json]) -> Unit)] = []
+  let src : sfbase::Source = sfbase::Source::{ ..base, call: fn(name, params, done) {
+    guard name == "chat.around" else { return (base.call)(name, params, done) }
+    let seq = settings::number(Some(params), "seq").to_int()
+    arounds.push(seq)
+    pending.push((seq, done))
+  } }
+  sfbase::open_chat(long_ref)
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=w, h=h, platform=platform, begun=fn() {
+    sfbase::window_tall.v = h
+  }, loc="src/sfapp/chat_window_wbtest.pion:0@stillfail")
+  long_run(t, l, long_opened_ms)
+  // First click starts one chat.around(20); clicking again while in flight must not fire a duplicate.
+  signals::start_batch()
+  sfbase::go_to(long_ref, 20.0)
+  signals::end_batch()
+  long_run(t, l, ui::move_most_ms)
+  if !(arounds == [20]) { panic("expected one chat.around(20) in flight, got \{arounds.length()}") }
+  signals::start_batch()
+  sfbase::go_to(long_ref, 20.0)
+  signals::end_batch()
+  long_run(t, l, ui::move_most_ms)
+  if !(arounds == [20]) { panic("duplicate chat.around(20) while first in flight: \{arounds.length()}") }
+  // First chat.around answers Ok without moving the window (e.g. raced or short-circuited).
+  match pending.pop() {
+    Some((seq, done)) => {
+      ui::came_from_outside()
+      done(Ok(codec::Json::Object(collections::ordered_map_from_array([("seq", codec::Json::Number(seq.to_double(), Option::None))]))))
+    }
+    None => panic("missing pending chat.around")
+  }
+  long_run(t, l, ui::move_most_ms)
+  // Clicking seq 20 again must send a fresh chat.around(20) and land once it moves the window.
+  signals::start_batch()
+  sfbase::go_to(long_ref, 20.0)
+  signals::end_batch()
+  long_run(t, l, ui::move_most_ms)
+  if !(arounds == [20, 20]) { panic("repeat go_to after unanswered Ok did not retry chat.around: \{arounds.length()}") }
+  match pending.pop() {
+    Some((seq, done)) => {
+      ui::came_from_outside()
+      l.first.set(long_max(1, seq - long_page))
+      l.last.set(long_min(long_count, seq + long_page - 1))
+      done(Ok(codec::Json::Object(collections::ordered_map_from_array([("seq", codec::Json::Number(seq.to_double(), Option::None))]))))
+    }
+    None => panic("missing retried chat.around")
+  }
+  for _ in 0..<4 {
+    long_run(t, l, ui::move_most_ms)
+  }
+  if !(long_drawn(t, 20, h)) { panic("retried chat.around(20) did not land on message 20") }
+}
+
+///|
+test "go_to on a missing seq inside the current window asks chat.around before reporting messageGone" {
+  let l = long_chat()
+  let (_, w, h, platform) = long_screens[1]
+  new_run()
+  let base = long_source(l)
+  let missing = signals::signal(185)
+  let arounds : Array[Int] = []
+  let src : sfbase::Source = sfbase::Source::{ ..base, topic_read: fn(name, params) {
+    let got = (base.topic_read)(name, params)
+    guard name == "chat" && got.value is Some(codec::Json::Object(o)) else { return got }
+    let skip = missing.get()
+    if skip <= 0 {
+      return got
+    }
+    let out = o.copy()
+    let kept = collections::arr_filter(settings::items(Some(codec::Json::Object(o)), "messages"), fn(m) {
+      settings::number(Some(m), "seq").to_int() != skip
+    })
+    out.set("messages", codec::Json::Array(kept))
+    sfbase::Topic::{ ..got, value: Some(codec::Json::Object(out)), version: got.version * 10 + (if skip > 0 { 1 } else { 0 }) }
+  }, call: fn(name, params, done) {
+    guard name == "chat.around" else { return (base.call)(name, params, done) }
+    let seq = settings::number(Some(params), "seq").to_int()
+    arounds.push(seq)
+    l.held.push(fn() {
+      ui::came_from_outside()
+      if seq == 185 {
+        missing.set(0)
+        done(Ok(codec::Json::Object(collections::ordered_map_from_array([("seq", codec::Json::Number(185.0, Option::None))]))))
+      } else {
+        done(Ok(codec::Json::Object(collections::ordered_map_from_array([("seq", codec::Json::Null)]))))
+      }
+    })
+  } }
+  sfbase::open_chat(long_ref)
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=w, h=h, platform=platform, begun=fn() {
+    sfbase::window_tall.v = h
+  }, loc="src/sfapp/chat_window_wbtest.pion:0@stillfail")
+  long_run(t, l, long_opened_ms)
+  // Seq 185 is inside [171..200] but absent from messages: must ask chat.around(185) and land once restored.
+  signals::start_batch()
+  sfbase::go_to(long_ref, 185.0)
+  signals::end_batch()
+  for _ in 0..<4 {
+    long_run(t, l, ui::move_most_ms)
+  }
+  if !(arounds == [185]) { panic("missing in-range seq 185 did not ask chat.around: \{arounds.length()}") }
+  if !(sfbase::toast_words() != sf::t("web-main.chat.messageGone")) { panic("prematurely toasted messageGone for recoverable gap 185") }
+  if !(long_drawn(t, 185, h)) { panic("restored seq 185 was not drawn") }
+  // When a missing in-range seq is genuinely absent on the station (chat.around returns seq: null), still toast messageGone.
+  missing.set(186)
+  ui::came_from_outside()
+  long_run(t, l, ui::move_most_ms)
+  signals::start_batch()
+  sfbase::go_to(long_ref, 186.0)
+  signals::end_batch()
+  for _ in 0..<2 {
+    long_run(t, l, ui::move_most_ms)
+  }
+  if !(arounds == [185, 186]) { panic("missing in-range seq 186 did not ask chat.around: \{arounds.length()}") }
+  if !(sfbase::toast_words() == sf::t("web-main.chat.messageGone")) { panic("genuinely absent seq 186 did not toast messageGone") }
+}
+
+///|
+test "dragging the list cancels a pending chat.around jump and lets a later go_to ask again" {
+  let k = long_ref.station + "\u{1}" + long_ref.session
+  let l = long_chat()
+  let (_, w, h, platform) = long_screens[0]
+  new_run()
+  let base = long_source(l)
+  let arounds : Array[Int] = []
+  let pending : Array[(Int, (Result[codec::Json, codec::Json]) -> Unit)] = []
+  let src : sfbase::Source = sfbase::Source::{ ..base, call: fn(name, params, done) {
+    guard name == "chat.around" else { return (base.call)(name, params, done) }
+    let seq = settings::number(Some(params), "seq").to_int()
+    arounds.push(seq)
+    pending.push((seq, done))
+  } }
+  sfbase::open_chat(long_ref)
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=w, h=h, platform=platform, begun=fn() {
+    sfbase::window_tall.v = h
+  }, loc="src/sfapp/chat_window_wbtest.pion:0@stillfail")
+  long_run(t, l, long_opened_ms)
+  signals::start_batch()
+  sfbase::go_to(long_ref, 20.0)
+  signals::end_batch()
+  long_run(t, l, ui::move_most_ms)
+  if !(arounds == [20] && collections::ordered_map_contains_mapkey(sfbase::go_tos, k)) { panic("initial chat.around(20) not pending") }
+  // User drags the list while chat.around(20) is pending: jump must be cancelled without toasting messageGone.
+  t.drag(195.0, 300.0, 195.0, 360.0, steps=4)
+  long_run(t, l, long_rest_ms)
+  if !(!collections::ordered_map_contains_mapkey(sfbase::go_tos, k)) { panic("dragging the list did not cancel pending chat.around go_to") }
+  if !(sfbase::toast_words() != sf::t("web-main.chat.messageGone")) { panic("dragging the list toasted messageGone") }
+  // Clicking seq 20 again later must send a fresh chat.around(20).
+  signals::start_batch()
+  sfbase::go_to(long_ref, 20.0)
+  signals::end_batch()
+  long_run(t, l, ui::move_most_ms)
+  if !(arounds == [20, 20]) { panic("go_to after drag cancel did not retry chat.around: \{arounds.length()}") }
+  // Stale first callback arriving now must not cancel the new in-flight chat.around(20).
+  let stale = pending[0]
+  ui::came_from_outside()
+  (stale.1)(Ok(codec::Json::Object(collections::ordered_map_from_array([("seq", codec::Json::Null)]))))
+  long_run(t, l, ui::move_most_ms)
+  if !(collections::ordered_map_contains_mapkey(sfbase::go_tos, k)) { panic("stale chat.around callback cancelled newer jump") }
+}
+
+///|
+test "notched mouse wheel scrolling up from an unread line or glide jump leaves stand and loads older messages" {
+  // Desktop screen (`大屏`) with a notched mouse wheel (phase 4 -> view::wheel_notch).
+  let desktop = long_screens[1]
+  // Case 1: Chat opened at an unread line (`first = 123`, 50 messages above): scroll all the way up with notched wheel.
+  let l1 = long_chat(unread=173)
+  let t1 = long_open(l1, desktop)
+  let olders1 = fn() { collections::arr_filter(l1.asked, fn(a) { a.starts_with("older") }).length() }
+  if !(olders1() == 0) { panic("unread stand should not ask older before user scrolls: asked=\{olders1()}") }
+  for _ in 0..<40 {
+    t1.wheel_phase(800.0, 400.0, -200.0, 4)
+    long_run(t1, l1, 50.0)
+  }
+  long_run(t1, l1, long_rest_ms)
+  if !(olders1() == 5 && l1.first.get() == 23) { panic("notched wheel up from unread line expected 5 older fetches to first=23 (got asked=\{olders1()} first=\{l1.first.get()})") }
+
+  // Case 2: Non-glide `go_to` near the top (`first + 2`, less than a screen above), then a single notched mouse wheel up.
+  let l2 = long_chat()
+  let t2 = long_open(l2, desktop)
+  let olders2 = fn() { collections::arr_filter(l2.asked, fn(a) { a.starts_with("older") }).length() }
+  let to2 = l2.first.get() + 2
+  sfbase::go_to(long_ref, to2.to_double())
+  ui::came_from_outside()
+  long_run(t2, l2, long_rest_ms)
+  if !(olders2() == 0) { panic("go_to stand should not ask older while standing: \{olders2()}") }
+  t2.wheel_phase(800.0, 400.0, -80.0, 4)
+  long_run(t2, l2, long_rest_ms)
+  if !(olders2() == 1) { panic("single notched wheel up from go_to stand expected 1 chat.older (got \{olders2()} first=\{l2.first.get()})") }
+
+  // Case 3: In-sight glide jump (`go_to` with glide=true) followed by notched mouse wheel up.
+  let l3 = long_chat()
+  let t3 = long_open(l3, desktop)
+  let olders3 = fn() { collections::arr_filter(l3.asked, fn(a) { a.starts_with("older") }).length() }
+  t3.wheel_phase(800.0, 400.0, -80.0, 4)
+  long_run(t3, l3, long_rest_ms)
+  let before_jump = olders3()
+  let target3 = l3.first.get() + 2
+  sfbase::go_to(long_ref, target3.to_double())
+  ui::came_from_outside()
+  long_run(t3, l3, long_rest_ms)
+  if !(olders3() == before_jump) { panic("glide jump stand should not ask older while standing: \{olders3()} vs \{before_jump}") }
+  for _ in 0..<8 {
+    t3.wheel_phase(800.0, 400.0, -80.0, 4)
+    long_run(t3, l3, 50.0)
+  }
+  long_run(t3, l3, long_rest_ms)
+  if !(olders3() - before_jump == 2) { panic("notched wheel up after glide jump expected 2 chat.older (got \{olders3() - before_jump} first=\{l3.first.get()})") }
+
+  // Case 4: Notched mouse wheel up *during* an in-sight glide jump (taking over scroll mid-glide).
+  let l4 = long_chat()
+  let t4 = long_open(l4, desktop)
+  let olders4 = fn() { collections::arr_filter(l4.asked, fn(a) { a.starts_with("older") }).length() }
+  t4.wheel_phase(800.0, 400.0, -80.0, 4)
+  long_run(t4, l4, long_rest_ms)
+  let before_mid = olders4()
+  let mid_target = l4.first.get() + 20
+  sfbase::go_to(long_ref, mid_target.to_double())
+  ui::came_from_outside()
+  // Only advance one frame (mid-glide), then scroll up hard with notched mouse wheel.
+  long_frame(t4, l4)
+  for _ in 0..<12 {
+    t4.wheel_phase(800.0, 400.0, -160.0, 4)
+    long_run(t4, l4, 30.0)
+  }
+  long_run(t4, l4, long_rest_ms)
+  if !(olders4() - before_mid == 2 && l4.first.get() == 131) { panic("notched wheel up mid-glide expected 2 chat.older to first=131 (got \{olders4() - before_mid} first=\{l4.first.get()})") }
+
+  // Case 5: Capped window (`cap_max = 60`) where `chat.older` keeps `keys().length()` constant (trims `last` as `first`
+  // grows, and responds without setting `older == "reading"` like a local SQLite hit).
+  let (_, w5, h5, platform5) = desktop
+  new_run()
+  let l5 = long_chat()
+  let base5 = long_source(l5)
+  let cap_max = 60
+  let src5 = sfbase::Source::{ ..base5, call: fn(name, params, done) {
+    if name == "chat.older" {
+      let rows = match params {
+        codec::Json::Object(p) if collections::ordered_map_get_mapkey(p, "rows") is Some(codec::Json::Number(n, _)) => n.to_int()
+        _ => long_page
+      }
+      l5.asked.push("older \{rows}")
+      l5.held.push(fn() {
+        let nf = long_max(1, l5.first.get() - rows)
+        l5.first.set(nf)
+        if l5.last.get() - nf + 1 > cap_max {
+          l5.last.set(nf + cap_max - 1)
+        }
+        done(Ok((if (nf > 1) { codec::Json::True } else { codec::Json::False })))
+      })
+    } else {
+      (base5.call)(name, params, done)
+    }
+  } }
+  sfbase::open_chat(long_ref)
+  let t5 = ui::Tester::new(fn(c) { view(c, src5) }, tree=app_tree(src5), w=w5, h=h5, platform=platform5, begun=fn() {
+    sfbase::window_tall.v = h5
+  }, loc="src/sfapp/chat_window_wbtest.mbt:1185:11-1187:5@stillfail")
+  long_run(t5, l5, long_opened_ms)
+  let olders5 = fn() { collections::arr_filter(l5.asked, fn(a) { a.starts_with("older") }).length() }
+  // Scroll to the top and keep scrolling across multiple capped pages where `last - first + 1 == cap_max` stays fixed.
+  for _ in 0..<50 {
+    t5.wheel_phase(800.0, 400.0, -240.0, 4)
+    long_run(t5, l5, 40.0)
+  }
+  long_run(t5, l5, long_rest_ms)
+  if !(olders5() == 9 && l5.last.get() - l5.first.get() + 1 == cap_max && l5.first.get() == 1) {
+    panic("capped-window local-hit older fetches expected 9 fetches to first=1 (got asked=\{olders5()} first=\{l5.first.get()} last=\{l5.last.get()})")
+  }
+
+  // Case 6: `chat.older` replies `more: true` without advancing `first` (transient empty/stale reply while `keys().length()`
+  // is unchanged); after the `older_wait` backoff timer expires, reactive `asked_from` + `older_wait` must re-trigger
+  // `near_top` to retry `chat.older` automatically without any user scroll.
+  new_run()
+  let l6 = long_chat()
+  let base6 = long_source(l6)
+  let stale_once = signals::ref_new(true)
+  let src6 = sfbase::Source::{ ..base6, call: fn(name, params, done) {
+    if name == "chat.older" {
+      let rows = match params {
+        codec::Json::Object(p) if collections::ordered_map_get_mapkey(p, "rows") is Some(codec::Json::Number(n, _)) => n.to_int()
+        _ => long_page
+      }
+      l6.asked.push("older \{rows}")
+      l6.held.push(fn() {
+        if stale_once.v {
+          stale_once.v = false
+          // Promise `more: true` without moving `first` (exercises `wait_out` + reactive `asked_from`).
+          done(Ok(codec::Json::Object(collections::ordered_map_from_array([("more", codec::Json::True)]))))
+        } else {
+          let nf = long_max(1, l6.first.get() - rows)
+          l6.first.set(nf)
+          done(Ok((if (nf > 1) { codec::Json::True } else { codec::Json::False })))
+        }
+      })
+    } else {
+      (base6.call)(name, params, done)
+    }
+  } }
+  sfbase::open_chat(long_ref)
+  let t6 = ui::Tester::new(fn(c) { view(c, src6) }, tree=app_tree(src6), w=w5, h=h5, platform=platform5, begun=fn() {
+    sfbase::window_tall.v = h5
+  }, loc="src/sfapp/chat_window_wbtest.mbt:1220:11-1222:5@stillfail")
+  long_run(t6, l6, long_opened_ms)
+  let olders6 = fn() { collections::arr_filter(l6.asked, fn(a) { a.starts_with("older") }).length() }
+  t6.wheel_phase(800.0, 400.0, -2400.0, 4)
+  long_frame(t6, l6)
+  long_frame(t6, l6)
+  let after_stale = olders6()
+  if !(after_stale == 1 && l6.first.get() == 171) {
+    panic("expected 1 initial stale chat.older before backoff (got asked=\{after_stale} first=\{l6.first.get()})")
+  }
+  // Advance past the first backoff (`ask_again_ms(0) == 300ms`, `ask_again_ms(1) == 600ms`) with ZERO user scroll;
+  // retry must fire automatically once `asked_from` and `older_wait` clear.
+  long_run(t6, l6, 800.0)
+  if !(olders6() == 2 && l6.first.get() == 151) {
+    panic("backoff expiry did not re-trigger chat.older via reactive asked_from (got asked=\{olders6()} first=\{l6.first.get()})")
+  }
+}
+
+///|
+test "top older spinner spins only while view.older is reading, never while idle" {
+  let (_, w, h, platform) = long_screens[1]
+  new_run()
+  let older_state = signals::signal("")
+  let l = long_chat()
+  let base = long_source(l)
+  let src = sfbase::Source::{
+    ..base,
+    topic_read: fn(name, params) {
+      let raw = (base.topic_read)(name, params)
+      if name == "chat" {
+        match raw.value {
+          Some(codec::Json::Object(o)) => {
+            let st = older_state.get()
+            let m = o.copy()
+            m.set("older", codec::Json::String(st))
+            let extra = if st == "reading" { 1 } else { 0 }
+            sfbase::Topic::{ ..raw, value: Some(codec::Json::Object(m)), version: raw.version * 2 + extra }
+          }
+          _ => raw
+        }
+      } else {
+        raw
+      }
+    },
+    call: fn(name, params, done) {
+      // Hold `chat.older` without mutating `first` so the viewport stays pinned at the top `KOlder` row.
+      if name == "chat.older" {
+        l.asked.push("older-held")
+        l.held.push(fn() { done(Ok(codec::Json::Object(collections::ordered_map_from_array([("more", codec::Json::True)])))) })
+      } else {
+        (base.call)(name, params, done)
+      }
+    },
+  }
+  sfbase::open_chat(long_ref)
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=w, h=h, platform=platform, begun=fn() {
+    sfbase::window_tall.v = h
+  }, loc="src/sfapp/chat_window_wbtest_test.pion:1275:11-1277:5@stillfail")
+  long_run(t, l, long_opened_ms)
+  // Scroll all the way to the top so KOlder (at the top of the list) is visible in the viewport.
+  for _ in 0..<25 {
+    t.wheel_phase(800.0, 400.0, -240.0, 4)
+    long_frame(t, l)
+  }
+  long_run(t, l, 200.0)
+  let accent_spinner_lines_top = fn() {
+    let acc = sf::theme().p.accent
+    collections::arr_filter(t.drawn_lines(), fn(ln) { ln.5 == acc && ln.1 < 220.0 && ln.3 < 220.0 && (ln.2 - ln.0).abs() < 20.0 && (ln.3 - ln.1).abs() < 20.0 }).length()
+  }
+  // KOlder is visible at the top with `older == ""` (idle): zero top accent spinner lines.
+  let idle_lines = accent_spinner_lines_top()
+  if idle_lines != 0 {
+    panic("expected 0 top spinner lines when view.older is idle (got \{idle_lines})")
+  }
+  // Transition view.older -> "reading": spinner must appear in the top row.
+  older_state.set("reading")
+  long_run(t, l, 200.0)
+  let reading_lines = accent_spinner_lines_top()
+  if reading_lines == 0 {
+    panic("expected top spinner lines when view.older == reading (got 0)")
+  }
+  // Transition view.older -> "": spinner must disappear cleanly.
+  older_state.set("")
+  long_run(t, l, 200.0)
+  let back_lines = accent_spinner_lines_top()
+  if back_lines != 0 {
+    panic("expected 0 top spinner lines after view.older returns to idle (got \{back_lines})")
   }
 }

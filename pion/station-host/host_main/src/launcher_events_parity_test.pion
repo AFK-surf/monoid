@@ -5,6 +5,7 @@
 
 import "base_codec"
 import "host_shim"
+import "host_upkeep"
 import "station_common"
 import "station_sys"
 
@@ -30,7 +31,28 @@ fn le_cleanup(dir : String) -> Unit {
 
 let LE_HUNG_JSON : String = "{\"at\":1795091426000,\"kind\":\"node_hung_killed\",\"level\":\"error\",\"pid\":4242,\"version\":\"0.1.1000\",\"uptimeMs\":3600000,\"heartbeatTimeoutMs\":90000,\"healthAgeMs\":92000,\"rssBytes\":734003200,\"openFds\":812,\"heldMaxMs\":1200,\"front\":\"ok\",\"presenceOnline\":true,\"relayConflict\":false}"
 
-test "parity(launcher-events): each event is said once at its level, and the file is gone" {
+test "parity(launcher-events): launcher events keep the engine and retry delay and filter unknown fields" {
+  let ev = match launcher_event_of("{\"kind\":\"engine_self_heal_retry_failed\",\"engine\":\"pion\",\"delayMs\":1800000,\"unknown\":true}") {
+    Some(e) => e
+    None => panic("missing retry")
+  }
+  le_assert(station_common::json_str_field(ev.fields, "engine") == Some("pion"), "engine")
+  le_assert(station_common::json_int64_field(ev.fields, "delayMs") == Some(1800000L), "delayMs")
+  le_assert(base_codec::json_get(ev.fields, "unknown") is None, "unknown field")
+}
+
+test "parity(launcher-events): pre-ready crashes keep the startup duration and reason" {
+  let ev = match launcher_event_of("{\"kind\":\"node_crashed\",\"startMs\":60003,\"reason\":\"ready_timeout\"}") {
+    Some(e) => e
+    None => panic("missing crash")
+  }
+  le_assert(station_common::json_int64_field(ev.fields, "startMs") == Some(60003L), "startMs")
+  le_assert(station_common::json_str_field(ev.fields, "reason") == Some("ready_timeout"), "reason")
+  le_assert(base_codec::json_get(ev.fields, "uptimeMs") is None, "no uptime before ready")
+}
+
+test "parity(launcher-events): each event is said once at its level, and the file is gone" (w : World) {
+  station_sys::set_world(w)
   let data = le_tmp("once")
   let content = LE_HUNG_JSON + "\n{\"at\":1,\"kind\":\"front_gone\",\"level\":\"warn\",\"retries\":2}\n"
   le_assert(station_sys::write_file_atomic(data + "/run/launcher-events.jsonl", content.to_bytes()), "write events")
@@ -79,7 +101,8 @@ test "parity(launcher-events): each event is said once at its level, and the fil
   le_cleanup(data)
 }
 
-test "parity(launcher-events): no file or no run dir says nothing" {
+test "parity(launcher-events): no file or no run dir says nothing" (w : World) {
+  station_sys::set_world(w)
   let data = le_tmp("none")
   let n1 = report_launcher_events(data, fn(_ : String, _ : String, _ : base_codec::Json) -> Unit { panic("unexpected") })
   let n2 = report_launcher_events(data + "/missing", fn(_ : String, _ : String, _ : base_codec::Json) -> Unit { panic("unexpected") })
@@ -87,7 +110,8 @@ test "parity(launcher-events): no file or no run dir says nothing" {
   le_cleanup(data)
 }
 
-test "parity(launcher-events): malformed lines are passed over and file removed" {
+test "parity(launcher-events): malformed lines are passed over and file removed" (w : World) {
+  station_sys::set_world(w)
   let data = le_tmp("badlines")
   let body = "{\"at\":1,\"kind\":\"node_cra\n\n[1,2]\nnull\n{\"at\":2}\n{\"at\":3,\"kind\":\"handoff_failed\",\"level\":\"warn\",\"reason\":\"the new station exited with 1 before it was ready\"}\n"
   le_assert(station_sys::write_file_atomic(data + "/run/launcher-events.jsonl", body.to_bytes()), "write")
@@ -159,11 +183,49 @@ test "parity(launcher-events): field whitelist, hung diagnostics, and level fall
   }
 }
 
-test "parity(launcher-events): record_node_crash and report_node_crash once, 4000-char cap, whitelist, and invalid cleanup" {
+test "parity(launcher-events): engine circuit breaker fields are kept and the rest filtered" {
+  // Falling back to the last known good Pion: its version is said beside the one that tripped.
+  let prev = match launcher_event_of("{\"at\":1795091426000,\"kind\":\"engine_circuit_breaker_tripped\",\"level\":\"warn\",\"trippedAtMs\":1795091426000,\"reason\":\"stillfail-station-pion crashed 3 times within 300s (last: exited with 70)\",\"crashes\":[{\"atMs\":1795091400000,\"how\":\"exited with 70\",\"pid\":41}],\"fallbackEngine\":\"pion-prev\",\"pionVersion\":\"0.1.1\",\"pionStamp\":\"stamp-2\",\"fallbackPionVersion\":\"0.1.0\",\"fallbackPionStamp\":\"stamp-1\",\"home\":\"/Users/someone\",\"token\":\"secret\"}") {
+    Some(e) => e
+    None => panic("expected pion-prev breaker event")
+  }
+  le_assert(prev.level == "warn" && prev.kind == "engine_circuit_breaker_tripped", "pion-prev level/kind")
+  match prev.fields {
+    Obj(kvs) => le_assert(kvs.length() == 6, "pion-prev breaker has exact 6 whitelisted fields, got " + kvs.length().to_string())
+    _ => panic("expected pion-prev breaker object")
+  }
+  le_assert(station_common::json_str_field(prev.fields, "kind") == Some("engine_circuit_breaker_tripped"), "kind")
+  le_assert(station_common::json_int64_field(prev.fields, "at") == Some(1795091426000L), "at")
+  le_assert(station_common::json_str_field(prev.fields, "reason") == Some("stillfail-station-pion crashed 3 times within 300s (last: exited with 70)"), "reason")
+  le_assert(station_common::json_str_field(prev.fields, "pionVersion") == Some("0.1.1"), "pionVersion")
+  le_assert(station_common::json_str_field(prev.fields, "fallbackEngine") == Some("pion-prev"), "fallbackEngine")
+  le_assert(station_common::json_str_field(prev.fields, "fallbackPionVersion") == Some("0.1.0"), "fallbackPionVersion")
+  for name in ["level", "pionStamp", "fallbackPionStamp", "trippedAtMs", "crashes", "home", "token"] {
+    le_assert(base_codec::json_get(prev.fields, name) is None, name + " filtered")
+  }
+
+  // Straight to Node with no level written: a warning, and no fallback Pion version made up.
+  let node = match launcher_event_of("{\"at\":1795091426000,\"kind\":\"engine_circuit_breaker_tripped\",\"trippedAtMs\":1795091426000,\"reason\":\"stillfail-station-pion crashed 3 times within 300s (last: exited with 70)\",\"crashes\":[{\"atMs\":1795091400000,\"how\":\"exited with 70\",\"pid\":41}],\"fallbackEngine\":\"node\",\"pionVersion\":\"0.1.1\",\"pionStamp\":\"stamp-2\"}") {
+    Some(e) => e
+    None => panic("expected node breaker event")
+  }
+  le_assert(node.level == "warn" && node.kind == "engine_circuit_breaker_tripped", "node level defaults to warn")
+  match node.fields {
+    Obj(kvs) => le_assert(kvs.length() == 5, "node breaker has exact 5 whitelisted fields, got " + kvs.length().to_string())
+    _ => panic("expected node breaker object")
+  }
+  le_assert(station_common::json_str_field(node.fields, "pionVersion") == Some("0.1.1"), "node pionVersion")
+  le_assert(station_common::json_str_field(node.fields, "fallbackEngine") == Some("node"), "node fallbackEngine")
+  le_assert(base_codec::json_get(node.fields, "fallbackPionVersion") is None, "no fallbackPionVersion made up")
+  le_assert(base_codec::json_get(node.fields, "pionStamp") is None, "node pionStamp filtered")
+}
+
+test "parity(launcher-events): record_node_crash and report_node_crash once, 4000-char cap, whitelist, and invalid cleanup" (w : World) {
+  station_sys::set_world(w)
   let data = le_tmp("crash")
 
   // Record & report once.
-  record_node_crash(data, NodeCrash::{
+  host_upkeep::record_node_crash(data, host_upkeep::NodeCrash::{
     origin: "uncaughtException",
     error: "Error: boom\n    at x (main.js:1:1)",
     version: "0.1.1000",
@@ -189,7 +251,7 @@ test "parity(launcher-events): record_node_crash and report_node_crash once, 400
 
   // Fresh dir without run/ uses current pid and clock.
   let fresh = data + "/fresh"
-  record_node_crash(fresh, NodeCrash::{ origin: "fiberExit", error: "Exit.die", version: "0.1.2", pid: None, at: None })
+  host_upkeep::record_node_crash(fresh, host_upkeep::NodeCrash::{ origin: "fiberExit", error: "Exit.die", version: "0.1.2", pid: None, at: None })
   got = []
   le_assert(report_node_crash(fresh, fn(f : base_codec::Json) -> Unit { got.push(f) }), "fresh reported")
   le_assert(station_common::json_int64_field(got[0], "pid") == Some(host_shim::pid().to_int64()), "defaults to current pid")
@@ -207,7 +269,7 @@ test "parity(launcher-events): record_node_crash and report_node_crash once, 400
   // 4000-char cap.
   let sb = StringBuilder::new()
   for _ in 0..<10000 { sb.write_char('x') }
-  record_node_crash(data, NodeCrash::{ origin: "uncaughtException", error: sb.to_string(), version: "0.1.4", pid: Some(1), at: Some(1L) })
+  host_upkeep::record_node_crash(data, host_upkeep::NodeCrash::{ origin: "uncaughtException", error: sb.to_string(), version: "0.1.4", pid: Some(1), at: Some(1L) })
   got = []
   le_assert(report_node_crash(data, fn(f : base_codec::Json) -> Unit { got.push(f) }), "long crash reported")
   match base_codec::json_get(got[0], "error") {
@@ -222,5 +284,31 @@ test "parity(launcher-events): record_node_crash and report_node_crash once, 400
     le_assert(le_dir_entries(data + "/run").length() == 0, "bad file removed")
   }
 
+  le_cleanup(data)
+}
+
+test "actorWatch crash survives the next startup with its step and private mode" (w : World) {
+  station_sys::set_world(w)
+  let data = le_tmp("actor-watch")
+  let sb = StringBuilder::new()
+  sb.write_string("sessions actor: no round for 90 s, on a request (ConnectsChanged)")
+  for _ in 0..<4001 { sb.write_char('x') }
+  let msg = sb.to_string()
+  host_upkeep::record_node_crash(data, host_upkeep::NodeCrash::{
+    origin: "actorWatch", error: msg, version: "0.1.2", pid: None, at: None,
+  })
+  if station_sys::os_name() != "win32" {
+    match station_sys::stat_raw_err(data + "/run/node-crash.json") {
+      Ok(raw) => le_assert(raw.split("|")[6] == "384", "mode 0600")
+      Err(_) => panic("missing actor crash")
+    }
+  }
+  le_assert(report_node_crash(data, fn(f : base_codec::Json) -> Unit {
+    le_assert(station_common::json_str_field(f, "origin") == Some("actorWatch"), "origin")
+    le_assert(station_common::json_str_field(f, "version") == Some("0.1.2"), "version")
+    le_assert(station_common::json_str_field(f, "error") == Some(msg.slice(0, 4000)), "step and cap")
+    le_assert(station_common::json_int64_field(f, "pid") == Some(host_shim::pid().to_int64()), "pid")
+    le_assert(station_common::json_int64_field(f, "at").unwrap_or(0L) > 0L, "timestamp")
+  }), "startup parsed actor crash")
   le_cleanup(data)
 }

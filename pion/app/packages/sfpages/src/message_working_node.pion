@@ -48,20 +48,20 @@ struct AgentFace {
 fn working_said(a : sfbase::Agent, live : Option[codec::Json], offline? : Bool) -> ActivitySaid {
   // (its station offline: that, not a step it can no longer be said to take)
   if offline == Some(true) {
-    return ActivitySaid::{ key: "offline", words: sf::t("web-main.activity.offline"), mono: false, important: false }
+    return ActivitySaid::{ key: "offline", words: sf::t("web-main.activity.offline"), mono: true, important: false }
   }
   if a.cap_queued {
     let w = if a.status_text != "" { a.status_text } else { sf::t("android-chat.chat.waiting") }
-    return ActivitySaid::{ key: "queued", words: w, mono: false, important: true }
+    return ActivitySaid::{ key: "queued", words: w, mono: true, important: true }
   }
   match a.wait {
     Some((_, _, w)) =>
-    ActivitySaid::{ key: "wait", words: if w != "" { w } else { sf::t("web-main.activity.waiting") }, mono: false, important: true }
+    ActivitySaid::{ key: "wait", words: if w != "" { w } else { sf::t("web-main.activity.waiting") }, mono: true, important: true }
     Option::None => {
       let n = settings::field(settings::field(live, "activity"), "now")
       match settings::text(n, "text") {
-        "" => ActivitySaid::{ key: "busy", words: sf::t("web-main.activity.busy"), mono: false, important: false }
-        s => ActivitySaid::{ key: settings::text(n, "key"), words: s, mono: settings::flag(n, "mono"), important: settings::flag(n, "important") }
+        "" => ActivitySaid::{ key: "busy", words: sf::t("web-main.activity.busy"), mono: true, important: false }
+        s => ActivitySaid::{ key: settings::text(n, "key"), words: s, mono: true, important: settings::flag(n, "important") }
       }
     }
   }
@@ -104,8 +104,8 @@ let working_stuck_call_ms : Double = 900000.0
 /// What the clock of a turn under way says at the core's moment `now` (its turn from `since`; its step from `step`,
 /// the core's `activity.now.since`; when the turn last moved on, `moved`, the core's `lastProgressAt`; `call`, a call
 /// is what it does now): how long it may be stuck where nothing moved on for longer than its step may take (`stuck`:
-/// minutes), else the step's time beside the turn's where the step began a minute or more into the turn, else the
-/// turn's.
+/// minutes, never older than `since` so a previous turn's last entry or minute rounding cannot inflate it), else the
+/// step's time beside the turn's where the step began a minute or more into the turn, else the turn's.
 fn working_turn_clock(since : Double, step : Option[Double], moved : Option[Double], call : Bool, now : Double) -> (String, Bool) {
   let last = match (moved, step) {
     (Some(m), Some(st)) => Some(sf::dmax(m, st))
@@ -113,11 +113,14 @@ fn working_turn_clock(since : Double, step : Option[Double], moved : Option[Doub
     (Option::None, st) => st
   }
   match last {
-    Some(t) if now - t > (if call { working_stuck_call_ms } else { working_stuck_model_ms }) => {
-      let minutes = ((now - t) / 60000.0).floor().to_int()
-      return (sf::t("web-main.activity.stuck", args=[("minutes", minutes.to_string())]), true)
+    Some(t) => {
+      let t = sf::dmax(t, since)
+      if now - t > (if call { working_stuck_call_ms } else { working_stuck_model_ms }) {
+        let minutes = ((now - t) / 60000.0).floor().to_int()
+        return (sf::t("web-main.activity.stuck", args=[("minutes", minutes.to_string())]), true)
+      }
     }
-    _ => ()
+    Option::None => ()
   }
   match step {
     Some(st) if st >= since + 60000.0 && now >= st =>
@@ -145,15 +148,14 @@ fn working_offline_words(clock : String) -> String {
 // mbt-attr: #warnings("-unused_value")
 
 fn working_said_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, key : String, side : () -> Double, top : () -> Double, a : () -> sfbase::Agent, came : () -> Option[Double], steadies : ActivitySteadies, faces? : collections::OrderedMap[String, AgentFace], shows_at? : () -> Double) -> MessageRowNode {
+  let row = chat_row_view(v, here)
   let faces = match faces { Some(x) => x, None => collections::ordered_map_new() }
   let shows_at = match shows_at { Some(x) => x, None => fn() { -1.0 } }
 
   let live = fn() {
     sfbase::hold(src, sfbase::chat_scope(here.station, here.session), "live", ({ let pairs : Array[(String, codec::Json)] = [("station", codec::Json::String(here.station)), ("key", codec::Json::String(a().key))]; collections::ordered_map_from_array(pairs) })).get().value
   }
-  // (its station offline, as one value: what reads it runs again as that changes alone, not at each change of the view)
-  let offline = signals::computed(fn(_) { (here.view)().offline }, loc="src/sfpages/message_working_node.pion@stillfail")
-  let said = fn() { working_said(a(), live(), offline=offline.get()) }
+  let said = fn() { working_said(a(), live(), offline=(row.offline)()) }
   // (what it does now folded into its picture as a message of its agent's comes out of it, back once that is out:
   // agent_said_node's `out_of`, emit.mbt's Fold and Return; 1 shown)
   let fold = motion::Way::new(1.0)
@@ -208,17 +210,24 @@ fn working_said_node(v : view::View, src : sfbase::Source, here : MessageNodeHer
         }, loc="src/sfpages/message_working_node.pion@stillfail")
         // (what of the row its words have: the row's width less where they start, a stop that shows, its clock and the
         // gap before it)
+        let stop_visible = fn() {
+          !src.read_only &&
+          (sfbase::classic_on_station(here.station, "workingStop") || (sf::lit_in_node(area) && (here.view)().agents.length() > 1)) &&
+          !(row.offline)() &&
+          !(row.archived)() &&
+          !(row.moving)()
+        }
         let visible = fn() {
           let ml = if message_inline(here) { 0.0 } else { -sf::message_avatar_reach }
           let start = ml + ui::Space::S6.px() - 2.0 * ring_room + ui::Space::S2.px()
-          let stop = if (here.view)().agents.length() > 1 && sf::lit_in_node(area) {
+          let stop = if stop_visible() {
             ui::Space::S6.px() + ui::Space::S1.px()
           } else {
             0.0
           }
           sf::dmax(room.width() - start - stop - clock_w.get(), 0.0)
         }
-        sf::action_box_node(area, fn() { a().who + "：" + said().words }, fn(_) {
+        sf::action_box_node(area, fn() { sf::t("web-main.activity.whoSays", args=[("who", a().who), ("words", said().words)]) }, fn(_) {
           sfbase::open_detail(src, message_node_ref(here), signals::untracked(a).key)
         }, fn(line) {
           sf::style_node(line, fn() { if message_inline(here) { activity_line_narrow() } else { activity_line() } }, in_row=true, loc="src/sfpages/message_working_node.pion@stillfail")
@@ -279,7 +288,7 @@ fn working_said_node(v : view::View, src : sfbase::Source, here : MessageNodeHer
               ring_box.v = Some(ring)
               ring.over(.Is(true), loc="src/sfpages/message_working_node.pion@stillfail") |> ignore
               sf::style_node(ring, fn() { ring_room_style() }, loc="src/sfpages/message_working_node.pion@stillfail")
-              ring.pick(fn() { a().wait is Some(_) || a().cap_queued || offline.get() }, fn(k, waiting) {
+              ring.pick(fn() { a().wait is Some(_) || a().cap_queued || (row.offline)() }, fn(k, waiting) {
                 if waiting {
                   k.box(fn(w) { sf::style_node(w, fn() { ring_waiting() }, loc="src/sfpages/message_working_node.pion@stillfail") }, loc="src/sfpages/message_working_node.pion@stillfail") |> ignore
                 } else {
@@ -305,8 +314,8 @@ fn working_said_node(v : view::View, src : sfbase::Source, here : MessageNodeHer
             let had_clock_prev = signals::ref_new(true)
             // (its station offline: no clock going, what it does now as it was last heard, and when it last moved on, in
             // the clock's own place: no node more for it)
-            tail.pick(fn() { if offline.get() { Some((-1.0, Some(-1.0))) } else { working_clock_from(a()) } }, fn(k, from) {
-              if signals::untracked(fn() { offline.get() }) {
+            tail.pick(fn() { if (row.offline)() { Some((-1.0, Some(-1.0))) } else { working_clock_from(a()) } }, fn(k, from) {
+              if signals::untracked(fn() { (row.offline)() }) {
                 let words = fn() {
                   working_offline_words(settings::text(settings::field(settings::field(live(), "activity"), "now"), "lastProgressClock"))
                 }
@@ -374,7 +383,7 @@ fn working_said_node(v : view::View, src : sfbase::Source, here : MessageNodeHer
         // one of several agents: stopped alone from its row, under the pointer
         // (a mouse over its line or its stop: an old view's row hovered by any of its parts; at once, as the ⋯ at a
         // message's head: shown by where the hand is, no coming or going of its own)
-        area.show(fn() { (here.view)().agents.length() > 1 && sf::lit_in_node(area) && !src.read_only && !(here.view)().offline && !(here.view)().archived }, at_once=true, fn(s) {
+        area.show(stop_visible, at_once=true, fn(s) {
           working_stop_node(s, src, here, a)
         }, loc="src/sfpages/message_working_node.pion@stillfail")
       }, loc="src/sfpages/message_working_node.pion@stillfail")
@@ -389,22 +398,34 @@ fn working_said_node(v : view::View, src : sfbase::Source, here : MessageNodeHer
 /// pointer, its words in its tip; pressed, its turn asked to stop (session.stop). Read out a button.
 fn working_stop_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, a : () -> sfbase::Agent) -> Unit {
   let label = fn() { sf::t("web-main.activity.stop", args=[("who", a().who)]) }
+  // Share agent_stop_key / sfbase::doing with composer stopOnEmpty and Esc so pressing another stop entry deduplicates.
+  let stop_ref = sfbase::ChatRef::{ station: here.station, session: here.session, title: "", station_name: "" }
+  let stopping = fn() { sfbase::doing(agent_stop_key(stop_ref, a().key)) }
   sf::action_box_node(v, label, fn(_) {
-    sfbase::act(src, sf::t("web-pages.chat.stop"), "", "session.stop", codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(here.station)), ("key", codec::Json::String(signals::untracked(a).key))])), done=sf::t("web-pages.chat.stopAsked"))
+    let key = signals::untracked(a).key
+    let k = agent_stop_key(stop_ref, key)
+    guard !here_moving_refused(here) && !sfbase::doing(k) else { return }
+    sfbase::act(src, sf::t("web-pages.chat.stop"), k, "session.stop", codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(here.station)), ("key", codec::Json::String(key))])), done=sf::t("web-pages.chat.stopAsked"))
   }, fn(b) {
     let hot = fn() { sf::lit_node(b) }
     sf::style_node(b, fn() { if hot() { activity_stop_hot() } else { activity_stop() } }, loc="src/sfpages/message_working_node.pion@stillfail")
-    sf::icon_node(b, "stop", stop_icon, .By(fn() {
-      let p = sf::theme().p
-      if hot() {
-        p.text
+    b.pick(stopping, fn(at, on) {
+      if on {
+        sf::spinner_node(at, size=stop_icon, loc="src/sfpages/message_working_node.pion@stillfail") |> ignore
       } else {
-        p.muted
+        sf::icon_node(at, "stop", stop_icon, .By(fn() {
+          let p = sf::theme().p
+          if hot() {
+            p.text
+          } else {
+            p.muted
+          }
+        }), loc="src/sfpages/message_working_node.pion@stillfail")
+        |> ignore
       }
-    }), loc="src/sfpages/message_working_node.pion@stillfail")
-    |> ignore
+    }, loc="src/sfpages/message_working_node.pion@stillfail")
     sf::tip_node(here.tips, b, label) |> ignore
-  }, loc="src/sfpages/message_working_node.pion@stillfail")
+  }, disabled=stopping, loc="src/sfpages/message_working_node.pion@stillfail")
   |> ignore
 }
 

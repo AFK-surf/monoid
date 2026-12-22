@@ -38,6 +38,8 @@ struct ThreadRow {
   project : base_codec::Json
   project_locked : base_codec::Json
   tags : base_codec::Json
+  cloud_evicted_at : base_codec::Json
+  project_rev : base_codec::Json
   read_n : base_codec::Json
 }
 
@@ -70,7 +72,9 @@ fn thread_row_from_cursor(cur : sql_db::RowCursor) -> ThreadRow {
     project: cur.json(13),
     project_locked: cur.json(14),
     tags: cur.json(15),
-    read_n: cur.json(16),
+    cloud_evicted_at: cur.json(16),
+    project_rev: cur.json(17),
+    read_n: cur.json(18),
   }
 }
 
@@ -103,6 +107,8 @@ fn thread_row_from_map(r : Map[String, base_codec::Json]) -> ThreadRow {
     project: readops_core::field(r, "project"),
     project_locked: readops_core::field(r, "project_locked"),
     tags: readops_core::field(r, "tags"),
+    cloud_evicted_at: readops_core::field(r, "cloud_evicted_at"),
+    project_rev: readops_core::field(r, "project_rev"),
     read_n: readops_core::field(r, "read_n"),
   }
 }
@@ -112,6 +118,7 @@ struct ThreadSummary {
   thread : ThreadRow
   sessions : Array[readops_core::MemberBrief]
   last : base_codec::Json
+  revisions : Option[(base_codec::Json, base_codec::Json)]
   last_message : base_codec::Json
   read : base_codec::Json
   unread : base_codec::Json
@@ -165,7 +172,7 @@ fn read_thread_rows_streaming(
   extra_cond : String,
   params : Array[base_codec::Json],
 ) -> Result[Array[ThreadRow], sql_db::SqlError] {
-  let fast_base = "SELECT t.id, t.surface, t.channel, t.thread_ts, t.title, t.auto_title, t.created_by, t.created_at, t.home, t.hidden_at, t.hidden_by, t.shown_at, t.links, t.project, t.project_locked, t.tags, COALESCE(r.n, 0) AS read_n FROM threads t LEFT JOIN reads r ON r.thread = t.id AND r.viewer = ?1"
+  let fast_base = "SELECT t.id, t.surface, t.channel, t.thread_ts, t.title, t.auto_title, t.created_by, t.created_at, t.home, t.hidden_at, t.hidden_by, t.shown_at, t.links, t.project, t.project_locked, t.tags, t.cloud_evicted_at, t.project_rev, COALESCE(r.n, 0) AS read_n FROM threads t LEFT JOIN reads r ON r.thread = t.id AND r.viewer = ?1"
   let fast_sql = fast_base + where_clause + extra_cond
   let out : Array[ThreadRow] = []
   match db.each_row(fast_sql, params, fn(cur : sql_db::RowCursor) -> Unit {
@@ -196,6 +203,12 @@ fn read_thread_rows_streaming(
 /// When `require_cc` is true, verifies copy-destination readiness (`cc_missing_sessions`) immediately after
 /// reading lightweight thread memberships — before any bulk `entries`/`merged`/`letters`/`thread_people` scans —
 /// and returns the deduplicated chat session keys alongside the summaries.
+/// Without `include_archived` (all threads, `GET /threads?archived=0`), only the threads a live chat is in: not hidden,
+/// their home session (if any) not archived, and one of their sessions unarchived in the viewer's workspace (store.ts
+/// `listThreads` `includeArchived`; the same as `readops_chats` `put_away` and `sessions_live`), read from
+/// `sessions_live` so archived threads cost nothing.
+/// With `page` (all threads alone, `ThreadPage`), only the `THREAD_PAGE_MAX_ROWS` of the highest ids below its cursor
+/// are read and summed, by the id's index: `more` says whether others are left below them.
 fn list_threads(
   db : sql_db::Db,
   viewer : String,
@@ -203,9 +216,12 @@ fn list_threads(
   thread : Option[base_codec::Json],
   visible_to : Option[base_codec::Json],
   require_cc : Bool,
-) -> Result[(Array[ThreadSummary], Array[base_codec::Json]), readops_core::ReadError] {
+  include_archived : Bool,
+  page : Option[ThreadPage] = None,
+) -> Result[(Array[ThreadSummary], Array[base_codec::Json], Bool), readops_core::ReadError] {
   let where_ : Array[String] = []
   let args : Array[base_codec::Json] = [base_codec::json_str(viewer)]
+  let paged = page is Some(_) && thread is None && session is None
   match (thread, session) {
     (Some(t), _) => {
       where_.push("t.id = ?2")
@@ -215,22 +231,53 @@ fn list_threads(
       where_.push("t.id IN (SELECT thread FROM thread_sessions WHERE session = ?2)")
       args.push(base_codec::json_str(s))
     }
-    _ => ()
+    _ => {
+      let before = match page {
+        Some(p) => p.before
+        None => None
+      }
+      match before {
+        Some(b) => {
+          where_.push("t.id < ?2")
+          args.push(base_codec::json_int64(b))
+        }
+        None => ()
+      }
+    }
   }
+  // (the id's order and one row past the page: whether any is left below it)
+  let tail = if paged { " ORDER BY t.id DESC LIMIT " + (THREAD_PAGE_MAX_ROWS + 1).to_string() } else { "" }
   let where_clause = if where_.length() == 0 {
     ""
   } else {
     " WHERE " + host_shim::join_strings(where_, " AND ")
   }
   let and_ = if where_.length() == 0 { " WHERE " } else { " AND " }
+  let active_only = !include_archived && thread is None && session is None
+  let put_away_sql = "t.hidden_at IS NULL AND (t.home IS NULL OR NOT EXISTS (SELECT 1 FROM sessions hs WHERE hs.key = t.home AND hs.archived_at IS NOT NULL))"
+  // CROSS JOIN: the live sessions first (`sessions_live`, walked as a range of its `last_active_at`, which is never
+  // null: the live sessions alone), each one's threads by `thread_sessions_session`, never `thread_sessions` whole.
+  let live_sql = fn(ws : String) -> String {
+    "t.id IN (SELECT DISTINCT ts.thread FROM sessions visible_session CROSS JOIN thread_sessions ts ON ts.session = visible_session.key WHERE visible_session.archived_at IS NULL AND visible_session.last_active_at >= -9223372036854775808" +
+    ws +
+    ")"
+  }
   let rows = match visible_to {
     Some(v) => {
       let n = args.length()
-      let scope_sql = "EXISTS (SELECT 1 FROM thread_sessions visible_member\n      LEFT JOIN sessions visible_session ON visible_session.key = visible_member.session\n      WHERE visible_member.thread = t.id AND (visible_session.ws = ?" +
-      (n + 1).to_string() +
-      "\n        OR (?" +
-      (n + 2).to_string() +
-      " AND visible_session.ws IS NULL)))"
+      let scope_sql = if active_only {
+        put_away_sql +
+        " AND " +
+        live_sql(
+          " AND (visible_session.ws = ?" + (n + 1).to_string() + " OR (?" + (n + 2).to_string() + " AND visible_session.ws IS NULL))",
+        )
+      } else {
+        "EXISTS (SELECT 1 FROM thread_sessions visible_member\n      LEFT JOIN sessions visible_session ON visible_session.key = visible_member.session\n      WHERE visible_member.thread = t.id AND (visible_session.ws = ?" +
+        (n + 1).to_string() +
+        "\n        OR (?" +
+        (n + 2).to_string() +
+        " AND visible_session.ws IS NULL)))"
+      }
       let home = !readops_chats::mb_json_eq(
         readops_core::json_val_or_null(v, "home"),
         base_codec::json_bool(false),
@@ -241,19 +288,19 @@ fn list_threads(
       }
       vis_args.push(readops_core::json_val_or_null(v, "workspace"))
       vis_args.push(base_codec::json_num(if home { 1.0 } else { 0.0 }))
-      match read_thread_rows_streaming(db, where_clause, and_ + scope_sql, vis_args) {
+      match read_thread_rows_streaming(db, where_clause, and_ + scope_sql + tail, vis_args) {
         Ok(rs) => rs
         Err(e) => {
           if e.message.contains("no such column: visible_session.ws") {
             if !home {
-              return Ok(([], []))
+              return Ok(([], [], false))
             }
-            match read_thread_rows_streaming(
-              db,
-              where_clause,
-              and_ + "EXISTS (SELECT 1 FROM thread_sessions visible_member WHERE visible_member.thread = t.id)",
-              args,
-            ) {
+            let unscoped = if active_only {
+              put_away_sql + " AND " + live_sql("")
+            } else {
+              "EXISTS (SELECT 1 FROM thread_sessions visible_member WHERE visible_member.thread = t.id)"
+            }
+            match read_thread_rows_streaming(db, where_clause, and_ + unscoped + tail, args) {
               Ok(rs) => rs
               Err(e2) => return Err(readops_core::ReadError::Sql(e2))
             }
@@ -264,24 +311,33 @@ fn list_threads(
       }
     }
     None => {
-      match read_thread_rows_streaming(db, where_clause, "", args) {
+      let extra = (if active_only { and_ + put_away_sql + " AND " + live_sql("") } else { "" }) + tail
+      match read_thread_rows_streaming(db, where_clause, extra, args) {
         Ok(rs) => rs
         Err(e) => return Err(readops_core::ReadError::Sql(e))
       }
     }
   }
   if rows.length() == 0 {
-    return Ok(([], []))
+    return Ok(([], [], false))
+  }
+  let more = paged && rows.length() > THREAD_PAGE_MAX_ROWS
+  if more {
+    let _ = rows.pop()
   }
   let use_bulk = thread is None && session is None && rows.length() > 32
   let sessions_by_thread : Map[String, Array[readops_core::MemberBrief]] = Map::new()
+  let has_changes = readops_core::exists_in(db, "table", "attachment_changes")? &&
+  readops_core::one(db, "SELECT 1 FROM attachment_changes LIMIT 1", [])?.is_some()
   let visible_ids : Array[base_codec::Json] = []
   let mut visible_ids_param = base_codec::json_null()
-  if use_bulk {
+  if use_bulk || has_changes {
     for i in 0..<rows.length() {
       visible_ids.push(base_codec::json_str(rows[i].id_key_str))
     }
     visible_ids_param = readops_core::ids_json(visible_ids)
+  }
+  if use_bulk {
     match db.each_row(
       "SELECT ts.thread, ts.session, ts.connect, ts.joined_at FROM json_each(?1) j CROSS JOIN thread_sessions ts ON ts.thread = CAST(j.value AS INTEGER) ORDER BY ts.thread, ts.joined_at, ts.rowid",
       [visible_ids_param],
@@ -349,7 +405,7 @@ fn list_threads(
     }
   }
   let slack : Array[base_codec::Json] = [base_codec::json_str(viewer)]
-  match db.each_row("SELECT slack_user FROM identities WHERE viewer = ? ORDER BY at", [base_codec::json_str(viewer)], fn(cur : sql_db::RowCursor) -> Unit {
+  match db.each_row("SELECT slack_user FROM identities WHERE lower(viewer) = lower(?) ORDER BY at", [base_codec::json_str(viewer)], fn(cur : sql_db::RowCursor) -> Unit {
     slack.push(cur.json(0))
   }) {
     Ok(_) => ()
@@ -369,21 +425,6 @@ fn list_threads(
   let letters_last_by_thread : Map[String, Double] = Map::new()
   let kept_letters_by_thread : Map[String, Double] = Map::new()
   if use_bulk {
-    let chat_unread_args : Array[base_codec::Json] = []
-    let other_unread_args : Array[base_codec::Json] = []
-    if !legacy {
-      for i in 0..<rows.length() {
-        let row = rows[i]
-        let id_s = visible_ids[i]
-        let read_s = base_codec::json_str(readops_core::id_key(row.read_n))
-        let pair = base_codec::json_arr([id_s, read_s])
-        if row.is_chat {
-          chat_unread_args.push(pair)
-        } else {
-          other_unread_args.push(pair)
-        }
-      }
-    }
     match db.each_row(
       "SELECT j.value AS thread, (SELECT MAX(n) FROM entries WHERE thread = CAST(j.value AS INTEGER)) AS n FROM json_each(?1) j",
       [visible_ids_param],
@@ -405,8 +446,43 @@ fn list_threads(
       Err(e) => return Err(e)
     }
     if !legacy {
+      let chat_unread_args : Array[base_codec::Json] = []
+      let other_unread_args : Array[base_codec::Json] = []
+      for i in 0..<rows.length() {
+        let row = rows[i]
+        let read_num = readops_core::num(row.read_n)
+        let skip_by_last_entry = match last_entry_by_thread.get(row.id_key_str) {
+          None => true
+          Some(max_n) => readops_core::num(max_n) <= read_num
+        }
+        let skip_by_last_said = match last_said_by_thread {
+          Some(said_map) => {
+            match said_map.get(row.id_key_str) {
+              Some(msg) => {
+                match readops_core::json_val(msg, "n") {
+                  Some(base_codec::Json::Num(said_n, _)) => said_n <= read_num
+                  _ => false
+                }
+              }
+              None => false
+            }
+          }
+          None => false
+        }
+        if skip_by_last_entry || skip_by_last_said {
+          continue
+        }
+        let id_s = visible_ids[i]
+        let read_s = base_codec::json_str(readops_core::id_key(row.read_n))
+        let pair = base_codec::json_arr([id_s, read_s])
+        if row.is_chat {
+          chat_unread_args.push(pair)
+        } else {
+          other_unread_args.push(pair)
+        }
+      }
       let u_map : Map[String, base_codec::Json] = Map::new()
-      let unread_batch_sql = "SELECT json_extract(j.value, '$[0]') AS thread, (SELECT COUNT(*) FROM entries e WHERE e.thread = CAST(json_extract(j.value, '$[0]') AS INTEGER) AND e.n > CAST(json_extract(j.value, '$[1]') AS INTEGER) AND e.kind = 'message' AND e.letter IS NULL AND NOT (e.author_kind = 'person' AND e.author IN (SELECT value FROM json_each(?2)))) AS c FROM json_each(?1) j"
+      let unread_batch_sql = "SELECT json_extract(j.value, '$[0]') AS thread, (SELECT COUNT(*) FROM (SELECT 1 FROM entries e WHERE e.thread = CAST(json_extract(j.value, '$[0]') AS INTEGER) AND e.n > CAST(json_extract(j.value, '$[1]') AS INTEGER) AND e.kind = 'message' AND e.letter IS NULL AND NOT (e.author_kind = 'person' AND e.author IN (SELECT value FROM json_each(?2))) LIMIT 100)) AS c FROM json_each(?1) j"
       if chat_unread_args.length() > 0 {
         match db.each_row(unread_batch_sql, [readops_core::ids_json(chat_unread_args), own], fn(cur : sql_db::RowCursor) -> Unit {
           u_map.set(readops_core::id_key(cur.json(0)), cur.json(1))
@@ -461,6 +537,25 @@ fn list_threads(
     ) {
       Ok(_) => ()
       Err(e) => return Err(readops_core::ReadError::Sql(e))
+    }
+  }
+  // One indexed seek per visible log in the same snapshot as last. A station
+  // without corrections needs neither the seeks nor a second copy of the ids.
+  let revisions : Map[String, (base_codec::Json, base_codec::Json)] = Map::new()
+  if has_changes {
+    match db.each_row(
+      "SELECT j.value," +
+      " (SELECT MAX(rev) FROM attachment_changes WHERE thread = CAST(j.value AS INTEGER) AND letter = 0)," +
+      " (SELECT MAX(rev) FROM attachment_changes WHERE thread = CAST(j.value AS INTEGER) AND letter = 1) FROM json_each(?1) j",
+      [visible_ids_param],
+      fn(cur : sql_db::RowCursor) -> Unit {
+        if !cur.is_null(1) || !cur.is_null(2) {
+          revisions.set(readops_core::id_key(cur.json(0)), (cur.json(1), cur.json(2)))
+        }
+      },
+    ) {
+      Ok(_) => ()
+      Err(e) => return Err(readops_core::map_sql_err(e))
     }
   }
   let out : Array[ThreadSummary] = []
@@ -581,6 +676,7 @@ fn list_threads(
       thread: r,
       sessions: sessions,
       last: last,
+      revisions: revisions.get(tid_k),
       last_message: last_message,
       read: read,
       unread: unread,
@@ -590,6 +686,10 @@ fn list_threads(
       letters_last: letters_last,
       said_at: said_at,
     })
+  }
+  if paged {
+    // (a page goes by the id it is cut at, as it was read)
+    return Ok((out, wanted_cc, more))
   }
   Ok((
     readops_core::stable_sort(out, fn(a : ThreadSummary, b : ThreadSummary) -> Int {
@@ -605,6 +705,7 @@ fn list_threads(
       0
     }),
     wanted_cc,
+    false,
   ))
 }
 
@@ -621,7 +722,10 @@ fn shares_of(
   now : Double,
 ) -> Map[String, base_codec::Json] {
   let out : Map[String, base_codec::Json] = Map::new()
-  let rows = match db.all(readops_core::SHARES_OF_SQL, [readops_core::ids_json(str_array_to_json(ids))]) {
+  if ids.length() == 0 {
+    return out
+  }
+  let rows = match db.all(readops_core::SHARES_OF_SQL, [readops_core::key_set_json(ids)]) {
     Ok(rs) => rs
     Err(_) => return out
   }
@@ -632,6 +736,7 @@ fn shares_of(
       _ => []
     }
     let live : Array[base_codec::Json] = []
+    let mut shown_idle : Option[Double] = None
     for j in 0..<to.length() {
       let t = to[j]
       let ws = match readops_core::jget(Some(t), "workspace") {
@@ -642,7 +747,14 @@ fn shares_of(
         Some(js_json::JValue::Num(u)) => u
         _ => readops_core::num(readops_core::field(r, "at"))
       }
-      if now - used < 6.0 * 3600000.0 {
+      let idle_ms = match readops_core::jget(Some(t), "idleMs") {
+        Some(js_json::JValue::Num(v)) if v >= 0.0 && js_json::is_safe_integer(v) => v
+        _ => 6.0 * 3600000.0
+      }
+      if idle_ms == 0.0 || now - used < idle_ms {
+        if shown_idle.is_none() {
+          shown_idle = Some(idle_ms)
+        }
         let name = match readops_core::jget(Some(t), "name") {
           None => js_json::sanitize_str(ws)
           Some(js_json::JValue::Null) => js_json::sanitize_str(ws)
@@ -665,6 +777,7 @@ fn shares_of(
           ("write", base_codec::json_bool(readops_chats::mb_json_eq(readops_core::field(r, "write"), base_codec::json_num(1.0)))),
           ("by", readops_core::field(r, "by")),
           ("at", readops_core::field(r, "at")),
+          ("idleMs", base_codec::json_num(shown_idle.unwrap_or(6.0 * 3600000.0))),
           // (the one chat it gives, kept with it: share_of_thread shows it on that chat's page alone)
           ("thread", readops_core::field(r, "thread")),
         ]),
@@ -687,7 +800,7 @@ fn share_of_thread(share : Option[base_codec::Json], t : ThreadSummary) -> base_
   match get("thread") {
     base_codec::Json::Num(n, _) =>
     if n == t.thread.id_num {
-      base_codec::json_obj([("to", get("to")), ("write", get("write")), ("by", get("by")), ("at", get("at"))])
+      base_codec::json_obj([("to", get("to")), ("write", get("write")), ("by", get("by")), ("at", get("at")), ("idleMs", get("idleMs"))])
     } else {
       base_codec::json_null()
     }
@@ -874,6 +987,13 @@ fn listed_thread_json(t : ThreadRow) -> Array[(String, base_codec::Json)] {
     Some(ts) => v.push(("tags", ts))
     None => ()
   }
+  // Its chat let go to the cloud archive (store/cloud-archive.ts `cloudEvictInTx`): a device leaves it there rather
+  // than read it back in the background. Left out when on the disk.
+  match t.cloud_evicted_at {
+    base_codec::Json::Null => ()
+    _ => v.push(("cloudEvicted", base_codec::json_bool(true)))
+  }
+  readops_core::put_project_rev(v, Some(t.project_rev))
   v
 }
 
@@ -928,6 +1048,65 @@ fn cc_threads_preloaded(
   }
 }
 
+/// How many characters (code points) of its latest message a thread summary carries, as `firstText` does: lists show
+/// at most 200 of them, and one message of megabytes made `GET /threads` answers past the 16 MiB frame (2026-12-13).
+pub let THREAD_LAST_TEXT_CHARS : Int = 300
+
+/// How many characters of each quote's `text` and `comment` a thread summary's latest message carries.
+pub let THREAD_LAST_QUOTE_CHARS : Int = 200
+
+/// sessions.ts `boundedLastMessage`: a thread summary's latest message as lists need it, its `text` and its quotes'
+/// `text`/`comment` cut to their first characters (after a `<cmft-event>` row was made its display text), everything
+/// else (attachments, quotes' count and shape, who wrote it, when) as it is. `GET /entries` keeps the whole message.
+pub fn bounded_last_message(m : base_codec::Json) -> base_codec::Json {
+  let cut = fn(v : base_codec::Json, n : Int) -> base_codec::Json {
+    match v {
+      base_codec::Json::Str(s) => base_codec::json_str(readops_chats::take_chars(s, n))
+      other => other
+    }
+  }
+  match m {
+    base_codec::Json::Obj(fields) => {
+      let out : Array[(String, base_codec::Json)] = []
+      for i in 0..<fields.length() {
+        let (k, v) = fields[i]
+        if k == "text" {
+          out.push((k, cut(v, THREAD_LAST_TEXT_CHARS)))
+        } else if k == "quotes" {
+          match v {
+            base_codec::Json::Arr(qs) => {
+              let qo : Array[base_codec::Json] = []
+              for j in 0..<qs.length() {
+                match qs[j] {
+                  base_codec::Json::Obj(qf) => {
+                    let nq : Array[(String, base_codec::Json)] = []
+                    for x in 0..<qf.length() {
+                      let (qk, qv) = qf[x]
+                      if qk == "text" || qk == "comment" {
+                        nq.push((qk, cut(qv, THREAD_LAST_QUOTE_CHARS)))
+                      } else {
+                        nq.push((qk, qv))
+                      }
+                    }
+                    qo.push(base_codec::json_obj(nq))
+                  }
+                  other => qo.push(other)
+                }
+              }
+              out.push((k, base_codec::json_arr(qo)))
+            }
+            other => out.push((k, other))
+          }
+        } else {
+          out.push((k, v))
+        }
+      }
+      base_codec::json_obj(out)
+    }
+    other => other
+  }
+}
+
 /// sessions.ts `threadView`.
 fn thread_view(
   db : sql_db::Db,
@@ -954,6 +1133,13 @@ fn thread_view(
   }
   v.push(("sessions", base_codec::json_arr(sess_arr)))
   v.push(("last", t.last))
+  match t.revisions {
+    Some((entry, letter)) => {
+      if readops_core::num(entry) > 0.0 { v.push(("entryRevision", entry)) }
+      if readops_core::num(letter) > 0.0 { v.push(("letterRevision", letter)) }
+    }
+    None => ()
+  }
   let last_msg = match t.last_message {
     base_codec::Json::Null => base_codec::json_null()
     m => {
@@ -967,7 +1153,7 @@ fn thread_view(
         }
       }
       match readops_core::message_view(db, m, names) {
-        Ok(mv) => mv
+        Ok(mv) => bounded_last_message(mv)
         Err(e) => return Err(e)
       }
     }
@@ -1050,21 +1236,56 @@ fn thread_view(
   Ok(base_codec::json_obj(v))
 }
 
-/// sessions.ts `threadViews`: the threads of the viewer's workspace (of one session).
+/// The most threads a page of the list holds (GET /threads?page=), read one past it to know whether any is left.
+pub let THREAD_PAGE_MAX_ROWS : Int = 200
+/// The bytes a page of the list stops at (its rows' JSON): a page holds at least one thread, the rest only while
+/// they fit, so no answer comes near the 1 MB a device reads at once nor the Hub's 16 MiB frame.
+pub let THREAD_PAGE_TARGET_BYTES : Int = 524288
+
+/// A page of the list (sessions.ts `threadsPage`): the threads below `before` (none: from the newest), by their id,
+/// which never changes, so a thread written to between pages is neither read twice nor missed.
+pub struct ThreadPage {
+  before : Option[Int64]
+}
+
+/// A page's cursor as GET /threads?page= says it: a positive integer, the last id a page gave; anything else (the
+/// empty first page's too) reads from the newest.
+pub fn thread_page_of(text : String) -> ThreadPage {
+  let bs = text.to_bytes()
+  if bs.length() == 0 || bs.length() > 19 {
+    return ThreadPage::{ before: None }
+  }
+  for i in 0..<bs.length() {
+    if !is_ascii_digit(bs[i].to_int() & 0xFF) {
+      return ThreadPage::{ before: None }
+    }
+  }
+  match sql_db::parse_int64_strict(text) {
+    Some(n) if n > 0L => ThreadPage::{ before: Some(n) }
+    _ => ThreadPage::{ before: None }
+  }
+}
+
+/// sessions.ts `threadViews`: the threads of the viewer's workspace (of one session; only live chats' without
+/// `include_archived`). With `page`, the views of a page alone, cut where the next one would pass
+/// `THREAD_PAGE_TARGET_BYTES`, and the id the next page reads below (none at the end).
 fn thread_views(
   db : sql_db::Db,
   known : readops_core::Known,
   viewer : base_codec::Json,
   session : Option[String],
-) -> Result[Array[base_codec::Json], readops_core::ReadError] {
+  include_archived : Bool,
+  page : Option[ThreadPage] = None,
+) -> Result[(Array[base_codec::Json], Option[String]), readops_core::ReadError] {
   let email = match readops_core::json_val(viewer, "email") {
     Some(base_codec::Json::Str(e)) => e
     _ => ""
   }
-  let (visible, wanted) = match list_threads(db, email, session, None, Some(viewer), true) {
+  let (visible, wanted, more) = match list_threads(db, email, session, None, Some(viewer), true, include_archived, page=page) {
     Ok(vs) => vs
     Err(e) => return Err(e)
   }
+  let paged = page is Some(_) && session is None
   let use_bulk_views = visible.length() > 32
   let mut preloaded_sessions : Option[Map[String, readops_core::SessionBrief]] = None
   let mut preloaded_cc : Option[Map[String, Array[base_codec::Json]]] = None
@@ -1228,16 +1449,30 @@ fn thread_views(
   }
   let openers = readops_chats::openers_of(db, Some(opener_keys))
   let out : Array[base_codec::Json] = []
+  let mut bytes = 0
+  let mut cut = more
   for i in 0..<visible.length() {
     match thread_view(db, known, visible[i], shares, openers, preloaded_sessions, preloaded_cc) {
-      Ok(tv) => out.push(tv)
+      Ok(tv) => {
+        if paged {
+          let size = sql_db::stringify_json(tv).to_bytes().length()
+          if out.length() > 0 && bytes + size > THREAD_PAGE_TARGET_BYTES {
+            cut = true
+            break
+          }
+          bytes += size
+        }
+        out.push(tv)
+      }
       Err(e) => return Err(e)
     }
   }
-  Ok(out)
+  let next = if paged && cut && out.length() > 0 { Some(readops_core::js_text(visible[out.length() - 1].thread.id)) } else { None }
+  Ok((out, next))
 }
 
-/// sessions.ts `threads` (GET /threads?session=).
+/// sessions.ts `threads` (GET /threads?session=). With `page` (and no `session`), a page of the list:
+/// `{ "rows": [...], "next": "<id>" | null }`, as GET /chats?archived=1&page= answers (`readops_chats` `viewerrows`).
 pub fn thread_list_of(
   db : sql_db::Db,
   client : builders_core::ShellClient,
@@ -1250,16 +1485,34 @@ pub fn thread_list_of(
     Some(base_codec::Json::Str(s)) => Some(s)
     _ => None
   }
-  let views = match thread_views(
+  // `archived: false` (GET /threads?archived=0): only live chats' threads; anything else keeps them all.
+  let include_archived = match readops_core::json_val(args, "archived") {
+    Some(base_codec::Json::Bool(false)) => false
+    _ => true
+  }
+  let page = match readops_core::json_val(args, "page") {
+    Some(base_codec::Json::Str(p)) if session is None => Some(thread_page_of(p))
+    _ => None
+  }
+  let (views, next) = match thread_views(
     db,
     readops_core::Known::of(client, data, sep, ask),
     readops_core::json_val_or_null(args, "viewer"),
     session,
+    include_archived,
+    page=page,
   ) {
     Ok(vs) => vs
     Err(e) => return Err(e)
   }
-  Ok(base_codec::json_arr(views))
+  if page is None {
+    return Ok(base_codec::json_arr(views))
+  }
+  let next_json = match next {
+    Some(id) => base_codec::json_str(id)
+    None => base_codec::json_null()
+  }
+  Ok(base_codec::json_obj([("rows", base_codec::json_arr(views)), ("next", next_json)]))
 }
 
 /// sessions.ts `parseI64`: digits with a sign at most, within an i64.
@@ -1296,11 +1549,42 @@ pub fn parse_i64(text : String) -> Option[base_codec::Json] {
   }
 }
 
+/// True iff `ws` is `handed:<viewer.workspace>` with no row in `handed_over` (IM zero-file handovers where
+/// pre-handover history stays readable only on the source station).
+fn handed_no_row_visible(
+  db : sql_db::Db,
+  viewer : base_codec::Json,
+  session_key : String,
+  ws : base_codec::Json,
+) -> Result[Bool, readops_core::ReadError] {
+  if session_key == "" {
+    return Ok(false)
+  }
+  let raw_ws = match ws {
+    base_codec::Json::Str(w) => Some(w)
+    _ => None
+  }
+  let viewer_ws = match readops_core::json_val(viewer, "workspace") {
+    Some(base_codec::Json::Str(w)) => w
+    _ => ""
+  }
+  if !sql_db::handed_ws_matches(raw_ws, viewer_ws) {
+    return Ok(false)
+  }
+  match db.first("SELECT 1 FROM handed_over WHERE session = ? LIMIT 1", [base_codec::json_str(session_key)]) {
+    Ok(None) => Ok(true)
+    Ok(Some(_)) => Ok(false)
+    Err(e) if e.message.contains("no such table: handed_over") || e.message.contains("no such table: main.handed_over") => Ok(true)
+    Err(e) => Err(readops_core::ReadError::Sql(e))
+  }
+}
+
 /// store.ts `seesThread`.
 pub fn sees_thread_of(
   db : sql_db::Db,
   viewer : base_codec::Json,
   thread : base_codec::Json,
+  include_handed_no_row~ : Bool = false,
 ) -> Result[Bool, readops_core::ReadError] {
   let members = match db.all("SELECT * FROM thread_sessions WHERE thread = ? ORDER BY joined_at, rowid", [thread]) {
     Ok(rs) => rs
@@ -1312,8 +1596,18 @@ pub fn sees_thread_of(
   for i in 0..<members.length() {
     match readops_core::one(db, "SELECT * FROM sessions WHERE key = ?", [readops_core::field(members[i], "session")]) {
       Ok(Some(s)) => {
-        if readops_chats::sees(viewer, readops_core::field(s, "ws")) {
+        let ws = readops_core::field(s, "ws")
+        if readops_chats::sees(viewer, ws) {
           return Ok(true)
+        }
+        if include_handed_no_row {
+          let skey = match readops_core::field(s, "key") {
+            base_codec::Json::Str(k) => k
+            _ => ""
+          }
+          if handed_no_row_visible(db, viewer, skey, ws)? {
+            return Ok(true)
+          }
         }
       }
       Ok(None) => ()
@@ -1346,7 +1640,7 @@ pub fn thread_of(
   if !exists {
     return Err(readops_core::refused_coded(404, "unknown thread " + id, "station.refused.chat.gone"))
   }
-  let visible = match sees_thread_of(db, viewer, n) {
+  let visible = match sees_thread_of(db, viewer, n, include_handed_no_row=true) {
     Ok(b) => b
     Err(e) => return Err(e)
   }
@@ -1357,7 +1651,7 @@ pub fn thread_of(
     Some(base_codec::Json::Str(e)) => e
     _ => ""
   }
-  let (listed, _) = match list_threads(db, email, None, Some(n), None, false) {
+  let (listed, _, _) = match list_threads(db, email, None, Some(n), None, false, true) {
     Ok(ls) => ls
     Err(e) => return Err(e)
   }
@@ -1467,7 +1761,8 @@ pub fn session_page(
   let key = readops_core::js_text(readops_core::json_val_or_null(args, "key"))
   match readops_core::one(db, "SELECT * FROM sessions WHERE key = ?", [base_codec::json_str(key)]) {
     Ok(Some(row)) => {
-      if !readops_chats::sees(viewer, readops_core::field(row, "ws")) {
+      let ws = readops_core::field(row, "ws")
+      if !readops_chats::sees(viewer, ws) && !handed_no_row_visible(db, viewer, key, ws)? {
         return Err(readops_core::refused_coded(404, "unknown session " + key, "station.refused.chat.gone"))
       }
     }
@@ -1522,7 +1817,7 @@ pub fn session_page(
       Err(e) => return Err(e)
     }
   } else {
-    match db.all(readops_core::SESSION_JOBS_SQL, [base_codec::json_str(key)]) {
+    match db.all(readops_core::SESSION_JOBS_SQL, [base_codec::json_str(key), base_codec::json_int(readops_core::SESSION_JOBS_DEFAULT_LIMIT)]) {
       Ok(rs) => rs
       Err(e) => return Err(readops_core::ReadError::Sql(e))
     }
@@ -1543,8 +1838,8 @@ pub fn session_page(
     Ok(s) => s
     Err(e) => return Err(e)
   }
-  let threads = match thread_views(db, known, viewer, Some(key)) {
-    Ok(ts) => ts
+  let threads = match thread_views(db, known, viewer, Some(key), true) {
+    Ok((ts, _)) => ts
     Err(e) => return Err(e)
   }
   Ok(

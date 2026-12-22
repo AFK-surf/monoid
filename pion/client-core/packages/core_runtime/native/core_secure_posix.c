@@ -1,4 +1,4 @@
-// still.fail's `secure.*` for the Pion core on Linux (core_secure.h), as apps/mbui/src/host/linux_core.c keeps them:
+// still.fail's `secure.*` for the Pion core on Linux (core_secure.h), as host/linux_core.c keeps them:
 // in the desktop's Secret Service (libsecret: GNOME Keyring, KWallet) where one answers, each value a secret of its
 // own under fail.still.mbui.core.dir {dir, key, user}, or under linux_core.c's schema fail.still.mbui.core {key, user}
 // where linux_core.c kept it in its default directory (`kr_slot_for`);
@@ -49,7 +49,7 @@ static const char *refused(void) { return NULL; }
 // crash between the marker and the store). A key with linux_core.c's marker is kept where linux_core.c kept it in its
 // default directory (`$HOME/.local/share/fail.still.mbui/core`, by real path: the same item, so going back to the app
 // loses nothing). In any other directory, the shared items hold one for another directory, or for this one under
-// another XDG_DATA_HOME or MBUI_CORE_DATA. Either way it is refused (`kr_shared_holds`), never read as none.
+// another XDG_DATA_HOME or STILLFAIL_CORE_DATA. Either way it is refused (`kr_shared_holds`), never read as none.
 //
 // `slot`: NULL for linux_core.c's schema, else the `dir` attribute.
 
@@ -533,8 +533,8 @@ static int keyring_set(const char *dir, const char *key, int user, const uint8_t
   }
   int ok = !saved;
   if (ok) {
-    // (its product's name: MBUI_PRODUCT, monoid's apps; else still.fail)
-    const char *product = getenv("MBUI_PRODUCT");
+    // (its product's name: STILLFAIL_PRODUCT, monoid's apps; else still.fail)
+    const char *product = getenv("STILLFAIL_PRODUCT");
     const char *name = product && *product ? product : "still.fail";
     size_t ln = strlen(name) + 2 + strlen(key) + 1;
     char *label = (char *)malloc(ln);

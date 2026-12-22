@@ -29,7 +29,7 @@ struct Made {
 ///|
 /// The made-up chat open over Home, its calls kept in `calls` (draft.get answered by `kept`, the rest left waiting
 /// unless `answer` says).
-fn fake_core(calls : Array[Made], kept? : codec::Json, read_only? : Bool, now? : Double, over? : (String, sfbase::Topic) -> sfbase::Topic, made? : signals::Ref[Option[sfbase::Source]], ups? : collections::OrderedMap[String, codec::Json], platform? : Int, on_call? : (String, codec::Json) -> Unit) -> ui::Tester {
+fn fake_core(calls : Array[Made], kept? : codec::Json, read_only? : Bool, now? : Double, over? : (String, sfbase::Topic) -> sfbase::Topic, made? : signals::Ref[Option[sfbase::Source]], ups? : collections::OrderedMap[String, codec::Json], platform? : Int, on_call? : (String, codec::Json) -> Unit, corners_held? : Bool, begun? : () -> Unit) -> ui::Tester {
   let kept = match kept { Some(x) => x, None => codec::Json::Null }
   let read_only = match read_only { Some(x) => x, None => false }
   let now = match now { Some(x) => x, None => 0.0 }
@@ -91,7 +91,7 @@ fn fake_core(calls : Array[Made], kept? : codec::Json, read_only? : Bool, now? :
   }, now: fn() { now }, read_only: read_only }
   made.v = Some(src)
   sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" })
-  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=platform, loc="src/sfapp/composer_wbtest.mbt:85:11-85:99@stillfail")
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=platform, corners_held?=corners_held, begun?=begun, loc="src/sfapp/composer_wbtest.mbt:85:11-85:99@stillfail")
   // the chat pushed in over Home
   t.run_for(ui::move_most_ms)
   t

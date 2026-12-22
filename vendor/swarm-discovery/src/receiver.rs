@@ -1,5 +1,5 @@
 use crate::{sender::MdnsMsg, Peer, TxtData};
-use acto::{ActoCell, ActoRef, ActoRuntime};
+use acto::{ActoCell, ActoInput, ActoRef, ActoRuntime};
 use hickory_proto::{
     op::Message,
     rr::{DNSClass, Name, RData, RecordType},
@@ -17,17 +17,24 @@ pub struct ReceiverError {
 }
 
 pub async fn receiver(
-    _ctx: ActoCell<(), impl ActoRuntime>,
+    mut ctx: ActoCell<(), impl ActoRuntime>,
     service_name: Name,
     socket: Arc<UdpSocket>,
     target: ActoRef<MdnsMsg>,
 ) -> Result<(), ReceiverError> {
     let mut buf = [0; 1472];
     loop {
-        let (len, addr) = socket
-            .recv_from(&mut buf)
-            .await
-            .map_err(ReceiverError::from)?;
+        // stillfail: exit when the guardian drops our handle (e.g. RemoveInterface),
+        // otherwise the task stays blocked in recv_from forever and leaks the UdpSocket fd.
+        let (len, addr) = tokio::select! {
+            input = ctx.recv() => {
+                if matches!(input, ActoInput::NoMoreSenders) {
+                    return Ok(());
+                }
+                continue;
+            }
+            res = socket.recv_from(&mut buf) => res.map_err(ReceiverError::from)?,
+        };
         let msg = &buf[..len];
         tracing::trace!("received {} bytes from {}", len, addr);
         if let Some(msg) = handle_msg(msg, &service_name, addr.ip()) {

@@ -1,6 +1,7 @@
 import "base_codec"
 import "host_shim"
 import "station_common"
+import "station_sys"
 
 let RESCUE_TEST_ID : String = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
 
@@ -98,7 +99,8 @@ test "rescue: response reader caches expected length across chunks" {
   }
 }
 
-test "P1-3: rescue dial success and late connect close flow through front_link SSOT dispatch" {
+test "P1-3: rescue dial success and late connect close flow through front_link SSOT dispatch" (w : World) {
+  station_sys::set_world(w)
   let plane = stream_test_plane("/tmp/front-rescue-ssot", "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd", true)
   plane.net.endpoint = 9L
   let drain = fn() -> Unit {
@@ -156,8 +158,9 @@ test "P1-3: rescue dial success and late connect close flow through front_link S
   debug_assert(f.held.length() + f.queue.length() > held_before, "front conn.close queued for late handle")
 }
 
-test "P1-4: cold start on removed station flushes empty rescue trust snapshot to primary and bak" {
-  let dir = "/tmp/stillfail-rescue-cold-removed-" + host_shim::pid().to_string()
+test "P1-4: cold start on removed station flushes empty rescue trust snapshot to primary and bak" (w : World) {
+  station_sys::set_world(w)
+  let dir = station_sys::tmpdir() + "/stillfail-rescue-cold-removed-" + host_shim::pid().to_string()
   let rescue_dir = dir + "/rescue"
   let _ = station_sys::mkdir_mode(dir, mode=448)
   let _ = station_sys::mkdir_mode(rescue_dir, mode=448)

@@ -1,3 +1,4 @@
+import "station_sys"
 // Domain 8 production parity tests for:
 // - station/test/session-bindings-bounded.test.ts (40 vs 400 unrelated bindings O(1) VM-step invariance in session_list)
 // - station/test/session-list-scope-work.test.ts (all 4 archived x connect combinations + station-wide connect branch O(1) VM-step invariance)
@@ -313,7 +314,8 @@ test "parity(session-list-rows): production summaries.pion:590 EQP, viewer=null 
   db.close()
 }
 
-test "parity(session-list-search-audit): behind-cursor rowid move, ws mutation, bidirectional EXCEPT, restart resume, and SESSION_LIST_FIRST/NEXT EQP" {
+test "parity(session-list-search-audit): behind-cursor rowid move, ws mutation, bidirectional EXCEPT, restart resume, and SESSION_LIST_FIRST/NEXT EQP" (w : World) {
+  station_sys::set_world(w)
   let dir = scratch("d8-sl-audit")
   let path = dir + "/stillfail.db"
   let db1 = match sql_db::Db::create(path) { Ok(d) => d; Err(e) => panic("create: " + e.message) }

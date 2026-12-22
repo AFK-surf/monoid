@@ -77,13 +77,19 @@ async function connectStation(h: Harness, station: Awaited<ReturnType<typeof key
   return { status: 101, ws, frames, closed, ping };
 }
 
-async function enrollStation(h: Harness, owner: ReturnType<Harness["as"]>, workspace: string, name: string) {
-  const enrollment = (await (await owner("POST", `/v1/workspaces/${workspace}/enrollments`, { name })).json()) as any;
+async function enrollStation(h: Harness, owner: ReturnType<Harness["as"]>, workspace: string, name: string, opts?: { rig?: boolean }) {
+  const path = opts?.rig ? `/v1/workspaces/${workspace}/rigs/enrollments` : `/v1/workspaces/${workspace}/enrollments`;
+  const enrollment = (await (await owner("POST", path, { name })).json()) as any;
   const station = await key();
   const response = await h.fetch("/v1/stations/enroll", {
     method: "POST",
     headers: { "content-type": "application/json" },
-    body: JSON.stringify({ token: enrollment.token, station: station.id, signature: await station.sign(`stillfail-station-enroll-v1:${h.origin}:${enrollment.token}:${station.id}`) }),
+    body: JSON.stringify({
+      token: enrollment.token,
+      station: station.id,
+      signature: await station.sign(`stillfail-station-enroll-v1:${h.origin}:${enrollment.token}:${station.id}`),
+      ...(opts?.rig ? { rig: true } : {}),
+    }),
   });
   assert.equal(response.status, 200);
   return station;
@@ -430,11 +436,12 @@ test("a release out, as the repository's releasing workflows say, is told to eve
     assert.equal(await send(await token({}, "https://elsewhere.example")), 401);
     await expect(on, {}, "refused");
     assert.equal(await send(await token({})), 200);
+    assert.equal(await send(await token({ workflow_ref: "o/r/.github/workflows/beta-station.yml@refs/heads/main" })), 200);
     assert.equal(await send(await token({ workflow_ref: "o/r/.github/workflows/stable.yml@refs/heads/main" })), 200);
     // The repository renamed: known by its id, its workflows under the new name.
     assert.equal(await send(await token({ workflow_ref: "elsewhere/r/.github/workflows/pipeline.yml@refs/heads/main" })), 401);
     assert.equal(await send(await token({ repository: "o/renamed", workflow_ref: "o/renamed/.github/workflows/pipeline.yml@refs/heads/main" })), 200);
-    await expect(on, { alice: [{ type: "release" }, { type: "release" }, { type: "release" }], bob: [{ type: "release" }, { type: "release" }, { type: "release" }] }, "told");
+    await expect(on, { alice: [{ type: "release" }, { type: "release" }, { type: "release" }, { type: "release" }], bob: [{ type: "release" }, { type: "release" }, { type: "release" }, { type: "release" }] }, "told");
     assert.deepEqual(await (await h.object("DIRECTORY", "primary")).waiting(), [], "a hint, kept in no outbox");
   } finally {
     await h.close();
@@ -525,7 +532,11 @@ test("what a change tells is what reading again gives: the view by its versions,
       for (const l of Object.values(on)) await l.take();
       for (const [name, who] of Object.entries(members)) {
         for (const e of got[name]!.splice(0)) {
-          if (e.type === "workspaces" && e.entry) assert.deepEqual(e.entry, await listed(who), `${what}: ${name}'s entry of the list`);
+          if (e.type === "workspaces" && e.entry) {
+            assert.deepEqual(e.entry, await listed(who), `${what}: ${name}'s entry of the list`);
+            assert.equal(typeof e.entry.rev, "number", `${what}: ${name}'s list entry includes rev`);
+            assert.equal(e.entry.rev, (await read(who)).rev, `${what}: ${name}'s list entry rev matches WorkspaceView.rev`);
+          }
           if (e.type !== "workspace" || e.id !== w) continue;
           if (e.rev && held[name]?.rev === e.rev[0]) {
             held[name] = patched(held[name], e);
@@ -608,3 +619,61 @@ for (const [what, kept] of [["not JSON", "{not json"], ["a list not a list", JSO
     }
   });
 }
+
+test("DELETE /v1/workspaces/:id/stations/:st returns the updated WorkspaceView with rev and member scoping", async () => {
+  const h = await harness();
+  try {
+    const aliceToken = await h.login("alice");
+    const bobToken = await h.login("bob");
+    const alice = h.as(aliceToken);
+    const bob = h.as(bobToken);
+    const w = ((await (await alice("POST", "/v1/workspaces", { name: "Home" })).json()) as any).id as string;
+    assert.equal((await alice("POST", `/v1/workspaces/${w}/members`, { role: "member", emails: ["bob@example.test"] })).status, 200);
+    const station = await enrollStation(h, alice, w, "willow");
+    const rig = await enrollStation(h, bob, w, "build-box", { rig: true });
+
+    const beforeAlice = (await (await alice("GET", `/v1/workspaces/${w}`)).json()) as any;
+    assert.equal(beforeAlice.stations.length, 1);
+    assert.equal(beforeAlice.rigs.length, 1);
+    const listedBefore = ((await (await alice("GET", "/v1/me")).json()) as any).workspaces.find((x: any) => x.id === w);
+    assert.equal(listedBefore.rev, beforeAlice.rev);
+
+    // Owner removes full station: returns updated WorkspaceView without station_memberships.
+    const delRes = await alice("DELETE", `/v1/workspaces/${w}/stations/${station.id}`);
+    assert.equal(delRes.status, 200);
+    const delView = (await delRes.json()) as any;
+    assert.deepEqual(delView.stations, []);
+    assert.equal(delView.rigs.length, 1);
+    assert.equal(delView.station_memberships, undefined);
+    assert.equal(typeof delView.rev, "number");
+    assert.ok(delView.rev > beforeAlice.rev);
+    const afterAlice = (await (await alice("GET", `/v1/workspaces/${w}`)).json()) as any;
+    const { station_memberships: _, ...afterAliceNoMem } = afterAlice;
+    assert.deepEqual(delView, afterAliceNoMem);
+    const listedAfterDel = ((await (await alice("GET", "/v1/me")).json()) as any).workspaces.find((x: any) => x.id === w);
+    assert.equal(listedAfterDel.rev, delView.rev);
+
+    // Repeat DELETE is idempotent and still returns the current WorkspaceView.
+    const repeatRes = await alice("DELETE", `/v1/workspaces/${w}/stations/${station.id}`);
+    assert.equal(repeatRes.status, 200);
+    assert.deepEqual(await repeatRes.json(), afterAliceNoMem);
+
+    // Non-manager rig owner removes their own rig: returns member-scoped WorkspaceView omitting empty rigs.
+    const rigDelRes = await bob("DELETE", `/v1/workspaces/${w}/stations/${rig.id}`);
+    assert.equal(rigDelRes.status, 200);
+    const rigDelView = (await rigDelRes.json()) as any;
+    assert.equal(rigDelView.role, "member");
+    assert.equal(rigDelView.rigs, undefined);
+    assert.equal(rigDelView.station_memberships, undefined);
+    assert.equal(rigDelView.l4es, undefined);
+    assert.equal(rigDelView.provision_keys, undefined);
+    assert.equal(rigDelView.operator_provision, undefined);
+    assert.deepEqual(rigDelView.invitations, []);
+    assert.deepEqual(rigDelView.added, []);
+    assert.ok(rigDelView.rev > delView.rev);
+    const afterBob = (await (await bob("GET", `/v1/workspaces/${w}`)).json()) as any;
+    assert.deepEqual(rigDelView, afterBob);
+  } finally {
+    await h.close();
+  }
+});

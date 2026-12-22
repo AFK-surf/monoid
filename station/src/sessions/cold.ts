@@ -441,6 +441,7 @@ export class ColdRooms implements ColdStorage {
     const files: string[] = [];
     for (const each of located.paths) {
       const [path, runtime] = typeof each === "string" ? [each, located.runtime] : [each.path, each.runtime];
+      if (runtime === "mar") continue; // The runtime owns segment sealing and recovery.
       // (its directory gone since it was located: nothing of it to find, the others still are)
       const parent = await realpath(dirname(path)).catch((error: NodeJS.ErrnoException) => {
         if (error.code === "ENOENT") return null;

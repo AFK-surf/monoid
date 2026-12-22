@@ -32,6 +32,25 @@ pub struct MessageNodeHere {
 }
 
 ///|
+/// Whether the chat `here` is goes to another station now (its view's `moving`) or its move is asked: read only till it
+/// is there, nothing of it offered to be changed.
+fn here_moving(here : MessageNodeHere) -> Bool {
+  (here.view)().moving is Some(_) || sfbase::chat_move_asked(here.station, here.session)
+}
+
+///|
+/// At a press's moment, whether the chat `here` is goes to another station now: refused, said so (what was shown before
+/// it began is pressed no more).
+fn here_moving_refused(here : MessageNodeHere) -> Bool {
+  if signals::untracked(fn() { here_moving(here) }) {
+    sfbase::moving_refused_said()
+    true
+  } else {
+    false
+  }
+}
+
+///|
 /// How a picture of a chat being shared (publish.mbt) draws its messages' files: in the picture itself (`taking`),
 /// else on the page that shares it. `file`: file `a` of message `ts`, as its message draws it (`draw`), in `parent`;
 /// `viz`: a page of HTML `a` placed in message `ts`'s words, in `parent`, its card drawn by `card` where it is not
@@ -132,7 +151,9 @@ fn person_avatar_node(v : view::View, src : sfbase::Source, here : MessageNodeHe
 
 ///|
 /// A name over its message (message_name's) in `v`: `name` in the accent's ink, 240 at most, cut short past it; one of
-/// the chat's agents' (`agent`) opens its history beside the chat, another chat's agent's (`from`, its link) that chat;
+/// the chat's agents' (`agent`) opens its history beside the chat (its model picker under it with 实验性功能's
+/// `agentClickModel` on, its card then opened by no rest: message_agent_card_node), another chat's agent's (`from`, its
+/// link) that chat;
 /// underlined then while the hand is on it (lit_node), and as wide as a press's least room less its head's gap at
 /// least (its words at its start); one of the chat's agents' with its card over it, as over its picture (agent_hover's:
 /// message_agent_card_node). Each as it changes: one that comes to be of the chat's agents after its row was made (the
@@ -147,7 +168,9 @@ fn message_name_node(v : view::View, src : sfbase::Source, here : MessageNodeHer
     sf::style_node(b, fn() { msg_name_room }, loc="src/sfpages/message_head_node.pion@stillfail")
     let press = fn() {
       let a = signals::untracked(agent)
-      if a != "" {
+      if a != "" && signals::untracked(fn() { sfbase::agent_click_model_feature.get() }) {
+        open_session_model_picker(src, message_node_ref(here), a, .Node(b))
+      } else if a != "" {
         sfbase::open_detail(src, message_node_ref(here), a)
       } else {
         sfbase::open_link(signals::untracked(from))
@@ -173,7 +196,7 @@ fn message_name_node(v : view::View, src : sfbase::Source, here : MessageNodeHer
     b.says(.By(fn() { if goes() { Some(view::said(view::Role::Link, label=name())) } else { Option::None } }), loc="src/sfpages/message_head_node.pion@stillfail") |> ignore
     b.box(fn(w) {
       w
-      .words_runs(.By(fn() { [text::span(name(), underline=goes() && sf::lit_node(b))] }), loc="src/sfpages/message_head_node.pion@stillfail")
+      .words_runs(.By(fn() { [text::span(name(), underline=sf::lit_node(b) && goes())] }), loc="src/sfpages/message_head_node.pion@stillfail")
       .words_look(.By(fn() { ui::style_words(msg_name) }), loc="src/sfpages/message_head_node.pion@stillfail")
       .ink(.By(fn() { if sf::comma_look() { sf::theme().p.text } else { ui::style_ink(msg_name) } }), loc="src/sfpages/message_head_node.pion@stillfail")
       .cuts(.Is(true), loc="src/sfpages/message_head_node.pion@stillfail")
@@ -243,7 +266,7 @@ fn elsewhere_route_node(v : view::View, s : () -> sfbase::Elsewhere) -> Unit {
     |> ignore
     let failed_shown = signals::signal(signals::untracked(fn() { s().failed }))
     r.reacts(fn() { s().failed }, at_start=false, fn(on) {
-      if view::answering_now() || !signals::untracked(ui::app_visible) {
+      if view::answering_now() || !signals::untracked(ui::this_window_visible) {
         failed_shown.set(on)
       } else {
         view::transition(within=r.transitions_root(), fn() { failed_shown.set(on) })

@@ -222,6 +222,8 @@ test "P2-7: jobs_page_node renders topic error message instead of stuck loading 
 }
 
 test "P2-8: Drive drag Replace surfaces drive.remove error and never invokes drive.rename" {
+  // The error toast below uses the raw key, even after another test installed the app catalog.
+  sf::set_words(sf::default_words)
   sf::presenters_reset()
   sfbase::reset()
   files_reset()
@@ -344,20 +346,14 @@ test "P1-16: Hub Feishu QR scan polling re-arms past 3s on identical waiting res
   let t = ui::Tester::new(fn(_) { () }, tree=fn(root) {
     sf::presented_nodes(root, loc="src/sfpages/prb_pages_wbtest_test.pion@stillfail")
   }, w=600.0, h=700.0, loc="src/sfpages/prb_pages_wbtest_test.pion@stillfail")
-  hub_new_dialog(core, here)
+  let d = hub_new_dialog(base_src, core, here, "feishu")
   t.run_for(motion::dialog_ms)
   t.frame()
-  t.tap_text("Slack")
+  // (the scan's step: its code asked of the Hub as it opens)
+  hub_go_way(d)
   t.run_for(motion::dialog_ms)
-  t.frame()
-  t.tap_text(hub_kind_name("feishu"))
-  t.frame()
-  t.tap_text(sf::t("web-pages.connect.hub.manual"))
+  hub_go_scan(d)
   t.run_for(motion::dialog_ms)
-  t.frame()
-  t.tap_text(sf::t("web-pages.connect.hub.scan"))
-  t.frame()
-  t.tap_text(sf::t("web-pages.connect.hub.showQr"))
   t.frame()
   t.run_for(hub_scan_poll_ms + 50.0)
   if polls.v != 1 {

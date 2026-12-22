@@ -72,6 +72,7 @@ fn wt_live_run_git(
     "GIT_COMMITTER_EMAIL=lin@example.com",
     "GIT_COMMITTER_DATE=1700000000 +0000",
     "GIT_TERMINAL_PROMPT=0",
+    "GIT_CONFIG_PARAMETERS='core.fsync=none' 'gc.auto=0'",
   ]
   match extra_env {
     Some(m) => {
@@ -293,6 +294,8 @@ fn wt_live_ops_fs() -> station_ops::OpsFs {
         None => Err(station_ops::FsErr::NotFound)
       }
     },
+    read_range: fn(p : String, at : Int64, len : Int64) -> Result[Bytes, station_ops::FsErr] { station_ops::ops_read_range_native(p, at, len) },
+    append_bytes: fn(p : String, data : Bytes, mode : Int) -> Result[Unit, station_ops::FsErr] { station_ops::ops_append_native(p, data, mode) },
     rotate_in_place_native: None,
   }
 }
@@ -357,37 +360,52 @@ fn wt_live_ports(caller_cwd : String, use_native_cow : Bool) -> station_cli::Cli
     }),
     is_executable: Some(fn(p : String) -> Bool { station_sys::is_executable(p) }),
     warm_os: None,
+    with_worktree_lock: Some(fn(path : String, f : () -> Result[Unit, String]) -> Result[Unit, String] {
+      station_ops::with_file_lock(path, f, attempts=1500)
+    }),
   }
 }
 
 fn wt_live_init_repo(repo : String) -> (String, String, String) {
-  debug_assert(station_sys::mkdir_p(repo + "/in"), "mkdir in")
-  debug_assert(station_sys::mkdir_p(repo + "/out/b"), "mkdir out/b")
-  debug_assert(station_sys::mkdir_p(repo + "/other"), "mkdir other")
-  let _ = wt_live_git(repo, ["init", "-b", "main"])
-  debug_assert(station_sys::write_file_atomic(repo + "/root.txt", "root-v1\n".to_bytes()), "root.txt")
-  debug_assert(station_sys::write_file_atomic(repo + "/in/a.txt", "in-a-v1\n".to_bytes()), "in/a.txt")
-  let big = Bytes::new(96 * 1024)
-  for i in 0..<big.length() { big[i] = 0x55.to_byte() }
-  debug_assert(station_sys::write_file_atomic(repo + "/in/big.bin", big), "in/big.bin")
-  debug_assert(station_sys::write_file_atomic(repo + "/out/a.txt", "out-a-v1\n".to_bytes()), "out/a.txt")
-  debug_assert(station_sys::write_file_atomic(repo + "/out/b/x.txt", "out-b-x-v1\n".to_bytes()), "out/b/x.txt")
-  debug_assert(station_sys::write_file_atomic(repo + "/other/z.txt", "other-z-v1\n".to_bytes()), "other/z.txt")
-  let _ = wt_live_git(repo, ["add", "."])
-  let _ = wt_live_git(repo, ["commit", "-m", "c1"])
-  let c1 = wt_live_git(repo, ["rev-parse", "HEAD"])
-
-  debug_assert(station_sys::write_file_atomic(repo + "/in/a.txt", "in-a-v2\n".to_bytes()), "in/a.txt v2")
-  debug_assert(station_sys::write_file_atomic(repo + "/out/a.txt", "out-a-v2\n".to_bytes()), "out/a.txt v2")
-  let _ = wt_live_git(repo, ["add", "."])
-  let _ = wt_live_git(repo, ["commit", "-m", "c2"])
-  let c2 = wt_live_git(repo, ["rev-parse", "HEAD"])
-
-  debug_assert(station_sys::write_file_atomic(repo + "/root.txt", "root-v3\n".to_bytes()), "root.txt v3")
-  let _ = wt_live_git(repo, ["add", "."])
-  let _ = wt_live_git(repo, ["commit", "-m", "c3"])
-  let c3 = wt_live_git(repo, ["rev-parse", "HEAD"])
-  (c1, c2, c3)
+  debug_assert(station_sys::mkdir_p(repo), "mkdir repo")
+  let _ = wt_live_git(repo, ["init", "-q", "-b", "main"])
+  let big_len = 96 * 1024
+  let big = Bytes::new(big_len)
+  for i in 0..<big_len { big[i] = 0x55.to_byte() }
+  let head =
+  "commit refs/heads/main\n" +
+  "author Test <lin@example.com> 1700000000 +0000\n" +
+  "committer Test <lin@example.com> 1700000000 +0000\n" +
+  "data 2\nc1\n" +
+  "M 100644 inline root.txt\ndata 8\nroot-v1\n\n" +
+  "M 100644 inline in/a.txt\ndata 8\nin-a-v1\n\n" +
+  "M 100644 inline out/a.txt\ndata 9\nout-a-v1\n\n" +
+  "M 100644 inline out/b/x.txt\ndata 11\nout-b-x-v1\n\n" +
+  "M 100644 inline other/z.txt\ndata 11\nother-z-v1\n\n" +
+  "M 100644 inline in/big.bin\ndata " + big_len.to_string() + "\n"
+  let tail =
+  "\n\n" +
+  "commit refs/heads/main\n" +
+  "author Test <lin@example.com> 1700000000 +0000\n" +
+  "committer Test <lin@example.com> 1700000000 +0000\n" +
+  "data 2\nc2\n" +
+  "M 100644 inline in/a.txt\ndata 8\nin-a-v2\n\n" +
+  "M 100644 inline out/a.txt\ndata 9\nout-a-v2\n\n\n" +
+  "commit refs/heads/main\n" +
+  "author Test <lin@example.com> 1700000000 +0000\n" +
+  "committer Test <lin@example.com> 1700000000 +0000\n" +
+  "data 2\nc3\n" +
+  "M 100644 inline root.txt\ndata 8\nroot-v3\n\n\n"
+  let stream = wt_live_concat([head.to_bytes(), big, tail.to_bytes()])
+  match wt_live_run_git(repo, ["fast-import", "--quiet"], None, Some(stream)) {
+    Ok(r) if r.exit_code == 0 => ()
+    Ok(r) => panic("fast-import failed (" + r.exit_code.to_string() + "): " + r.stderr.to_string())
+    Err(e) => panic("fast-import spawn failed: " + e)
+  }
+  let _ = wt_live_git(repo, ["checkout", "-q", "-f", "main"])
+  let revs = wt_live_git(repo, ["rev-list", "--reverse", "main"]).split("\n")
+  debug_assert(revs.length() == 3, "expected 3 commits, got " + revs.length().to_string())
+  (revs[0].trim(), revs[1].trim(), revs[2].trim())
 }
 
 fn wt_live_walk_tree(dir : String, rel : String, out : Map[String, Bytes], keys : Array[String]) -> Unit {
@@ -427,10 +445,7 @@ fn wt_live_assert_identical(a : String, b : String, label : String) -> Unit {
     debug_assert(k == keys_b[i], label + ": visible file set mismatch at " + k)
     let ba = map_a.get(k).unwrap_or(Bytes::new(0))
     let bb = map_b.get(k).unwrap_or(Bytes::new(0))
-    debug_assert(ba.length() == bb.length(), label + ": byte length mismatch for " + k)
-    for j in 0..<ba.length() {
-      debug_assert(ba[j] == bb[j], label + ": byte mismatch for " + k)
-    }
+    debug_assert(ba == bb, label + ": byte mismatch for " + k)
   }
   let sparse_a = match wt_live_run_git(a, ["config", "--get", "core.sparseCheckout"], None, None) {
     Ok(r) if r.exit_code == 0 => r.stdout.to_string().trim()
@@ -455,7 +470,8 @@ fn wt_live_list_gens(cow_dir : String) -> Array[String] {
   out
 }
 
-test "worktree-cow live: same-commit hit, cross-commit reuse, auto-promotion, and >2 generation eviction" {
+test "worktree-cow live: same-commit hit, cross-commit reuse, auto-promotion, and >2 generation eviction" (w : World) {
+  station_sys::set_world(w)
   let raw_base = station_sys::tmpdir() + "/wt-cow-live-basic-" + station_sys::random_hex(6).unwrap_or("0")
   debug_assert(station_sys::mkdir_p(raw_base), "mkdir base")
   let base = station_sys::realpath(raw_base).unwrap_or(raw_base)
@@ -507,7 +523,8 @@ test "worktree-cow live: same-commit hit, cross-commit reuse, auto-promotion, an
   let _ = wt_live_remove_tree(base)
 }
 
-test "worktree-cow live: Sparse x Full 4 quadrants match native git worktree add byte-for-byte without mutating sparse source" {
+test "worktree-cow live: Sparse x Full 4 quadrants match native git worktree add byte-for-byte without mutating sparse source" (w : World) {
+  station_sys::set_world(w)
   let raw_base = station_sys::tmpdir() + "/wt-cow-live-quad-" + station_sys::random_hex(6).unwrap_or("0")
   debug_assert(station_sys::mkdir_p(raw_base), "mkdir quad base")
   let base = station_sys::realpath(raw_base).unwrap_or(raw_base)
@@ -515,14 +532,21 @@ test "worktree-cow live: Sparse x Full 4 quadrants match native git worktree add
   let ports = wt_live_ports(base, use_cow)
   let env : Map[String, String] = Map::new()
 
+  let tpl_repo = base + "/q-tpl"
+  let (tpl_c1, tpl_c2, _tpl_c3) = wt_live_init_repo(tpl_repo)
   let setup = fn(name : String, sparse : Bool) -> (String, String, String) {
     let repo = base + "/" + name
-    let (c1, c2, _c3) = wt_live_init_repo(repo)
+    let copied = if use_cow {
+      station_sys::clone_tree(tpl_repo, repo).is_ok()
+    } else {
+      wt_live_copy_tree_fallback(tpl_repo, repo).is_ok()
+    }
+    debug_assert(copied, "clone quadrant template " + name)
     if sparse {
       let _ = wt_live_git(repo, ["sparse-checkout", "init", "--cone"])
       let _ = wt_live_git(repo, ["sparse-checkout", "set", "in", "out/b"])
     }
-    (repo, c1, c2)
+    (repo, tpl_c1, tpl_c2)
   }
 
   // Quadrant 1: full <- full
@@ -586,7 +610,8 @@ test "worktree-cow live: Sparse x Full 4 quadrants match native git worktree add
   let _ = wt_live_remove_tree(base)
 }
 
-test "worktree-cow live: -b/-B CoW fast path and 0-flag checkout mode (existing, DWIM, 1-arg, detached remote)" {
+test "worktree-cow live: -b/-B CoW fast path and 0-flag checkout mode (existing, DWIM, 1-arg, detached remote)" (w : World) {
+  station_sys::set_world(w)
   let raw_base = station_sys::tmpdir() + "/wt-cow-live-branch-" + station_sys::random_hex(6).unwrap_or("0")
   debug_assert(station_sys::mkdir_p(raw_base), "mkdir branch base")
   let base = station_sys::realpath(raw_base).unwrap_or(raw_base)
@@ -685,7 +710,8 @@ test "worktree-cow live: -b/-B CoW fast path and 0-flag checkout mode (existing,
   let _ = wt_live_remove_tree(base)
 }
 
-test "worktree-cow live: production native same_cloneable_volume + clone_tree wiring matches filesystem CoW capability" {
+test "worktree-cow live: production native same_cloneable_volume + clone_tree wiring matches filesystem CoW capability" (w : World) {
+  station_sys::set_world(w)
   let raw_base = station_sys::tmpdir() + "/wt-cow-live-native-" + station_sys::random_hex(6).unwrap_or("0")
   debug_assert(station_sys::mkdir_p(raw_base), "mkdir native base")
   let base = station_sys::realpath(raw_base).unwrap_or(raw_base)
@@ -734,6 +760,9 @@ test "worktree-cow live: production native same_cloneable_volume + clone_tree wi
     }),
     is_executable: base_ports.is_executable,
     warm_os: None,
+    with_worktree_lock: Some(fn(path : String, f : () -> Result[Unit, String]) -> Result[Unit, String] {
+      station_ops::with_file_lock(path, f, attempts=1500)
+    }),
   }
   let repo = base + "/repo"
   let (c1, c2, _c3) = wt_live_init_repo(repo)

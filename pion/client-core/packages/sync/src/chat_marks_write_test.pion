@@ -1,0 +1,135 @@
+import "base_codec"
+import "effect"
+import "sql"
+import "sqlite_shell"
+import "store"
+import "views"
+
+test "marks projection uses the first position and last value of each selected key" {
+  let doc = base_codec::json_obj([
+    ("title", base_codec::json_str("first")),
+    ("opened", base_codec::json_arr([base_codec::json_str(om_repeat("x", 30720))])),
+    ("thread", nr_json("1.2345678901234567")),
+    ("other", base_codec::json_int(12)),
+    ("title", base_codec::json_str("中é\n\"\\\u{0}")),
+    ("agents", nr_json("[{\"x\":-0,\"v\":1.25}]")),
+  ])
+  for v in [doc, nr_json("{}"), nr_json("[-0]"), nr_json("null"), base_codec::json_str("é")] {
+    mt_must(store::chat_marks_slim_from_json(v) == store::chat_marks_slim_json(base_codec::json_stringify(v)), "projection bytes")
+  }
+}
+
+fn cmw_payload(i : Int, at : Int64, unread : Bool) -> base_codec::Json {
+  let row = ctu_base_payload(last_active=at, unread=Some(unread), thread=i, session="s" + i.to_string(), client_key="key" + i.to_string())
+  let id = j_set_field(row, "id", base_codec::json_str("c" + i.to_string()))
+  let big = j_set_field(id, "opened", base_codec::json_arr([base_codec::json_obj([("id", base_codec::json_str(om_repeat("x", 30720)))])]))
+  if i % 3 == 0 { return j_set_field(j_set_field(big, "tone", base_codec::json_null()), "asks", base_codec::json_int(1)) }
+  j_set_field(big, "tone", base_codec::json_str(if i % 3 == 1 { "alert" } else { "done" }))
+}
+
+fn cmw_check(db : sql::Sql, st : String, n : Int) -> Unit {
+  let station = base_codec::json_str(st)
+  let rows = mt_rows_p(db, "SELECT id, last_active, json, unread FROM chat WHERE station = ? AND archived = 0 AND coalesce(led, 0) = 0 AND (tone IS NOT NULL OR asks = 1)", [station])
+  mt_must(rows.length() == n && cmr_count(db) == n, "one persisted row per mark")
+  for c in rows {
+    let kept = mt_rows_p(db, "SELECT json, last_active, unread FROM chat_marks_row WHERE station = ? AND id = ?", [station, c[0]])
+    mt_must(kept.length() == 1 && sql::col_text(kept[0], 0) == store::chat_marks_slim_json(sql::col_text(c, 2)) &&
+      sql::col_int64(kept[0], 1) == sql::col_int64(c, 1) && base_codec::json_stringify(kept[0][2]) == base_codec::json_stringify(c[3]), "same JSON, activity and unread")
+  }
+}
+
+fn cmw_cold(db : sql::Sql, s : sqlite_shell::SqliteShell) -> Unit {
+  let only = Some(fn(st : String) -> Bool { st == cv2_st(1) })
+  db.verified_tables.remove(store::CHAT_MARKS_ROW)
+  let all = cv2_whole(db, views::MarksMemo::new())
+  let one = mbb_marks(db, views::MarksMemo::new(), false, allow=only)
+  let summary = cv2_project(db, views::MarksMemo::new(), None)
+  db.verified_tables.set(store::CHAT_MARKS_ROW, true)
+  let at = s.ran.length()
+  let full = views::MarksMemo::new()
+  let single = views::MarksMemo::new()
+  mt_must(cv2_whole(db, full) == all && mbb_marks(db, single, false, allow=only) == one, "whole and single station parity")
+  mt_must(pcs_asked(s, at, s.ran.length(), views::MARKS_MANY) == 1 && pcs_asked(s, at, s.ran.length(), views::MARKS_ONE) == 1, "both indexed paths")
+  let _ = pcb_ok(full.flush_marks_rows(db))
+  let _ = pcb_ok(single.flush_marks_rows(db))
+  let _ = cms_fill(db)
+  let points = views::MarksMemo::new()
+  let before = s.ran.length()
+  mt_must(cms_project(db, points, keys=["chat:" + cv2_st(1) + "/c1"]) == summary, "summary parity")
+  mt_must(pcs_asked(s, before, s.ran.length(), views::MARKS_POINTS) == 1, "read by key")
+  let _ = pcb_ok(points.flush_marks_rows(db))
+  mt_must(pcs_asked(s, at, s.ran.length(), views::MARKS_MISSES) == 0 && co_ran(s, at, "INSERT INTO chat_marks_row") == 0, "no miss or deferred fill")
+}
+
+test "marks are readable inside a burst and stay current through targeted and full writes" {
+  let (db, s) = mbb_open("marks-write")
+  cmr_index(db)
+  mbb_roster(db, OPS_WS, "Core", 2)
+  let st = cv2_st(1)
+  let docs = StationSearches::new(fn() -> Unit {})
+  let put = fn(row : base_codec::Json, n : Int) -> Unit {
+    let b = sql::Burst::new(db)
+    let _ = pcb_ok(upsert_chat_change_in_burst(b, st, row, docs, need_counts=views::CountRead::Window(false)))
+    cmw_check(db, st, n)
+    let _ = pcb_ok(b.commit())
+  }
+  for i in 1..<4 { put(cmw_payload(i, 1000L, true), i) }
+  cmw_cold(db, s)
+  let from = s.ran.length()
+  put(cmw_payload(1, 2000L, false), 3)
+  mt_must(ctu_has_any_targeted(ctu_ran_slice(s, from)), "targeted update")
+  cmw_cold(db, s)
+  let next = j_set_field(cmw_payload(1, 3000L, true), "title", base_codec::json_str("new title"))
+  let start = s.ran.length()
+  put(j_set_field(next, "agents", nr_json("[{\"key\":\"new\",\"process\":\"idle\"}]")), 3)
+  mt_must(ctu_has_insert_chat(ctu_ran_slice(s, start)), "full upsert")
+  cmw_cold(db, s)
+  s.dispose()
+}
+
+test "shared batch fills every mark and dropping the live row clears it before archive" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let core = csb_core(rt, s, "marks-write-shared")
+  cmr_index(core.db)
+  let shared = fn(i : Int) -> String { base_codec::json_stringify(cmw_payload(i, 1000L, true)) }
+  let _ = pcb_ok(core.events.apply_sse_batch([csh_shared(shared(1)), csh_shared(shared(2)), csh_shared(shared(3))]))
+  cmw_check(core.db, TS_ST, 3)
+  let at = s.ran.length()
+  let _ = pcb_ok(core.events.apply_sse_batch([csh_ev("chat-shared-removed", "{\"id\":\"c1\"}")]))
+  let _ = ctu_upsert(core, TS_ST, cmw_payload(1, 2000L, true), replace=true)
+  cmw_check(core.db, TS_ST, 2)
+  mt_must(co_ran(s, at, "INSERT INTO chat_marks_row") == 0, "archived row stays out")
+  s.dispose()
+}
+
+test "unmarked, led, archived and unverified writes skip marks and rollback restores both tables" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let core = ctu_core(rt, s, "marks-write-skip")
+  let db = core.db
+  cmr_index(db)
+  let marked = ctu_base_payload(unread=Some(true))
+  let skip = fn(row : base_codec::Json) -> Unit {
+    let at = s.ran.length()
+    let _ = ctu_upsert(core, TS_ST, row)
+    mt_must(cmr_count(db) == 0 && co_ran(s, at, "INSERT INTO chat_marks_row") == 0, "no write attempted")
+  }
+  skip(ctu_base_payload(archived_obj=Some(base_codec::json_bool(true))))
+  for row in [ctu_base_payload(), ctu_base_payload(led=true, unread=Some(true))] {
+    skip(row)
+    let _ = ctu_upsert(core, TS_ST, marked)
+    cmw_check(db, TS_ST, 1)
+    skip(row)
+  }
+  db.verified_tables.remove(store::CHAT_MARKS_ROW)
+  skip(marked)
+  db.verified_tables.set(store::CHAT_MARKS_ROW, true)
+  let before = ctu_snapshot_state(db, TS_ST, 0, "c-1")
+  let b = sql::Burst::new(db)
+  let _ = pcb_ok(upsert_chat_change_in_burst(b, TS_ST, ctu_base_payload(unread=Some(true), title="temporary"), core.station_searches))
+  cmw_check(db, TS_ST, 1)
+  b.rollback()
+  mt_must(cmr_count(db) == 0 && ctu_snapshot_state(db, TS_ST, 0, "c-1") == before, "atomic rollback")
+  s.dispose()
+}

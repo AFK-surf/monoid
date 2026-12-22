@@ -23,7 +23,7 @@ struct KtFixture {
 }
 
 fn kt_fixture() -> KtFixture {
-  let data = "/tmp/host-upkeep-kt-" + station_sys::random_hex(8).unwrap_or(clock_monotonic_us().to_string())
+  let data = station_sys::tmpdir() + "/host-upkeep-kt-" + station_sys::random_hex(8).unwrap_or(clock_monotonic_us().to_string())
   let batch = S3_BATCH
   let log_dir = data + "/replica/own/w1/" + GEN + "/log"
   debug_assert(station_sys::mkdir_p(log_dir), "mkdir log")
@@ -71,14 +71,14 @@ fn kt_keeper(f : KtFixture, seen : Array[String]) -> (base_codec::Json, Option[B
   }
 }
 
-fn kt_level(f : KtFixture, head : station_replica::Head, ask : (base_codec::Json, Option[Bytes]) -> Result[host_mesh::PeerAnswer, Failed], include : Bool) -> Unit {
+fn kt_level(f : KtFixture, head : station_replica::Head, ask : (base_codec::Json, Option[Bytes]) -> Result[host_mesh::PeerAnswer, Failed], include : Bool, chat~ : Bool = false, originals~ : Bool = true) -> Unit {
   match level_place_with(
     f.data, "w1", head, None,
     fn(_ : Array[String]) -> Result[Map[String, String], String] { Ok(f.paths) },
     fn(_ : Known, _ : Int) -> Unit { () },
     ask,
     fn(h : station_replica::Head) -> Result[Option[Map[String, Int64]], String] { Ok(h.transcript_files) },
-    include_transcripts=include,
+    include_transcripts=include,chat=chat,include_attachments=originals,
   ) {
     Ok(Level(_, _, _)) => ()
     Ok(Behind) => panic("behind")
@@ -90,7 +90,8 @@ fn kt_has(root : String, hash : String) -> Bool { is_file_under(root, "w1/" + OR
 
 fn kt_clean(f : KtFixture) -> Unit { let _ = remove_tree_under_root(f.data, f.data) }
 
-test "a keeper gets the chats' files and whole heads; the same source's S3 target with transcripts gets the chunks" {
+test "a keeper gets the chats' files and whole heads; the same source's S3 target with transcripts gets the chunks" (w : World) {
+  station_sys::set_world(w)
   let f = kt_fixture()
   let head = kt_head(f, 2L)
   let seen : Array[String] = []
@@ -110,23 +111,24 @@ test "a keeper gets the chats' files and whole heads; the same source's S3 targe
   let client = station_replica::S3Client::new(target, fn() -> Int64 { 1700000000000L },
     fn(method : String, url : String, _h : Map[String, String], _b : Bytes) -> Result[station_replica::S3HttpResponse, String] {
       if method == "PUT" { puts.push(url.slice(url_base.length(), url.length())); return test_s3_reply(200, Bytes::new(0)) }
-      if url.contains("list-type=2") { return test_s3_reply(200, "<ListBucketResult></ListBucketResult>".to_bytes()) }
+      if url.contains("list-type=2") { return test_s3_reply(200, "<ListBucketResult><IsTruncated>false</IsTruncated></ListBucketResult>".to_bytes()) }
       test_s3_reply(404, Bytes::new(0))
   })
   let known = match list_s3(client, base) { Ok(k) => k; Err(e) => panic(e.why) }
-  let level = S3Level::{ client: client, key: key, base: base, stop: host_runtime::CancelToken::new() }
+  let level = S3Level::{ client: client, key: key, base: base, stop: host_runtime::CancelToken::new(), sink: None }
   match level_s3(level, f.data, head, known, fn(_ : Array[String]) -> Result[Map[String, String], String] { Ok(f.paths) }, fn(_ : Int64) -> Unit { () }) {
     Ok(_) => ()
     Err(e) => panic(e.why)
   }
   for c in [f.c1, f.c2] {
-    let object = base + "files/" + station_replica::s3_file_tag(key, c) + ".enc"
+    let object = station_replica::cas_key(target.prefix,key,"w1",ORIGIN,c)
     debug_assert(puts.contains(object), "S3 got chunk " + c)
   }
   kt_clean(f)
 }
 
-test "a keeper that held an older Pion sender's chunks lets them go, keeping the chats' files and other generations'" {
+test "a keeper that held an older Pion sender's chunks lets them go, keeping the chats' files and other generations'" (w : World) {
+  station_sys::set_world(w)
   let f = kt_fixture()
   // (an older generation there names c2)
   let old_tf : Map[String, Int64] = Map::new()
@@ -165,7 +167,7 @@ test "a backup's requests are counted by what the plane says each carried, by ki
         Some(x) => { let _ = x.sent.fetch_add(sent); let _ = x.recv.fetch_add(recv); x.path.store(path) }
         None => debug_assert(sent == 0 && recv == 0, "an uncounted request has no meter")
       }
-      if ok { Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([]), None)) } else { Err(Failed::{ why: "cut", unreached: true }) }
+      if ok { Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([]), None)) } else { Err(Failed::{ refused: false, why: "cut", unreached: true }) }
     }
   }
   let mut now = 1000L
@@ -194,4 +196,57 @@ test "a backup's requests are counted by what the plane says each carried, by ki
   // (what is left said as the station stops)
   let _ = sent_ask(m, "sync", OTHER, put, at, say, carried(5, 1, 1, true))
   debug_assert(m.due(now).length() == 0 && m.due(now, all=true).length() == 1, "all of it as it stops")
+}
+
+test "a keeper replaces the last batch with a later empty head but skips an unused generation" (w : World) {
+  station_sys::set_world(w)
+  let f = kt_fixture()
+  let seen : Array[String] = []
+  let ask = kt_keeper(f, seen)
+  let unused = test_head(0L, [], Map::new())
+  debug_assert(!publishable_head(unused), "nothing exported yet")
+  let first = kt_head(f, 2L)
+  debug_assert(publishable_head(first), "first copy")
+  kt_level(f, first, ask, false)
+  let last = station_replica::Head::{ ..test_head(3L, [], Map::new()), chats:0, messages:0 }
+  debug_assert(publishable_head(last) && head_said(last) != head_said(first), "new head after a fold")
+  kt_level(f, last, ask, false)
+  let gen = kept_held(f.root, "w1", ORIGIN).gens[0]
+  let kept = match gen.head { Some(h) => h; None => panic("no head") }
+  debug_assert(kept.to == 3L && kept.batches.length() == 0 && gen.batches.length() == 0, "last batch gone")
+  debug_assert(!kt_has(f.root, f.att), "last file gone")
+  kt_clean(f)
+}
+
+test "chat keeper takes only lightweight files and upgrading on LAN adds originals and transcripts" (w : World) {
+  station_sys::set_world(w)
+  let f = kt_fixture()
+  let base = kt_head(f,2L)
+  let light : Map[String,Int64] = Map::new()
+  let preview = "preview".to_bytes()
+  let hash = crypto::sha256_hex(preview)
+  f.paths.set(hash,f.data+"/preview")
+  debug_assert(station_sys::write_file_atomic(f.paths[hash],preview),"preview")
+  light.set(hash,7L)
+  let h = station_replica::Head::{..base,light_files:Some(light)}
+  let inner = kt_keeper(f,[])
+  let ask = fn(r : base_codec::Json,b : Option[Bytes]) -> Result[host_mesh::PeerAnswer,Failed] {
+    if jstr(r,"method") == "replica.held" {
+      let fields = base_codec::json_obj([("heads",base_codec::json_arr([base_codec::json_str("light")]))])
+      return Ok(host_mesh::PeerAnswer::of(fields,Some(base_codec::json_stringify(held_json(kept_held(f.root,"w1",ORIGIN))).to_bytes())))
+    }
+    inner(r,b)
+  }
+  kt_level(f,h,ask,false,chat=true)
+  debug_assert(kt_has(f.root,hash) && !kt_has(f.root,f.att) && !kt_has(f.root,f.c1),"only preview")
+  let partial = kept_held(f.root,"w1",ORIGIN)
+  kt_level(f,h,ask,true,originals=false)
+  debug_assert(!kt_has(f.root,f.att) && kt_has(f.root,f.c1),"history only")
+  kt_level(f,h,ask,true)
+  debug_assert(kt_has(f.root,f.att) && kt_has(f.root,f.c2),"complete")
+  debug_assert(!holds_all_kept(kept_held(f.root,"w1",ORIGIN),partial),"no downgrade")
+  let reduced = station_replica::Head::{..h,to:3L,light_files:None}
+  kt_level(f,reduced,ask,false,chat=true)
+  debug_assert(!kt_has(f.root,hash) && kt_has(f.root,f.att),"drop deleted preview but retain the live original on downgrade")
+  kt_clean(f)
 }

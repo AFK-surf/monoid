@@ -1,0 +1,147 @@
+// `sent_elsewhere_of` reads its chat's agents' details (and, where one says no summary, its listed one) together:
+// what it notes and shows is what reading each alone gave, in as many statements for six agents as for two. On real
+// SQLite (`sqlite_shell`).
+
+import "base_codec"
+import "views"
+import "effect"
+import "sql"
+import "sqlite_shell"
+import "store"
+
+let EMS_WS : String = "ws-ems"
+let EMS_ST : String = "ws-ems/st"
+
+fn ems_must(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("elsewhere_many_test failed: " + msg)
+  }
+}
+
+fn ems_ok[T](res : sql::SqlResult[T]) -> T {
+  match res {
+    sql::SqlResult::Ok(v) => v
+    sql::SqlResult::Err(e) => panic("sql error: " + e.message)
+  }
+}
+
+fn ems_core(rt : effect::Runtime, s : sqlite_shell::SqliteShell, name : String) -> ClientCore {
+  seed_empty_account(s, name)
+  let h = ems_ok(store::open_account_db(s.sh, name))
+  let tr = StationTransport::{
+    request_k: fn(_m, _path, _hs, _b, k) -> Unit {
+      k(effect::Exit::Succeeded(HttpReply::{ status: 404, headers: [], body: "{}".to_bytes() }))
+    },
+    stream_k: fn(_p, _h, _c, k) -> Unit { k(effect::Exit::Succeeded(())) },
+  }
+  let core = ClientCore::new(EMS_WS, EMS_ST, rt, h.db, tr, fn() -> Unit {})
+  core.membership.set_unauthenticated(false)
+  let _ = core.membership.bind_station(EMS_WS, EMS_ST)
+  core
+}
+
+/// Agents `a0..a<n-1>`: each a kept session, its detail of four kinds in turn (a Slack thread it is a member of, a
+/// detail with no summary in it and a listed summary that connects Slack, one heard nowhere else, none kept).
+fn ems_agents(db : sql::Sql, n : Int) -> Array[views::ShownChatAgent] {
+  let shown : Array[views::ShownChatAgent] = []
+  for i in 0..<n {
+    let key = "a" + i.to_string()
+    let kind = i % 4
+    let summary = if kind == 1 { "{\"key\":\"" + key + "\",\"connect\":\"slack\"}" } else { "{\"key\":\"" + key + "\"}" }
+    let _ = ems_ok(db.run_typed(
+      "INSERT INTO session (station, key, listed, ord, summary, detail) VALUES (?, ?, 1, ?, ?, NULL)",
+      params=[sql::SqlParam::Text(EMS_ST), sql::SqlParam::Text(key), sql::SqlParam::Int(i), sql::SqlParam::Text(summary)],
+    ))
+    let detail = if kind == 0 {
+      Some("{\"session\":{\"key\":\"" + key + "\"},\"threadIds\":[" + (100 + i).to_string() + "]}")
+    } else if kind == 1 {
+      Some("{\"jobs\":[]}")
+    } else if kind == 2 {
+      Some("{\"session\":{\"key\":\"" + key + "\",\"connect\":\"ember\"},\"threadIds\":[]}")
+    } else {
+      None
+    }
+    match detail {
+      Some(d) => {
+        let _ = ems_ok(db.run_typed("INSERT INTO session_detail (station, key, detail) VALUES (?, ?, ?)", params=[sql::SqlParam::Text(EMS_ST), sql::SqlParam::Text(key), sql::SqlParam::Text(d)]))
+      }
+      None => ()
+    }
+    if kind == 0 {
+      let t = 100 + i
+      let _ = ems_ok(db.run_typed(
+        "INSERT INTO thread (station, id, listed, sort_at, created_at, json) VALUES (?, ?, 1, ?, 0, ?)",
+        params=[sql::SqlParam::Text(EMS_ST), sql::SqlParam::Int(t), sql::SqlParam::Int(t), sql::SqlParam::Text("{\"id\":" + t.to_string() + ",\"surface\":\"slack\"}")],
+      ))
+      let _ = ems_ok(db.run_typed("INSERT INTO thread_member (station, session, thread) VALUES (?, ?, ?)", params=[sql::SqlParam::Text(EMS_ST), sql::SqlParam::Text(key), sql::SqlParam::Int(t)]))
+    }
+    shown.push(views::shown_chat_agent(base_codec::json_obj([("session", base_codec::json_obj([("key", base_codec::json_str(key))]))])))
+  }
+  shown
+}
+
+fn ems_pairs(p : Array[(String, String)]) -> String {
+  let parts : Array[String] = []
+  for x in p { parts.push(x.0 + "/" + x.1) }
+  parts.join(",")
+}
+
+/// What `sent_elsewhere_of` notes a chat reads, as each agent's detail and listed summary read alone tell it.
+fn ems_heard_alone(core : ClientCore, shown : Array[views::ShownChatAgent]) -> String {
+  let reads : Array[(String, String)] = []
+  for a in shown {
+    let key = match base_codec::json_get(a.as_json(), "session") {
+      Some(s) => match base_codec::json_get(s, "key") { Some(base_codec::Json::Str(k)) => k; _ => continue }
+      None => continue
+    }
+    if core.heard_elsewhere(EMS_ST, key, store::session_detail(core.db, EMS_ST, key)) && !reads.contains((EMS_ST, key)) {
+      reads.push((EMS_ST, key))
+    }
+  }
+  ems_pairs(reads)
+}
+
+test "a chat's agents' details are read together: the same agents heard, statements constant in their number" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let core = ems_core(rt, s, "acct-ems")
+  let ran_of = fn(n : Int, own : Option[String]) -> (Int, String, String) {
+    let all_shown : Array[views::ShownChatAgent] = []
+    for i in 0..<n {
+      all_shown.push(views::shown_chat_agent(base_codec::json_obj([("session", base_codec::json_obj([("key", base_codec::json_str("a" + i.to_string()))]))])))
+    }
+    let ident = "chat-" + n.to_string() + (if own.is_some() { "-own" } else { "" })
+    // (read twice: the first asks the station for those with no detail kept, refused here)
+    let _ = core.sent_elsewhere_of(EMS_ST, ident, all_shown, [], own, [], false, false, "en", base_codec::Json::Null)
+    let _ = rt.run_ready()
+    s.ran.clear()
+    let out = core.sent_elsewhere_of(EMS_ST, ident, all_shown, [], own, [], false, false, "en", base_codec::Json::Null)
+    let reads = ems_pairs(core.transcripts.chat_reads.get(ident).unwrap_or([]))
+    (s.ran.length(), reads, base_codec::json_stringify(base_codec::json_arr(out)))
+  }
+  let shown = ems_agents(core.db, 8)
+  let (two, reads_two, _) = ran_of(2, Some("C1/1.0"))
+  let (six, reads_six, _) = ran_of(6, Some("C1/1.0"))
+  let (eight, reads_eight, _) = ran_of(8, Some("C1/1.0"))
+  ems_must(six == eight && two <= six, "statements constant in the agents: " + two.to_string() + ", " + six.to_string() + ", " + eight.to_string())
+  ems_must(eight <= 4, "four statements at most: " + eight.to_string())
+  ems_must(reads_eight == ems_heard_alone(core, shown), "the same agents heard as read alone: " + reads_eight + " vs " + ems_heard_alone(core, shown))
+  ems_must(reads_eight == "ws-ems/st/a0,ws-ems/st/a1,ws-ems/st/a4,ws-ems/st/a5", "a Slack member and a listed Slack connect: " + reads_eight)
+  ems_must(reads_two == "ws-ems/st/a0,ws-ems/st/a1" && reads_six == "ws-ems/st/a0,ws-ems/st/a1,ws-ems/st/a4,ws-ems/st/a5", "each count's: " + reads_two + " / " + reads_six)
+  // With no chat of its own every agent is read, its listed summary not asked.
+  let (none_two, reads_none, _) = ran_of(2, None)
+  let (none_eight, _, _) = ran_of(8, None)
+  ems_must(none_eight == none_two, "constant with no chat of its own: " + none_two.to_string() + " vs " + none_eight.to_string())
+  ems_must(reads_none == "ws-ems/st/a0,ws-ems/st/a1", "every agent read: " + reads_none)
+  // Each agent's heard, as the details read together tell it, is the one read alone.
+  let keys : Array[String] = []
+  for i in 0..<8 { keys.push("a" + i.to_string()) }
+  let details = store::session_details_many(core.db, EMS_ST, keys)
+  let listed = store::session_listed_summaries_many(core.db, EMS_ST, keys)
+  for k in keys {
+    let alone = core.heard_elsewhere(EMS_ST, k, store::session_detail(core.db, EMS_ST, k))
+    let together = core.heard_elsewhere(EMS_ST, k, details.get(k), listed=Some(listed))
+    ems_must(alone == together, "the same heard of " + k)
+  }
+  s.dispose()
+}

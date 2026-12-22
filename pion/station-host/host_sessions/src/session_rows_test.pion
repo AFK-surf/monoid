@@ -46,7 +46,8 @@ fn sr_session_inserts() -> (Array[String], Int) {
   (out, read)
 }
 
-test "a session's row is made only by station_store's insert_session_in" {
+test "a session's row is made only by station_store's insert_session_in" (w : World) {
+  station_sys::set_world(w)
   let sample = "fn a() {\n  t.run(\"insert into Sessions (key) VALUES (?1)\", [])\n}\ntest \"t\" {\n  db.run(\"INSERT INTO sessions(key) VALUES(1)\", [])\n}\n"
   debug_assert(sr_inserts_in(sample) == [2], "a function's write is found, a test's is not")
   let (found, read) = sr_session_inserts()
@@ -78,7 +79,8 @@ fn sr_int(n : Int) -> base_codec::Json { base_codec::json_int(n) }
 fn sr_str(s : String) -> base_codec::Json { base_codec::json_str(s) }
 fn sr_null() -> base_codec::Json { base_codec::json_null() }
 
-test "an app's new chat is the row Node's newSession makes (lifecycle.ts:359-383, store.ts:1397-1418)" {
+test "an app's new chat is the row Node's newSession makes (lifecycle.ts:359-383, store.ts:1397-1418)" (w : World) {
+  station_sys::set_world(w)
   let db = sr_db()
   let data = station_sys::tmpdir() + "/sf-sr-" + station_sys::random_hex(6).unwrap_or("x")
   let made = db.tx(fn(t : sql_db::Db) -> Result[(String, Int64), sql_db::SqlError] {
@@ -149,7 +151,8 @@ test "store.ts insertSession's accounts: a list kept to by one, an empty one non
   db.close()
 }
 
-test "a single-session connect's new session is the row Node's createSession makes of bindSingle (lifecycle.ts:101-107, hub.ts:3100-3146)" {
+test "a single-session connect's new session is the row Node's createSession makes of bindSingle (lifecycle.ts:101-107, hub.ts:3100-3146)" (w : World) {
+  station_sys::set_world(w)
   let db = sr_db()
   let data = station_sys::tmpdir() + "/sf-sr-one-" + station_sys::random_hex(6).unwrap_or("x")
   debug_assert(station_sys::mkdir_p(data), "data dir")

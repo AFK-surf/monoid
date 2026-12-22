@@ -1,0 +1,191 @@
+// The kept rows' language sweep (`store::kept_for_language`) on real SQLite: it reads `chat_row` and `profile_row`
+// by their key indexes alone, two ranges of keys, and drops what the prefix comparison before it dropped, no more; an
+// open makes those indexes with their tables, or where they hold no rows, else leaves them to a task after the first
+// views, never letting go of a row kept.
+
+import "base_codec"
+import "effect"
+import "sql"
+import "store"
+
+fn kli_must(cond : Bool, msg : String) -> Unit {
+  if !cond { panic("kept language index: " + msg) }
+}
+
+fn kli_open(s : SqliteShell, name : String) -> sql::Sql {
+  match store::open_account_db(s.sh, name) {
+    sql::SqlResult::Ok(h) => h.db
+    sql::SqlResult::Err(e) => panic("kept language index: open " + name + ": " + e.message)
+  }
+}
+
+fn kli_run(db : sql::Sql, q : String, params : Array[base_codec::Json] = []) -> Unit {
+  match db.run(q, params=params) {
+    sql::SqlResult::Ok(_) => ()
+    sql::SqlResult::Err(e) => panic("kept language index: " + q + ": " + e.message)
+  }
+}
+
+fn kli_texts(db : sql::Sql, q : String, params : Array[base_codec::Json] = []) -> Array[String] {
+  match db.all(q, params=params) {
+    sql::SqlResult::Ok(rows) => {
+      let out : Array[String] = []
+      for r in rows { out.push(sql::col_text(r, 0)) }
+      out
+    }
+    sql::SqlResult::Err(e) => panic("kept language index: " + q + ": " + e.message)
+  }
+}
+
+fn kli_index_sql(db : sql::Sql, name : String) -> Option[String] {
+  let rows = kli_texts(db, "SELECT sql FROM sqlite_master WHERE type = 'index' AND name = ?", params=[base_codec::json_str(name)])
+  if rows.length() == 1 { Some(rows[0]) } else { None }
+}
+
+fn kli_ran(s : SqliteShell, from : Int, needle : String) -> Int {
+  let mut n = 0
+  for i in from..<s.ran.length() {
+    if s.ran[i].contains(needle) { n += 1 }
+  }
+  n
+}
+
+/// The keys the sweep is held to: either side of each range's ends, the language's own and its neighbours', the
+/// other prefixes, the empty key, NUL and characters past ASCII.
+fn kli_keys() -> Array[String] {
+  [
+    "", "p", "pio", "pion", "pion.", "pion/", "pion0", "pion0x", "pion1", "PION/3/zh/", "ts/1/zh/", "pion/\u{0}",
+    "pion/3/", "pion/3/z", "pion/3/zh", "pion/3/zh/", "pion/3/zh/x", "pion/3/zh//", "pion/3/zh0", "pion/3/zh.",
+    "pion/3/zh-Hans/", "pion/3/zh-Hans/{\"a\":1}", "pion/3/zh/\u{0}", "pion/3/zh\u{0}/", "pion/3/zh/é", "pion/3/en/",
+    "pion/2/zh/", "pion/1/zh/", "pion/1/zh", "pion/1/zh/{}", "pion/1/en/", "pion/1/zh-Hans/", "pion/é", "pion/\u{FFFF}",
+    "pion/\u{1F600}", "pion/9/zh/", "pion//", "pion/3/zh/\u{7F}",
+  ]
+}
+
+fn kli_put_keys(db : sql::Sql) -> Unit {
+  kli_run(db, "DELETE FROM chat_row")
+  kli_run(db, "DELETE FROM profile_row")
+  let keys = kli_keys()
+  for i in 0..<keys.length() {
+    let k = base_codec::json_str(keys[i])
+    let id = base_codec::json_str("c-" + i.to_string())
+    kli_run(db, "INSERT INTO chat_row (station, id, key, whole, sent) VALUES ('ws/a', ?, ?, '{}', '{}')", params=[id, k])
+    kli_run(db, "INSERT INTO profile_row (address, key, rows) VALUES (?, ?, '[]')", params=[id, k])
+  }
+}
+
+test "the language sweep reads both kept tables by their key indexes alone" {
+  let s = SqliteShell::new(effect::Runtime::new())
+  let db = kli_open(s, "kli-plan")
+  for table in ["chat_row", "profile_row"] {
+    kli_must(kli_index_sql(db, table + "_key") == Some("CREATE INDEX " + table + "_key ON " + table + " (key)"), "a new database makes " + table + "_key")
+    let plans = match db.all("EXPLAIN QUERY PLAN SELECT 1 FROM " + table + " WHERE (key >= 'pion/' AND key < ?1) OR (key >= ?2 AND key < 'pion0') LIMIT 1", params=[base_codec::json_str("pion/3/zh/"), base_codec::json_str("pion/3/zh0")]) {
+      sql::SqlResult::Ok(rows) => rows
+      sql::SqlResult::Err(e) => panic(e.message)
+    }
+    let lines : Array[String] = []
+    for r in plans { lines.push(sql::col_text(r, 3)) }
+    let plan = lines.join(" | ")
+    kli_must(plan.contains("MULTI-INDEX OR") && !plan.contains("SCAN") && !plan.contains("TEMP B-TREE"), table + " plan: " + plan)
+    let mut covered = 0
+    for l in lines {
+      if l.contains("SEARCH " + table + " USING COVERING INDEX " + table + "_key (key>? AND key<?)") { covered += 1 }
+    }
+    kli_must(covered == 2, table + ": both ranges by the covering index: " + plan)
+  }
+  s.dispose()
+}
+
+test "the language sweep drops what the prefix comparison dropped, no more, for every key" {
+  let s = SqliteShell::new(effect::Runtime::new())
+  s.seed_empty_account("kli-keys")
+  let db = kli_open(s, "kli-keys")
+  for lang in ["zh", "en", "zh-Hans", "z", ""] {
+    kli_put_keys(db)
+    // (what the comparison before dropped, asked of the same rows by SQLite)
+    let gone : Map[String, Array[String]] = Map::new()
+    for table in ["chat_row", "profile_row"] {
+      let current = if table == "chat_row" { store::LISTED_CHAT_KEY_PREFIX + lang + "/" } else { "pion/1/" + lang + "/" }
+      gone.set(table, kli_texts(db, "SELECT key FROM " + table + " WHERE key GLOB 'pion/*' AND substr(key,1,length(?1))<>?1 ORDER BY key", params=[base_codec::json_str(current)]))
+    }
+    db.verified_tables.remove("kept language/" + lang)
+    store::kept_for_language(db, lang)
+    for table in ["chat_row", "profile_row"] {
+      let left = kli_texts(db, "SELECT key FROM " + table + " ORDER BY key")
+      let dropped = gone.get(table).unwrap_or([])
+      kli_must(left.length() + dropped.length() == kli_keys().length(), lang + " " + table + ": " + left.length().to_string() + " left, " + dropped.length().to_string() + " dropped before")
+      for k in dropped {
+        kli_must(!left.contains(k), lang + " " + table + ": kept " + base_codec::json_stringify(base_codec::json_str(k)))
+      }
+    }
+  }
+  s.dispose()
+}
+
+test "the language sweep reads nothing on a read-only handle and once a language" {
+  let s = SqliteShell::new(effect::Runtime::new())
+  s.seed_empty_account("kli-read-only")
+  let db = kli_open(s, "kli-read-only")
+  kli_put_keys(db)
+  db.set_read_only(true)
+  let at = s.ran.length()
+  store::kept_for_language(db, "zh")
+  kli_must(s.ran.length() == at, "a read-only handle asks nothing")
+  db.set_read_only(false)
+  store::kept_for_language(db, "zh")
+  let once = s.ran.length()
+  kli_must(kli_ran(s, at, "FROM chat_row WHERE") >= 1, "a writable handle sweeps")
+  store::kept_for_language(db, "zh")
+  kli_must(s.ran.length() == once, "a language swept asks nothing again")
+  s.dispose()
+}
+
+test "an open makes the key indexes where their tables are empty, else after the first views, keeping every row" {
+  let s = SqliteShell::new(effect::Runtime::new())
+  let db = kli_open(s, "kli-upgrade")
+  kli_put_keys(db)
+  let rows = kli_texts(db, "SELECT count(*) FROM chat_row")[0] + "/" + kli_texts(db, "SELECT count(*) FROM profile_row")[0]
+  // (a database from before these indexes: its kept rows and their versions as they were)
+  kli_run(db, "DROP INDEX chat_row_key")
+  kli_run(db, "DROP INDEX profile_row_key")
+  db.close()
+  let from = s.ran.length()
+  let again = kli_open(s, "kli-upgrade")
+  kli_must(kli_ran(s, from, "CREATE INDEX chat_row_key") == 0 && kli_ran(s, from, "CREATE INDEX profile_row_key") == 0, "no index of a table with rows made on open")
+  kli_must(kli_ran(s, from, "DELETE FROM chat_row") == 0 && kli_ran(s, from, "DELETE FROM profile_row") == 0, "no row let go of on open")
+  let kept = kli_texts(again, "SELECT count(*) FROM chat_row")[0] + "/" + kli_texts(again, "SELECT count(*) FROM profile_row")[0]
+  kli_must(kept == rows, "every row kept: " + kept + " of " + rows)
+  kli_must(again.verified_tables.contains("chat_row") && again.verified_tables.contains("profile_row"), "the tables read as ever")
+  let left = store::maint_log_indexes_left(again)
+  kli_must(left.contains("chat_row_key") && left.contains("profile_row_key"), "left to after the first views: " + left.join(","))
+  for name in ["chat_row_key", "profile_row_key"] {
+    kli_must(store::maint_log_index(again, None, name) is store::MaintStepped::More(false), "made by its task: " + name)
+  }
+  kli_must(kli_index_sql(again, "chat_row_key").is_some() && kli_index_sql(again, "profile_row_key").is_some(), "both made")
+  let left2 = store::maint_log_indexes_left(again)
+  kli_must(!left2.contains("chat_row_key") && !left2.contains("profile_row_key"), "none left: " + left2.join(","))
+  kli_must(kli_texts(again, "SELECT count(*) FROM chat_row")[0] + "/" + kli_texts(again, "SELECT count(*) FROM profile_row")[0] == rows, "every row kept after")
+  // (an index of another statement: let go of and made as declared, by the task where its table holds rows)
+  kli_run(again, "DROP INDEX chat_row_key")
+  kli_run(again, "CREATE INDEX chat_row_key ON chat_row (key, station)")
+  kli_must(store::maint_log_indexes_left(again).contains("chat_row_key"), "an outdated index left")
+  let _ = store::maint_log_index(again, None, "chat_row_key")
+  kli_must(kli_index_sql(again, "chat_row_key") == Some("CREATE INDEX chat_row_key ON chat_row (key)"), "made again as declared")
+  // (tables of no rows: made on open)
+  kli_run(again, "DELETE FROM chat_row")
+  kli_run(again, "DELETE FROM profile_row")
+  kli_run(again, "DROP INDEX chat_row_key")
+  kli_run(again, "DROP INDEX profile_row_key")
+  again.close()
+  let empty_from = s.ran.length()
+  let third = kli_open(s, "kli-upgrade")
+  kli_must(kli_ran(s, empty_from, "CREATE INDEX chat_row_key") == 1 && kli_ran(s, empty_from, "CREATE INDEX profile_row_key") == 1, "made on open of empty tables")
+  kli_must(kli_index_sql(third, "chat_row_key").is_some() && kli_index_sql(third, "profile_row_key").is_some(), "both there")
+  third.close()
+  // (an open of a database holding both, current: nothing asked of the tables)
+  let steady = s.ran.length()
+  let fourth = kli_open(s, "kli-upgrade")
+  kli_must(kli_ran(s, steady, "FROM chat_row") == 0 && kli_ran(s, steady, "FROM profile_row") == 0 && kli_ran(s, steady, "_row_key ON") == 0, "a steady open reads neither table")
+  let _ = fourth
+  s.dispose()
+}

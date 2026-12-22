@@ -249,9 +249,7 @@ fn test_wave7b_cc_async_e2e(w : World, base : String) -> Result[Unit, String] {
         if done_flag.load() != 0 { tcp_close(w, cfd); break }
         let (method, target, _, body) = w7b_http_read(w, cfd)
         if method == "" { tcp_close(w, cfd); continue }
-        let g = calls.lock()
-        g.push(method + " " + target)
-        calls.unlock()
+        calls.with_lock(fn(g) { g.push(method + " " + target) })
         if target == "/users.lookupByEmail" {
           if body.contains("ada%40x.com") || body.contains("ada@x.com") {
             w7b_http_send(w, cfd, 200, "{\"ok\":true,\"user\":{\"id\":\"UADA\"}}")
@@ -265,9 +263,7 @@ fn test_wave7b_cc_async_e2e(w : World, base : String) -> Result[Unit, String] {
         } else if target == "/files.completeUploadExternal" {
           w7b_http_send(w, cfd, 200, "{\"ok\":true,\"ts\":\"1700.file1\"}")
         } else if target == "/chat.postMessage" {
-          let pb = posted_bodies.lock()
-          pb.push(body)
-          posted_bodies.unlock()
+          posted_bodies.with_lock(fn(pb) { pb.push(body) })
           if body.contains("channel=CFAIL") {
             w7b_http_send(w, cfd, 200, "{\"ok\":false,\"error\":\"not_in_channel\"}")
           } else {
@@ -301,8 +297,8 @@ fn test_wave7b_cc_async_e2e(w : World, base : String) -> Result[Unit, String] {
       if ready.recv() != Some(true) { return Err("host_sessions::run not ready") }
       let (mq_opt, _) = w7b_drain_plane_queues(w, plane)
       let (mq, mq_wid) = match mq_opt { Some(pair) => pair; None => return Err("missing MemberQueue from plane") }
-      let viewer_ada = host_mesh::Viewer::{ sub: "u1", email: "Ada@X.com", name: "Ada Lovelace", role: "member", workspace: "", device: "d1", home: true, lock_base: None, lock_proof: None }
-      let viewer_bo = host_mesh::Viewer::{ sub: "u2", email: "bo@x.com", name: "Bo", role: "member", workspace: "", device: "d2", home: true, lock_base: None, lock_proof: None }
+      let viewer_ada = host_mesh::Viewer::{ managed_by_org: false, org_mode: "", sub: "u1", email: "Ada@X.com", name: "Ada Lovelace", role: "member", workspace: "", device: "d1", home: true, lock_base: None, lock_proof: None }
+      let viewer_bo = host_mesh::Viewer::{ managed_by_org: false, org_mode: "", sub: "u2", email: "bo@x.com", name: "Bo", role: "member", workspace: "", device: "d2", home: true, lock_base: None, lock_proof: None }
       let post_path = "/threads/" + chat_id.to_string() + "/messages"
       let hdrs = "{\"stillfail-lang\":\"en\"}"
 
@@ -316,9 +312,7 @@ fn test_wave7b_cc_async_e2e(w : World, base : String) -> Result[Unit, String] {
         None => return Err("POST without cc timed out")
       }
       sleep_ms(w, 80)
-      let g0 = calls.lock()
-      let n0 = g0.length()
-      calls.unlock()
+      let n0 = calls.with_lock(fn(g0) { g0.length() })
       if n0 != 0 { return Err("expected 0 Slack calls without cc, got " + n0.to_string()) }
 
       // 2) POST /threads/:id/messages WITH `cc: [ok_tid]` + staged attachment -> penetrates `members.pion` -> `connect_pool`!
@@ -346,15 +340,11 @@ fn test_wave7b_cc_async_e2e(w : World, base : String) -> Result[Unit, String] {
       })
       if !ok_done { return Err("CC destination entry never arrived via members.pion -> connect_pool") }
 
-      let g1 = calls.lock()
-      let seq = g1.to_imm()
-      calls.unlock()
+      let seq = calls.with_lock(fn(g1) { g1.to_imm() })
       if seq.length() != 5 || seq[0] != "POST /users.lookupByEmail" || seq[1] != "POST /files.getUploadURLExternal" || seq[2] != "POST /upload/F1" || seq[3] != "POST /chat.postMessage" || seq[4] != "POST /files.completeUploadExternal" {
         return Err("unexpected Slack CC call sequence: len=" + seq.length().to_string())
       }
-      let pb = posted_bodies.lock()
-      let p0 = if pb.length() > 0 { pb[0] } else { "" }
-      posted_bodies.unlock()
+      let p0 = posted_bodies.with_lock(fn(pb) { if pb.length() > 0 { pb[0] } else { "" } })
       if !p0.contains("UADA") || (!p0.contains("and+there") && !p0.contains("and%20there")) {
         return Err("expected <@UADA> mention and body in chat.postMessage, got: " + p0)
       }
@@ -453,9 +443,7 @@ fn test_wave7b_feishu_quoted_e2e(w : World, base : String) -> Result[Unit, Strin
           w7b_http_send(w, cfd, 200, "{\"code\":0,\"tenant_access_token\":\"t-tok\",\"expire\":7200}")
         } else if method == "GET" && target.starts_with("/open-apis/im/v1/messages/") {
           let mid = target.slice(26, target.length())
-          let g = get_counts.lock()
-          g.set(mid, g.get(mid).unwrap_or(0) + 1)
-          get_counts.unlock()
+          get_counts.with_lock(fn(g) { g.set(mid, g.get(mid).unwrap_or(0) + 1) })
           if mid == "om_t" {
             // Delay 150ms so two back-to-back concurrent replies (`om_q` + `om_r`) overlap in-flight!
             sleep_ms(w, 150)
@@ -545,13 +533,14 @@ fn test_wave7b_feishu_quoted_e2e(w : World, base : String) -> Result[Unit, Strin
       })
       if !all_stored { return Err("not all 6 quoted inbound entries stored via real actor") }
 
-      let g = get_counts.lock()
-      let c_a = g.get("om_a").unwrap_or(0)
-      let c_t = g.get("om_t").unwrap_or(0)
-      let c_bot = g.get("om_bot9").unwrap_or(0)
-      let c_gone = g.get("om_gone").unwrap_or(0)
-      let c_img = g.get("om_img").unwrap_or(0)
-      get_counts.unlock()
+      let (c_a, c_t, c_bot, c_gone, c_img) = get_counts.with_lock(fn(g) {
+        let c_a = g.get("om_a").unwrap_or(0)
+        let c_t = g.get("om_t").unwrap_or(0)
+        let c_bot = g.get("om_bot9").unwrap_or(0)
+        let c_gone = g.get("om_gone").unwrap_or(0)
+        let c_img = g.get("om_img").unwrap_or(0)
+        (c_a, c_t, c_bot, c_gone, c_img)
+      })
 
       if c_a != 0 { return Err("expected 0 GETs for already-present om_a, got " + c_a.to_string()) }
       if c_t != 1 { return Err("expected exactly 1 GET for concurrent om_q+om_r quoting om_t, got " + c_t.to_string()) }
@@ -607,6 +596,7 @@ fn test_wave7b_feishu_ws_and_surface_e2e(w : World, base : String) -> Result[Uni
   let _ = setenv("STILLFAIL_FEISHU_API".as_cstr(), origin.as_cstr(), 1)
 
   let card_puts : Mutex[Array[String]] = Mutex::new([])
+  let deliveries = AtomicInt::new(0)
   let card_deletes = AtomicInt::new(0)
   let batch_get_calls = AtomicInt::new(0)
   let batch_denied = AtomicInt::new(0)
@@ -648,16 +638,19 @@ fn test_wave7b_feishu_ws_and_surface_e2e(w : World, base : String) -> Result[Uni
                 }
                 let _ = w7b_ws_send_bin(w, cfd, host_connects::feishu_frame_encode(frame))
                 let conn = E2eWsBuf::new(cfd)
-                match w7b_ws_recv_bin(w, conn) {
-                  Some(ack_bytes) => match host_connects::feishu_frame_decode(ack_bytes) {
-                    Ok(ack_f) => {
-                      let g = ws_acks.lock()
-                      g.push(ack_f.payload.to_string())
-                      ws_acks.unlock()
+                // (Feishu's control pings, sent as the socket opens and after, come before and between the answers)
+                let mut answered = false
+                while !answered {
+                  match w7b_ws_recv_bin(w, conn) {
+                    Some(ack_bytes) => match host_connects::feishu_frame_decode(ack_bytes) {
+                      Ok(ack_f) if ack_f.method == 1 => {
+                        ws_acks.with_lock(fn(g) { g.push(ack_f.payload.to_string()) })
+                        answered = true
+                      }
+                      _ => ()
                     }
-                    Err(_) => ()
+                    None => break
                   }
-                  None => ()
                 }
               }
               None => ()
@@ -673,16 +666,16 @@ fn test_wave7b_feishu_ws_and_surface_e2e(w : World, base : String) -> Result[Uni
         } else if target == "/callback/ws/endpoint" {
           w7b_http_send(w, cfd, 200, "{\"code\":0,\"data\":{\"URL\":\"" + ws_origin + "\"}}")
         } else if target == "/open-apis/cardkit/v1/cards" {
+          let _ = deliveries.fetch_add(1)
           w7b_http_send(w, cfd, 200, "{\"code\":0,\"data\":{\"card_id\":\"card_1\"}}")
         } else if method == "PUT" && target.starts_with("/open-apis/cardkit/v1/cards/") {
-          let g = card_puts.lock()
-          g.push(body)
-          card_puts.unlock()
+          card_puts.with_lock(fn(g) { g.push(body) })
           w7b_http_send(w, cfd, 200, "{\"code\":0,\"data\":{}}")
         } else if method == "DELETE" && target.starts_with("/open-apis/im/v1/messages/") {
           let _ = card_deletes.fetch_add(1)
           w7b_http_send(w, cfd, 200, "{\"code\":0,\"data\":{}}")
         } else if method == "POST" && target.starts_with("/open-apis/im/v1/messages") {
+          let _ = deliveries.fetch_add(1)
           if target.contains("receive_id_type=open_id") {
             w7b_http_send(w, cfd, 200, "{\"code\":0,\"data\":{\"message_id\":\"om_dm1\",\"chat_id\":\"oc_dmbob\"}}")
           } else if body.contains("oc_t") {
@@ -732,12 +725,12 @@ fn test_wave7b_feishu_ws_and_surface_e2e(w : World, base : String) -> Result[Uni
       let stop_ws = host_runtime::CancelToken::new()
       let inbound : Channel[host_connects::ConnectInboundEvent] = Channel::new(8)
       let on_change : Channel[Bool] = Channel::new(8)
-      let ctl : Channel[host_connects::ConnectsCtl] = Channel::new(4)
+      let ctl = host_connects::ConnectsCtlQueue::new()
       let mut got_ws_ev = false
       let mut got_parent = ""
       let _ = host_connects::with_connects(w, data, "", fn(h : host_connects::ConnectsHandle) -> Unit {
         scope(w, fn(s2 : Scope) -> Unit {
-          host_connects::start_live_connects(w, s2, data, h.clone(), inbound, on_change, stop_ws, ctl)
+          host_connects::start_live_connects(w, s2, data, h.clone(), taken_by_actor(s2, inbound, stop_ws), on_change, stop_ws, ctl)
           for _ in 0..<100 {
             match inbound.try_recv() {
               Ok(Some(ev)) if ev.kind == "feishu" && ev.message_ts == "om_ws1" => {
@@ -748,6 +741,12 @@ fn test_wave7b_feishu_ws_and_surface_e2e(w : World, base : String) -> Result[Uni
               _ => sleep_ms(w, 20)
             }
           }
+          // (the frame's answer, written once the reader heard that word, before the worker is stopped)
+          for _ in 0..<100 {
+            let n = ws_acks.with_lock(fn(items) { items.length() })
+            if n > 0 { break }
+            sleep_ms(w, 20)
+          }
           host_runtime::cancel(stop_ws)
           let _ = ctl.send(host_connects::ConnectsCtl::Reload)
         })
@@ -755,11 +754,10 @@ fn test_wave7b_feishu_ws_and_surface_e2e(w : World, base : String) -> Result[Uni
       if !got_ws_ev || got_parent != "om_parent1" {
         return Err("WS protobuf event not received cleanly: got_ws_ev=" + got_ws_ev.to_string() + " parent=" + got_parent)
       }
-      let ga = ws_acks.lock()
-      let ack_n = ga.length()
-      ws_acks.unlock()
+      let ack_n = ws_acks.with_lock(fn(ga) { ga.length() })
       if ack_n < 1 { return Err("expected protobuf WS ACK frame, got 0") }
 
+      host_connects::feishu_threads_begin(data, "fs", "oc_g", "om_a")?
       // B) Real 1s trailing-edge status-card flush through `connect.call` -> `remote_connects.pion::feishu_working_dispatch`!
       //    Send "正在运行命令…" ONCE within the first second (NO manual second send!), assert 0 PUTs at 150ms,
       //    then wait for the real 1s trailing-edge timer to auto-flush PUT sequence=1, then mark spoke + Done -> PUT sequence=2!
@@ -773,15 +771,11 @@ fn test_wave7b_feishu_ws_and_surface_e2e(w : World, base : String) -> Result[Uni
       // Send progress ONCE immediately (< 100ms after open):
       send_ccall("working", "[{\"channel\":\"oc_g\",\"threadTs\":\"om_a\"},\"om_a\",\"正在运行命令…\",\"\"]")
       sleep_ms(w, 150)
-      let gp0 = card_puts.lock()
-      let puts_early = gp0.length()
-      card_puts.unlock()
+      let puts_early = card_puts.with_lock(fn(gp0) { gp0.length() })
       if puts_early != 0 { return Err("expected 0 PUTs within 1s window, got " + puts_early.to_string()) }
       // Wait for real 1s trailing-edge auto-flush WITHOUT sending any second status event!
       let flushed = w7b_wait_until(w, 1800, fn() -> Bool {
-        let g = card_puts.lock()
-        let n = g.length()
-        card_puts.unlock()
+        let n = card_puts.with_lock(fn(g) { g.length() })
         n >= 1
       })
       if !flushed { return Err("1s trailing-edge status-card flush did not fire automatically") }
@@ -803,30 +797,43 @@ fn test_wave7b_feishu_ws_and_surface_e2e(w : World, base : String) -> Result[Uni
       if !r_spoke.contains("Posted to oc_g/om_a") { return Err("local MCP chat_post oc_g/om_a failed: " + r_spoke) }
       send_ccall("working", "[{\"channel\":\"oc_g\",\"threadTs\":\"om_a\"},\"om_a\",\"\",\"\"]")
       w7b_await_peer_answered(w, plane)?
-      let gp1 = card_puts.lock()
-      let puts = gp1.to_imm()
-      card_puts.unlock()
+      let puts = card_puts.with_lock(fn(gp1) { gp1.to_imm() })
       if puts.length() != 2 || !puts[0].contains("\"sequence\":1") || !puts[0].contains("正在运行命令…") || !puts[1].contains("\"sequence\":2") || !puts[1].contains("https://still.test/o/w/s/k") {
         return Err("status-card 1s trailing-edge/done mismatch: len=" + puts.length().to_string())
       }
       if card_deletes.load() != 0 {
         return Err("spoken local MCP chat_post turn must not DELETE status card, got " + card_deletes.load().to_string())
       }
-      // Silent turn (no chat_post) still recalls card via DELETE (1 PUT + 1 DELETE):
+      // A replacement cuts off old local posts, relayed notices (even with replyTo) and new status cards.
+      host_connects::feishu_threads_begin(data, "fs", "oc_g", "om_b")?
+      let before = deliveries.load()
+      let old = call_mcp("{\"to\":\"oc_g/om_a\",\"text\":\"old post\"}")?
+      if !old.contains("no longer bound") { return Err("old local post not refused: " + old) }
+      send_ccall("post", "[{\"channel\":\"oc_g\",\"threadTs\":\"om_a\",\"replyTo\":\"om_b\"},\"quota exhausted\",[],null]")
+      match w7b_await_peer_answered(w, plane) {
+        Err(e) if e.contains("no longer bound") => ()
+        _ => return Err("old peer post not refused")
+      }
+      send_ccall("working", "[{\"channel\":\"oc_g\",\"threadTs\":\"om_a\"},\"om_a\",\"working\",\"\"]")
+      w7b_await_peer_answered(w, plane)?
+      if deliveries.load() != before { return Err("old conversation reached Feishu") }
+      // Silent turn (no chat_post) never recalls card via DELETE; it finalizes as Done via PUT (FB-145):
       send_ccall("working", "[{\"channel\":\"oc_g\",\"threadTs\":\"om_b\"},\"om_b\",\"正在运行命令…\",\"\"]")
       w7b_await_peer_answered(w, plane)?
       send_ccall("working", "[{\"channel\":\"oc_g\",\"threadTs\":\"om_b\"},\"om_b\",\"仍在运行…\",\"\"]")
       let silent_flushed = w7b_wait_until(w, 1800, fn() -> Bool {
-        let g = card_puts.lock()
-        let n = g.length()
-        card_puts.unlock()
+        let n = card_puts.with_lock(fn(g) { g.length() })
         n >= 3
       })
       if !silent_flushed { return Err("silent turn 1s trailing-edge PUT did not fire") }
       w7b_await_peer_answered(w, plane)?
       send_ccall("working", "[{\"channel\":\"oc_g\",\"threadTs\":\"om_b\"},\"om_b\",\"\",\"\"]")
       w7b_await_peer_answered(w, plane)?
-      if card_deletes.load() != 1 { return Err("expected 1 DELETE recall on silent turn, got " + card_deletes.load().to_string()) }
+      let puts2 = card_puts.with_lock(fn(gp2) { gp2.to_imm() })
+      if puts2.length() != 4 || !puts2[3].contains("\"sequence\":2") {
+        return Err("silent turn must finalize status card as Done via PUT, got len=" + puts2.length().to_string())
+      }
+      if card_deletes.load() != 0 { return Err("silent turn must never DELETE status card (FB-145), got " + card_deletes.load().to_string()) }
 
       // C) Real Hub MCP `chat_post` to `oc_new`, `oc_t/`, and `ou_bob` through `Request::Http(Command::Mcp)`!
       let r_oc = call_mcp("{\"to\":\"oc_new\",\"text\":\"大家好\",\"title\":\"项目同步\"}")?

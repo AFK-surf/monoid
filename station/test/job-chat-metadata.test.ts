@@ -34,7 +34,7 @@ for (const children of [4, 400]) test(`naming a job does not read ${children} ch
     db.prepare("INSERT INTO kept_chats VALUES ('ann@x', ?)").run(chat.id);
     db.prepare("INSERT INTO hidden_chats VALUES ('ann@x', ?)").run(chat.id);
     db.prepare("INSERT INTO muted_chats VALUES ('ann@x', ?)").run(chat.id);
-    db.prepare("INSERT INTO pins VALUES ('ann@x', 'a', 2)").run();
+    db.prepare("INSERT INTO pins(viewer, session, at) VALUES ('ann@x', 'a', 2)").run();
 
     const full = chats(reader, viewer, false)[0];
     assert.equal(full.opened.length, children);

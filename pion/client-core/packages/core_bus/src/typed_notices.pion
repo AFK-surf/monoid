@@ -1,0 +1,62 @@
+import "base_codec"
+
+/// A settings target, even null, keeps a notice out of the chat history.
+#derive(Eq)
+pub struct TypedNotice {
+  pub id : String
+  pub kind : String
+  pub workspace : String
+  pub station : String
+  pub station_name : String
+  pub session : String
+  pub seq : Double
+  pub title : String
+  pub body : String
+  pub tag : String
+  pub at : Double
+  pub has_target : Bool
+}
+
+#derive(Eq)
+pub struct TypedNoticesView {
+  pub items : ImmArray[TypedNotice]
+  pub head : BusJson
+}
+
+pub fn typed_notices_from_base(j : base_codec::Json) -> TypedNoticesView {
+  let rows = bitems(Some(j), "items")
+  let items : Array[TypedNotice] = Array::with_capacity(rows.length())
+  for row in rows {
+    let mut id = ""
+    let mut kind = ""
+    let mut workspace = ""
+    let mut station = ""
+    let mut station_name = ""
+    let mut session = ""
+    let mut seq = 0.0
+    let mut title = ""
+    let mut body = ""
+    let mut tag = ""
+    let mut at = 0.0
+    let mut has_target = false
+    // Check only keys of the same length. Later fields replace earlier ones even on a type mismatch.
+    for f in match row { base_codec::Json::Obj(fs) => fs; _ => [] } {
+      let k = f.0
+      match k.length() {
+        2 => if k == "id" { id = jtext(Some(f.1)) } else if k == "at" { at = bnum_of(Some(f.1)).unwrap_or(0.0) }
+        3 => if k == "tag" { tag = jtext(Some(f.1)) } else if k == "seq" { seq = bnum_of(Some(f.1)).unwrap_or(0.0) }
+        4 => if k == "kind" { kind = jtext(Some(f.1)) } else if k == "body" { body = jtext(Some(f.1)) }
+        5 => if k == "title" { title = jtext(Some(f.1)) }
+        6 => if k == "target" { has_target = true }
+        7 => if k == "station" { station = jtext(Some(f.1)) } else if k == "session" { session = jtext(Some(f.1)) }
+        9 => if k == "workspace" { workspace = jtext(Some(f.1)) }
+        11 => if k == "stationName" { station_name = jtext(Some(f.1)) }
+        _ => ()
+      }
+    }
+    items.push(TypedNotice::{ id, kind, workspace, station, station_name, session, seq, title, body, tag, at, has_target })
+  }
+  TypedNoticesView::{ items: items.take_imm(), head: head_of_value(j, ["items"]) }
+}
+
+pub fn typed_notices_same(a : TypedNoticesView, b : TypedNoticesView) -> Bool { a == b }

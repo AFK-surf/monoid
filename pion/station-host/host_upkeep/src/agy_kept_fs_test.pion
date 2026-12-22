@@ -27,7 +27,7 @@ fn akf_keep(home : String, id : String, at_ms : Int64) -> station_drivers::AgyKe
   for d in k.derived { files.push(d + "/piece") }
   for f in files {
     debug_assert(station_sys::mkdir_p(parent_of(f)), "mkdir " + f)
-    debug_assert(station_sys::write_file_atomic(f, "x".to_bytes()), "write " + f)
+    debug_assert(station_sys::write_file_mode(f, "x".to_bytes()), "write " + f)
   }
   let secs = (at_ms / 1000L).to_double()
   let dirs = [k.brain + "/.system_generated/logs", k.brain + "/.system_generated", k.brain]
@@ -41,7 +41,8 @@ fn akf_all(k : station_drivers::AgyKept) -> Bool {
   stat(k.db[0]).kind == 2 && stat(k.annotations).kind == 2 && stat(k.brain + "/task.md").kind == 2 && stat(k.scratch + "/piece").kind == 2
 }
 
-test "agy: a conversation a session went on from goes once left a while, archived or not, its scratch never; the current one, one named elsewhere and one written lately stay" {
+test "agy: a conversation a session went on from goes once left a while, archived or not, its scratch never; the current one, one named elsewhere and one written lately stay" (w : World) {
+  station_sys::set_world(w)
   if station_sys::os_name() == "win32" { return }
   let root = akf_tmp()
   let data = root + "/data"
@@ -103,7 +104,8 @@ test "agy: a conversation a session went on from goes once left a while, archive
   let _ = remove_tree_under_root(station_sys::tmpdir(), root)
 }
 
-test "agy: agy_let_go never goes through a link nor outside the data directory" {
+test "agy: agy_let_go never goes through a link nor outside the data directory" (w : World) {
+  station_sys::set_world(w)
   if station_sys::os_name() == "win32" { return }
   let root = akf_tmp()
   let data = root + "/data"
@@ -120,7 +122,8 @@ test "agy: agy_let_go never goes through a link nor outside the data directory" 
   let _ = remove_tree_under_root(station_sys::tmpdir(), root)
 }
 
-test "agy: archive upkeep's round of left runtime sessions lets go of a left Antigravity conversation, archived or not (maintenance.pion)" {
+test "agy: archive upkeep's round of left runtime sessions lets go of a left Antigravity conversation, archived or not (maintenance.pion)" (w : World) {
+  station_sys::set_world(w)
   if station_sys::os_name() == "win32" { return }
   let root = akf_tmp()
   let data = root + "/data"
@@ -154,7 +157,8 @@ test "agy: archive upkeep's round of left runtime sessions lets go of a left Ant
   let _ = remove_tree_under_root(station_sys::tmpdir(), root)
 }
 
-test "agy: a conversation no session names, nor the station keeps a transcript of, goes a day after it was last written, a few a round; one named, one transcribed and one written lately stay" {
+test "agy: a conversation no session names, nor the station keeps a transcript of, goes a day after it was last written, a few a round; one named, one transcribed and one written lately stay" (w : World) {
+  station_sys::set_world(w)
   if station_sys::os_name() == "win32" { return }
   let root = akf_tmp()
   let data = root + "/data"
@@ -169,7 +173,7 @@ test "agy: a conversation no session names, nor the station keeps a transcript o
   let orphans = [akf_keep(home, akf_id(9), day_ago), akf_keep(data + "/homes/removed-since", akf_id(1), day_ago), akf_keep(home, akf_id(5), day_ago)]
   let named = akf_keep(home, akf_id(8), day_ago)
   let transcribed = akf_keep(home, akf_id(2), day_ago)
-  debug_assert(station_sys::write_file_atomic(data + "/transcripts/agy/" + akf_id(2) + ".jsonl", "{}\n".to_bytes()), "its transcript")
+  debug_assert(station_sys::write_file_mode(data + "/transcripts/agy/" + akf_id(2) + ".jsonl", "{}\n".to_bytes()), "its transcript")
   let lately = akf_keep(home, akf_id(3), now - 60000L)
   let first = relieve_agy_orphans(db, data, now, 2, fn() -> Bool { false })
   debug_assert(first.length() == 2, "two a round: " + first.length().to_string())
@@ -188,7 +192,8 @@ fn akf_db(data : String) -> sql_db::Db {
   db
 }
 
-test "agy: a conversation is as lately written as anything deep in its brain: one whose only fresh file is nested stays" {
+test "agy: a conversation is as lately written as anything deep in its brain: one whose only fresh file is nested stays" (w : World) {
+  station_sys::set_world(w)
   if station_sys::os_name() == "win32" { return }
   let root = akf_tmp()
   let data = root + "/data"
@@ -211,7 +216,8 @@ test "agy: a conversation is as lately written as anything deep in its brain: on
   let _ = remove_tree_under_root(station_sys::tmpdir(), root)
 }
 
-test "agy: a conversation of which only its annotations, or only what SQLite keeps beside its database, is left is an orphan like any other" {
+test "agy: a conversation of which only its annotations, or only what SQLite keeps beside its database, is left is an orphan like any other" (w : World) {
+  station_sys::set_world(w)
   if station_sys::os_name() == "win32" { return }
   let root = akf_tmp()
   let data = root + "/data"
@@ -224,7 +230,7 @@ test "agy: a conversation of which only its annotations, or only what SQLite kee
   let sidecar = match station_drivers::agy_kept(home, akf_id(5), "/") { Some(k) => k; None => panic("kept") }
   for f in [annotated.annotations, sidecar.db[1], sidecar.db[2]] {
     debug_assert(station_sys::mkdir_p(parent_of(f)), "mkdir " + f)
-    debug_assert(station_sys::write_file_atomic(f, "x".to_bytes()), "write " + f)
+    debug_assert(station_sys::write_file_mode(f, "x".to_bytes()), "write " + f)
     let _ = builders_replica::c_utimes(f, secs)
   }
   let gone = relieve_agy_orphans(db, data, now, AGY_ORPHANS_PER_ROUND, fn() -> Bool { false })
@@ -234,7 +240,8 @@ test "agy: a conversation of which only its annotations, or only what SQLite kee
   let _ = remove_tree_under_root(station_sys::tmpdir(), root)
 }
 
-test "agy: agy_let_go never follows a link on the way to a conversation: what another directory of the station keeps stays" {
+test "agy: agy_let_go never follows a link on the way to a conversation: what another directory of the station keeps stays" (w : World) {
+  station_sys::set_world(w)
   if station_sys::os_name() == "win32" { return }
   let root = akf_tmp()
   let data = root + "/data"
@@ -243,9 +250,9 @@ test "agy: agy_let_go never follows a link on the way to a conversation: what an
   let k = match station_drivers::agy_kept(home, id, "/") { Some(k) => k; None => panic("kept") }
   let elsewhere = data + "/elsewhere"
   debug_assert(station_sys::mkdir_p(elsewhere + "/" + id), "mkdir elsewhere")
-  debug_assert(station_sys::write_file_atomic(elsewhere + "/" + id + "/theirs.md", "theirs".to_bytes()), "write theirs")
+  debug_assert(station_sys::write_file_mode(elsewhere + "/" + id + "/theirs.md", "theirs".to_bytes()), "write theirs")
   debug_assert(station_sys::mkdir_p(parent_of(k.db[0])), "mkdir conversations")
-  debug_assert(station_sys::write_file_atomic(k.db[0], "db".to_bytes()), "write db")
+  debug_assert(station_sys::write_file_mode(k.db[0], "db".to_bytes()), "write db")
   debug_assert(station_sys::symlink(elsewhere, parent_of(k.brain), is_dir=true), "link brain/ to another directory of the station")
   let _ = agy_let_go(k, real(data).unwrap_or(data), false)
   debug_assert(stat(k.db[0]).kind <= 0, "its own database goes")

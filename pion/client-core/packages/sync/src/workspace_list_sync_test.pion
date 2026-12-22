@@ -1,0 +1,691 @@
+// Deterministic unit tests for the three-pillar workspace list & invitation sync architecture:
+// 1. Single-flight `MeReconciler` (causal waiters, per-batch failure isolation, `full` preservation,
+//    `LimitGate` 429 with real header-array `Retry-After`, 401 transient refresh keeping dirty,
+//    unlimited 60s-capped 5xx backoff, 30s fetch timeout, async `reset()` cancellation, 403 `not_beta` replay race).
+// 2. Membership fence safety (protecting remove-then-re-add via `ws_write_seq` + `skipped_removal`
+//    convergence, `tombstone=true` bypass, revoked-workspace 200 detail self-heal, `replay_pending_me` race, `decline` reread).
+// 3. Level-triggered two-tier `/v1/events` wake probing (short-wake 5s ping probe with immediate early-pong
+//    completion and wedged-send deadline, failed/401 suspect replacement fallback probe, first-open failure `/v1/me`,
+//    bounded 1-shot token-rotation WS fast-retry budget, handshake wake interrupt).
+
+import "base_codec"
+import "effect"
+import "shell"
+import "sql"
+
+fn wls_must(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("workspace_list_sync_test failed: " + msg)
+  }
+}
+
+fn wls_me_body(sub : String, wss : Array[(String, String)], invs : Array[(String, String)] = []) -> String {
+  let ws_items : Array[String] = []
+  for w in wss {
+    ws_items.push("{\"id\":\"" + w.0 + "\",\"name\":\"" + w.1 + "\",\"role\":\"owner\",\"created_at\":1700000000,\"stations\":1,\"members\":1}")
+  }
+  let inv_items : Array[String] = []
+  for iv in invs {
+    inv_items.push("{\"id\":\"" + iv.0 + "\",\"workspace\":\"" + iv.1 + "\",\"name\":\"Invited\",\"role\":\"member\",\"inviter\":\"Kai\",\"expires_at\":1800000000}")
+  }
+  "{\"user\":{\"sub\":\"" + sub + "\",\"email\":\"lin@example.com\",\"name\":\"Lin\"},\"workspaces\":[" +
+  ws_items.join(",") + "],\"invitations\":[" + inv_items.join(",") + "],\"relay_urls\":[]}"
+}
+
+struct WlsHarness {
+  rt : effect::Runtime
+  sh : shell::Shell
+  db : sql::Sql
+  fetches : Array[(Int64, String, String)]
+  ws_opens : Array[Int64]
+  ws_nexts : Map[Int64, Int64]
+  ws_sends : Array[(Int64, Int64, String)]
+  ws_closed : Map[Int64, Bool]
+  given_up : Array[Int64]
+}
+
+fn WlsHarness::new() -> WlsHarness {
+  let rt = effect::Runtime::new()
+  let sh_box : Array[shell::Shell] = []
+  let fetches : Array[(Int64, String, String)] = []
+  let ws_opens : Array[Int64] = []
+  let ws_nexts : Map[Int64, Int64] = Map::new()
+  let ws_sends : Array[(Int64, Int64, String)] = []
+  let ws_closed : Map[Int64, Bool] = Map::new()
+  let given_up : Array[Int64] = []
+  let sh = shell::Shell::stood_in(
+    rt,
+    fn(id : Int64, op : String, params : base_codec::Json, _bin : Option[Bytes]) -> Unit {
+      if op == "fetch" {
+        let url = j_str(params, "url")
+        let auth = match base_codec::json_get(params, "headers") {
+          Some(h) => j_str(h, "Authorization")
+          None => ""
+        }
+        fetches.push((id, url, auth))
+        return
+      }
+      if op == "ws.open" {
+        ws_opens.push(id)
+        return
+      }
+      if op == "ws.next" {
+        let wsid = j_int64(params, "id")
+        ws_nexts.set(wsid, id)
+        return
+      }
+      if op == "ws.send" {
+        let wsid = j_int64(params, "id")
+        let txt = j_str(params, "text")
+        ws_sends.push((id, wsid, txt))
+        return
+      }
+      if op == "ws.close" {
+        let wsid = j_int64(params, "id")
+        ws_closed.set(wsid, true)
+        match ws_nexts.get(wsid) {
+          Some(read_id) => {
+            ws_nexts.remove(wsid)
+            sh_box[0].answer(read_id, base_codec::json_obj([("end", base_codec::json_bool(true))]))
+          }
+          None => ()
+        }
+        return
+      }
+      sh_box[0].answer(id, base_codec::json_null())
+    },
+    fn(op : String, params : base_codec::Json) -> shell::AskResult {
+      if op == "sql.open" {
+        return shell::AskResult::Ok(base_codec::json_obj([("id", base_codec::json_int(1))]))
+      }
+      if op == "fetch.cancel" {
+        given_up.push(j_int64(params, "id"))
+        return shell::AskResult::Ok(base_codec::json_null())
+      }
+      shell::AskResult::Ok(base_codec::json_null())
+    },
+    fn(n : Int) -> Bytes { Bytes::new(n) },
+  )
+  sh_box.push(sh)
+  let db = match sql::Sql::open(sh, "wls-test") {
+    sql::SqlResult::Ok(d) => d
+    sql::SqlResult::Err(_) => panic("sql open failed")
+  }
+  WlsHarness::{ rt, sh, db, fetches, ws_opens, ws_nexts, ws_sends, ws_closed, given_up }
+}
+
+fn WlsHarness::advance(self : WlsHarness, ms : Int64) -> Unit {
+  self.rt.advance(ms.to_int())
+  let _ = self.rt.run_ready()
+}
+
+fn WlsHarness::take_fetch(self : WlsHarness) -> (Int64, String, String) {
+  wls_must(self.fetches.length() > 0, "expected pending fetch")
+  let first = self.fetches[0]
+  let rest : Array[(Int64, String, String)] = []
+  for i in 1..<self.fetches.length() {
+    rest.push(self.fetches[i])
+  }
+  self.fetches.clear()
+  for x in rest {
+    self.fetches.push(x)
+  }
+  first
+}
+
+/// Reply to a held `fetch` using the real shell header format (`[[name, value], ...]`, matching `net_ops.pion:39-59`).
+fn WlsHarness::reply_fetch(self : WlsHarness, id : Int64, status : Int, body : String, headers : Array[(String, String)] = []) -> Unit {
+  let hdr_pairs : Array[base_codec::Json] = []
+  for kv in headers {
+    hdr_pairs.push(base_codec::json_arr([base_codec::json_str(kv.0), base_codec::json_str(kv.1)]))
+  }
+  self.sh.answer(
+    id,
+    base_codec::json_obj([
+      ("status", base_codec::json_int(status)),
+      ("headers", base_codec::json_arr(hdr_pairs)),
+    ]),
+    bytes=Some(body.to_bytes()),
+  )
+  let _ = self.rt.run_ready()
+}
+
+fn WlsHarness::take_ws_open(self : WlsHarness) -> Int64 {
+  wls_must(self.ws_opens.length() > 0, "expected pending ws.open")
+  let first = self.ws_opens[0]
+  let rest : Array[Int64] = []
+  for i in 1..<self.ws_opens.length() {
+    rest.push(self.ws_opens[i])
+  }
+  self.ws_opens.clear()
+  for x in rest {
+    self.ws_opens.push(x)
+  }
+  first
+}
+
+fn WlsHarness::take_ws_send(self : WlsHarness) -> (Int64, Int64, String) {
+  wls_must(self.ws_sends.length() > 0, "expected pending ws.send")
+  let first = self.ws_sends[0]
+  let rest : Array[(Int64, Int64, String)] = []
+  for i in 1..<self.ws_sends.length() {
+    rest.push(self.ws_sends[i])
+  }
+  self.ws_sends.clear()
+  for x in rest {
+    self.ws_sends.push(x)
+  }
+  first
+}
+
+test "cloud_op_rereads triggers /v1/me reread on POST /v1/invitations/:id/decline" {
+  let empty = base_codec::json_obj([])
+  let decl = cloud_op_rereads("u-lin", "POST", "/v1/invitations/01ARZ3NDEKTSV4RRFFQ69G5FAV/decline", empty, fn(_ : String) -> String { "" })
+  wls_must(decl.me, "decline must trigger /v1/me reread")
+  let acc = cloud_op_rereads("u-lin", "POST", "/v1/invitations/01ARZ3NDEKTSV4RRFFQ69G5FAV/accept", empty, fn(_ : String) -> String { "" })
+  wls_must(acc.me, "accept must trigger /v1/me reread")
+}
+
+test "commit_cloud_me preserves remove-then-readd under ws_write_seq, converges via skipped_removal, bypasses fence on tombstone, and self-heals revoked 200" {
+  let ws1 = "01ARZ3NDEKTSV4RRFFQ69G5FA1"
+  let ws2 = "01ARZ3NDEKTSV4RRFFQ69G5FA2"
+  let ws3 = "01ARZ3NDEKTSV4RRFFQ69G5FA3"
+  let rt = effect::Runtime::new()
+  let (sim, db) = make_sim_db(rt)
+  let core = ClientCore::new(ws1, ws1 + "/st-1", rt, db, core_offline_transport(), fn() -> Unit {})
+  let _ = core.set_db_account_sub("u-lin")
+  let reconcile_calls = [0]
+  core.set_on_me_reconcile_needed(fn() -> Unit { reconcile_calls[0] += 1 })
+  let _ = core.commit_cloud_me(mt_make_me("u-lin", "lin@example.com", [(ws1, "W1", "owner"), (ws2, "W2", "owner")]), req_seq=1L)
+
+  // 1. Remove-then-readd race: a WS entry patch bumps ws_write_seq[ws2]=50 while stale /v1/me (req_seq=10)
+  // omits ws2. Stale /v1/me MUST NOT destructively purge ws2; it signals skipped_removal so a follow-up converges!
+  core.membership.advance_workspace_write_seq(ws2, 50L)
+  match core.commit_cloud_me(mt_make_me("u-lin", "lin@example.com", [(ws1, "W1", "owner")]), req_seq=10L) {
+    Ok(true) => ()
+    _ => panic("commit_cloud_me seq=10 failed")
+  }
+  wls_must(core.can_read_workspace(ws2) && sim.workspaces.get(ws2).is_some(), "stale /v1/me must not destructively purge ws2 with newer ws_write_seq")
+  wls_must(reconcile_calls[0] == 1, "skipped removal under ws_write_seq fires on_me_reconcile_needed")
+  // Follow-up /v1/me (req_seq=55 > 50) omitting ws2 drops ws2 cleanly with zero further reconciles!
+  match core.commit_cloud_me(mt_make_me("u-lin", "lin@example.com", [(ws1, "W1", "owner")]), req_seq=55L) {
+    Ok(true) => ()
+    _ => panic("commit_cloud_me seq=55 failed")
+  }
+  wls_must(!core.can_read_workspace(ws2) && sim.workspaces.get(ws2).is_none(), "follow-up /v1/me converges and drops ws2")
+  wls_must(reconcile_calls[0] == 1, "converged drop needs no extra reconcile")
+
+  // 2. Contradictory evidence: cloud returns full 200 detail for revoked ws2 -> rejected AND fires on_me_reconcile_needed!
+  match core.commit_cloud_workspace(mt_make_ws(ws2, "W2 Readded", "member", ["st-2"]), req_seq=60L, full_read=true) {
+    Ok(false) => ()
+    _ => panic("expected Ok(false) on revoked workspace detail")
+  }
+  wls_must(reconcile_calls[0] == 2, "full 200 detail on revoked workspace fires on_me_reconcile_needed")
+
+  // 3. Full GET /v1/workspaces/ws3 (seq=75) arrives before older /v1/me (seq=70): ws3 survives AND fires on_me_reconcile_needed!
+  let _ = core.commit_cloud_workspace(mt_make_ws(ws3, "W3 New", "owner", ["st-3"]), req_seq=75L)
+  match core.commit_cloud_me(mt_make_me("u-lin", "lin@example.com", [(ws1, "W1", "owner")]), req_seq=70L) {
+    Ok(true) => ()
+    _ => panic("commit_cloud_me seq=70 failed")
+  }
+  wls_must(core.can_read_workspace(ws3), "newer full GET /v1/workspaces/ws3 survives older /v1/me")
+  wls_must(reconcile_calls[0] == 3, "skipped removal under ws_commit_seq fires on_me_reconcile_needed")
+
+  // 4. Terminal tombstone (403 not_beta) MUST drop ALL workspaces unconditionally even when ws_commit_seq[ws3]=75 >= req_seq=72!
+  match core.commit_cloud_me(empty_account_me("u-lin"), req_seq=72L, tombstone=true) {
+    Ok(true) => ()
+    _ => panic("tombstone commit failed")
+  }
+  wls_must(!core.can_read_workspace(ws1) && !core.can_read_workspace(ws3), "tombstone drops every workspace unconditionally")
+  wls_must(sim.workspaces.get(ws1).is_none() && sim.workspaces.get(ws3).is_none(), "SQLite workspace rows purged on tombstone")
+
+  // 5. Local replay_pending_me preempting an in-flight network /v1/me (or 403 not_beta) fires on_me_reconcile_needed.
+  let rt2 = effect::Runtime::new()
+  let (_, db2) = make_sim_db(rt2)
+  let core2 = ClientCore::new(ws1, ws1 + "/st-1", rt2, db2, core_offline_transport(), fn() -> Unit {})
+  let _ = core2.set_db_account_sub("u-lin")
+  let recon2 = [0]
+  core2.set_on_me_reconcile_needed(fn() -> Unit { recon2[0] += 1 })
+  let inflight_net_seq = core2.membership.next_cloud_seq()
+  let replay_seq = core2.membership.next_cloud_seq()
+  let _ = core2.accept_account_me(mt_make_me("u-lin", "lin@example.com", [(ws1, "W1", "owner")]), "sid-1", req_seq=replay_seq, network_read=false, record_local_replay=true)
+  let r_stale = core2.accept_account_me(mt_make_me("u-lin", "lin@example.com", [(ws1, "W1", "owner"), (ws2, "W2", "owner")]), "sid-1", req_seq=inflight_net_seq, network_read=true)
+  wls_must(r_stale == Ok(false), "preempted network /v1/me rejected as stale")
+  wls_must(recon2[0] == 1, "network /v1/me preempted by local replay fires on_me_reconcile_needed")
+}
+
+test "MeReconciler single-flight, per-batch isolation, 429 real headers, 401 transient dirty, unlimited 60s backoff, 30s timeout, 403 replay race, async reset" {
+  let h = WlsHarness::new()
+  let cs = CloudSync::new(h.sh, h.db, "https://cloud.example", token="tok-1", bound_sub="u-lin", bound_session="s-1")
+  let seq = [0L]
+  cs.set_seq_provider(fn() -> Int64 { seq[0] += 1L; seq[0] })
+  let full_hits = [0]
+  let list_hits = [0]
+  let limited_calls : Array[Option[Int]] = []
+  let gate_closed = [false]
+  let gate_waiting = [false]
+  let refresh_reply : Array[Option[(MeRefreshResult) -> Unit]] = [None]
+  let not_beta_preempted = [false]
+  cs.set_commit_hooks(
+    on_me_fetched_res=Some(fn(_m : CloudMe, _s : Int64) -> Result[Bool, String] { full_hits[0] += 1; Ok(true) }),
+    on_me_listed_res=Some(fn(_m : CloudMe, _s : Int64) -> Result[Bool, String] { list_hits[0] += 1; Ok(true) }),
+    on_me_not_beta_res=Some(fn(_sub : String, _s : Int64) -> Result[Bool, String] {
+      if not_beta_preempted[0] {
+        not_beta_preempted[0] = false
+        cs.trigger_me_reconcile()
+        Ok(false)
+      } else {
+        Ok(true)
+      }
+    }),
+    on_me_limited=Some(fn(ra : Option[Int]) -> Unit {
+      limited_calls.push(ra)
+      gate_closed[0] = true
+      gate_waiting[0] = true
+    }),
+    on_me_gate=Some(fn() -> Bool {
+      if gate_closed[0] { gate_waiting[0] = true; true } else { false }
+    }),
+    on_me_unauthorized_res=Some(fn(done : (MeRefreshResult) -> Unit) -> Unit {
+      refresh_reply[0] = Some(done)
+    }),
+  )
+
+  // 1. Per-batch failure isolation: background A fails 503 while foreground B is queued in `pending`;
+  // B MUST NOT inherit A's 503 failure and MUST run its own fresh request and succeed!
+  cs.request_me_reconcile(false)
+  let _ = h.rt.run_ready()
+  let f_bg = h.take_fetch()
+  let b_outcomes : Array[String] = []
+  cs.reconcile_me_k(fn(o : MeOutcome) -> Unit {
+    match o {
+      MeOutcome::Applied(m) => b_outcomes.push("applied:" + m.workspaces.length().to_string())
+      MeOutcome::TransientError(_) => b_outcomes.push("transient")
+      MeOutcome::RateLimited(_) => b_outcomes.push("limited")
+      MeOutcome::Unauthorized(_) => b_outcomes.push("unauth")
+      MeOutcome::Cancelled => b_outcomes.push("cancelled")
+      _ => b_outcomes.push("other")
+    }
+  }, full=true, user_asked=true)
+  let _ = h.rt.run_ready()
+  wls_must(h.fetches.length() == 0, "single-flight: B waits while A runs")
+  h.reply_fetch(f_bg.0, 503, "down")
+  wls_must(b_outcomes.length() == 0, "A's 503 MUST NOT settle queued foreground B")
+  wls_must(h.fetches.length() == 1, "foreground B starts immediately after A fails")
+  let f_b = h.take_fetch()
+  h.reply_fetch(f_b.0, 200, wls_me_body("u-lin", [("01ARZ3NDEKTSV4RRFFQ69G5FA1", "W1"), ("01ARZ3NDEKTSV4RRFFQ69G5FA2", "W2")]))
+  wls_must(full_hits[0] == 1 && b_outcomes.length() == 1 && b_outcomes[0] == "applied:2", "B ran its own fresh full fetch and succeeded")
+
+  // 2. Unlimited 60s-capped exponential backoff (2s, 4s, 8s, 16s, 32s, 60s, 60s...) + full preservation.
+  cs.trigger_me_reconcile()
+  let _ = h.rt.run_ready()
+  let f3 = h.take_fetch()
+  h.reply_fetch(f3.0, 500, "boom")
+  cs.request_me_reconcile(false) // list-only merge must not downgrade full
+  let expected_delays = [2000L, 4000L, 8000L, 16000L, 32000L, 60000L, 60000L]
+  for d in expected_delays {
+    h.advance(d - 1L)
+    wls_must(h.fetches.length() == 0, "retry must not fire before backoff " + d.to_string())
+    h.advance(1L)
+    wls_must(h.fetches.length() == 1, "retry fires at backoff " + d.to_string())
+    let fr = h.take_fetch()
+    h.reply_fetch(fr.0, 503, "still down")
+  }
+  // wake cuts active 30s backoff immediately with preserved full=true!
+  cs.note_wake(false, checks=true)
+  let _ = h.rt.run_ready()
+  wls_must(h.fetches.length() == 1, "wake immediately re-drives dirty /v1/me")
+  let f_wake = h.take_fetch()
+  let full_before = full_hits[0]
+  let list_before = list_hits[0]
+  h.reply_fetch(f_wake.0, 200, wls_me_body("u-lin", [("01ARZ3NDEKTSV4RRFFQ69G5FA1", "Recovered")]))
+  wls_must(full_hits[0] == full_before + 1 && list_hits[0] == list_before, "full=true preserved across 6+ retries")
+
+  // 3. 30s whole-request timeout: hung HTTP /v1/me MUST time out at ME_FETCH_TIMEOUT_MS, unblock single-flight, and retry!
+  let timeout_outcomes : Array[String] = []
+  cs.reconcile_me_k(fn(o : MeOutcome) -> Unit {
+    match o { MeOutcome::TransientError(m) => timeout_outcomes.push(m); _ => timeout_outcomes.push("other") }
+  }, full=true, user_asked=true)
+  let _ = h.rt.run_ready()
+  let _f_hung = h.take_fetch()
+  h.advance(ME_FETCH_TIMEOUT_MS.to_int64() - 1L)
+  wls_must(timeout_outcomes.length() == 0 && cs.is_me_reconcile_running(), "still running before 30s timeout")
+  h.advance(1L)
+  wls_must(timeout_outcomes.length() == 1 && timeout_outcomes[0] == "timeout" && !cs.is_me_reconcile_running() && cs.has_pending_me_reconcile(), "30s timeout unwedges single-flight and preserves dirty")
+  // Backoff retry recovers cleanly.
+  h.advance(2000L)
+  let f_after_to = h.take_fetch()
+  h.reply_fetch(f_after_to.0, 200, wls_me_body("u-lin", []))
+
+  // 4. 429 rate-limit with REAL shell header array `[["retry-after","15"]]` parses exact 15000ms!
+  b_outcomes.clear()
+  cs.reconcile_me_k(fn(o : MeOutcome) -> Unit {
+    match o { MeOutcome::RateLimited(ra) => b_outcomes.push("limited:" + ra.unwrap_or(-1).to_string()); _ => b_outcomes.push("other") }
+  }, full=true, user_asked=true)
+  let _ = h.rt.run_ready()
+  let f429 = h.take_fetch()
+  h.reply_fetch(f429.0, 429, "too many", headers=[("retry-after", "15")])
+  wls_must(limited_calls.length() == 1 && limited_calls[0] == Some(15000) && gate_closed[0] && gate_waiting[0], "429 parsed real Retry-After=15s into LimitGate")
+  wls_must(b_outcomes.length() == 1 && b_outcomes[0] == "limited:15000", "waiter received exact 15000ms Retry-After")
+  gate_closed[0] = false
+  cs.on_me_gate_opened()
+  let _ = h.rt.run_ready()
+  let f_after_429 = h.take_fetch()
+  h.reply_fetch(f_after_429.0, 200, wls_me_body("u-lin", []))
+
+  // 5. 401 TransientFailed (e.g., OAuth refresh endpoint 503 on healthy WS):
+  //    keeps `pending` dirty AND retries via capped backoff (2s) so foreground recovers even without
+  //    a wake or WS reconnect; whereas unchanged-token refresh keeps dirty with ZERO spin timer!
+  b_outcomes.clear()
+  cs.reconcile_me_k(fn(o : MeOutcome) -> Unit {
+    match o { MeOutcome::Unauthorized(_) => b_outcomes.push("unauth"); _ => b_outcomes.push("other") }
+  }, full=true, user_asked=true)
+  let _ = h.rt.run_ready()
+  let f401 = h.take_fetch()
+  h.reply_fetch(f401.0, 401, "expired")
+  match refresh_reply[0] {
+    Some(done) => { refresh_reply[0] = None; done(MeRefreshResult::TransientFailed("refresh 503")) }
+    None => panic("expected on_me_unauthorized_res")
+  }
+  let _ = h.rt.run_ready()
+  wls_must(b_outcomes.length() == 1 && b_outcomes[0] == "unauth" && !cs.is_me_reconcile_running() && cs.has_pending_me_reconcile(), "401 transient refresh failure keeps pending dirty")
+  h.advance(1999L)
+  wls_must(h.fetches.length() == 0, "401 transient refresh respects 2s backoff before retry")
+  h.advance(1L)
+  wls_must(h.fetches.length() == 1, "401 transient refresh retries after 2s backoff on healthy WS")
+  let f401_b = h.take_fetch()
+  h.reply_fetch(f401_b.0, 401, "still expired")
+  // Refresh returning unchanged token MUST keep dirty WITHOUT spinning a timer!
+  match refresh_reply[0] {
+    Some(done) => { refresh_reply[0] = None; done(MeRefreshResult::Refreshed) }
+    None => panic("expected second on_me_unauthorized_res")
+  }
+  let _ = h.rt.run_ready()
+  wls_must(!cs.is_me_reconcile_running() && cs.has_pending_me_reconcile(), "unchanged-token refresh keeps pending dirty")
+  h.advance(60000L)
+  wls_must(h.fetches.length() == 0, "unchanged-token refresh does not spin timers against same rejected token")
+  // Later token rotation immediately re-drives the preserved dirty reconcile!
+  cs.set_origin_and_token("", "tok-rotated")
+  cs.note_token_rotated()
+  let _ = h.rt.run_ready()
+  wls_must(h.fetches.length() == 1, "note_token_rotated immediately re-drives dirty /v1/me")
+  let f_rot = h.take_fetch()
+  h.reply_fetch(f_rot.0, 200, wls_me_body("u-lin", []))
+
+  // 5b. Windows offline transport error containing lowercase "network" MUST obey 2s backoff (zero tight loop)!
+  cs.trigger_me_reconcile()
+  let _ = h.rt.run_ready()
+  let f_win = h.take_fetch()
+  h.sh.refuse(f_win.0, "A socket operation was attempted to an unreachable network. (os error 10051)")
+  let _ = h.rt.run_ready()
+  wls_must(h.fetches.length() == 0 && cs.has_pending_me_reconcile(), "Windows unreachable network error must not immediate-retry in a tight loop")
+  h.advance(1999L)
+  wls_must(h.fetches.length() == 0, "Windows unreachable network error respects full 2000ms backoff")
+  h.advance(1L)
+  wls_must(h.fetches.length() == 1, "Windows unreachable network error retries at 2000ms")
+  let f_win2 = h.take_fetch()
+  h.reply_fetch(f_win2.0, 200, wls_me_body("u-lin", []))
+
+  // 5c. Stale-bearer 403 not_beta with NO external second trigger: MUST NOT invoke on_me_not_beta AND
+  //     MUST immediately re-confirm under the newly rotated bearer!
+  cs.trigger_me_reconcile()
+  let _ = h.rt.run_ready()
+  let f_stale403 = h.take_fetch()
+  cs.set_origin_and_token("", "tok-fresh-after-403")
+  cs.note_token_rotated()
+  let _ = h.rt.run_ready()
+  wls_must(h.fetches.length() == 0, "single-flight keeps old GET running during bearer rotation")
+  h.reply_fetch(f_stale403.0, 403, "{\"error\":\"not_beta\"}")
+  wls_must(h.fetches.length() == 1, "stale-bearer 403 not_beta automatically schedules fresh confirmation GET under new bearer")
+  let f_confirm = h.take_fetch()
+  h.reply_fetch(f_confirm.0, 200, wls_me_body("u-lin", []))
+
+  // 6. 403 not_beta preempted by local replay (`Ok(false)` + queued follow-up) MUST NOT wipe pending!
+  not_beta_preempted[0] = true
+  cs.trigger_me_reconcile()
+  let _ = h.rt.run_ready()
+  let f_nb1 = h.take_fetch()
+  h.reply_fetch(f_nb1.0, 403, "{\"error\":\"not_beta\"}")
+  wls_must(h.fetches.length() == 1, "preempted 403 not_beta preserved follow-up reconcile")
+  let f_nb2 = h.take_fetch()
+  h.reply_fetch(f_nb2.0, 403, "{\"error\":\"not_beta\"}")
+  wls_must(!cs.has_pending_me_reconcile() && !cs.is_me_reconcile_running(), "committed 403 not_beta terminates reconciler cleanly")
+
+  // 7. reset() on clear_token() cancels running + pending waiters ASYNCHRONOUSLY (next tick, never reentering teardown synchronously).
+  b_outcomes.clear()
+  cs.reconcile_me_k(fn(o : MeOutcome) -> Unit {
+    match o { MeOutcome::Cancelled => b_outcomes.push("cancelled"); _ => b_outcomes.push("other") }
+  }, full=true, user_asked=true)
+  cs.reconcile_me_k(fn(o : MeOutcome) -> Unit {
+    match o { MeOutcome::Cancelled => b_outcomes.push("cancelled"); _ => b_outcomes.push("other") }
+  }, full=true, user_asked=true)
+  let _ = h.rt.run_ready()
+  cs.clear_token()
+  wls_must(b_outcomes.length() == 0, "reset_me_reconciler does not invoke waiters synchronously inside teardown")
+  let _ = h.rt.run_ready()
+  wls_must(b_outcomes.length() == 2 && b_outcomes[0] == "cancelled" && b_outcomes[1] == "cancelled", "clear_token cancels both running and pending waiters on next tick")
+}
+
+test "CloudSync /v1/events: first-open failure, 401 fast-retry budget + HTTP fallback, early-pong probe reset, wedged-send 5s timeout, suspect 401 probe" {
+  let h = WlsHarness::new()
+  let cs = CloudSync::new(h.sh, h.db, "https://cloud.example", token="tok-1", bound_sub="u-lin", bound_session="s-1")
+  let me_count = [0]
+  let unauth_hits = [0]
+  cs.set_commit_hooks(
+    on_me_fetched_res=Some(fn(_m : CloudMe, _s : Int64) -> Result[Bool, String] { me_count[0] += 1; Ok(true) }),
+    on_unauthorized_err=Some(fn(_e : CloudHttpError) -> Unit { unauth_hits[0] += 1 }),
+  )
+  cs.start_events_ws(fn(_ev : CloudEvent) -> Unit {})
+  let _ = h.rt.run_ready()
+
+  // 1. Continuous proxy WS 401 with healthy token refresh:
+  //    - 1st 401 + token rotation cuts backoff once immediately.
+  //    - 2nd 401 + token rotation MUST NOT cut backoff (respects 1000ms backoff) AND triggers cold-start HTTP /v1/me fallback!
+  let open1 = h.take_ws_open()
+  h.sh.refuse(open1, "HTTP 401 unauthorized")
+  let _ = h.rt.run_ready()
+  wls_must(unauth_hits[0] == 1 && h.fetches.length() == 0, "1st WS 401 waits for token refresh before HTTP fallback")
+  cs.set_origin_and_token("", "tok-2")
+  cs.note_token_rotated()
+  let _ = h.rt.run_ready()
+  wls_must(h.ws_opens.length() == 1, "1st token rotation uses the single immediate fast-retry budget")
+  let open2 = h.take_ws_open()
+  h.sh.refuse(open2, "HTTP 401 unauthorized")
+  let _ = h.rt.run_ready()
+  wls_must(h.fetches.length() == 1, "2nd cold-start WS 401 after refresh triggers HTTP /v1/me fallback")
+  let fm1 = h.take_fetch()
+  h.reply_fetch(fm1.0, 200, wls_me_body("u-lin", []))
+  wls_must(me_count[0] == 1, "HTTP /v1/me populated cold start despite proxy WS 401")
+  cs.set_origin_and_token("", "tok-3")
+  cs.note_token_rotated()
+  let _ = h.rt.run_ready()
+  wls_must(h.ws_opens.length() == 0, "2nd consecutive token rotation MUST NOT bypass WS exponential backoff")
+  h.advance(999L)
+  wls_must(h.ws_opens.length() == 0, "WS backoff respected at 999ms")
+  h.advance(1L)
+  wls_must(h.ws_opens.length() == 1, "WS retried after 1000ms backoff")
+
+  // 2. Suspect wake during hanging ws.open calls give_up and redials immediately.
+  let open3 = h.take_ws_open()
+  cs.note_wake(true)
+  let _ = h.rt.run_ready()
+  wls_must(h.given_up.length() == 1 && h.given_up[0] == open3, "suspect wake aborts hanging ws.open via give_up")
+  h.sh.refuse(open3, "given up")
+  let _ = h.rt.run_ready()
+  wls_must(h.ws_opens.length() == 1, "aborted ws.open redials immediately without backoff")
+
+  // Accept ws #10
+  let open4 = h.take_ws_open()
+  h.sh.answer(open4, base_codec::json_obj([("id", base_codec::json_int(10))]))
+  let _ = h.rt.run_ready()
+  let fm2 = h.take_fetch()
+  h.reply_fetch(fm2.0, 200, wls_me_body("u-lin", []))
+
+  // 3. Early pong immediately finishes probe #1 at t=1000ms so a second short wake at t=3000ms
+  // probes immediately and closes a now-dead socket at t=8000ms (5s after wake #2, NOT t=10000ms)!
+  cs.note_wake(false, checks=true)
+  let _ = h.rt.run_ready()
+  let (send1, wsid1, txt1) = h.take_ws_send()
+  wls_must(wsid1 == 10L && txt1 == "ping", "short wake #1 sends immediate ping")
+  h.sh.answer(send1, base_codec::json_null())
+  h.advance(1000L)
+  let next10 = h.ws_nexts.get(10L).unwrap_or(0L)
+  h.sh.answer(next10, base_codec::json_obj([("pong", base_codec::json_bool(true))]))
+  let _ = h.rt.run_ready()
+  h.advance(2000L) // t=3000ms
+  cs.note_wake(false, checks=true) // wake #2 starts immediately because probe #1 ended on pong!
+  let _ = h.rt.run_ready()
+  let (_send2, _, _) = h.take_ws_send()
+  // Leave `_send2` UNANSWERED (simulating wedged ws.send backpressure!) — 5s deadline MUST still close at t=8000ms!
+  h.advance(4999L)
+  wls_must(!h.ws_closed.contains(10L), "not closed before 5000ms after wake #2")
+  h.advance(1L)
+  wls_must(h.ws_closed.contains(10L), "wedged-send silent socket closed at exact 5000ms after wake #2")
+  wls_must(h.ws_opens.length() == 1, "probe timeout immediately reconnects without backoff")
+
+  // Accept ws #11
+  let open5 = h.take_ws_open()
+  h.sh.answer(open5, base_codec::json_obj([("id", base_codec::json_int(11))]))
+  let _ = h.rt.run_ready()
+  let fm3 = h.take_fetch()
+  h.reply_fetch(fm3.0, 200, wls_me_body("u-lin", []))
+
+  // 4. Suspect wake where replacement dial fails with 401: STILL probes existing ws #11 in 5s!
+  cs.note_wake(true)
+  let _ = h.rt.run_ready()
+  let repl_open = h.take_ws_open()
+  h.sh.refuse(repl_open, "HTTP 401 unauthorized")
+  h.advance(50L)
+  wls_must(!h.ws_closed.contains(11L), "failed replacement keeps original socket open at t+50ms")
+  let (send3, wsid3, txt3) = h.take_ws_send()
+  wls_must(wsid3 == 11L && txt3 == "ping", "401 replacement dial failure triggers immediate fallback ping probe on original socket")
+  h.sh.answer(send3, base_codec::json_null())
+  h.advance(5000L)
+  wls_must(h.ws_closed.contains(11L), "silent original socket closed after 5s fallback probe")
+
+  cs.stop()
+  let _ = h.rt.run_ready()
+
+  // 5. Persistent SQLITE_FULL commit failure backs off 2s -> 4s (does NOT reset retry_attempt before commit succeeds).
+  let fail_disk = [true]
+  let h_disk = WlsHarness::new()
+  let cs_disk = CloudSync::new(h_disk.sh, h_disk.db, "https://cloud.example", token="tok-d", bound_sub="u-lin", bound_session="s-d")
+  cs_disk.set_commit_hooks(
+    on_me_fetched_res=Some(fn(_m : CloudMe, _s : Int64) -> Result[Bool, String] {
+      if fail_disk[0] { Err("SQLITE_FULL: disk full") } else { Ok(true) }
+    }),
+  )
+  cs_disk.trigger_me_reconcile()
+  let _ = h_disk.rt.run_ready()
+  let fd1 = h_disk.take_fetch()
+  h_disk.reply_fetch(fd1.0, 200, wls_me_body("u-lin", []))
+  h_disk.advance(2000L)
+  let fd2 = h_disk.take_fetch()
+  h_disk.reply_fetch(fd2.0, 200, wls_me_body("u-lin", []))
+  h_disk.advance(3999L)
+  wls_must(h_disk.fetches.length() == 0, "persistent SQLITE_FULL escalated backoff to 4000ms (not reset to 2000ms)")
+  h_disk.advance(1L)
+  wls_must(h_disk.fetches.length() == 1, "persistent SQLITE_FULL retried at 4000ms")
+  fail_disk[0] = false
+  let fd3 = h_disk.take_fetch()
+  h_disk.reply_fetch(fd3.0, 200, wls_me_body("u-lin", []))
+
+  // 6. Cold-start WS 401 when OAuth refresh fails 503 (no token rotation, auth_fast_retry_used stays false):
+  //    2nd consecutive WS 401 MUST still trigger HTTP /v1/me fallback!
+  let h_ws401 = WlsHarness::new()
+  let cs_ws401 = CloudSync::new(h_ws401.sh, h_ws401.db, "https://cloud.example", token="tok-still-ok-http", bound_sub="u-lin", bound_session="s-w")
+  let ws401_me = [0]
+  cs_ws401.set_commit_hooks(
+    on_me_fetched_res=Some(fn(_m : CloudMe, _s : Int64) -> Result[Bool, String] { ws401_me[0] += 1; Ok(true) }),
+    on_unauthorized_err=Some(fn(_e : CloudHttpError) -> Unit { () }),
+  )
+  cs_ws401.start_events_ws(fn(_ev : CloudEvent) -> Unit {})
+  let _ = h_ws401.rt.run_ready()
+  let w1 = h_ws401.take_ws_open()
+  h_ws401.sh.refuse(w1, "HTTP 401 unauthorized")
+  let _ = h_ws401.rt.run_ready()
+  wls_must(h_ws401.fetches.length() == 0, "1st cold WS 401 gives refresh a chance first")
+  h_ws401.advance(1000L)
+  let w2 = h_ws401.take_ws_open()
+  h_ws401.sh.refuse(w2, "HTTP 401 unauthorized")
+  let _ = h_ws401.rt.run_ready()
+  wls_must(h_ws401.fetches.length() == 1, "2nd cold WS 401 triggers HTTP /v1/me fallback even when OAuth refresh failed (no token rotation)")
+  let f_fb = h_ws401.take_fetch()
+  h_ws401.reply_fetch(f_fb.0, 200, wls_me_body("u-lin", []))
+  wls_must(ws401_me[0] == 1, "HTTP /v1/me succeeded despite proxy WS 401 + refresh 503")
+  cs_ws401.stop()
+}
+
+test "unpersisted deferred pendingMe survives shutdown replay after SQLITE_FULL, keeps merged role, and blocks stale cloud_list_patch" {
+  let ws1 = "01ARZ3NDEKTSV4RRFFQ69G5FA1"
+  let inv1 = "01ARZ3NDEKTSV4RRFFQ69G5INV"
+  let rt = effect::Runtime::new()
+  let sim_db = SimAccountDb::new(rt)
+  let fail_sql_write = [false]
+  let sh = shell::Shell::stood_in(
+    rt,
+    fn(_ : Int64, _ : String, _ : base_codec::Json, _ : Option[Bytes]) -> Unit {},
+    fn(op : String, args : base_codec::Json) -> shell::AskResult {
+      if fail_sql_write[0] && op == "sql.run" {
+        return shell::AskResult::Err(shell::ShellError::{ message: "SQLITE_FULL: disk full" })
+      }
+      sim_db.answer(op, args)
+    },
+    fn(n : Int) -> Bytes { Bytes::new(n) },
+  )
+  let db = match sql::Sql::open(sh, "acct-pending-me-r3") {
+    sql::SqlResult::Ok(d) => d
+    sql::SqlResult::Err(e) => panic(e.message)
+  }
+  let core = ClientCore::new(ws1, ws1 + "/st-1", rt, db, core_offline_transport(), fn() -> Unit {})
+  let _ = core.set_db_account_sub("u-lin")
+  let saved_device : Array[base_codec::Json] = [base_codec::json_obj([])]
+  core.set_device_choice(saved_device[0])
+  core.set_on_device_choice_saved(fn(j : base_codec::Json) -> Result[Unit, String] { saved_device[0] = j; Ok(()) })
+
+  // 1. Seq 1 commits durably with invitation `inv1`.
+  let me1_raw = base_codec::json_obj([
+    ("user", base_codec::json_obj([("sub", base_codec::json_str("u-lin")), ("email", base_codec::json_str("lin@example.com"))])),
+    ("workspaces", base_codec::json_arr([base_codec::json_obj([("id", base_codec::json_str(ws1)), ("name", base_codec::json_str("Alpha")), ("role", base_codec::json_str("member")), ("created_at", base_codec::json_int(1700000000)), ("stations", base_codec::json_int(1)), ("members", base_codec::json_int(1))])])),
+    ("invitations", base_codec::json_arr([base_codec::json_obj([("id", base_codec::json_str(inv1)), ("workspace", base_codec::json_str("01ARZ3NDEKTSV4RRFFQ69G5FA2")), ("name", base_codec::json_str("Invited")), ("role", base_codec::json_str("member"))])])),
+    ("relay_urls", base_codec::json_arr([])),
+  ])
+  let me1 = match parse_cloud_me_strict(me1_raw) { Ok(m) => m; Err(e) => panic(e) }
+  wls_must(core.accept_account_me(me1, "sid-1", req_seq=1L) == Ok(true), "seq 1 committed durably")
+  // Newer workspace detail (seq 5) upgrades role to admin so seq 2's merged effective me must retain admin!
+  wls_must(core.commit_cloud_workspace(mt_make_ws(ws1, "Alpha", "admin", ["st-1"]), req_seq=5L, full_read=true) == Ok(true), "newer detail committed")
+
+  // 2. Seq 2 rejects `inv1` while SQLite fails with `SQLITE_FULL`:
+  //    MUST store merged effective `/v1/me` (admin + zero invitations) in `pendingMe`, and `cloud_list_patch` MUST return None!
+  fail_sql_write[0] = true
+  let me2_raw = base_codec::json_obj([
+    ("user", base_codec::json_obj([("sub", base_codec::json_str("u-lin")), ("email", base_codec::json_str("lin@example.com"))])),
+    ("workspaces", base_codec::json_arr([base_codec::json_obj([("id", base_codec::json_str(ws1)), ("name", base_codec::json_str("Alpha")), ("role", base_codec::json_str("member")), ("created_at", base_codec::json_int(1700000000)), ("stations", base_codec::json_int(1)), ("members", base_codec::json_int(1))])])),
+    ("invitations", base_codec::json_arr([])),
+    ("relay_urls", base_codec::json_arr([])),
+  ])
+  let me2 = match parse_cloud_me_strict(me2_raw) { Ok(m) => m; Err(e) => panic(e) }
+  let r2 = core.accept_account_me(me2, "sid-1", req_seq=2L)
+  wls_must(r2 is Err(_), "seq 2 returned SQLITE_FULL error")
+  let pend_json = match core.pending_account_me("u-lin", "sid-1") { Some(j) => base_codec::json_stringify(j); None => "" }
+  wls_must(pend_json.contains("\"admin\"") && !pend_json.contains(inv1), "deferred pendingMe kept merged admin role and dropped inv1: " + pend_json)
+  let patch_ev = base_codec::json_obj([("type", base_codec::json_str("workspaces")), ("entry", base_codec::json_obj([("id", base_codec::json_str(ws1)), ("name", base_codec::json_str("Renamed"))]))])
+  wls_must(core.cloud_list_patch("u-lin", patch_ev).is_none(), "cloud_list_patch refuses patching stale DB while pendingMe is unpersisted")
+
+  // 3. Shutdown calls `replay_pending_me` while cloud_commit_seq == 1 > 0 AND disk still full:
+  //    MUST NOT delete `pendingMe`!
+  let _ = core.replay_pending_me("u-lin", "sid-1")
+  wls_must(core.pending_account_me("u-lin", "sid-1").is_some(), "shutdown replay_pending_me MUST preserve unpersisted pendingMe")
+  let saved_str = base_codec::json_stringify(saved_device[0])
+  wls_must(!saved_str.contains(inv1) && saved_str.contains("\"admin\""), "saved device choice retained seq 2 snapshot")
+
+  // 4. Offline restart after storage recovers: new ClientCore replays saved `pendingMe` -> inv1 stays gone and admin preserved!
+  fail_sql_write[0] = false
+  let core2 = ClientCore::new(ws1, ws1 + "/st-1", rt, db, core_offline_transport(), fn() -> Unit {})
+  let _ = core2.set_db_account_sub("u-lin")
+  core2.set_device_choice(saved_device[0])
+  core2.set_on_device_choice_saved(fn(j : base_codec::Json) -> Result[Unit, String] { saved_device[0] = j; Ok(()) })
+  wls_must(core2.replay_pending_me("u-lin", "sid-1") == Ok(true), "offline restart replayed unpersisted pendingMe")
+  let doc_after = match store::get_account_doc(db, "me") { sql::SqlResult::Ok(Some(s)) => s; _ => "" }
+  wls_must(!doc_after.contains(inv1) && doc_after.contains("\"admin\""), "replayed DB snapshot drops consumed inv1 and keeps merged admin role")
+}

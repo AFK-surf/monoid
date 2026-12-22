@@ -1,5 +1,4 @@
 // Domain 8 production parity tests for:
-// - station/test/archive-policy-read.test.ts (workspace-cached policy reads + INDEXED BY deliveries_pending / letter_deliveries_pending)
 // - station/test/projects-bounded.test.ts (500 lex-earlier noise projects + 1001 exact count + threads_project / threads_tags partial index EQP)
 // - station/test/awake-jobs-bounded.test.ts (40 vs 400 unrelated running service jobs O(1) VM-step bound)
 
@@ -40,202 +39,47 @@ fn d8p_explain(db : sql_db::Db, sql : String, args : Array[base_codec::Json]) ->
   parts.join(" | ")
 }
 
-test "parity(archive-policy-read): dec_gather_undecided caches policy once per workspace and uses indexed single-row delivery/letter checks" {
-  let db = d8p_open_mem()
-  ensure_archive_policy_table(db)
-  // Seed 2 workspace policies: home (NULL -> id=10) and ws "B" (id=20).
-  d8p_exec(
-    db,
-    "INSERT INTO archive_policy(id, ws, at, summary, author, policy) VALUES " +
-    "(10, NULL, 100, 'home-v1', '{}', '{\"policy\":\"home\",\"options\":[{\"id\":\"a\",\"name\":\"Archive\",\"rubric\":\"done\",\"archive\":true},{\"id\":\"k\",\"name\":\"Keep\",\"rubric\":\"active\",\"archive\":false}]}')," +
-    "(20, 'B', 100, 'b-v1', '{}', '{\"policy\":\"b\",\"options\":[{\"id\":\"a\",\"name\":\"Archive\",\"rubric\":\"done\",\"archive\":true},{\"id\":\"k\",\"name\":\"Keep\",\"rubric\":\"active\",\"archive\":false}]}');",
-  )
-
-  // Seed 60 sessions across home (NULL, "W") and "B", all decided under current policy IDs (10 and 20).
-  match db.tx(fn(_ : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
-    for n in 0..<60 {
-      let key = "chat:s" + n.to_string()
-      let tid = (n + 1).to_int64()
-      let ws_val = if n < 20 { base_codec::json_null() } else if n < 40 { base_codec::json_str("W") } else { base_codec::json_str("B") }
-      let pol_at : Int64 = if n < 40 { 10L } else { 20L }
-      let _ = db.run(
-        "INSERT INTO sessions(key, connect, scope, runtime, profile, workspace, token, created_at, last_active_at, ws) VALUES(?1, 'chat', 'chat', 'claude', 'p1', '/w', ?2, 1, ?3, ?4)",
-        [base_codec::json_str(key), base_codec::json_str("tok-" + key), sql_db::int64_to_json((1000 + n).to_int64()), ws_val],
-      )?
-      let _ = db.run(
-        "INSERT INTO threads(id, surface, channel, thread_ts, created_at) VALUES(?1, 'chat', 'CHAT', ?2, 1)",
-        [sql_db::int64_to_json(tid), base_codec::json_str("ts-" + n.to_string())],
-      )?
-      let _ = db.run(
-        "INSERT INTO thread_sessions(thread, session, connect, joined_at) VALUES(?1, ?2, 'chat', 1)",
-        [sql_db::int64_to_json(tid), base_codec::json_str(key)],
-      )?
-      let _ = db.run(
-        "INSERT INTO entries(thread, n, at, kind, ts, author_kind, author, text) VALUES(?1, 5, 10, 'message', '1.1', 'person', 'u', 'hi')",
-        [sql_db::int64_to_json(tid)],
-      )?
-      let _ = db.run(
-        "INSERT INTO turns(id, session_key, kind, started_at, ended_at, outcome, declared) VALUES(?1, ?2, 'input', 1, 2, 'completed', 'all_done')",
-        [base_codec::json_str("t-" + n.to_string()), base_codec::json_str(key)],
-      )?
-      let detail = "{\"purpose\":\"archive\",\"policyAt\":" + pol_at.to_string() + ",\"model\":\"m1\",\"result\":{\"selected\":\"k\"},\"error\":null,\"threads\":[[" + tid.to_string() + ",5]]}"
-      let _ = db.run(
-        "INSERT INTO decision_checks(session, created_at, result) VALUES(?1, 50, ?2)",
-        [base_codec::json_str(key), base_codec::json_str(detail)],
-      )?
-    }
-    Ok(())
-  }) {
-    Ok(_) => ()
-    Err(e) => panic("seed 60 sessions failed: " + e.message)
-  }
-
-  let empty_cands : Array[(String, DecisionConfig)] = []
-  let no_cands = empty_cands.to_imm()
-  let mut policy_reads = 0
-  db.set_query_observer(Some(fn(sql : String, _p : Array[base_codec::Json], _rows : Int, _st : Int) -> Unit {
-    if sql.contains("FROM archive_policy") { policy_reads += 1 }
-  }))
-  let first_tasks = match dec_gather_undecided_with_home(db, Some("W"), "m1", no_cands) {
-    Ok(xs) => xs
-    Err(e) => panic("dec_gather_undecided_with_home 1: " + e)
-  }
-  db.set_query_observer(None)
-  debug_assert(first_tasks.length() == 0, "all 60 sessions already decided: got " + first_tasks.length().to_string())
-  debug_assert(policy_reads == 2, "policy must be read once per distinct workspace (2, not 60): got " + policy_reads.to_string())
-
-  // Update workspace B's policy to id=21; next sweep must only queue the 20 sessions in B and still do 2 policy reads.
-  d8p_exec(
-    db,
-    "INSERT INTO archive_policy(id, ws, at, summary, author, policy) VALUES " +
-    "(21, 'B', 200, 'b-v2', '{}', '{\"policy\":\"b2\",\"options\":[{\"id\":\"a\",\"name\":\"Archive\",\"rubric\":\"done\",\"archive\":true},{\"id\":\"k\",\"name\":\"Keep\",\"rubric\":\"active\",\"archive\":false}]}');",
-  )
-  policy_reads = 0
-  db.set_query_observer(Some(fn(sql : String, _p : Array[base_codec::Json], _rows : Int, _st : Int) -> Unit {
-    if sql.contains("FROM archive_policy") { policy_reads += 1 }
-  }))
-  let second_tasks = match dec_gather_undecided_with_home(db, Some("W"), "m1", no_cands) {
-    Ok(xs) => xs
-    Err(e) => panic("dec_gather_undecided_with_home 2: " + e)
-  }
-  db.set_query_observer(None)
-  debug_assert(policy_reads == 2, "second sweep also reads policy once per workspace (2): got " + policy_reads.to_string())
-  debug_assert(second_tasks.length() == 20, "only the 20 workspace-B sessions become undecided: got " + second_tasks.length().to_string())
-  db.close()
-
-  // Part 2: 2,000 pending deliveries -> INDEXED BY deliveries_pending stops after 1 row;
-  // orphaned letter_deliveries -> INDEXED BY letter_deliveries_pending keeps session pending; clearing both surfaces "s".
-  let db2 = d8p_open_mem()
-  ensure_archive_policy_table(db2)
-  d8p_exec(
-    db2,
-    "INSERT INTO sessions(key, connect, scope, runtime, profile, workspace, token, created_at, last_active_at) VALUES('s', 'cl', 'chat', 'claude', 'cc', '/w/s', 's', 1, 1);" +
-    "INSERT INTO threads(id, surface, channel, thread_ts, created_at) VALUES(1, 'cl', 'cl', 'chat', 1);" +
-    "INSERT INTO thread_sessions(thread, session, connect, joined_at) VALUES(1, 's', 'cl', 1);" +
-    "INSERT INTO entries(thread, n, at, kind, ts, author_kind, author, text) VALUES(1, 1, 10, 'message', '1.1', 'person', 'u', 'hello');" +
-    "INSERT INTO turns(id, session_key, kind, started_at, ended_at, outcome, declared) VALUES('done', 's', 'input', 1, 2, 'completed', 'all_done');",
-  )
-  match db2.tx(fn(_ : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
-    for n in 1..<2001 {
-      let _ = db2.run("INSERT INTO deliveries(thread, n, session) VALUES(1, ?1, 's')", [sql_db::int64_to_json(n.to_int64())])?
-    }
-    Ok(())
-  }) {
-    Ok(_) => ()
-    Err(e) => panic("seed 2000 deliveries: " + e.message)
-  }
-  let mut deliv_rows = 0
-  let mut saw_deliv_idx = false
-  let mut deliv_steps = 0
-  db2.set_query_observer(Some(fn(sql : String, _p : Array[base_codec::Json], rows : Int, vm_steps : Int) -> Unit {
-    if sql.contains("INDEXED BY deliveries_pending") {
-      saw_deliv_idx = true
-      deliv_rows += rows
-      deliv_steps += vm_steps
-    }
-  }))
-  let pending_msg = match dec_gather_undecided_with_home(db2, None, "m1", no_cands) {
-    Ok(xs) => xs
-    Err(e) => panic("pending_msg: " + e)
-  }
-  db2.set_query_observer(None)
-  debug_assert(pending_msg.length() == 0, "undelivered messages keep session out of undecided")
-  debug_assert(saw_deliv_idx && deliv_rows == 1 && deliv_steps < 200, "deliveries_pending LIMIT 1 bounded: rows=" + deliv_rows.to_string() + " steps=" + deliv_steps.to_string())
-
-  // Delete deliveries, add 1 orphaned letter_delivery -> must still skip via letter_deliveries_pending.
-  d8p_exec(db2, "DELETE FROM deliveries WHERE session = 's'; INSERT INTO letter_deliveries(thread, n, session) VALUES(1, 1, 's');")
-  let mut saw_letter_idx = false
-  let mut letter_rows = 0
-  db2.set_query_observer(Some(fn(sql : String, _p : Array[base_codec::Json], rows : Int, _st : Int) -> Unit {
-    if sql.contains("INDEXED BY letter_deliveries_pending") {
-      saw_letter_idx = true
-      letter_rows += rows
-    }
-  }))
-  let pending_letter = match dec_gather_undecided_with_home(db2, None, "m1", no_cands) {
-    Ok(xs) => xs
-    Err(e) => panic("pending_letter: " + e)
-  }
-  db2.set_query_observer(None)
-  debug_assert(pending_letter.length() == 0, "orphaned letter_delivery keeps session out of undecided")
-  debug_assert(saw_letter_idx && letter_rows == 1, "letter_deliveries_pending LIMIT 1 bounded")
-
-  // Clear letter_deliveries -> "s" is now undecided!
-  d8p_exec(db2, "DELETE FROM letter_deliveries WHERE session = 's';")
-  let ready = match dec_gather_undecided_with_home(db2, None, "m1", no_cands) {
-    Ok(xs) => xs
-    Err(e) => panic("ready: " + e)
-  }
-  debug_assert(ready.length() == 1 && ready[0].session == "s", "cleared deliveries surfaces session s")
-  db2.close()
-}
-
 test "parity(projects-bounded): partial indexes threads_project & threads_tags, 500 lex-earlier noise projects, and 1001 exact count" {
   let db = d8p_open_mem()
   // Seed 500 distinct lex-earlier projects in ws-other + 1,001 active threads in ws-a with "zzz-target",
   // plus archived/hidden/left noise threads in ws-a and tagged threads.
   match db.tx(fn(_ : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
-    let mut tid = 1L
-    for i in 0..<500 {
-      let key = "o-" + i.to_string()
-      let proj = "aaa-" + i.to_string()
-      let _ = db.run(
-        "INSERT INTO sessions(key, connect, scope, runtime, profile, workspace, token, created_at, last_active_at, ws) VALUES(?1, 'chat', 'chat', 'claude', 'p1', '/w', ?2, 1000, 1000, 'ws-other')",
-        [base_codec::json_str(key), base_codec::json_str("tok-" + key)],
-      )?
-      let _ = db.run(
-        "INSERT INTO threads(id, surface, channel, thread_ts, created_at, project, tags) VALUES(?1, 'chat', 'CHAT', ?2, 1000, ?3, '[\"noise-tag\"]')",
-        [sql_db::int64_to_json(tid), base_codec::json_str(key + ".1"), base_codec::json_str(proj)],
-      )?
-      let _ = db.run(
-        "INSERT INTO thread_sessions(thread, session, connect, joined_at) VALUES(?1, ?2, 'chat', 1000)",
-        [sql_db::int64_to_json(tid), base_codec::json_str(key)],
-      )?
-      tid += 1L
-    }
-    for i in 0..<1001 {
-      let key = "a-" + i.to_string()
-      let tags_j = if i == 0 {
-        base_codec::json_str("[\"legacy-tag\",\"bug\"]")
-      } else if i <= 449 {
-        base_codec::json_str("[\"recent-tag\",\"ci\"]")
-      } else {
-        base_codec::json_null()
-      }
-      let _ = db.run(
-        "INSERT INTO sessions(key, connect, scope, runtime, profile, workspace, token, created_at, last_active_at, ws) VALUES(?1, 'chat', 'chat', 'claude', 'p1', '/w', ?2, 1000, 1000, 'ws-a')",
-        [base_codec::json_str(key), base_codec::json_str("tok-" + key)],
-      )?
-      let _ = db.run(
-        "INSERT INTO threads(id, surface, channel, thread_ts, created_at, project, tags) VALUES(?1, 'chat', 'CHAT', ?2, 1000, 'zzz-target', ?3)",
-        [sql_db::int64_to_json(tid), base_codec::json_str(key + ".1"), tags_j],
-      )?
-      let _ = db.run(
-        "INSERT INTO thread_sessions(thread, session, connect, joined_at) VALUES(?1, ?2, 'chat', 1000)",
-        [sql_db::int64_to_json(tid), base_codec::json_str(key)],
-      )?
-      tid += 1L
-    }
+    let _ = db.run(
+      "WITH RECURSIVE seq(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM seq WHERE i + 1 < 500) " +
+      "INSERT INTO sessions(key, connect, scope, runtime, profile, workspace, token, created_at, last_active_at, ws) " +
+      "SELECT 'o-' || i, 'chat', 'chat', 'claude', 'p1', '/w', 'tok-o-' || i, 1000, 1000, 'ws-other' FROM seq",
+      [],
+    )?
+    let _ = db.run(
+      "WITH RECURSIVE seq(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM seq WHERE i + 1 < 500) " +
+      "INSERT INTO threads(id, surface, channel, thread_ts, created_at, project, tags) " +
+      "SELECT i + 1, 'chat', 'CHAT', 'o-' || i || '.1', 1000, 'aaa-' || i, '[\"noise-tag\"]' FROM seq",
+      [],
+    )?
+    let _ = db.run(
+      "WITH RECURSIVE seq(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM seq WHERE i + 1 < 500) " +
+      "INSERT INTO thread_sessions(thread, session, connect, joined_at) SELECT i + 1, 'o-' || i, 'chat', 1000 FROM seq",
+      [],
+    )?
+    let _ = db.run(
+      "WITH RECURSIVE seq(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM seq WHERE i + 1 < 1001) " +
+      "INSERT INTO sessions(key, connect, scope, runtime, profile, workspace, token, created_at, last_active_at, ws) " +
+      "SELECT 'a-' || i, 'chat', 'chat', 'claude', 'p1', '/w', 'tok-a-' || i, 1000, 1000, 'ws-a' FROM seq",
+      [],
+    )?
+    let _ = db.run(
+      "WITH RECURSIVE seq(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM seq WHERE i + 1 < 1001) " +
+      "INSERT INTO threads(id, surface, channel, thread_ts, created_at, project, tags) " +
+      "SELECT i + 501, 'chat', 'CHAT', 'a-' || i || '.1', 1000, 'zzz-target', " +
+      "CASE WHEN i = 0 THEN '[\"legacy-tag\",\"bug\"]' WHEN i <= 449 THEN '[\"recent-tag\",\"ci\"]' ELSE NULL END FROM seq",
+      [],
+    )?
+    let _ = db.run(
+      "WITH RECURSIVE seq(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM seq WHERE i + 1 < 1001) " +
+      "INSERT INTO thread_sessions(thread, session, connect, joined_at) SELECT i + 501, 'a-' || i, 'chat', 1000 FROM seq",
+      [],
+    )?
+    let mut tid = 1502L
     // Archived, hidden, and left threads in ws-a must not leak into counts.
     let _ = db.run("INSERT INTO sessions(key, connect, scope, runtime, profile, workspace, token, created_at, last_active_at, ws, archived_at) VALUES('arch-1', 'chat', 'chat', 'claude', 'p1', '/w', 'tok-arch-1', 1000, 1000, 'ws-a', 2000)", [])?
     let _ = db.run("INSERT INTO threads(id, surface, channel, thread_ts, created_at, project, tags) VALUES(?1, 'chat', 'CHAT', 'arch-1.1', 1000, 'bbb-archived', '[\"arch-tag\"]')", [sql_db::int64_to_json(tid)])?

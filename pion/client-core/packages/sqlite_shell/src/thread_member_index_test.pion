@@ -1,0 +1,95 @@
+// Real-SQLite tests of how a thread's members are read (`store::THREAD_MEMBERS`):
+// by `thread_member_thread`, never the primary key's walk of the station's every member, the same rows in the same
+// order; and an account opened without that index reading them as before.
+
+import "base_codec"
+import "effect"
+import "sql"
+import "store"
+
+let TMI_PLAIN : String = "SELECT session FROM thread_member WHERE station = ? AND thread = ? ORDER BY session"
+
+fn tmi_ok[T](res : sql::SqlResult[T]) -> T {
+  match res {
+    sql::SqlResult::Ok(v) => v
+    sql::SqlResult::Err(e) => panic("sql error: " + e.message)
+  }
+}
+
+fn tmi_must(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("thread_member_index_test failed: " + msg)
+  }
+}
+
+/// `n` members of one station, three of them in thread 7 (written out of order), and a few of another station's.
+fn tmi_fill(db : sql::Sql, n : Int) -> Unit {
+  let _ = tmi_ok(db.run("WITH RECURSIVE c(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM c WHERE i + 1 < ?) INSERT OR IGNORE INTO thread_member (station, session, thread) SELECT 'ws/a', 's' || (i % 4000), 100 + i / 4 FROM c", params=[base_codec::json_int(n)]))
+  for s in ["s-zz", "s-aa", "s-mm"] {
+    let _ = tmi_ok(db.run("INSERT INTO thread_member (station, session, thread) VALUES ('ws/a', ?, 7)", params=[base_codec::json_str(s)]))
+  }
+  let _ = tmi_ok(db.run("INSERT INTO thread_member (station, session, thread) VALUES ('ws/b', 's-b', 7)"))
+}
+
+fn tmi_members(db : sql::Sql, q : String) -> Array[String] {
+  let out : Array[String] = []
+  for row in tmi_ok(db.all(q, params=[base_codec::json_str("ws/a"), base_codec::json_int(7)])) {
+    out.push(sql::col_text(row, 0))
+  }
+  out
+}
+
+fn tmi_plan(db : sql::Sql, q : String) -> String {
+  let detail : Array[String] = []
+  for row in tmi_ok(db.all("EXPLAIN QUERY PLAN " + q, params=[base_codec::json_str("ws/a"), base_codec::json_int(7)])) {
+    detail.push(sql::col_text(row, 3))
+  }
+  detail.join(" | ")
+}
+
+test "a thread's members are read by thread_member_thread, the same rows in the same order in a few steps" {
+  let s = SqliteShell::new(effect::Runtime::new())
+  s.seed_empty_account("members-index")
+  let db = tmi_ok(store::open_account_db(s.sh, "members-index")).db
+  tmi_fill(db, 6000)
+  let plan = tmi_plan(db, store::THREAD_MEMBERS)
+  tmi_must(plan.contains("SEARCH thread_member USING INDEX thread_member_thread (station=? AND thread=?)"), "hinted plan: " + plan)
+  tmi_must(!plan.contains("sqlite_autoindex_thread_member_1 (station=?)") && !plan.contains("TEMP B-TREE"), "no walk of the station, no sort apart: " + plan)
+  let plain_plan = tmi_plan(db, TMI_PLAIN)
+  tmi_must(plain_plan.contains("sqlite_autoindex_thread_member_1 (station=?)"), "the statement before walked the station: " + plain_plan)
+  s.ran.clear()
+  s.ran_steps.clear()
+  let before = tmi_members(db, TMI_PLAIN)
+  let now = tmi_members(db, store::THREAD_MEMBERS)
+  tmi_must(before == ["s-aa", "s-mm", "s-zz"], "members: " + before.join(","))
+  tmi_must(now == before, "the same members in the same order: " + now.join(","))
+  tmi_must(s.ran_steps.length() == 2, "two statements")
+  tmi_must(s.ran_steps[0] > 10000L, "the statement before walks every member: " + s.ran_steps[0].to_string())
+  tmi_must(s.ran_steps[1] < 100L, "by the index, a few steps: " + s.ran_steps[1].to_string())
+  db.close()
+  s.dispose()
+}
+
+test "an account without thread_member_thread makes it where its table is empty, else reads its members without it" {
+  let s = SqliteShell::new(effect::Runtime::new())
+  // (empty: made as it opens)
+  let db0 = tmi_ok(store::open_account_db(s.sh, "members-empty")).db
+  let _ = tmi_ok(db0.exec("DROP INDEX thread_member_thread"))
+  db0.close()
+  let db1 = tmi_ok(store::open_account_db(s.sh, "members-empty")).db
+  tmi_must(!db1.indexes_later.contains("thread_member_thread"), "made of an empty table")
+  tmi_must(tmi_plan(db1, store::THREAD_MEMBERS).contains("USING INDEX thread_member_thread"), "made at once")
+  db1.close()
+  // (holding rows: left out of the reads naming it, which answer the same)
+  let db2 = tmi_ok(store::open_account_db(s.sh, "members-held")).db
+  tmi_fill(db2, 200)
+  let _ = tmi_ok(db2.exec("DROP INDEX thread_member_thread"))
+  db2.close()
+  let db3 = tmi_ok(store::open_account_db(s.sh, "members-held")).db
+  tmi_must(db3.indexes_later.contains("thread_member_thread"), "left to later where the table holds rows")
+  tmi_must(tmi_members(db3, store::THREAD_MEMBERS) == ["s-aa", "s-mm", "s-zz"], "read without it, the same")
+  let held = tmi_ok(db3.all("SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = 'thread_member_thread'"))
+  tmi_must(held.length() == 0, "no index made on a cold open of a table holding rows")
+  db3.close()
+  s.dispose()
+}

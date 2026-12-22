@@ -185,16 +185,16 @@ fn recall_keep(src : sfbase::Source, w : sfbase::Writing, r : Recall) -> Unit {
 
 ///|
 /// Whether a key in draft `w`'s field may step through its history now, as nothing that comes before it takes the key:
-/// what the input method composes, the `@` or `/` menu open on it, anything presented over it, more than a caret picked.
+/// what the input method composes, the `@`, `#` or `/` menu open on it, anything presented over it, more than a caret picked.
 fn recall_may(w : sfbase::Writing) -> Bool {
   guard w.field.focused() && !w.field.composing() && !sf::presenting() else { return false }
   let (anchor, caret) = w.field.selection()
   guard anchor == caret else { return false }
   match sfbase::refs_at(w.key) {
-    Some((start, _)) if !sfbase::refs_closed(w.key, start) => return false
+    Some((start, _, _)) if !sfbase::refs_closed(w.key, start) => return false
     _ => ()
   }
-  match sfbase::skills_at(w.key) {
+  match composer_skills_at(w) {
     Some((start, _)) if !sfbase::skills_closed(w.key, start) => return false
     _ => ()
   }
@@ -407,10 +407,10 @@ fn recall_escape(w : sfbase::Writing) -> Bool {
   let r = recall_of(w.key)
   guard (r.at >= 0 || r.wants_older) && w.field.focused() && !w.field.composing() else { return false }
   match sfbase::refs_at(w.key) {
-    Some((start, _)) if !sfbase::refs_closed(w.key, start) => return false
+    Some((start, _, _)) if !sfbase::refs_closed(w.key, start) => return false
     _ => ()
   }
-  match sfbase::skills_at(w.key) {
+  match composer_skills_at(w) {
     Some((start, _)) if !sfbase::skills_closed(w.key, start) => return false
     _ => ()
   }

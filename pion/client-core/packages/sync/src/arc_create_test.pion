@@ -1,0 +1,36 @@
+import "base_codec" as b
+import "effect"
+
+test "a new chat outside a folder always sends autoProject false (the Arc sidebar the one list)" {
+  for project in ["", ",\"project\":\"  \"", ",\"project\":\" Ops \""] {
+    let rt = effect::Runtime::new()
+    let st = ChStation::new()
+    let core = ch_core(rt, st)
+    ignore(ch_ok(core, 2, "newChat.create", "{\"station\":\"" + ch_st("st1") + "\"" + project + "}"))
+    ignore(rt.run_ready())
+    let body = st.body_of("POST", "/sessions")
+    let folder = project.contains("Ops")
+    ch_must(body != "" && body.contains("\"project\":\"Ops\"") == folder, body)
+    ch_must(body.contains("\"autoProject\":false") != folder, body)
+  }
+}
+
+test "personal launch folder precedes preset and deleted bindings never send the legacy project" {
+  for mode in ["explicit", "preset", "gone"] {
+    let rt = effect::Runtime::new()
+    let st = ChStation::new()
+    let core = ch_core(rt, st)
+    let params = "{\"scope\":\"" + CH_WS + "\",\"id\":\"blue\""
+    ignore(ch_ok(core, 1, "folder.create", params + ",\"name\":\"Blue\"}"))
+    ignore(ch_ok(core, 2, "folder.create", "{\"scope\":\"" + CH_WS + "\",\"id\":\"red\",\"name\":\"Red\"}"))
+    let pref = b::json_obj([("project", b::json_str("Blue")), ("folder", b::json_str("blue")), ("rev", b::json_int(1)), ("at", b::json_int(1))])
+    core.choose_put("ws:" + CH_WS + ":presetProjects", Some(b::json_obj([("p", pref)])))
+    if mode == "gone" { ignore(ch_ok(core, 3, "folder.delete", params + "}")) }
+    let picked = b::json_obj([("runtime", b::json_str("codex")), ("presetCopy", b::json_obj([("id", b::json_str("p"))]))])
+    ignore(core.choose_create_made(4L, ch_st("st1"), "new", "", picked, folder=if mode == "explicit" { Some("red") } else { None }))
+    ignore(rt.run_ready())
+    let body = st.body_of("POST", "/sessions")
+    ch_must(body.contains("\"autoProject\":false") && !body.contains("\"project\""), body)
+    ch_must(if mode == "gone" { !body.contains("\"folder\"") } else if mode == "explicit" { body.contains("\"folder\":\"red\"") } else { body.contains("\"folder\":\"blue\"") }, body)
+  }
+}

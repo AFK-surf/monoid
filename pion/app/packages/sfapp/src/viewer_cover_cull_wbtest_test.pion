@@ -1,0 +1,60 @@
+import "ui"
+
+///|
+/// What the last frame drew: its instances, and how many of them are a word's glyphs (kind 1).
+fn cull_drawn(t : ui::Tester) -> (Int, Int) {
+  let inst = t.drawn_instances()
+  let mut glyphs = 0
+  for d in inst {
+    if d[5] == 1.0 {
+      glyphs += 1
+    }
+  }
+  (inst.length(), glyphs)
+}
+
+///|
+/// A phone's chat with a picture (or a film) opened whole over it, its pixels unchecked: the page under the viewer not
+/// drawn from the frame after the one that drew its ground whole (invar's overlay occlusion), drawn again as it closes.
+fn cull_faults(film : Bool, most : Int) -> Array[String] {
+  let (t, x, y) = if film { film_in_chat(platform=2, w=390.0) } else { image_in_chat("compare.png", platform=2, w=390.0) }
+  t.check_looks(false)
+  t.draw()
+  let (page, _) = cull_drawn(t)
+  let faults : Array[String] = []
+  t.tap(x, y)
+  t.run_for(ui::move_most_ms)
+  // (its fade's last frame draws its ground whole over the page; the next one draws the viewer alone)
+  for when in ["at rest", "at rest, 5 s on"] {
+    if when != "at rest" {
+      t.run_for(5000.0)
+    }
+    t.draw()
+    let (n, glyphs) = cull_drawn(t)
+    if n > most || glyphs > 0 {
+      faults.push("\{when}: \{n} instances, \{glyphs} glyphs; at most \{most} and no words expected (the page's \{page})")
+    }
+  }
+  t.back()
+  if film {
+    film_frame_answered(t)
+  }
+  t.run_for(ui::move_most_ms)
+  let (n, _) = cull_drawn(t)
+  if n < page {
+    faults.push("closed: \{n} instances, the page's \{page}")
+  }
+  faults
+}
+
+///|
+test "a picture opened whole over a chat: nothing of the chat under it drawn at rest, its words none" {
+  let faults = cull_faults(false, 11)
+  if faults.length() > 0 { panic(faults.join("\n")) }
+}
+
+///|
+test "a film opened whole over a chat: nothing of the chat under it drawn at rest, its words none" {
+  let faults = cull_faults(true, 33)
+  if faults.length() > 0 { panic(faults.join("\n")) }
+}

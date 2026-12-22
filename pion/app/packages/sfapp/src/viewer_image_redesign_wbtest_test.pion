@@ -283,7 +283,7 @@ test "Track P: tall image entering and leaving marking keeps exact drawn rect an
   v.zoom.pan(0.0, 4000.0, at=t.time())
   t.draw()
   let r_pan_top = collections::opt_unwrap(v.zoom.rect_at(t.time()))
-  if !(r_pan_top.1 >= sf::viewer_bar_h) { panic("assertion failed at viewer_image_redesign_wbtest.mbt:282: zoomed pan in marking clears top bar: top=\{dmath::format_double_shortest(r_pan_top.1)} bar_h=\{dmath::format_double_shortest(sf::viewer_bar_h)}") }
+  if !(r_pan_top.1 >= sf::viewer_bar_h()) { panic("assertion failed at viewer_image_redesign_wbtest.mbt:282: zoomed pan in marking clears top bar: top=\{dmath::format_double_shortest(r_pan_top.1)} bar_h=\{dmath::format_double_shortest(sf::viewer_bar_h())}") }
 
   // Reset zoom and verify the same pin '1' tip stays on the exact same anchor coordinate, then leave marking
   v.zoom.reset(at=t.time())

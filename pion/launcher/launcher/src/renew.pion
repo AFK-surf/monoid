@@ -1,0 +1,117 @@
+import "json"
+
+let front_generation : Int = 30
+
+extern "C" fn is_child(id : Int) -> Int = "sf_is_child"
+
+fn front_state(f : Front) -> String {
+  if f.id == 0 { return "null" }
+  "{\"pid\":" + f.id.to_string() + ",\"input\":" + f.input.to_string() + ",\"socket\":" + quote(f.socket) + ",\"streams\":" + f.streams.to_string() + ",\"generation\":" + front_generation.to_string() + ",\"engine\":\"pion\",\"requested\":\"pion\",\"launcherUuid\":" + quote(cstr_to_str(uuid())) + "}"
+}
+
+fn resume_state(s : State) -> String {
+  let a = s.current
+  let p = s.ports
+  let node = "{\"pid\":" + a.id.to_string() + ",\"control\":" + a.fd.to_string() + ",\"pending\":" + encode_bytes(a.pending) + ",\"outgoing\":" + encode_bytes(a.outgoing) + ",\"version\":" + quote(a.version) + ",\"served\":[[\"admin\"," + a.admin.to_string() + "],[\"mcp\"," + a.mcp.to_string() + "]],\"heartbeats\":" + (if a.heartbeat != never { "true" } else { "false" }) + ",\"engine\":" + (if a.engine.kind == "node" { "\"Node\"" } else { "\"Pion\"" }) + "}"
+  "{\"lock\":" + p.lock.to_string() + ",\"mcp\":" + p.mcp.to_string() + ",\"admin\":" + p.admin.to_string() + ",\"parent\":" + p.parent.to_string() + ",\"front\":" + front_state(s.front) + ",\"linkedFront\":" + (if a.linked { "true" } else { "false" }) + ",\"node\":" + node + "}"
+}
+
+fn renew(w : World, s : State) -> Unit {
+  let path = s.c.app + "/mesh/target/release/stillfail-station"
+  let other = cstr_to_str(image(path.as_cstr()))
+  if other == "" || other == s.own || s.current.fd <= 2 { return }
+  let (_, reply) = probe([path, "handoff-version"], 10000, false)
+  if whole(reply.trim()) < 3 {
+    io_eprintln(w, "the release's launcher cannot take this one's place")
+    return
+  }
+  let args = [path]
+  let mut i = 1
+  while i < s.c.raw.length() {
+    if s.c.raw[i] == "--resume" { i = i + 2 } else {
+      args.push(s.c.raw[i])
+      i = i + 1
+    }
+  }
+  args.push("--resume")
+  args.push(resume_state(s))
+  let list = argv(args)
+  let p = s.ports
+  let _ = become(list, p.lock, p.mcp, p.admin, s.current.fd, s.front.input)
+  ptr_free(list)
+  io_eprintln(w, "could not exec the release's launcher, continuing handover")
+}
+
+fn resume_ports(v : json::JsonValue) -> Result[Ports, Int] {
+  let p = Ports::{
+    lock : num(v, "lock"),
+    mcp : num(v, "mcp"),
+    admin : num(v, "admin"),
+    parent : num(v, "parent")
+  }
+  if p.parent < 0 || p.lock == p.mcp || p.mcp == p.admin || p.admin == p.lock || adopt(p.lock, 0) != 0 || adopt(p.mcp, 0) != 0 || adopt(p.admin, 0) != 0 { return Err(1) }
+  Ok(p)
+}
+
+fn restore(w : World, s : State, v : json::JsonValue) -> Bool {
+  let node = get(v, "node")
+  let id = num(node, "pid")
+  let fd = num(node, "control")
+  if is_child(id) == 0 || fd == s.ports.lock || fd == s.ports.mcp || fd == s.ports.admin || adopt(fd, 1) != 0 { return false }
+  let a = child(id, fd, if str(node, "engine") == "Pion" {
+    Engine::{ kind : "pion", version : str(node, "version"), program : "", script : "", key : "" }
+  } else { Engine::{ kind : "node", version : "", program : "", script : "", key : "" } }, 0L, never)
+  a.pending = match decode_bytes(get(node, "pending")) {
+    Some(x) => x
+    None => return false
+  }
+  a.outgoing = match json::obj_get(node, "outgoing") {
+    Some(b) => match decode_bytes(b) {
+      Some(x) => x
+      None => return false
+    }
+    None => "\n"
+  }
+  a.version = match json::as_str(get(node, "version")) {
+    Some(x) => x
+    None => return false
+  }
+  a.ready = now()
+  a.taken = true
+  a.saved = true
+  if yes(node, "heartbeats") { a.heartbeat = now() + s.times.heartbeat }
+  for pair in json::as_arr(get(node, "served")).unwrap_or([]) {
+    let fields = json::as_arr(pair).unwrap_or([])
+    if fields.length() != 2 { return false }
+    let name = json::as_str(fields[0]).unwrap_or("")
+    let port = json::as_int(fields[1]).unwrap_or(-1L)
+    if port < 0L || port > 65535L { return false }
+    if name == "mcp" { a.mcp = port.to_int() }
+    if name == "admin" { a.admin = port.to_int() }
+  }
+  if a.mcp < 0 || a.admin < 0 { return false }
+  let front = get(v, "front")
+  let fid = num(front, "pid")
+  a.linked = json::as_bool(get(v, "linkedFront")).unwrap_or(fid > 1)
+  s.current = a
+  if fid > 1 {
+    let input = num(front, "input")
+    if is_child(fid) == 0 || fid == id || input == fd || input == s.ports.lock || input == s.ports.admin || input == s.ports.mcp || adopt(input, 0) != 0 { return false }
+    let f = Front::{
+      id : fid,
+      input : input,
+      socket : str(front, "socket"),
+      streams : num(front, "streams"),
+      started : never,
+      due : next_probe(s),
+      misses : 0,
+      connection : vacant()
+    }
+    s.front = f
+    let engine = str(front, "engine")
+    let identity = cstr_to_str(uuid())
+    if engine != "pion" { io_eprintln(w, "the front runs engine " + quote(engine) + ", not the release's pion") }
+    if front_identity(w, s.c) == "" || engine != "pion" || f.streams < 8 || num(front, "generation") < front_generation || (identity != "" && str(front, "launcherUuid") != identity) { close_front(s, false) }
+  }
+  true
+}

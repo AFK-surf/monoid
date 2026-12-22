@@ -43,17 +43,25 @@ pub fn disk_tier(free : Int64, total : Int64) -> DiskTier {
   }
 }
 
-/// Hysteresis for pausing new incoming work under low disk: enters paused on `Low`,
-/// clears only on `Ok`, and holds its current state across the `Soft` band (`disk_low..disk_soft`).
-pub fn next_disk_low_paused(paused : Bool, tier : DiskTier) -> Bool {
-  match tier {
-    DiskTier::Low => true
-    DiskTier::Ok => false
-    DiskTier::Soft => paused
-  }
+pub fn disk_low_resume(total : Int64) -> Int64 {
+  let low = disk_low(total)
+  let half = low / 2L
+  let cap = 5L * 1073741824L
+  low + (if half < cap { half } else { cap })
 }
 
-/// Caches local disk-tier probes for `cache_ms` (default `DISK_CHECK_CACHE_MS`) with hysteresis
+pub fn disk_emergency(total : Int64) -> Int64 {
+  let floor = total / 50L
+  let cap = 2L * 1073741824L
+  if floor < cap { floor } else { cap }
+}
+
+/// Keep proactive cleanup independent of the pause and resume marks.
+pub fn next_disk_low_paused(paused : Bool, space : DiskSpace) -> Bool {
+  space.free < (if paused { disk_low_resume(space.total) } else { disk_low(space.total) })
+}
+
+/// Caches local disk probes for `cache_ms` (default `DISK_CHECK_CACHE_MS`) with hysteresis
 /// (`next_disk_low_paused`), failing open to the last state when a fallible probe returns `None`
 /// (1:1 with `station/src/ops/disk.ts` `DiskLowGate`).
 ///
@@ -62,20 +70,25 @@ pub fn next_disk_low_paused(paused : Bool, tier : DiskTier) -> Bool {
 /// can never skew the cache.
 pub struct DiskLowGate {
   pub mut paused : Bool
+  pub mut emergency : Bool
   pub mut has_checked : Bool
   pub mut checked_at_ms : Int64
   pub cache_ms : Int64
-  pub probe : () -> Option[DiskTier]
+  persist : Option[(Option[DiskSpace]) -> Bool]
+  pub probe : () -> Option[DiskSpace]
   pub now_ms : () -> Int64
 }
 
 pub fn DiskLowGate::new(
-  probe : () -> Option[DiskTier],
+  probe : () -> Option[DiskSpace],
   now_ms : () -> Int64,
   cache_ms~ : Int64 = DISK_CHECK_CACHE_MS,
+  persist~ : Option[(Option[DiskSpace]) -> Bool] = None,
 ) -> DiskLowGate {
   DiskLowGate::{
+    persist,
     paused: false,
+    emergency: true,
     has_checked: false,
     checked_at_ms: 0L,
     cache_ms: cache_ms,
@@ -84,27 +97,17 @@ pub fn DiskLowGate::new(
   }
 }
 
-/// Path-backed `DiskLowGate` matching Node `station/src/jobs/remote.ts:473`
-/// (`diskOf(data).then((d) => diskTier(d.free, d.total), () => "ok")`).
 pub fn DiskLowGate::for_path(
   data_dir : String,
   now_ms : () -> Int64,
   cache_ms~ : Int64 = DISK_CHECK_CACHE_MS,
 ) -> DiskLowGate {
-  DiskLowGate::new(
-    fn() -> Option[DiskTier] {
-      match disk_space(data_dir) {
-        Some(ds) => Some(disk_tier(ds.free, ds.total))
-        None => Some(DiskTier::Ok)
-      }
-    },
-    now_ms,
-    cache_ms=cache_ms,
-  )
+  DiskLowGate::new(fn() { disk_space(data_dir) }, now_ms, cache_ms=cache_ms)
 }
 
-pub fn DiskLowGate::update(self : DiskLowGate, tier : DiskTier) -> Bool {
-  self.paused = next_disk_low_paused(self.paused, tier)
+pub fn DiskLowGate::update(self : DiskLowGate, space : DiskSpace) -> Bool {
+  self.emergency = space.free < disk_emergency(space.total)
+  self.paused = match self.persist { Some(step) => step(Some(space)); None => next_disk_low_paused(self.paused, space) }
   self.has_checked = true
   self.checked_at_ms = (self.now_ms)()
   self.paused
@@ -116,8 +119,8 @@ pub fn DiskLowGate::is_paused(self : DiskLowGate) -> Bool {
     return self.paused
   }
   match (self.probe)() {
-    Some(tier) => self.paused = next_disk_low_paused(self.paused, tier)
-    None => ()
+    Some(space) => return self.update(space)
+    None => if let Some(step) = self.persist { self.paused = step(None) }
   }
   self.has_checked = true
   self.checked_at_ms = (self.now_ms)()
@@ -162,6 +165,26 @@ pub fn disk_free(path : String) -> Option[Int64] {
     Some(s) => Some(s.free)
     None => None
   }
+}
+
+fn archive_pressure(free : Int64, total : Int64) -> Bool {
+  total > 0L && !(disk_tier(free, total) is DiskTier::Ok)
+}
+
+/// Accelerate archive eviction on Soft without pausing incoming copies.
+pub fn is_disk_soft_or_low(path : String) -> Bool {
+  match disk_space(path) {
+    Some(s) => archive_pressure(s.free, s.total)
+    None => false
+  }
+}
+
+test "archive pressure starts at soft and ignores unavailable disk sizes" {
+  let total = 100L * 1073741824L
+  debug_assert(!archive_pressure(disk_soft(total), total))
+  debug_assert(archive_pressure(disk_low(total), total))
+  debug_assert(archive_pressure(0L, total))
+  debug_assert(!archive_pressure(0L, 0L) && !archive_pressure(0L, -1L))
 }
 
 /// Whether free space on the disk holding `path` is currently below `disk_low(total)`.
@@ -265,4 +288,35 @@ pub fn resolve_machine_role_pure(
     }
   }
   MachineRoleResolution::{ role: MachineRole::Personal, source: "default" }
+}
+
+/// Pure detector for a Monoid Machine station VM (`monoid.vm=station` in `/proc/cmdline`,
+/// `/data/.monoid/system` regular non-symlink file, and `real_data` inside `/data/` excluding
+/// `/data/station/sessions/` and `/data/station/remote/` so agent/test workspaces on Monoid Machines never false-positive).
+pub fn is_monoid_console_vm_pure(
+  is_linux : Bool,
+  proc_cmdline : Option[String],
+  monoid_system_regular_file : Bool,
+  real_data : Option[String],
+) -> Bool {
+  if !is_linux || !monoid_system_regular_file {
+    return false
+  }
+  let cmd_ok = match proc_cmdline {
+    Some(cmd) => is_monoid_station_vm(cmd)
+    None => false
+  }
+  if !cmd_ok {
+    return false
+  }
+  match real_data {
+    Some(rd) =>
+    rd.starts_with("/data/") &&
+    rd.length() > 6 &&
+    rd != "/data/station/sessions" &&
+    !rd.starts_with("/data/station/sessions/") &&
+    rd != "/data/station/remote" &&
+    !rd.starts_with("/data/station/remote/")
+    None => false
+  }
 }

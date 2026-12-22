@@ -1,0 +1,58 @@
+import "base_codec"
+import "host_upkeep"
+import "sql_db"
+import "station_jobs"
+import "station_store"
+import "station_sys"
+
+test "FB-160: configuring a move-stopped chat to an available login clears stopped.log, releases hold, and delivers queued messages once" (w : World) {
+  station_sys::set_world(w)
+  let tmp = station_sys::tmpdir()
+  let dir = tmp + "/host-sessions-fb160-cfg-" + station_sys::random_hex(6).unwrap_or(clock_monotonic_us().to_string())
+  debug_assert(station_sys::mkdir_p(dir), "mkdir dir")
+  let db = match sql_db::Db::create(dir + "/stillfail.db") { Ok(d) => d; Err(e) => panic(e.message) }
+  debug_assert(station_store::init_schema(db, wait_ms=1).is_ok(), "init_schema")
+  let room = dir + "/sessions/chat/c1/workspace"
+  debug_assert(station_sys::mkdir_p(room), "room")
+  debug_assert(db.run(
+    "INSERT INTO sessions(key,connect,scope,runtime,profile,model,workspace,token,running,created_at,last_active_at,ws) VALUES('chat:c1','ember','chat:c1','cursor','cursor-lin',NULL,?1,'tc1',0,100,100,'w1')",
+    [base_codec::json_str(room)],
+  ).is_ok(), "insert session")
+  debug_assert(db.run("INSERT INTO threads(id,surface,channel,thread_ts,home,created_at) VALUES(1,'chat','CHAT','1.0','chat:c1',100)", []).is_ok(), "insert thread")
+  debug_assert(db.run("INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(1,'chat:c1','ember',100)", []).is_ok(), "insert thread_sessions")
+  debug_assert(db.run("INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) VALUES(1,1,'message','1.1','person','u@x','msg 1',101),(1,2,'message','1.2','person','u@x','msg 2',102)", []).is_ok(), "insert entries")
+  debug_assert(db.run("INSERT INTO deliveries(thread,n,session,delivered_at) VALUES(1,1,'chat:c1',NULL),(1,2,'chat:c1',NULL)", []).is_ok(), "insert deliveries")
+
+  let cfg = "{\"profiles\":[{\"id\":\"claude-kai\",\"name\":\"kai@example.com\",\"runtime\":\"claude\",\"home\":\"homes/claude-kai\"}]}\n"
+  debug_assert(station_sys::write_file_atomic(dir + "/config.json", cfg.to_bytes()), "config.json")
+  debug_assert(station_sys::write_file_atomic(dir + "/cloud.json", "{\"workspace\":\"w1\"}\n".to_bytes()), "cloud.json")
+  let waits = base_codec::json_obj([("module", base_codec::json_str("accounts")), ("id", base_codec::json_str("own:cursor-lin@s1")), ("label", base_codec::json_str("Cursor · lin@example.com")), ("at", base_codec::json_str("s2"))])
+  debug_assert(host_upkeep::note_arrived_stopped(dir, ["chat:c1"], "w1", waits).is_ok(), "note stopped")
+
+  let owner = wt_test_owner(dir)
+  let jobs = station_jobs::JobManager::new(dir, station_jobs::sys_fs(), station_jobs::real_proc_backend(), "http://127.0.0.1:0/jobs/notify", fn(_ : String, _ : String) -> Unit {}, fn(_ : station_jobs::JobRecord) -> Unit {})
+  restore_arrived_holds(db, jobs, owner, dir, fn(_ : String) -> Unit { () })
+  debug_assert(owner.rooms.held("chat:c1"), "chat:c1 is held while stopped")
+
+  let delivered : Array[String] = []
+  let args = base_codec::json_obj([("runtime", base_codec::json_str("claude")), ("profile", base_codec::json_str("claude-kai"))])
+  match configure_settings_at(
+    None,
+    db,
+    owner,
+    "chat:c1",
+    args,
+    200L,
+    on_deliver=Some(fn(k : String) -> Unit { delivered.push(k) }),
+  ) {
+    Ok(_) => ()
+    Err(e) => panic("configure_settings_at failed: " + e.message)
+  }
+
+  debug_assert(!owner.rooms.held("chat:c1"), "chat:c1 hold must be released after switching to claude-kai")
+  debug_assert(host_upkeep::arrived_stopped(dir).length() == 0, "stopped.log must be cleared after switching to claude-kai")
+  debug_assert(delivered == ["chat:c1"], "queued pending messages must trigger exactly one delivery, got: " + delivered.join(","))
+
+  db.close()
+  let _ = host_upkeep::remove_tree_under_root(tmp, dir)
+}

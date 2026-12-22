@@ -6,7 +6,7 @@ let OTHER : String = "2222222222222222222222222222222222222222222222222222222222
 let GEN : String = "mx6n7cah-7d340bd2"
 
 fn test_head(to : Int64, batches : Array[String], files : Map[String,Int64]) -> station_replica::Head {
-  station_replica::Head::{v:1,origin:ORIGIN,workspace:"w1",gen:GEN,name:"alpha",data_dir:"/d",made:to,to:to,batches:batches,files:files,transcript_files:None,transcript_manifest:None,partial:false,chats:1,messages:1,bytes:0L,runs:[]}
+  station_replica::Head::{light_files: None, v:1,origin:ORIGIN,workspace:"w1",gen:GEN,name:"alpha",data_dir:"/d",made:to,to:to,batches:batches,files:files,transcript_files:None,transcript_manifest:None,partial:false,chats:1,messages:1,bytes:0L,runs:[]}
 }
 
 fn json_of(text : String) -> base_codec::Json { match base_codec::json_parse(text) { Ok(j) => j; Err(e) => panic(e) } }

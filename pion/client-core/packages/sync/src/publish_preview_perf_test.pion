@@ -1,0 +1,137 @@
+import "base_codec"
+import "crypto"
+import "effect"
+import "i18n"
+import "present"
+import "sql"
+import "sqlite_shell"
+import "store"
+import "views"
+
+fn pv_seed(core : ClientCore, rows : Array[base_codec::Json], stale : Bool) -> Unit {
+  co_must(store::ensure_md_kept_counted(core.db) is sql::SqlResult::Ok(_), "md table")
+  co_must(store::upsert_workspace(core.db, CO_WS, co_workspace(), confirmed=Some(1000L)) is sql::SqlResult::Ok(_), "workspace")
+  co_must(core.events.apply_snapshot(base_codec::json_arr([co_parent("parent-0", 7, [])])) is sql::SqlResult::Ok(_), "chat")
+  co_thread(core, 7, "parent-0", rows.length())
+  co_must(core.events.apply_thread_entries(7, base_codec::json_obj([("last", base_codec::json_int(rows.length())), ("entries", base_codec::json_arr(rows))])) is sql::SqlResult::Ok(_), "entries")
+  let md = core.md_store_for(CO_ST)
+  for row in rows {
+    if present::cj_string(row, "authorKind") != Some("agent") { continue }
+    let text = ch_s(row, "text")
+    let key = store::md_key(text)
+    if stale {
+      md.put_prepared(store::older_md_keys(key)[0], "[[\"p\",[\"obsolete\"]]]", "t:7", 1000L)
+    } else {
+      md.put_prepared(key, sp_s(views::parse_md_ast(text)), "t:7", 1000L)
+    }
+  }
+  core.flush_all_md_stores()
+  let _ = core.db.flush_soon()
+}
+
+fn pv_call(core : ClientCore, turn : Int) -> base_codec::Json {
+  let params = [("station", base_codec::json_str(CO_ST)), ("thread", base_codec::json_int(7))]
+  if turn > 0 { params.push(("turn", base_codec::json_int(turn))) }
+  match core.publish_preview(base_codec::json_obj(params)) {
+    Ok(v) => v
+    Err(e) => panic(e.message)
+  }
+}
+
+fn pv_prose(size : Int) -> String {
+  let sb = StringBuilder::new()
+  while sb.length() < size {
+    sb.write_string("## Results\n\nThe **cache** holds [details](https://example.com/a?q=1).\n\n- Before: 10 ms\n- After: 5 ms\n\n```rust\nlet value = map.get(key);\n```\n\n")
+  }
+  sb.to_string()
+}
+
+fn pv_print(name : String, us : Int64, statements : Int, kept : Int, output : String) -> Unit {
+  ob_say("PV "+name+" "+us.to_string()+" "+statements.to_string()+" "+kept.to_string()+" "+crypto::sha256_hex(output.to_bytes()))
+}
+
+fn pv_chat_bench(large : Bool) -> Unit {
+  let rt = effect::Runtime::new()
+  let shell = sqlite_shell::SqliteShell::new(rt)
+  let db = "acct-publish"
+  let prose = pv_prose(if large { 6000 } else { 1450 })
+  let rows : Array[base_codec::Json] = []
+  let count = if large { 400 } else { 600 }
+  for n in 1..=count {
+    let agent = large || n % 2 == 0
+    let text = (if agent { prose } else { "Please check step " }) + n.to_string()
+    rows.push(present::cj_with(ms_entry(n, text, agent, n.to_int64()), "quotes", base_codec::json_arr([base_codec::json_obj([("text", base_codec::json_str("Previous result"))])])))
+  }
+  pv_seed(ms_core(rt, shell, db), rows, false)
+  let core = ms_core(rt, shell, db)
+  let names = if large { ["large_evict_cold"] } else { ["whole_cold", "whole_warm", "turn598_warm"] }
+  for name in names {
+    let turn = if name == "turn598_warm" { 598 } else { 0 }
+    let start = shell.ran.length()
+    let t = clock_monotonic_us()
+    let got = pv_call(core, turn)
+    let us = clock_monotonic_us() - t
+    co_must(present::cj_arr(got, "messages").length() == (if turn == 0 { count } else { 2 }), name)
+    pv_print(name, us, shell.ran.length()-start, mdd_count(shell, start, "md_kept"), sp_s(got))
+  }
+}
+
+test "publish_preview bench" {
+  let p = cw_getenv(str_data_ptr("PUBLISH_PREVIEW_BENCH\u{0}"))
+  if ptr_is_null(p) || cstr_to_str(p) != "1" { return }
+  pv_chat_bench(false)
+  pv_chat_bench(true)
+  let clean = pv_prose(1450)
+  for mixed in [false, true] {
+    let text = if mixed { clean + " https://a:abc@host Bearer abcdefgh12345678 token=abc12345 sk-" + pt_rep("a", 24) } else { clean }
+    let values : Array[base_codec::Json] = []
+    let t = clock_monotonic_us()
+    for _ in 0..<300 {
+      let (s, n) = present::redact(text, "[hidden]")
+      values.push(base_codec::json_arr([base_codec::json_str(s), base_codec::json_int(n)]))
+    }
+    pv_print(if mixed { "redact_300x_mixed" } else { "redact_300x_clean" }, clock_monotonic_us()-t, 0, 0, sp_s(base_codec::json_arr(values)))
+  }
+}
+
+test "publish_preview SQLite exact Markdown, stale fallback, eviction and SQL" {
+  co_must(sp_s(views::parse_md_ast("")) == "[]", "empty Markdown")
+  let text = "**hello** [chat](https://example.com/o/"+CO_ST+"/c-01)"
+  let file = b6e1a_php_parse("[{\"name\":\"a.png\",\"path\":\"/a.png\",\"size\":42}]")
+  let rows = [ms_entry(1, "first", false, 1L), ms_entry(2, "**first**", true, 2L), present::cj_with(ms_entry(3, "token=abc12345", false, 3L), "attachments", file), ms_entry(4, text, true, 4L)]
+  for stale in [false, true] {
+    let rt = effect::Runtime::new()
+    let shell = sqlite_shell::SqliteShell::new(rt)
+    let name = "acct-preview"
+    pv_seed(ms_core(rt, shell, name), rows, stale)
+    let core = ms_core(rt, shell, name)
+    core.cloud_origin = "https://example.com"
+    for turn in [0, 4] {
+      let start = shell.ran.length()
+      let got = pv_call(core, turn)
+      co_must(mdd_count(shell, start, "SELECT count(*), coalesce(max(n)") == 0, "span")
+      let list = present::cj_arr(got, "list")
+      let messages = present::cj_arr(got, "messages")
+      let size = if turn == 0 { 4 } else { 2 }
+      co_must(list.length() == size && messages.length() == size && present::cj_arr(got, "files").length() == 1, "preview rows")
+      co_must(present::cj_num(got, "hidden") == Some(1.0) && present::cj_get(got, "hiddenText").is_some(), "hidden")
+      let exact = views::md_for_origin(views::parse_md_ast(text), core.cloud_origin)
+      co_must(sp_s(present::cj_at(messages[size-1], "md")) == sp_s(exact) && present::cj_get(messages[size-1], "time").is_some(), "exact")
+      if stale {
+        co_must(core.md_ahead.counts.get(chat_page_key(CO_ST, 7)).unwrap_or(0) > 0 && sp_s(base_codec::json_arr(list)).contains("obsolete"), "provisional list")
+      }
+      let all = present::held_preview_of(rows, ch_s(got, "title"), i18n::tr(core.lang, "station.publish.hidden"))
+      let answer = if turn == 0 { all } else { present::turn_shown(all, 4.0) }
+      let drawn = core.publish_listed(CO_ST, 7, present::preview_list_entries(answer))
+      core.md_store_for(CO_ST).trees().clear()
+      let before = shell.ran.length()
+      let lookup = core.publish_markdown(CO_ST, 7, drawn)
+      let reused = lookup(text)
+      co_must(sp_s(reused) == sp_s(exact), "exact after eviction")
+      if !stale { co_must(physical_equal(reused, present::cj_at(drawn[size-1], "md")), "reuse after eviction") }
+      let want = present::preview_shown(answer, core.station_clock(), [], drawn, origin=core.cloud_origin)
+      co_must(sp_s(want) == sp_s(got), "preview bytes "+sp_s(want)+" vs "+sp_s(got))
+      co_must(mdd_count(shell, before, "md_kept") == 0, "no extra SQL")
+    }
+  }
+}

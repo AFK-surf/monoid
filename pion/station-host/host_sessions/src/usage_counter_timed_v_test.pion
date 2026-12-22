@@ -1,0 +1,139 @@
+import "base_codec"
+import "builders_usage"
+import "host_native"
+import "sql_db"
+import "host_shim"
+
+// `usage_counter.timed_v` keeps that a startup pass (`timeFrom`) looked back for untimed transcripts once: a restart
+// after it reads no turn, no untimed lookup and no Antigravity session for it, while what ran since is still read.
+
+/// What one pass ran of the timing backfill's statements, and the VM steps of all it ran.
+struct TvRan {
+  ended : Int
+  untimed : Int
+  agy : Int
+  statements : Int
+  writes : Array[String]
+  steps : Int
+}
+
+fn tv_is_ended(sql : String) -> Bool {
+  sql == builders_usage::RECENT_RUNNING_TURNS_SQL || sql == builders_usage::RECENT_ENDED_FIRST_SQL ||
+  sql == builders_usage::RECENT_ENDED_SAME_SQL || sql == builders_usage::RECENT_ENDED_AFTER_SQL
+}
+
+fn tv_is_untimed(sql : String) -> Bool {
+  sql == builders_usage::UNTIMED_AMONG_SQL || sql.starts_with("SELECT DISTINCT u.session AS session_key FROM usage_files")
+}
+
+fn tv_pass(db : sql_db::Db, data : String, now : Int64, time_from : Int64) -> (base_codec::Json, TvRan) {
+  let mut ended = 0
+  let mut untimed = 0
+  let mut agy = 0
+  let mut statements = 0
+  let mut steps = 0
+  let writes : Array[String] = []
+  db.set_query_observer(Some(fn(sql : String, _p : Array[base_codec::Json], _r : Int, vm : Int) -> Unit {
+    statements += 1
+    steps += vm
+    if tv_is_ended(sql) { ended += 1 }
+    if tv_is_untimed(sql) { untimed += 1 }
+    if sql == builders_usage::AGY_SESSIONS_SQL { agy += 1 }
+    if !(sql.starts_with("SELECT") || sql.starts_with("PRAGMA") || sql.starts_with("WITH")) { writes.push(sql) }
+  }))
+  let ans = w11p_read(w11p_counter(db), data, now, time_from=Some(time_from))
+  db.set_query_observer(None)
+  (ans, TvRan::{ ended, untimed, agy, statements, writes, steps })
+}
+
+fn tv_said(label : String, r : TvRan) -> String {
+  label + ": turns_ended=" + r.ended.to_string() + " untimed=" + r.untimed.to_string() + " agy=" + r.agy.to_string() +
+  " statements=" + r.statements.to_string() + " steps=" + r.steps.to_string() + " writes=" + r.writes.join(" | ")
+}
+
+fn tv_has_timed_v(db : sql_db::Db) -> Bool {
+  uc_ok_bool(db.has_column("usage_counter", "timed_v"))
+}
+
+fn tv_timed_v(db : sql_db::Db) -> Int64 {
+  mb2_i64(db, "SELECT timed_v AS n FROM usage_counter WHERE id = 1")
+}
+
+test "usage_counter_timed_v: the store keeps usage_counter as Node makes it until a startup pass looked back" (w : World) {
+  host_shim::set_world(w)
+  let data = w6_uc_dir("timed-v-schema")
+  debug_assert(host_native::acquire_shell(data), "acquire_shell")
+  let t0 = 1791273600000L
+  let db = w6_uc_open(data, t0)
+  debug_assert(!tv_has_timed_v(db), "the schema step adds no timed_v")
+  w11p_fixture(data, db, t0)
+  // Passes with no `timeFrom` (and one with `only`) never add it.
+  w11p_counted(data, db, t0)
+  let _ = w11p_read(w11p_counter(db), data, t0 + 6000000L, only=Some(["cl-7"]), time_from=Some(t0 - 1000L))
+  debug_assert(!tv_has_timed_v(db), "no column before a whole startup pass looked back")
+  db.close()
+  host_native::release_shell()
+  uc_rm_rf(data)
+}
+
+test "usage_counter_timed_v: a restart after the startup pass looked back reads no turn for timing, and still reads what ran since" (w : World) {
+  host_shim::set_world(w)
+  let data = w6_uc_dir("timed-v-restart")
+  debug_assert(host_native::acquire_shell(data), "acquire_shell")
+  let t0 = 1791273600000L
+  let time_from = t0 - 1000L
+  let db = w6_uc_open(data, t0)
+  w11p_fixture(data, db, t0)
+  // Counted once with no `timeFrom` (through moves past every turn), then 2 Claude Code and 3 Antigravity positions
+  // left untimed, as a station from before timing left them; one Antigravity position as the legacy ',,,'.
+  w11p_counted(data, db, t0)
+  mb2_run(db, "UPDATE usage_files SET speed = ',,,' WHERE session = 'ag-102'")
+  debug_assert(!tv_has_timed_v(db), "no startup pass yet: usage_counter as Node makes it")
+
+  // First startup: looks back, times what is untimed, and keeps that it did.
+  let (first, ran1) = tv_pass(db, data, t0 + 10000000L, time_from)
+  debug_assert(ad_num(first, "added") == 0L, "no new calls: " + w11p_answer(first))
+  debug_assert(ran1.ended > 0 && ran1.untimed > 0 && ran1.agy > 0 && ran1.steps > 0, tv_said("first startup looks back", ran1))
+  debug_assert(
+    mb2_i64(db, "SELECT COUNT(*) AS n FROM usage_files WHERE session IN ('cl-7', 'cl-300', 'ag-5', 'ag-50', 'ag-102') AND speed IS NOT NULL AND speed != ',,,'") == 5L,
+    "all 5 untimed positions timed",
+  )
+  debug_assert(tv_has_timed_v(db), "the pass that looked back added timed_v")
+  debug_assert(tv_timed_v(db) == builders_usage::USAGE_TIMING_BACKFILL_VERSION.to_int64(), "timed_v kept")
+  let through1 = mb2_i64(db, "SELECT through AS n FROM usage_counter WHERE id = 1")
+  debug_assert(through1 == t0 + 5000000L, "nothing recent: through stays")
+
+  // Restart with nothing run since: nothing looked back, nothing written.
+  let (idle, ran_idle) = tv_pass(db, data, t0 + 10020000L, time_from)
+  debug_assert(ad_num(idle, "added") == 0L, "nothing new: " + w11p_answer(idle))
+  debug_assert(ran_idle.ended == 0 && ran_idle.untimed == 0 && ran_idle.agy == 0, tv_said("idle restart", ran_idle))
+  debug_assert(ran_idle.writes.length() == 0, tv_said("idle restart writes nothing", ran_idle))
+
+  // A session that ran since the last pass.
+  let ws = data + "/w"
+  w11p_session(db, "ag-new", ws, t0 + 10000000L, "agy", "ag-new-r", t0 + 10050000L)
+  w6_uc_write(data + "/transcripts/agy/ag-new-r.jsonl", w11p_agy_body(t0 + 10010000L, "ag-new-run"))
+
+  // Restart (a new release): no look back at all, the new session read as ever.
+  let (second, ran2) = tv_pass(db, data, t0 + 10100000L, time_from)
+  debug_assert(ran2.ended == 0 && ran2.untimed == 0 && ran2.agy == 0, tv_said("restart after the look back", ran2))
+  debug_assert(ad_num(second, "added") == 1L, "the session run since is read: " + w11p_answer(second))
+  debug_assert(mb2_i64(db, "SELECT COUNT(*) AS n FROM usage WHERE session = 'ag-new'") == 1L, "its call counted")
+  debug_assert(mb2_i64(db, "SELECT through AS n FROM usage_counter WHERE id = 1") == t0 + 10100000L, "through moves on")
+  // Measured: the look back 36 statements, 37,534 VM steps; an idle restart 4 statements, 2,777 steps, no write; this
+  // restart 27 statements, 1,228 steps.
+  debug_assert(ran2.steps * 10 < ran1.steps, tv_said("restart", ran2) + " vs " + tv_said("first", ran1))
+
+  // A later timing version looks back once more, and times what is untimed then.
+  mb2_run(db, "UPDATE usage_counter SET timed_v = 0 WHERE id = 1")
+  mb2_run(db, "UPDATE usage_files SET speed = NULL WHERE session = 'cl-7'")
+  mb2_run(db, "UPDATE usage SET gen_ms = 0, gen_output = 0 WHERE session = 'cl-7'")
+  let (_, ran3) = tv_pass(db, data, t0 + 10200000L, time_from)
+  debug_assert(ran3.ended > 0 && ran3.untimed > 0, tv_said("a new version looks back", ran3))
+  debug_assert(mb2_i64(db, "SELECT COUNT(*) AS n FROM usage_files WHERE session = 'cl-7' AND speed IS NOT NULL") == 1L, "cl-7 timed again")
+  debug_assert(tv_timed_v(db) == builders_usage::USAGE_TIMING_BACKFILL_VERSION.to_int64(), "timed_v kept again")
+
+  db.close()
+  host_native::release_shell()
+  uc_rm_rf(data)
+}

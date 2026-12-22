@@ -9,7 +9,8 @@ fn sync_disk(b : String, a : String) -> Result[SyncOutcome, String] {
   sync_with(b, WS, policy_is(locked()), admitted(), BlobCache::new(), ask_disk(a))
 }
 
-test "disk e2e: an owner-signed install on station A reaches station B's disk byte for byte, and B refuses its module once one byte changes" {
+test "disk e2e: an owner-signed install on station A reaches station B's disk byte for byte, and B refuses its module once one byte changes" (w : World) {
+  station_sys::set_world(w)
   let a = temp_data("a")
   let b = temp_data("b")
   let w = plugin_module("vn", 700000)
@@ -45,7 +46,8 @@ test "disk e2e: an owner-signed install on station A reaches station B's disk by
   remove_tree(b)
 }
 
-test "disk: an older or unsigned copy, a damaged or foreign registry, a bad id or hash and files over their limits are refused" {
+test "disk: an older or unsigned copy, a damaged or foreign registry, a bad id or hash and files over their limits are refused" (w : World) {
+  station_sys::set_world(w)
   let a = temp_data("c")
   let b = temp_data("d")
   let w = plugin_module("vn", 64)
@@ -98,7 +100,8 @@ fn big_text(n : Int) -> String {
   rep("x", n)
 }
 
-test "disk: a plugin quarantined here, or needing approval again, does not load; its state is shown" {
+test "disk: a plugin quarantined here, or needing approval again, does not load; its state is shown" (w : World) {
+  station_sys::set_world(w)
   let a = temp_data("q")
   let w = plugin_module("vn", 64)
   let _ = install_on(a, vn_manifest(crypto::sha256_hex(w), "0.1.0"), w, 1)
@@ -123,7 +126,8 @@ test "disk: a plugin quarantined here, or needing approval again, does not load;
   remove_tree(a)
 }
 
-test "disk: a registry whose head no current owner signed runs nothing, whatever its entries' approvals" {
+test "disk: a registry whose head no current owner signed runs nothing, whatever its entries' approvals" (w : World) {
+  station_sys::set_world(w)
   let a = temp_data("h")
   let w = plugin_module("vn", 64)
   let r = install_on(a, vn_manifest(crypto::sha256_hex(w), "0.1.0"), w, 1)

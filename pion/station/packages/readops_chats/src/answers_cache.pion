@@ -1,0 +1,477 @@
+// The cards answered of some threads since a time (`answers_since`: what `GET /chats` and its marks read at every
+// ask), kept for the process by the store's file and thread by thread, filled as asked. A thread is read since the
+// hour the time falls in (`ANSWERS_HOUR`), so the window sliding with the clock reads nothing till what is kept of the
+// thread is written, and what is given is what was kept since the time asked. What is kept of a thread stands while
+// `sql_db::answers_write_gen` stays or, where it moved, while no commit told since names the thread
+// (`sql_db::answers_touched_since`: one that names none lets go of every thread), and, past `ANSWERS_RECHECK_MS`,
+// while the connection it was read on says the same `PRAGMA data_version` (another process's commit). Only what a
+// store read natively gives is kept (`AnswersParts::native`: there a thread's answers are its own), of threads that are
+// integers; nothing is kept or read from here where `sql_db::Db::answers_cache_gen` says none: within a transaction
+// but a read snapshot with nothing written, of a store with no file of its own, or while a commit that may change
+// them is under way.
+import "base_codec"
+import "host_shim"
+import "readops_core"
+import "sql_db"
+
+let ANSWERS_MAX_FILES : Int = 16
+
+let ANSWERS_MAX_THREADS : Int = 1024
+
+let ANSWERS_MAX_ROWS : Int = 4096
+
+// Another process's commit (a handover's other station, a tool) is told by data_version alone: looked at once so long.
+let ANSWERS_RECHECK_MS : Int64 = 15000L
+
+/// What a thread is read since: the start of the hour the time asked falls in.
+let ANSWERS_HOUR : Double = 3600000.0
+
+/// A card answered as `answers_since` gives it, kept as read.
+struct CachedAnswer {
+  question : CachedAtom
+  card : CachedAtom
+  by : CachedAtom
+  at : CachedAtom
+  answer : CachedAtom
+}
+
+/// What a thread gave read since `since_floor`: its people's answers in their order, and its cards closed with what
+/// orders them among every thread's (`at`, `ordering`).
+struct CachedThreadAnswers {
+  since_floor : Double
+  said : Array[CachedAnswer]
+  closed : Array[(CachedAnswer, Double, Double)]
+}
+
+struct AnswersFile {
+  gen : Int
+  /// The last commit told as it was read (`sql_db::answers_touched_since` asks of those after).
+  ring_seq : Int
+  /// The connection `dv` was read on (`sql_db::Db::handle_id`): another's data_version counts on its own.
+  conn : Int64
+  dv : Int64
+  ext_token : Option[(String, Int)]
+  checked_at_ms : Int64
+  /// When it was begun, against the others (the oldest let go first once `ANSWERS_MAX_FILES` are).
+  seq : Int
+  by_thread : Map[Int64, CachedThreadAnswers]
+  rows : Int
+}
+
+let ANSWERS_KEPT : Mutex[Map[String, AnswersFile]] = Mutex::new(Map::new())
+
+let ANSWERS_SEQ : AtomicInt = AtomicInt::new(0)
+
+let ANSWERS_OFF : AtomicInt = AtomicInt::new(0)
+
+// What was done, for tests and measures: data_version looked at, reads of the store to fill, asks answered whole.
+let ANSWERS_DV_CHECKS : AtomicInt = AtomicInt::new(0)
+
+let ANSWERS_FILLS : AtomicInt = AtomicInt::new(0)
+
+let ANSWERS_HITS : AtomicInt = AtomicInt::new(0)
+
+/// Lets go of everything kept (tests).
+pub fn clear_answers_cache() -> Unit {
+  ANSWERS_KEPT.with_lock(fn(m : Map[String, AnswersFile]) -> Unit { m.clear() })
+}
+
+/// Turns keeping off (true) or on: off, every ask reads the store as before (measures).
+pub fn set_answers_cache_off(off : Bool) -> Unit {
+  let now = ANSWERS_OFF.load()
+  let _ = ANSWERS_OFF.fetch_add((if off { 1 } else { 0 }) - now)
+}
+
+/// (data_version looked at, reads of the store to fill, asks answered with none read) since the process began.
+pub fn answers_cache_counts() -> (Int, Int, Int) {
+  (ANSWERS_DV_CHECKS.load(), ANSWERS_FILLS.load(), ANSWERS_HITS.load())
+}
+
+fn cached_answer(a : Answer) -> CachedAnswer {
+  CachedAnswer::{
+    question: cached_atom(a.question),
+    card: cached_atom(a.card),
+    by: cached_atom(a.by),
+    at: cached_atom(a.at),
+    answer: cached_atom(a.answer),
+  }
+}
+
+fn CachedAnswer::to_answer(self : CachedAnswer) -> Answer {
+  Answer::{
+    question: self.question.to_json(),
+    card: self.card.to_json(),
+    by: self.by.to_json(),
+    at: self.at.to_json(),
+    answer: self.answer.to_json(),
+  }
+}
+
+/// The thread `t` names, where it is an integer a double holds exactly.
+fn thread_id(t : base_codec::Json) -> Option[Int64] {
+  match t {
+    base_codec::Json::Num(d, _) =>
+    if d == d.floor() && d >= -9007199254740991.0 && d <= 9007199254740991.0 {
+      Some(d.to_int64())
+    } else {
+      None
+    }
+    _ => None
+  }
+}
+
+fn empty_answers(
+  gen : Int,
+  ring_seq : Int,
+  conn : Int64,
+  dv : Int64,
+  ext_token : Option[(String, Int)],
+  now_ms : Int64,
+) -> AnswersFile {
+  AnswersFile::{
+    gen: gen,
+    ring_seq: ring_seq,
+    conn: conn,
+    dv: dv,
+    ext_token: ext_token,
+    checked_at_ms: now_ms,
+    seq: ANSWERS_SEQ.fetch_add(1),
+    by_thread: Map::new(),
+    rows: 0,
+  }
+}
+
+fn thread_rows(c : CachedThreadAnswers) -> Int {
+  c.said.length() + c.closed.length()
+}
+
+/// What is kept for `db` that stands at generation `gen0` (the last commit told then `ring0`): what was kept (with the
+/// seq it was kept under), less the threads the commits told since wrote, within the window for any connection of the
+/// process and past it while the connection it was read on says the same data_version; or a new one. None where
+/// data_version cannot be read.
+fn answers_standing(db : sql_db::Db, gen0 : Int, ring0 : Int, now_ms : Int64) -> Option[(AnswersFile, Option[Int])] {
+  let mut hit : Option[AnswersFile] = None
+  ANSWERS_KEPT.with_lock(fn(m : Map[String, AnswersFile]) -> Unit { hit = m.get(db.path()) })
+  let kept = match hit {
+    Some(f) if f.gen == gen0 => Some(f)
+    Some(f) =>
+    match sql_db::answers_touched_since(f.ring_seq) {
+      Some((now_seq, ids)) => {
+        let by : Map[Int64, CachedThreadAnswers] = Map::new()
+        let mut rows = 0
+        for t in f.by_thread.keys() {
+          if !ids.contains(t) {
+            let c = f.by_thread[t]
+            by.set(t, c)
+            rows = rows + thread_rows(c)
+          }
+        }
+        Some(AnswersFile::{ ..f, gen: gen0, ring_seq: now_seq, by_thread: by, rows: rows })
+      }
+      None => None
+    }
+    None => None
+  }
+  match kept {
+    Some(f) if now_ms >= f.checked_at_ms && now_ms - f.checked_at_ms < ANSWERS_RECHECK_MS => return Some((f, Some(f.seq)))
+    _ => ()
+  }
+  let _ = ANSWERS_DV_CHECKS.fetch_add(1)
+  let mut dv_read : Option[Int64] = None
+  match kept {
+    Some(f) =>
+    match f.ext_token {
+      Some((fk, eg)) =>
+      if db.external_unchanged(fk, eg) {
+        return Some((AnswersFile::{ ..f, checked_at_ms: now_ms }, Some(f.seq)))
+      }
+      None => {
+        let dv0 = match db.data_version() {
+          Ok(v) => v
+          Err(_) => return None
+        }
+        dv_read = Some(dv0)
+        if f.conn == db.handle_id() && f.dv == dv0 {
+          return Some((AnswersFile::{ ..f, checked_at_ms: now_ms }, Some(f.seq)))
+        }
+      }
+    }
+    None => ()
+  }
+  match db.external_write_token() {
+    Some(tok) => Some((empty_answers(gen0, ring0, db.handle_id(), 0L, own_ext_token(Some(tok)), now_ms), None))
+    None => {
+      let dv0 = match dv_read {
+        Some(v) => v
+        None =>
+        match db.data_version() {
+          Ok(v) => v
+          Err(_) => return None
+        }
+      }
+      Some((empty_answers(gen0, ring0, db.handle_id(), dv0, None, now_ms), None))
+    }
+  }
+}
+
+/// Keeps `f` for `path`, in place of what was kept of it (or, if none, the oldest once `ANSWERS_MAX_FILES` are): only
+/// while its generation still stands, and one made from a kept one (`from` its seq) only while that is what is kept,
+/// a new one only where none of its generation begun after it was kept meanwhile.
+fn answers_keep(path : String, f : AnswersFile, from : Option[Int]) -> Unit {
+  ANSWERS_KEPT.with_lock(fn(m : Map[String, AnswersFile]) -> Unit {
+    if sql_db::answers_committing() || sql_db::answers_write_gen() != f.gen {
+      return
+    }
+    match (from, m.get(path)) {
+      (Some(seq), Some(now)) if now.seq != seq => return
+      (Some(_), None) => return
+      (None, Some(now)) if now.gen == f.gen && now.seq > f.seq => return
+      _ => ()
+    }
+    if !m.contains(path) && m.length() >= ANSWERS_MAX_FILES {
+      let mut oldest : Option[(String, Int)] = None
+      for name in m.keys() {
+        let seq = m[name].seq
+        match oldest {
+          Some((_, s)) if s <= seq => ()
+          _ => oldest = Some((name, seq))
+        }
+      }
+      match oldest {
+        Some((name, _)) => {
+          let _ = m.remove(name)
+        }
+        None => ()
+      }
+    }
+    m.set(path, f)
+  })
+}
+
+/// `store.ts` `answersSince`: the cards of `threads` answered since `since` (ms), whoever answered them.
+pub fn answers_since(
+  db : sql_db::Db,
+  since : base_codec::Json,
+  threads : Array[base_codec::Json],
+) -> Result[Array[Answer], readops_core::ReadError] {
+  answers_since_at(db, since, threads, host_shim::now_ms())
+}
+
+/// `answers_since` at `now_ms`: from what is kept where it stands, the threads not kept read and kept.
+pub fn answers_since_at(
+  db : sql_db::Db,
+  since : base_codec::Json,
+  threads : Array[base_codec::Json],
+  now_ms : Int64,
+) -> Result[Array[Answer], readops_core::ReadError] {
+  if ANSWERS_OFF.load() != 0 || threads.length() == 0 {
+    return answers_since_read(db, since, threads)
+  }
+  let since_ms = match since {
+    base_codec::Json::Num(d, _) if d == d && d - d == 0.0 => d
+    _ => return answers_since_read(db, since, threads)
+  }
+  // (each thread once, as answers_since_read takes them, and each an integer of its own)
+  let sc_threads : Array[base_codec::Json] = []
+  let ids : Array[Int64] = []
+  let seen : Map[String, Bool] = Map::new()
+  let seen_id : Map[Int64, Bool] = Map::new()
+  for t in threads {
+    let k = sql_db::stringify_json(t)
+    if seen.contains(k) {
+      continue
+    }
+    seen.set(k, true)
+    let id = match thread_id(t) {
+      Some(i) => i
+      None => return answers_since_read(db, since, threads)
+    }
+    if seen_id.contains(id) {
+      return answers_since_read(db, since, threads)
+    }
+    seen_id.set(id, true)
+    sc_threads.push(t)
+    ids.push(id)
+  }
+  let ring0 = sql_db::answers_told_seq()
+  let gen0 = match db.answers_cache_gen() {
+    Some(g) => g
+    None => return answers_since_read(db, since, threads)
+  }
+  let (base, from) = match answers_standing(db, gen0, ring0, now_ms) {
+    Some(sf) => sf
+    None => return answers_since_read(db, since, threads)
+  }
+  let missing : Array[base_codec::Json] = []
+  let missing_ids : Array[Int64] = []
+  for i in 0..<ids.length() {
+    match base.by_thread.get(ids[i]) {
+      Some(c) if c.since_floor <= since_ms => ()
+      _ => {
+        missing.push(sc_threads[i])
+        missing_ids.push(ids[i])
+      }
+    }
+  }
+  // (what was read now, given as read: only what was kept before is made again of what it kept)
+  let fresh : Map[Int64, (Array[Answer], Array[(Answer, Double, Double)])] = Map::new()
+  let file = if missing.length() == 0 {
+    let _ = ANSWERS_HITS.fetch_add(1)
+    if db.answers_cache_gen() == Some(gen0) {
+      answers_keep(db.path(), base, from)
+    }
+    base
+  } else {
+    let fetch_since = if since_ms >= ANSWERS_HOUR { (since_ms / ANSWERS_HOUR).floor() * ANSWERS_HOUR } else { since_ms }
+    let _ = ANSWERS_FILLS.fetch_add(1)
+    let parts = match answers_parts(db, base_codec::json_num(fetch_since), missing) {
+      Ok(p) => p
+      Err(e) => {
+        if fetch_since == since_ms && missing.length() == sc_threads.length() {
+          return Err(e)
+        }
+        return answers_since_read(db, since, threads)
+      }
+    }
+    let got : Map[Int64, CachedThreadAnswers] = Map::new()
+    for id in missing_ids {
+      got.set(id, CachedThreadAnswers::{ since_floor: fetch_since, said: [], closed: [] })
+      fresh.set(id, ([], []))
+    }
+    let mut kept_ok = parts.native
+    for s in parts.said {
+      match thread_id(s.0) {
+        Some(id) =>
+        match got.get(id) {
+          Some(c) => {
+            c.said.push(cached_answer(s.1))
+            match fresh.get(id) {
+              Some(f) => f.0.push(s.1)
+              None => ()
+            }
+          }
+          None => kept_ok = false
+        }
+        None => kept_ok = false
+      }
+    }
+    for c in parts.closed {
+      let (t, a, at, ordering) = c
+      match (thread_id(t), at, ordering) {
+        (Some(id), base_codec::Json::Num(at_ms, _), base_codec::Json::Num(o, _)) if at_ms - at_ms == 0.0 && o - o == 0.0 =>
+        match got.get(id) {
+          Some(k) => {
+            k.closed.push((cached_answer(a), at_ms, o))
+            match fresh.get(id) {
+              Some(f) => f.1.push((a, at_ms, o))
+              None => ()
+            }
+          }
+          None => kept_ok = false
+        }
+        _ => kept_ok = false
+      }
+    }
+    if !kept_ok {
+      if fetch_since == since_ms && missing.length() == sc_threads.length() {
+        // (what answers_since_read gives of the same read)
+        let out : Array[Answer] = []
+        for a in parts.said {
+          out.push(a.1)
+        }
+        for c in parts.closed {
+          out.push(c.1)
+        }
+        return Ok(out)
+      }
+      return answers_since_read(db, since, threads)
+    }
+    let by : Map[Int64, CachedThreadAnswers] = Map::new()
+    let mut rows = 0
+    for t in base.by_thread.keys() {
+      if !got.contains(t) {
+        let c = base.by_thread[t]
+        by.set(t, c)
+        rows = rows + thread_rows(c)
+      }
+    }
+    for t in got.keys() {
+      let c = got[t]
+      by.set(t, c)
+      rows = rows + thread_rows(c)
+    }
+    let next = AnswersFile::{ ..base, by_thread: by, rows: rows }
+    if db.answers_cache_gen() == Some(gen0) {
+      if by.length() <= ANSWERS_MAX_THREADS && rows <= ANSWERS_MAX_ROWS {
+        answers_keep(db.path(), next, from)
+      } else {
+        // (too much kept: only the threads asked now)
+        let only : Map[Int64, CachedThreadAnswers] = Map::new()
+        let mut n = 0
+        for id in ids {
+          match by.get(id) {
+            Some(c) => {
+              only.set(id, c)
+              n = n + thread_rows(c)
+            }
+            None => ()
+          }
+        }
+        if only.length() <= ANSWERS_MAX_THREADS && n <= ANSWERS_MAX_ROWS {
+          answers_keep(db.path(), AnswersFile::{ ..next, by_thread: only, rows: n }, from)
+        }
+      }
+    }
+    next
+  }
+  // (each thread's answers in the threads' order, then every closed card since in the order the store sorts them)
+  let out : Array[Answer] = []
+  let closed : Array[(Answer, Double, Double)] = []
+  for id in ids {
+    match fresh.get(id) {
+      Some((said, shut)) => {
+        for a in said {
+          if sqlite_at_ge(a.at, since) {
+            out.push(a)
+          }
+        }
+        for k in shut {
+          if k.1 >= since_ms {
+            closed.push(k)
+          }
+        }
+        continue
+      }
+      None => ()
+    }
+    match file.by_thread.get(id) {
+      Some(c) => {
+        for a in c.said {
+          let ans = a.to_answer()
+          if sqlite_at_ge(ans.at, since) {
+            out.push(ans)
+          }
+        }
+        for k in c.closed {
+          if k.1 >= since_ms {
+            closed.push((k.0.to_answer(), k.1, k.2))
+          }
+        }
+      }
+      None => ()
+    }
+  }
+  let sorted = if closed.length() > 1 {
+    readops_core::stable_sort(closed, fn(a : (Answer, Double, Double), b : (Answer, Double, Double)) -> Int {
+      let d0 = a.1 - b.1
+      let d = if d0 != 0.0 { d0 } else { a.2 - b.2 }
+      if d < 0.0 { -1 } else if d > 0.0 { 1 } else { 0 }
+    })
+  } else {
+    closed
+  }
+  for k in sorted {
+    out.push(k.0)
+  }
+  Ok(out)
+}

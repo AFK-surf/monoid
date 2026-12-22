@@ -7,6 +7,7 @@ import { createInterface } from "node:readline";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
+import { readerSkip } from "./prereq.ts";
 
 const ROOT = resolve(fileURLToPath(new URL("../..", import.meta.url)));
 const CLOUD_CHANNEL_SRC = readFileSync(
@@ -235,7 +236,7 @@ const PION_READER = resolvePionReaderBinary();
 
 test(
   "pion CMFT SQLite: real builders_usage::Counter populates usage_totals from Claude transcript with non-zero tokens and zero double-counting",
-  { skip: PION_READER === null ? "STILLFAIL_PION_READER not set and pion/station/_build/stillfail-pion absent" : false },
+  { skip: readerSkip(PION_READER, "STILLFAIL_PION_READER not set and pion/station/_build/stillfail-pion absent") },
   async () => {
     const root = mkdtempSync(join(tmpdir(), "sf-cmft-usage-"));
     let child: ReturnType<typeof spawn> | null = null;

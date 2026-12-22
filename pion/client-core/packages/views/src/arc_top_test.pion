@@ -1,0 +1,15 @@
+import "base_codec"
+
+test "Arc keeps project pins and their counts inside the folder" {
+  let pin = base_codec::json_obj([("pinned", base_codec::json_bool(true))])
+  let filed = base_codec::json_obj([("pinned", base_codec::json_bool(true)), ("project", base_codec::json_str("P"))])
+  let totals : Map[String, GroupCounts] = Map::new()
+  for k in ["project:P", "unclassified"] {
+    let g = group_counts_zero()
+    g.chat_count = 1
+    totals.set(k, g)
+  }
+  let rows = arc_without_pinned([DayRow::{ label: "", created_at: 0L, row: pin, last_active: 2L }, DayRow::{ label: "", created_at: 0L, row: filed, last_active: 1L }], totals, [pin, filed])
+  if rows.length() != 1 || group_key_of_row(rows[0].row) != "project:P" { panic("filed pin missing") }
+  if totals.get("project:P").unwrap_or(group_counts_zero()).chat_count != 1 || totals.get("unclassified").unwrap_or(group_counts_zero()).chat_count != 0 { panic("wrong pin counts") }
+}

@@ -185,9 +185,8 @@ test("PUT /memory through the admin API answers each refusal with its own status
     const own = await put(m, { path: "skills/own/SKILL.md", text: "x" });
     assert.equal(own.status, 403);
     assert.deepEqual(own.body.errorCode, { key: "station.refused.memory.privateFile" });
-    // (the other refusals of the route keep text alone: the app reads `no such skill` as words)
     const none = await put(m, { path: "skills/none/SKILL.md", text: "x" });
-    assert.deepEqual(none.body, { error: "no such skill" });
+    assert.deepEqual(none.body, { error: "no such skill", errorCode: { key: "station.refused.memory.skillGone" } });
     assert.equal(readFileSync(join(w.a.home, "MEMORY.md"), "utf8"), "- new\n");
   } finally {
     await w.done();

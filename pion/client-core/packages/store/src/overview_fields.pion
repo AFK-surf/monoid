@@ -1,0 +1,554 @@
+import "base_codec"
+import "sql"
+
+pub let OVERVIEW_OVERLAY_FIELDS : Array[String] = ["updates", "permissions", "machineLogins", "mesh", "builtAt", "connects", "mcpServers", "move", "disk"]
+
+pub fn is_overview_overlay_field(key : String) -> Bool {
+  OVERVIEW_OVERLAY_FIELDS.contains(key)
+}
+
+pub fn has_overview_fields(db : sql::Sql) -> Bool {
+  db.verified_tables.contains("station_overview_field")
+}
+
+fn overview_field_defs() -> Array[(String, String)] {
+  [
+    ("station_overview_field", "CREATE TABLE station_overview_field (address TEXT NOT NULL, field TEXT NOT NULL, present INTEGER NOT NULL, json TEXT, PRIMARY KEY (address, field))"),
+    ("station_drop_overview_fields", "CREATE TRIGGER station_drop_overview_fields AFTER DELETE ON station WHEN old.kind = 'overview' BEGIN DELETE FROM station_overview_field WHERE address = old.address; END"),
+    ("station_ins_overview_fields", "CREATE TRIGGER station_ins_overview_fields AFTER INSERT ON station WHEN new.kind = 'overview' BEGIN DELETE FROM station_overview_field WHERE address = new.address; END"),
+    ("station_upd_overview_fields", "CREATE TRIGGER station_upd_overview_fields AFTER UPDATE OF json ON station WHEN new.kind = 'overview' BEGIN DELETE FROM station_overview_field WHERE address = new.address; END"),
+  ]
+}
+
+fn verify_overview_fields(db : sql::Sql, defs : Map[String, String]) -> Unit {
+  if defs.get("station") != Some("made") { return }
+  for pair in overview_field_defs() {
+    if defs.get(pair.0) != Some(pair.1) { return }
+  }
+  db.verified_tables.set("station_overview_field", true)
+}
+
+fn overview_field_install(db : sql::Sql, names : Map[String, Bool], defs : Map[String, String]) -> String {
+  if !db.verified_tables.contains("station_part_made") || !names.contains("station") { return "" }
+  let changes : Array[String] = []
+  for pair in overview_field_defs() {
+    if defs.get(pair.0) == Some(pair.1) { continue }
+    if names.contains(pair.0) {
+      if pair.0 == "station_overview_field" { return "" }
+      changes.push("DROP TRIGGER " + pair.0 + ";")
+    }
+    changes.push(pair.1 + ";")
+  }
+  // A missing cleanup trigger may have left overrides of an older primary.
+  if changes.length() > 0 && names.contains("station_overview_field") {
+    changes.push("DELETE FROM station_overview_field;")
+  }
+  changes.join(" ")
+}
+
+let STATION_OVERVIEW_FIELD_PUT : String = sql_guarded_upsert("station_overview_field", ["address", "field"], ["present", "json"])
+
+fn overview_value_text(key : String, value : base_codec::Json, texts : Option[OverviewTexts]) -> String {
+  if texts is Some(t) {
+    for f in t.fields { if f.key == key { return f.text } }
+  }
+  base_codec::json_stringify(value)
+}
+
+fn write_overview_fields(b : sql::Burst, station : String, ed : Map[String, Option[base_codec::Json]], texts : Option[OverviewTexts]) -> sql::SqlResult[Int] {
+  let mut n = 0
+  for key in ed.keys() {
+    if !is_overview_overlay_field(key) { continue }
+    let (present, json) = match ed.get(key) {
+      Some(Some(v)) => (1, sql::SqlParam::Text(overview_value_text(key, v, texts)))
+      _ => (0, sql::SqlParam::Null)
+    }
+    match b.run_typed(STATION_OVERVIEW_FIELD_PUT, params=[sql::SqlParam::Text(station), sql::SqlParam::Text(key), sql::SqlParam::Int(present), json]) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(count) => n += count
+    }
+  }
+  sql::SqlResult::Ok(n)
+}
+
+fn clear_overview_fields(b : sql::Burst, station : String) -> sql::SqlResult[Int] {
+  b.run_typed("DELETE FROM station_overview_field WHERE address = ?", params=[sql::SqlParam::Text(station)])
+}
+
+/// Each edit is a primary-key lookup. An array index on the overview object is a no-op path:
+/// only set present keys and only remove tombstones. json_patch would merge objects and lose JSON null.
+fn field_sql(alias : String, keys : Array[String]) -> String {
+  let raw = alias + ".json"
+  let source = " FROM station_overview_field WHERE address=" + alias + ".address"
+  let puts : Array[String] = []
+  let drops : Array[String] = []
+  for key in keys {
+    let at = source + " AND field='" + key + "'"
+    let path = "'$." + key + "'"
+    puts.push("coalesce((SELECT " + path + at + " AND present=1 AND json_valid(json)),'$[0]'),json((SELECT json" + at + " AND present=1 AND json_valid(json)))")
+    drops.push("coalesce((SELECT " + path + at + " AND present=0),'$[0]')")
+  }
+  "CASE WHEN " + alias + ".kind<>'overview' OR NOT EXISTS(SELECT 1" + source + ") THEN " + raw +
+  " WHEN json_valid(" + raw + ") AND json_type(" + raw + ")='object' THEN json_remove(json_set(" + raw + "," + puts.join(",") + ")," + drops.join(",") + ") ELSE " + raw + " END"
+}
+
+let OVERVIEW_FIELDS_SQL : String = field_sql("s", OVERVIEW_OVERLAY_FIELDS)
+
+pub fn overview_fields_sql(db : sql::Sql) -> String {
+  if has_overview_fields(db) { OVERVIEW_FIELDS_SQL } else { "s.json" }
+}
+
+/// Materialize just the requested station once before json_each reads the cut.
+fn field_row(alias : String, keys : Array[String], predicate : String) -> String {
+  "(SELECT s.address,s.kind,s.made," + field_sql("s", keys) + " AS json FROM station s WHERE s.address=" + predicate + " LIMIT 1 OFFSET 0) AS " + alias
+}
+
+/// Keep each original text for the cold split proof. SQL NULL means deletion, the string "null" a JSON null.
+let FIELD_TEXTS_SQL : String = "(SELECT CASE WHEN count(*)>0 THEN json_group_array(json_array(field,present,json)) END FROM station_overview_field WHERE address=s.address AND s.kind='overview')"
+
+pub fn overview_field_texts(packed : String) -> Option[Array[(String, base_codec::Json)]] {
+  let rows = match base_codec::json_parse(packed) {
+    base_codec::JsonParseResult::Ok(base_codec::Json::Arr(xs)) => xs
+    _ => return None
+  }
+  parse_overview_edits(rows, [])
+}
+
+fn parse_overview_edits(rows : Array[base_codec::Json], values : Array[(String, base_codec::Json)]) -> Option[Array[(String, base_codec::Json)]] {
+  let edits : Array[(String, base_codec::Json)] = []
+  for row in rows {
+    let cols = match row { base_codec::Json::Arr(xs) if xs.length() == 3 => xs; _ => return None }
+    let key = sql::col_text(cols, 0)
+    if !is_overview_overlay_field(key) { continue }
+    // Do not truncate a fractional presence flag into a valid tombstone or replacement.
+    match (cols[1], cols[2]) {
+      (base_codec::Json::Num(n, _), base_codec::Json::Null) if n == 0.0 => edits.push((key, cols[2]))
+      (base_codec::Json::Num(n, _), base_codec::Json::Str(text)) if n == 1.0 => match base_codec::json_parse(text) {
+        base_codec::JsonParseResult::Ok(v) => {
+          edits.push((key, cols[2]))
+          values.push((key, v))
+        }
+        _ => return None
+      }
+      _ => return None
+    }
+  }
+  Some(edits)
+}
+
+fn skip_json_ws(s : String, start : Int) -> Int {
+  let n = s.length()
+  let mut i = start
+  while i < n {
+    let c = s.code_unit_at(i)
+    if c != 32 && c != 9 && c != 10 && c != 13 { break }
+    i += 1
+  }
+  i
+}
+
+fn is_hex_digit(c : Int) -> Bool {
+  (c >= 48 && c <= 57) || (c >= 65 && c <= 70) || (c >= 97 && c <= 102)
+}
+
+fn skip_json_string(s : String, start : Int, escaped : Array[Bool]) -> Int {
+  let n = s.length()
+  if start >= n || s.code_unit_at(start) != 34 { return -1 }
+  let mut i = start + 1
+  while i < n {
+    if n - i >= 16 {
+      let hit = simd_find_ascii_special2_str(s, i, n, 34, 92)
+      if hit < 0 { return -1 }
+      i = hit
+    }
+    let c = s.code_unit_at(i)
+    if c == 34 { return i + 1 }
+    if c < 32 { return -1 }
+    if c >= 128 {
+      i += 1
+      while i < n && s.code_unit_at(i) >= 128 { i += 1 }
+      continue
+    }
+    if c == 92 {
+      escaped[0] = true
+      i += 1
+      if i >= n { return -1 }
+      let e = s.code_unit_at(i)
+      if e == 117 {
+        if i + 4 >= n { return -1 }
+        if !is_hex_digit(s.code_unit_at(i + 1)) || !is_hex_digit(s.code_unit_at(i + 2)) || !is_hex_digit(s.code_unit_at(i + 3)) || !is_hex_digit(s.code_unit_at(i + 4)) {
+          return -1
+        }
+        i += 5
+        continue
+      }
+      if e != 34 && e != 92 && e != 47 && e != 98 && e != 102 && e != 110 && e != 114 && e != 116 {
+        return -1
+      }
+    }
+    i += 1
+  }
+  -1
+}
+
+fn skip_json_number(s : String, start : Int) -> Int {
+  let n = s.length()
+  let mut i = start
+  if i < n && s.code_unit_at(i) == 45 { i += 1 }
+  if i >= n { return -1 }
+  let c0 = s.code_unit_at(i)
+  if c0 == 48 {
+    i += 1
+  } else if c0 >= 49 && c0 <= 57 {
+    i += 1
+    while i < n && s.code_unit_at(i) >= 48 && s.code_unit_at(i) <= 57 { i += 1 }
+  } else {
+    return -1
+  }
+  if i < n && s.code_unit_at(i) == 46 {
+    i += 1
+    if i >= n || s.code_unit_at(i) < 48 || s.code_unit_at(i) > 57 { return -1 }
+    while i < n && s.code_unit_at(i) >= 48 && s.code_unit_at(i) <= 57 { i += 1 }
+  }
+  if i < n && (s.code_unit_at(i) == 101 || s.code_unit_at(i) == 69) {
+    i += 1
+    if i < n && (s.code_unit_at(i) == 43 || s.code_unit_at(i) == 45) { i += 1 }
+    if i >= n || s.code_unit_at(i) < 48 || s.code_unit_at(i) > 57 { return -1 }
+    while i < n && s.code_unit_at(i) >= 48 && s.code_unit_at(i) <= 57 { i += 1 }
+  }
+  i
+}
+
+fn match_json_word(s : String, start : Int, word : String) -> Int {
+  let end = start + word.length()
+  if end > s.length() || !s.view(start, end).eq_str(word) { return -1 }
+  end
+}
+
+/// SQLite's json_valid / json_set / json_remove nesting cap (verified on SQLite 3.46.1 & 3.55.0).
+let SQLITE_JSON_MAX_DEPTH : Int = 1000
+
+/// Iterative RFC 8259 value validator/skipper matching SQLite's 1000-level nesting limit without recursion.
+fn skip_json_value(s : String, start : Int, initial_depth : Int) -> Int {
+  let n = s.length()
+  if start >= n { return -1 }
+  let c0 = s.code_unit_at(start)
+  if c0 == 34 {
+    let esc = [false]
+    return skip_json_string(s, start, esc)
+  }
+  if c0 == 116 { return match_json_word(s, start, "true") }
+  if c0 == 102 { return match_json_word(s, start, "false") }
+  if c0 == 110 { return match_json_word(s, start, "null") }
+  if c0 != 91 && c0 != 123 { return skip_json_number(s, start) }
+  let stack : Array[Int] = []
+  let esc = [false]
+  let mut i = start
+  let mut want_value = true
+  while true {
+    if want_value {
+      if i >= n { return -1 }
+      let c = s.code_unit_at(i)
+      if c == 34 {
+        i = skip_json_string(s, i, esc)
+        if i < 0 { return -1 }
+        want_value = false
+      } else if c == 116 {
+        i = match_json_word(s, i, "true")
+        if i < 0 { return -1 }
+        want_value = false
+      } else if c == 102 {
+        i = match_json_word(s, i, "false")
+        if i < 0 { return -1 }
+        want_value = false
+      } else if c == 110 {
+        i = match_json_word(s, i, "null")
+        if i < 0 { return -1 }
+        want_value = false
+      } else if c == 91 {
+        if initial_depth + stack.length() >= SQLITE_JSON_MAX_DEPTH { return -1 }
+        stack.push(91)
+        i = skip_json_ws(s, i + 1)
+        if i < n && s.code_unit_at(i) == 93 {
+          let _ = stack.pop()
+          i += 1
+          want_value = false
+        }
+      } else if c == 123 {
+        if initial_depth + stack.length() >= SQLITE_JSON_MAX_DEPTH { return -1 }
+        stack.push(123)
+        i = skip_json_ws(s, i + 1)
+        if i < n && s.code_unit_at(i) == 125 {
+          let _ = stack.pop()
+          i += 1
+          want_value = false
+        } else {
+          i = skip_json_string(s, i, esc)
+          if i < 0 { return -1 }
+          i = skip_json_ws(s, i)
+          if i >= n || s.code_unit_at(i) != 58 { return -1 }
+          i = skip_json_ws(s, i + 1)
+        }
+      } else {
+        i = skip_json_number(s, i)
+        if i < 0 { return -1 }
+        want_value = false
+      }
+    } else {
+      if stack.length() == 0 { return i }
+      i = skip_json_ws(s, i)
+      if i >= n { return -1 }
+      let sep = s.code_unit_at(i)
+      let top = stack[stack.length() - 1]
+      if top == 91 {
+        if sep == 93 {
+          let _ = stack.pop()
+          i += 1
+        } else if sep == 44 {
+          i = skip_json_ws(s, i + 1)
+          want_value = true
+        } else {
+          return -1
+        }
+      } else if sep == 125 {
+        let _ = stack.pop()
+        i += 1
+      } else if sep == 44 {
+        i = skip_json_ws(s, i + 1)
+        i = skip_json_string(s, i, esc)
+        if i < 0 { return -1 }
+        i = skip_json_ws(s, i)
+        if i >= n || s.code_unit_at(i) != 58 { return -1 }
+        i = skip_json_ws(s, i + 1)
+        want_value = true
+      } else {
+        return -1
+      }
+    }
+  }
+  -1
+}
+
+fn is_valid_sqlite_json(s : String) -> Bool {
+  let end = skip_json_value(s, skip_json_ws(s, 0), 0)
+  end >= 0 && skip_json_ws(s, end) == s.length()
+}
+
+fn is_ascii_digits(s : String, start : Int, end : Int) -> Bool {
+  if start >= end { return false }
+  for i in start..<end {
+    let c = s.code_unit_at(i)
+    if c < 48 || c > 57 { return false }
+  }
+  true
+}
+
+/// Rewrite top-level object members from raw spans without AST allocation or re-serializing untouched fields.
+/// Optionally replaces the first top-level `"profiles"` integer marker inline to avoid a second full-doc copy.
+/// Matches SQLite json_set/json_remove: duplicate keys edit only the first occurrence, and malformed raw returns None.
+fn rewrite_overview_object_raw(raw : String, edits : Array[(String, base_codec::Json)], profiles_json : Option[String]) -> Option[String] {
+  let n = raw.length()
+  let mut i = skip_json_ws(raw, 0)
+  if i >= n || raw.code_unit_at(i) != 123 { return None }
+  i = skip_json_ws(raw, i + 1)
+  let handled : Array[Bool] = []
+  for _ in 0..<edits.length() { handled.push(false) }
+  let cap = n + match profiles_json { Some(ps) => ps.length() + 128; None => 128 }
+  let sb = StringBuilder::with_capacity(cap)
+  sb.write_char('{')
+  let mut first = true
+  let mut profiles_seen = false
+  let esc = [false]
+  if i < n && raw.code_unit_at(i) == 125 {
+    i += 1
+  } else {
+    while true {
+      esc[0] = false
+      let k_start = i
+      let k_end = skip_json_string(raw, k_start, esc)
+      if k_end < 0 { return None }
+      i = skip_json_ws(raw, k_end)
+      if i >= n || raw.code_unit_at(i) != 58 { return None }
+      let v_start = skip_json_ws(raw, i + 1)
+      let v_end = skip_json_value(raw, v_start, 1)
+      if v_end < 0 { return None }
+      let decoded = if esc[0] {
+        match base_codec::json_parse(raw.slice(k_start, k_end)) {
+          base_codec::JsonParseResult::Ok(base_codec::Json::Str(k)) => Some(k)
+          _ => return None
+        }
+      } else { None }
+      let mut matched = -1
+      for ei in 0..<edits.length() {
+        if handled[ei] { continue }
+        let same = match decoded {
+          Some(k) => k == edits[ei].0
+          None => raw.view(k_start + 1, k_end - 1).eq_str(edits[ei].0)
+        }
+        if same {
+          matched = ei
+          break
+        }
+      }
+      if matched >= 0 {
+        handled[matched] = true
+        if edits[matched].1 is base_codec::Json::Str(text) {
+          if !first { sb.write_char(',') }
+          // Preserve raw key spelling (including \u escapes) to match SQLite JSONB_TEXTJ memcpy.
+          sb.write_substring(raw, k_start, k_end)
+          sb.write_char(':')
+          sb.write_string(text)
+          first = false
+        }
+      } else {
+        if !first { sb.write_char(',') }
+        sb.write_substring(raw, k_start, k_end)
+        sb.write_char(':')
+        // Match overview_profiles_marker: only an unescaped literal "profiles" key is a split marker.
+        let is_profiles = !profiles_seen && profiles_json.is_some() && !esc[0] && raw.view(k_start + 1, k_end - 1).eq_str("profiles")
+        if is_profiles {
+          profiles_seen = true
+          match profiles_json {
+            Some(ps) if is_ascii_digits(raw, v_start, v_end) => sb.write_string(ps)
+            _ => sb.write_substring(raw, v_start, v_end)
+          }
+        } else {
+          sb.write_substring(raw, v_start, v_end)
+        }
+        first = false
+      }
+      i = skip_json_ws(raw, v_end)
+      if i >= n { return None }
+      let sep = raw.code_unit_at(i)
+      if sep == 125 {
+        i += 1
+        break
+      }
+      if sep != 44 { return None }
+      i = skip_json_ws(raw, i + 1)
+    }
+  }
+  if skip_json_ws(raw, i) != n { return None }
+  for key in OVERVIEW_OVERLAY_FIELDS {
+    for ei in 0..<edits.length() {
+      if !handled[ei] && edits[ei].0 == key {
+        if edits[ei].1 is base_codec::Json::Str(text) {
+          if !first { sb.write_char(',') }
+          sb.write_string(base_codec::json_stringify(base_codec::json_str(key)))
+          sb.write_char(':')
+          sb.write_string(text)
+          first = false
+        }
+        break
+      }
+    }
+  }
+  sb.write_char('}')
+  Some(sb.to_string())
+}
+
+fn parse_overview_edits_lenient(rows : Array[base_codec::Json]) -> Array[(String, base_codec::Json)] {
+  let edits : Array[(String, base_codec::Json)] = []
+  for row in rows {
+    let cols = match row { base_codec::Json::Arr(xs) if xs.length() == 3 => xs; _ => continue }
+    let key = match cols[0] { base_codec::Json::Str(s) => s; _ => continue }
+    if !is_overview_overlay_field(key) { continue }
+    // Align with field_sql: skip individual malformed entries instead of discarding valid siblings.
+    match (cols[1], cols[2]) {
+      (base_codec::Json::Num(n, _), _) if n == 0.0 => edits.push((key, base_codec::Json::Null))
+      (base_codec::Json::Num(n, _), base_codec::Json::Str(text)) if n == 1.0 => {
+        if is_valid_sqlite_json(text) {
+          edits.push((key, cols[2]))
+        }
+      }
+      _ => ()
+    }
+  }
+  edits
+}
+
+/// Read one overlay field by primary key without rewriting the whole overview JSON in SQLite.
+/// Outer json() preserves SQLite's JSON subtype across CASE and scalar subqueries for json_object callers.
+/// On tombstones, fall back to json_remove only when raw contains duplicate quoted keys or \u escapes.
+pub fn overview_field_json_sql(db : sql::Sql, alias : String, key : String) -> String {
+  let raw = alias + ".json"
+  let direct = raw + "->'$." + key + "'"
+  if !has_overview_fields(db) || !is_overview_overlay_field(key) { return direct }
+  let needle = "\"" + key + "\""
+  let probe = " FROM station_overview_field WHERE address=" + alias + ".address AND field='" + key + "'"
+  "CASE WHEN " + alias + ".kind='overview' AND json_valid(" + raw + ") AND json_type(" + raw + ")='object' THEN " +
+  "json(CASE (SELECT CASE WHEN present=1 AND json_valid(json) THEN 1 WHEN present=0 THEN 0 END" + probe + ") " +
+  "WHEN 1 THEN (SELECT json(json)" + probe + ") " +
+  "WHEN 0 THEN CASE WHEN instr(" + raw + ",'\\u')>0 OR (instr(" + raw + ",'" + needle + "')>0 AND instr(substr(" + raw + ",instr(" + raw + ",'" + needle + "')+" + needle.length().to_string() + "),'" + needle + "')>0) THEN json_remove(" + raw + ",'$." + key + "')->'$." + key + "' END " +
+  "ELSE " + direct + " END) ELSE " + direct + " END"
+}
+
+/// Extract mesh.origin from a single mesh lookup instead of rebuilding the whole overview three times.
+pub fn overview_origin_expr_sql(db : sql::Sql, alias : String) -> String {
+  let m = overview_field_json_sql(db, alias, "mesh")
+  "(SELECT CASE WHEN json_type(m,'$.origin')='text' AND coalesce(m->>'$.state','')<>'removed' THEN m->'$.origin' END FROM (SELECT " + m + " AS m LIMIT 1 OFFSET 0))"
+}
+
+pub fn overview_fields_json_sql(db : sql::Sql) -> String {
+  if has_overview_fields(db) { FIELD_TEXTS_SQL } else { "NULL" }
+}
+
+pub fn merge_overview_fields_and_profiles_json(raw : String, fields_json : Option[String], profiles_json : Option[String]) -> String {
+  let packed = match fields_json { Some(v) => v; None => return merge_overview_profiles_json(raw, profiles_json) }
+  let rows = match base_codec::json_parse(packed) {
+    base_codec::JsonParseResult::Ok(base_codec::Json::Arr(xs)) => xs
+    _ => return merge_overview_profiles_json(raw, profiles_json)
+  }
+  if rows.length() == 0 { return merge_overview_profiles_json(raw, profiles_json) }
+  // Any row in station_overview_field triggers SQLite EXISTS compaction so profiles marker matches.
+  match rewrite_overview_object_raw(raw, parse_overview_edits_lenient(rows), profiles_json) {
+    Some(merged) => merged
+    None => merge_overview_profiles_json(raw, profiles_json)
+  }
+}
+
+pub fn merge_overview_fields_json(raw : String, fields_json : Option[String]) -> String {
+  merge_overview_fields_and_profiles_json(raw, fields_json, None)
+}
+
+fn overview_fields_text(fs : Array[(String, base_codec::Json)], edits : Array[(String, base_codec::Json)]) -> String {
+  let parts : Array[String] = []
+  for pair in fs {
+    let key = base_codec::json_stringify(base_codec::json_str(pair.0)) + ":"
+    match base_codec::json_obj_get(edits, pair.0) {
+      Some(base_codec::Json::Null) => ()
+      Some(base_codec::Json::Str(text)) => parts.push(key + text)
+      _ => parts.push(key + base_codec::json_stringify(pair.1))
+    }
+  }
+  // Newly introduced keys follow the same order as json_set, independent of the index scan.
+  for key in OVERVIEW_OVERLAY_FIELDS {
+    if base_codec::json_obj_get(edits, key) is Some(base_codec::Json::Str(text)) && base_codec::json_obj_get(fs, key).is_none() {
+      parts.push(base_codec::json_stringify(base_codec::json_str(key)) + ":" + text)
+    }
+  }
+  "{" + parts.join(",") + "}"
+}
+
+pub let OVERVIEW_FIELDS_LIST : String = "SELECT field, present, json FROM station_overview_field WHERE address = ?"
+
+fn read_overview_edit(r : sql::SqlRow) -> base_codec::Json {
+  let text = match r.col_opt_text(2) { Some(t) => base_codec::json_str(t); None => base_codec::Json::Null }
+  let present = match r.col_opt_text(1) {
+    Some(s) => base_codec::json_str(s)
+    None => base_codec::json_num(r.col_double(1))
+  }
+  base_codec::json_arr([base_codec::json_str(r.col_text(0)), present, text])
+}
+
+fn apply_overview_fields(fs : Array[(String, base_codec::Json)], edits : Array[(String, base_codec::Json)], values : Array[(String, base_codec::Json)]) -> Array[(String, base_codec::Json)] {
+  let out : Array[(String, base_codec::Json)] = []
+  for pair in fs {
+    if base_codec::json_obj_get(edits, pair.0) is Some(base_codec::Json::Null) { continue }
+    out.push((pair.0, base_codec::json_obj_get(values, pair.0).unwrap_or(pair.1)))
+  }
+  for key in OVERVIEW_OVERLAY_FIELDS {
+    if base_codec::json_obj_get(values, key) is Some(v) && base_codec::json_obj_get(fs, key).is_none() { out.push((key, v)) }
+  }
+  out
+}

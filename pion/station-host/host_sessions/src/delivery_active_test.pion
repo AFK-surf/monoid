@@ -1,0 +1,123 @@
+// A session given a message or a letter is marked active as it is given (hub.ts `deliver` → `give`, `deliverLetter`:
+// `store.touch`), so its chat comes up in the lists while a turn is under way: station_store's `deliver_in_tx` and
+// `deliver_letter_in_tx`, and the ways here a delivery is added.
+
+import "base_codec"
+import "host_connects"
+import "sql_db"
+import "station_store"
+import "station_sys"
+
+fn da_store() -> sql_db::Db {
+  let db = match sql_db::Db::create(":memory:") { Ok(d) => d; Err(e) => panic(e.message) }
+  debug_assert(station_store::init_schema(db, 1).is_ok(), "schema")
+  debug_assert(db.run("INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws,running) VALUES('a','ember','a','claude','p','/rooms/a','t1',1,1,'ws1',0),('b','ember','b','claude','p','/rooms/b','t2',1,1,'ws1',1)",[]).is_ok(), "sessions")
+  debug_assert(db.run("INSERT INTO threads(id,surface,channel,thread_ts,created_at,home) VALUES(1,'chat','CHAT','1',1,'a'),(2,'chat','CHAT','2',1,'b')",[]).is_ok(), "threads")
+  debug_assert(db.run("INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(1,'a','ember',1),(2,'b','ember',1)",[]).is_ok(), "membership")
+  db
+}
+
+fn da_active(db : sql_db::Db, key : String) -> Int64 {
+  match db.first("SELECT last_active_at FROM sessions WHERE key=?1",[base_codec::json_str(key)]) {
+    Ok(Some(r)) => match sql_db::row_val(r,"last_active_at") { Num(v,_) => v.to_int64(); _ => panic("last_active_at") }
+    _ => panic("no session " + key)
+  }
+}
+
+fn da_message(thread : Int64, ts : String, at : Int64) -> station_store::NewMessage {
+  station_store::NewMessage::{thread:thread,ts:Some(ts),author_kind:"person",author:"lin@example.com",agent_identity:None,text:Some("hi"),attachments:None,quotes:None,declared:None,client:None,card:None,options:None,proposal:None,at:at}
+}
+
+fn da_ok[T](r : Result[T,sql_db::SqlError], label : String) -> T {
+  match r { Ok(v) => v; Err(e) => panic(label + ": " + e.message) }
+}
+
+test "a message given to a session during its turn marks it active, once, never back" {
+  let db = da_store()
+  // A person's message comes while b's turn runs: b comes up, a (not given it) stays.
+  let (n1, _) = da_ok(station_store::insert_message_in_tx(db, da_message(2L,"m1",500L), deliver_to=["b"]), "insert m1")
+  debug_assert(da_active(db,"b") == 500L, "given: " + da_active(db,"b").to_string())
+  debug_assert(da_active(db,"a") == 1L, "a not given it")
+  // Recorded and given to nobody: nobody comes up.
+  let _ = da_ok(station_store::insert_message_in_tx(db, da_message(2L,"m2",700L)), "insert m2")
+  debug_assert(da_active(db,"b") == 500L, "given to nobody: " + da_active(db,"b").to_string())
+  // Given again: nothing added, nothing marked.
+  debug_assert(!da_ok(station_store::deliver_in_tx(db, 2L, n1, "b", 900L), "again"), "added twice")
+  debug_assert(da_active(db,"b") == 500L, "given again: " + da_active(db,"b").to_string())
+  // A message given late (an earlier time) never moves the chat back.
+  debug_assert(da_ok(station_store::deliver_in_tx(db, 2L, n1 + 1L, "b", 100L), "late"), "late one added")
+  debug_assert(da_active(db,"b") == 500L, "moved back: " + da_active(db,"b").to_string())
+  // One still waiting, given again by whoever retries what waits (hub.ts `retryPending`), marks it again ...
+  debug_assert(!da_ok(station_store::deliver_in_tx(db, 2L, n1, "b", 800L, retry_pending=true), "retry"), "a retry adds nothing")
+  debug_assert(da_active(db,"b") == 800L, "a waiting one retried: " + da_active(db,"b").to_string())
+  // ... one already taken does not.
+  let _ = da_ok(db.run("UPDATE deliveries SET delivered_at=850 WHERE thread=2 AND n=?1 AND session='b'",[sql_db::int64_to_json(n1)]), "taken")
+  debug_assert(!da_ok(station_store::deliver_in_tx(db, 2L, n1, "b", 1000L, retry_pending=true), "retry taken"), "a retry adds nothing")
+  debug_assert(da_active(db,"b") == 800L, "a taken one retried: " + da_active(db,"b").to_string())
+  db.close()
+}
+
+test "a letter given to a session marks it active, once" {
+  let db = da_store()
+  let _ = da_ok(db.run("INSERT INTO letters(thread,n,ts,author_kind,author,text,at,letter) VALUES(2,1,'l1','agent','a','x',1,'{}')",[]), "letter")
+  debug_assert(da_ok(station_store::deliver_letter_in_tx(db, 2L, 1L, "b", 300L), "letter"), "letter added")
+  debug_assert(da_active(db,"b") == 300L, "letter given: " + da_active(db,"b").to_string())
+  debug_assert(!da_ok(station_store::deliver_letter_in_tx(db, 2L, 1L, "b", 600L), "letter again"), "letter added twice")
+  debug_assert(da_active(db,"b") == 300L, "letter given again: " + da_active(db,"b").to_string())
+  db.close()
+}
+
+test "session_send brings the chat it reaches up during its turn, not the sender's" {
+  let db = da_store()
+  match letter_here(db,"a","b","see the report",40L,base_codec::json_null()) { Ok(said) => debug_assert(said == "Sent to b.",said); Err(e) => panic(e.message) }
+  debug_assert(da_active(db,"b") == 40L, "the chat reached: " + da_active(db,"b").to_string())
+  debug_assert(da_active(db,"a") == 1L, "the sender's: " + da_active(db,"a").to_string())
+  db.close()
+}
+
+test "a connect message given to its chat during a turn brings the chat up, a second time too when it was not given before" (w : World) {
+  station_sys::set_world(w)
+  let dir = station_sys::tmpdir() + "/delivery-active-" + clock_monotonic_us().to_string()
+  debug_assert(station_sys::mkdir_p(dir), "mkdir")
+  let st = match station_store::Store::open(":memory:") { Ok(s) => s; Err(e) => panic(e.message) }
+  let db = st.db
+  let cfg_json = "{\"connects\":[{\"id\":\"fs\",\"kind\":\"feishu\",\"mode\":\"multi-session\",\"bind\":{\"runtime\":\"claude\",\"profile\":\"cc\"}}],\"profiles\":[{\"id\":\"cc\",\"runtime\":\"claude\",\"home\":\"homes/cc\"}]}"
+  debug_assert(station_sys::write_file_atomic(dir + "/config.json", cfg_json.to_bytes()), "write config.json")
+  let ev = host_connects::ConnectInboundEvent::{
+    connect_id: "fs",
+    kind: "feishu",
+    surface: "feishu:fs",
+    channel: "oc_g",
+    thread_ts: "om_q",
+    message_ts: "om_q",
+    author: "ou_alice",
+    text: "look at this",
+    is_mention: true,
+    files_json: "",
+    attachments: None,
+    workspace: "",
+    bind_runtime: "claude",
+    bind_profile: "cc",
+    ack: None,
+    explicit_runtime: "",
+    explicit_model: "",
+    quoted: "",
+    from_bot: false,
+  }
+  debug_assert(handle_connect_inbound_in_db(db, dir, None, 1000L, ev) is Ok(true), "first")
+  let key = match db.first("SELECT session FROM deliveries", []) {
+    Ok(Some(r)) => text_column(r, "session")
+    _ => panic("not given")
+  }
+  // Its turn runs; the chat was last active long before.
+  let _ = da_ok(db.run("UPDATE sessions SET running=1, last_active_at=10 WHERE key=?1",[base_codec::json_str(key)]), "running")
+  // The same message again, its delivery gone (kept but not given): given now, and the chat comes up.
+  let _ = da_ok(db.run("DELETE FROM deliveries",[]), "undeliver")
+  debug_assert(handle_connect_inbound_in_db(db, dir, None, 5000L, ev) is Ok(_), "again")
+  debug_assert(da_active(db,key) == 5000L, "given during the turn: " + da_active(db,key).to_string())
+  // Once more, already given: nothing moves.
+  debug_assert(handle_connect_inbound_in_db(db, dir, None, 9000L, ev) is Ok(_), "once more")
+  debug_assert(da_active(db,key) == 5000L, "given twice: " + da_active(db,key).to_string())
+  st.close()
+  let _ = station_sys::rmdir(dir + "/homes/cc")
+}

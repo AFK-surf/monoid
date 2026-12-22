@@ -38,7 +38,8 @@ fn cut_after(a : String, n : Int) -> (String, Option[Bytes]) -> Result[(String, 
   }
 }
 
-test "syncing: safe mode changing while the modules come refuses the commit, leaves the registry and keeps nothing" {
+test "syncing: safe mode changing while the modules come refuses the commit, leaves the registry and keeps nothing" (w : World) {
+  station_sys::set_world(w)
   let a = temp_data("sa")
   let b = temp_data("sb")
   let ra = two_on(a)
@@ -66,7 +67,8 @@ test "syncing: safe mode changing while the modules come refuses the commit, lea
   remove_tree(b)
 }
 
-test "syncing: a transfer cut short or a registry that cannot be written leaves no module behind, however often" {
+test "syncing: a transfer cut short or a registry that cannot be written leaves no module behind, however often" (w : World) {
+  station_sys::set_world(w)
   let a = temp_data("ta")
   let b = temp_data("tb")
   let ra = two_on(a)
@@ -90,7 +92,8 @@ test "syncing: a transfer cut short or a registry that cannot be written leaves 
   remove_tree(b)
 }
 
-test "syncing: a lock being taken up, or a station gone from the workspace, refuses the commit at the last check" {
+test "syncing: a lock being taken up, or a station gone from the workspace, refuses the commit at the last check" (w : World) {
+  station_sys::set_world(w)
   let a = temp_data("la")
   let b = temp_data("lb")
   let ra = two_on(a)
@@ -123,7 +126,8 @@ fn ask_taking(to : String, from : String) -> (String, Option[Bytes]) -> Result[(
   }
 }
 
-test "syncing: an offer onward that failed is made again by the retry's exchange, with no rosters change" {
+test "syncing: an offer onward that failed is made again by the retry's exchange, with no rosters change" (w : World) {
+  station_sys::set_world(w)
   let a = temp_data("oa")
   let b = temp_data("ob")
   let c = temp_data("oc")
@@ -147,7 +151,8 @@ test "syncing: an offer onward that failed is made again by the retry's exchange
   remove_tree(c)
 }
 
-test "syncing: a module rewritten in place under a warm cache never goes out with other bytes" {
+test "syncing: a module rewritten in place under a warm cache never goes out with other bytes" (w : World) {
+  station_sys::set_world(w)
   let a = temp_data("ca")
   let b = temp_data("cb")
   let w = plugin_module("vn", 600000)
@@ -259,7 +264,8 @@ test "mailbox: off the mesh a syncing thread waits for the plane, even with retr
   box.close()
 }
 
-test "syncing: one look at the head decides; a station ahead is never taken for older" {
+test "syncing: one look at the head decides; a station ahead is never taken for older" (w : World) {
+  station_sys::set_world(w)
   let a = temp_data("ha")
   let b = temp_data("hb")
   let w = plugin_module("vn", 64)
@@ -280,7 +286,8 @@ test "syncing: one look at the head decides; a station ahead is never taken for 
   remove_tree(b)
 }
 
-test "syncing: an owner's new head over the same body reaches C through B's retry, no epoch spent" {
+test "syncing: an owner's new head over the same body reaches C through B's retry, no epoch spent" (w : World) {
+  station_sys::set_world(w)
   let a = temp_data("ra")
   let b = temp_data("rb")
   let c = temp_data("rc")
@@ -319,7 +326,8 @@ test "syncing: an owner's new head over the same body reaches C through B's retr
   remove_tree(c)
 }
 
-test "syncing: a module damaged in place under a warm cache is found and brought back by the repair" {
+test "syncing: a module damaged in place under a warm cache is found and brought back by the repair" (w : World) {
+  station_sys::set_world(w)
   let a = temp_data("wa")
   let b = temp_data("wb")
   let w = plugin_module("vn", 300000)
@@ -363,7 +371,8 @@ test "mailbox: a workspace left is never due again; a better copy let go for its
   ck(!box.take_rosters(), "an older one flags nothing")
 }
 
-test "mailbox: a workspace's first claim prunes, while held, before its offer is taken; a second claim never holds it at once" {
+test "mailbox: a workspace's first claim prunes, while held, before its offer is taken; a second claim never holds it at once" (w : World) {
+  station_sys::set_world(w)
   let a = temp_data("pa")
   let b = temp_data("pb")
   let w = plugin_module("vn", 300000)
@@ -413,7 +422,8 @@ test "mailbox: the rosters' word is taken once, never lost between a set and a t
   box.close()
 }
 
-test "syncing: two good heads over one body still bring back a module missing here, no epoch spent" {
+test "syncing: two good heads over one body still bring back a module missing here, no epoch spent" (w : World) {
+  station_sys::set_world(w)
   let a = temp_data("ga")
   let b = temp_data("gb")
   let w = plugin_module("vn", 64)

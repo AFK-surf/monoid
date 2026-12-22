@@ -6,11 +6,12 @@
 import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
 import { spawn, spawnSync } from "node:child_process";
-import { chmodSync, copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { test } from "node:test";
 import { loadAddon } from "../../../../station/src/mesh/endpoint.ts";
 import { KEY, feedOf, nextRelease, programBytes, withDeltas } from "../../../../station/test/release-fakes.ts";
@@ -47,6 +48,14 @@ test("blackbox HTTP: POST /updates/{check,channel,auto,wait,} enforces RBAC, val
     STILLFAIL_MESH_BIND_ADDR: "127.0.0.1:0",
     npm_config_registry: p.origin,
   };
+  const harness = fileURLToPath(new URL("../../../../station/test/fake/generic-acp.mjs", import.meta.url));
+  for (const cli of ["qodercli", "qoderclicn"]) {
+    const script = [
+      "#!/bin/sh", 'if [ "$1" = "--version" ]; then echo 1.1.0; exit 0; fi',
+      `exec "${process.execPath}" "${harness}" ${cli} same-id http resume qoder "$@"`,
+    ];
+    writeFileSync(join(env.PATH, cli), script.join("\n") + "\n", { mode: 0o755 });
+  }
   const addon = loadAddon([process.env.STILLFAIL_MESH_NATIVE!]);
   const bound = () => addon.bind({ secretKey: randomBytes(32), relayUrls: [], alpns: [], discovery: false, dht: false, bindAddr: "127.0.0.1:0" });
 
@@ -68,7 +77,7 @@ test("blackbox HTTP: POST /updates/{check,channel,auto,wait,} enforces RBAC, val
       const r = await adminRaw(c.conn, method, path, {
         "content-type": "application/json",
         "stillfail-lang": lang,
-        "stillfail-runtimes": "claude,codex,dsh,grok,cursor,devin,hermes,agy,pi,copilot,kiro,fx,acp",
+        "stillfail-runtimes": "claude,codex,dsh,grok,cursor,devin,hermes,agy,pi,copilot,kiro,fx,vibe,acp",
         ...(bytes ? { "content-length": String(bytes.length) } : {}),
       }, bytes);
       const text = r.body.toString("utf8");
@@ -107,6 +116,40 @@ test("blackbox HTTP: POST /updates/{check,channel,auto,wait,} enforces RBAC, val
     }
     assert.notEqual((await ask(joined, "POST", "/sessions", { runtime: "acp", profile: "custom" })).status, 200);
 
+    assert.equal(joinedOverview.json.qoderProfiles, true);
+    const qoder = { ...acp, acp: { builtin: "qoder" } };
+    assert.equal((await ask(viewer, "POST", "/profiles", qoder)).status, 403);
+    for (const override of [
+      { acp: { builtin: "other" } }, { acp: { builtin: "qoder", command: "unused-harness" } },
+      { acp: { builtin: "qodercn", args: ["--other"] } }, { env: { PATH: "/other" } }, { home: "/other" },
+    ]) {
+      assert.equal((await ask(joined, "POST", "/profiles", { ...qoder, ...override })).status, 400);
+    }
+    for (const [builtin, command] of [["qoder", "qodercli"], ["qodercn", "qoderclicn"]]) {
+      const added = await ask(joined, "POST", "/profiles", { ...qoder, name: builtin, acp: { builtin } });
+      assert.equal(added.status, 200, added.text);
+      const profiles = (await ask(joined, "GET", "/overview")).json.profiles;
+      const profile = profiles.find((p: { name: string }) => p.name === builtin);
+      assert.deepEqual(profile.acp, { builtin, command, args: ["--acp"] });
+      assert.deepEqual(profile.check.acpModelNames, { "same-model": "Qwen4-Max", dfmodel: "DeepSeek-Flash" });
+      assert.deepEqual(profile.check.modelEfforts.acp, { "same-model": ["xhigh", "low"], dfmodel: ["high", "max", "none"] });
+      assert.deepEqual(profile.check.modelEffortDefaults.acp, { "same-model": "xhigh", dfmodel: "high" });
+      const path = "/profiles/" + profile.id;
+      const session = { runtime: "acp", profile: profile.id, model: "dfmodel", effort: "max" };
+      assert.equal((await ask(joined, "POST", path + "/check", { byPerson: true })).status, 200);
+      const opened = await ask(joined, "POST", "/sessions", session);
+      assert.equal(opened.status, 200, opened.text);
+      for (const patch of [{ acp: { command: "other" } }, { home: "/other" }, { env: { PATH: "/other" } }, { runtime: "claude" }]) {
+        assert.equal((await ask(joined, "PUT", path, patch)).status, 400);
+      }
+      assert.equal((await ask(admin, "PUT", path, { withheld: ["w2"] })).status, 200);
+      assert.notEqual((await ask(joined, "POST", "/sessions", session)).status, 200);
+      assert.equal((await ask(joined, "POST", "/profiles", { ...qoder, acp: { builtin } })).status, 409);
+      assert.equal((await ask(admin, "POST", "/sessions", session)).status, 200);
+      assert.equal((await ask(joined, "PUT", path, { withheld: [] })).status, 200);
+      assert.equal((await ask(joined, "POST", "/sessions", session)).status, 200);
+    }
+
     // 1. Member and read-only viewer are refused 403 on all /updates/* routes.
     for (const nonMgr of [member, viewer]) {
       assert.equal((await ask(nonMgr, "POST", "/updates/check", {})).status, 403);
@@ -114,6 +157,7 @@ test("blackbox HTTP: POST /updates/{check,channel,auto,wait,} enforces RBAC, val
       assert.equal((await ask(nonMgr, "POST", "/updates/auto", { on: true })).status, 403);
       assert.equal((await ask(nonMgr, "POST", "/updates/wait", { wait: null })).status, 403);
       assert.equal((await ask(nonMgr, "POST", "/updates", { id: "codex", repair: true })).status, 403);
+      assert.equal((await ask(nonMgr, "POST", "/updates/cancel", { id: "claude" })).status, 403);
     }
     // (in the words of the device's language)
     const zh = async (c: typeof owner, path: string, body: unknown) => {
@@ -122,13 +166,13 @@ test("blackbox HTTP: POST /updates/{check,channel,auto,wait,} enforces RBAC, val
     };
     assert.deepEqual(await zh(member, "/updates/channel", { channel: "stable" }), [403, { error: "只有 workspace 的 owner 或管理员能更新 station 和它的运行时" }]);
 
-    // 2. POST /updates/check returns station + all 12 runtime lines, with beta channel from app/CHANNEL.
+    // 2. POST /updates/check returns the station and all installable runtimes, with beta channel from app/CHANNEL.
     const chk = await ask(owner, "POST", "/updates/check", {});
     assert.equal(chk.status, 200, chk.text);
     assert.ok(Array.isArray(chk.json), chk.text);
     assert.deepEqual(
       chk.json.map((l: any) => l.id),
-      ["station", "claude", "codex", "dsh", "grok", "cursor", "devin", "hermes", "agy", "pi", "copilot", "kiro", "fx"],
+      ["station", "claude", "codex", "dsh", "grok", "cursor", "devin", "hermes", "agy", "pi", "copilot", "kiro", "fx", "vibe", "qoder", "qodercn"],
     );
     assert.equal((await ask(admin, "POST", "/updates", { id: "acp" })).status, 400);
     const stLine = stationOf(chk.json);
@@ -180,6 +224,18 @@ test("blackbox HTTP: POST /updates/{check,channel,auto,wait,} enforces RBAC, val
     assert.deepEqual(await zh(owner, "/updates", { id: "nope" }), [400, { error: "不存在 nope" }]);
     assert.deepEqual(await zh(owner, "/updates", {}), [400, { error: "不存在 " }]);
 
+    // 6b. POST /updates/cancel validation: station & unknown/empty id -> 400; idle runtime -> idempotent 200.
+    const cStation = await ask(admin, "POST", "/updates/cancel", { id: "station" });
+    assert.equal(cStation.status, 400, cStation.text);
+    assert.equal(cStation.json.error, "The station's own update can't be cancelled");
+    assert.deepEqual(await zh(admin, "/updates/cancel", { id: "station" }), [400, { error: "无法取消 station 自身的更新" }]);
+    assert.equal((await ask(owner, "POST", "/updates/cancel", { id: "nope" })).status, 400);
+    assert.equal((await ask(owner, "POST", "/updates/cancel", {})).status, 400);
+    assert.deepEqual(await zh(owner, "/updates/cancel", { id: "nope" }), [400, { error: "不存在 nope" }]);
+    const cIdle = await ask(admin, "POST", "/updates/cancel", { id: "claude" });
+    assert.equal(cIdle.status, 200, cIdle.text);
+    assert.equal(cIdle.json.find((l: any) => l.id === "claude")?.state, "idle");
+
     // 7. Live launcher HUP channel ask: running station answers <data>/run/channel-ask into channel-answer and persists config.json.
     const runDir = join(a.data, "run");
     const askPath = join(runDir, "channel-ask");
@@ -223,7 +279,18 @@ test("blackbox HTTP: POST /updates/{check,channel,auto,wait,} enforces RBAC, val
     const deltaGate = new Promise<void>((r) => (releaseDelta = r));
     const peers2 = [{ id: a2.id, name: "a2", ips: [] as string[] }];
     const mem2 = { workspace: "w1", workspace_name: "Home", name: "a2", peers: peers2, grant_keys: grantKeys, joined: [], workspaces: [] };
+    // How the feed answers: as it is, with a 404, or with a page that is no JSON.
+    let feedMode: "ok" | "404" | "html" = "ok";
     const feedServer = createServer((req, res) => {
+      if ((req.url === "/releases/station.json" || req.url === "/releases/station-beta.json") && feedMode === "404") {
+        res.writeHead(404).end("gone");
+        return;
+      }
+      if ((req.url === "/releases/station.json" || req.url === "/releases/station-beta.json") && feedMode === "html") {
+        res.writeHead(200, { "content-type": "text/html" });
+        res.end("<html>not a feed</html>");
+        return;
+      }
       if (req.url === "/releases/station.json" || req.url === "/releases/station-beta.json") {
         res.writeHead(200, { "content-type": "application/json" });
         res.end(JSON.stringify(withDeltas(feedOf(1310, release.build), [release.entry(1300)])));
@@ -273,6 +340,30 @@ test("blackbox HTTP: POST /updates/{check,channel,auto,wait,} enforces RBAC, val
       };
       const c2 = await ask2("/updates/check", {});
       assert.equal(c2.status, 200, c2.text);
+      // A feed that fails: its status, a body that is no JSON (the code beside the words as they were), none for a back
+      // asked while the station runs a local OVERRIDE (a code Node, which goes back as it is, does not have).
+      feedMode = "404";
+      const f404 = await ask2("/updates", { id: "station" });
+      assert.equal(f404.status, 400, f404.text);
+      assert.deepEqual(f404.json, { error: `${feedOrigin}/releases/station.json: 404`, errorCode: { key: "station.refused.update.feedStatus", args: { status: 404 } } });
+      const b404 = await ask2("/updates", { id: "station", to: "0.1.1200" });
+      assert.equal(b404.status, 400, b404.text);
+      assert.deepEqual(b404.json, { error: "release download failed or did not match its signed size and SHA-256", errorCode: { key: "station.refused.update.feedStatus", args: { status: 404 } } });
+      feedMode = "html";
+      const fHtml = await ask2("/updates", { id: "station" });
+      assert.equal(fHtml.status, 400, fHtml.text);
+      assert.deepEqual(Object.keys(fHtml.json), ["error", "errorCode"]);
+      assert.match(fHtml.json.error, /^invalid feed JSON: /);
+      assert.deepEqual(fHtml.json.errorCode, { key: "station.refused.update.feedInvalid" });
+      const bHtml = await ask2("/updates", { id: "station", to: "0.1.1200" });
+      assert.equal(bHtml.status, 400, bHtml.text);
+      assert.deepEqual(bHtml.json, { error: "invalid station release feed", errorCode: { key: "station.refused.update.feedInvalid" } });
+      feedMode = "ok";
+      writeFileSync(join(app2, "OVERRIDE"), JSON.stringify({ kind: "overlay", baseVersion: "0.1.1200", baseBuild: 1200, baseCommit: "deadbeef1234", replacedAt: Date.now(), note: "local-patch-test" }));
+      const back = await ask2("/updates", { id: "station", to: "0.1.1200" });
+      rmSync(join(app2, "OVERRIDE"), { force: true });
+      assert.equal(back.status, 400, back.text);
+      assert.deepEqual(back.json, { error: "remove the local OVERRIDE before rolling back", errorCode: { key: "station.refused.update.localOverride" } });
       const u2 = await ask2("/updates", { id: "station" });
       assert.equal(u2.status, 200, u2.text);
       const stLine2 = (u2.json as any[]).find((v: any) => v?.id === "station");

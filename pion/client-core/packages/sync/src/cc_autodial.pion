@@ -48,12 +48,8 @@ fn json_strs(j : base_codec::Json, key : String) -> Array[String] {
 }
 
 fn account_doc_json(db : sql::Sql, name : String) -> Option[base_codec::Json] {
-  match store::get_account_doc(db, name) {
-    sql::SqlResult::Ok(Some(raw)) =>
-    match base_codec::json_parse(raw) {
-      base_codec::JsonParseResult::Ok(j) => Some(j)
-      base_codec::JsonParseResult::Err(_) => None
-    }
+  match store::get_account_doc_json(db, name) {
+    sql::SqlResult::Ok(Some(Ok(j))) => Some(j)
     _ => None
   }
 }
@@ -202,7 +198,7 @@ fn me_relays(me : base_codec::Json) -> Array[String] {
 /// The stations this core keeps a link to now: each station the cached view (`/v1/workspaces/<ws>`, whose
 /// `stations` lists them; `/v1/me` only counts them) of each `linked_workspaces` lists, in its order, whose
 /// id is an endpoint id.
-pub fn ClientCore::autodial_targets(self : ClientCore) -> Array[AutodialTarget] {
+pub fn ClientCore::autodial_targets(self : ClientCore, only_workspace : Option[String] = None) -> Array[AutodialTarget] {
   let out : Array[AutodialTarget] = []
   let ws_ids = self.linked_workspaces()
   if ws_ids.length() == 0 {
@@ -214,31 +210,25 @@ pub fn ClientCore::autodial_targets(self : ClientCore) -> Array[AutodialTarget] 
   }
   for wi in 0..<ws_ids.length() {
     let ws = ws_ids[wi]
-    let view = match store::get_workspace(self.db, ws) {
-      sql::SqlResult::Ok(Some(row)) =>
-      match base_codec::json_parse(row.json) {
-        base_codec::JsonParseResult::Ok(j) => j
-        base_codec::JsonParseResult::Err(_) => continue
-      }
-      _ => continue
+    if only_workspace is Some(w) && w != ws { continue }
+    // (this device's own space: its station answers on its local door, never over the mesh)
+    if ws == LOCAL_WORKSPACE { continue }
+    // P1-4: EnterpriseHubOnly workspaces never auto-dial direct P2P links.
+    if self.trust_mode_of(ws).hub_only() {
+      continue
     }
-    match base_codec::json_get(view, "stations") {
-      Some(base_codec::Json::Arr(ss)) => {
-        for si in 0..<ss.length() {
-          match base_codec::json_get(ss[si], "id") {
-            Some(base_codec::Json::Str(sid)) => if is_station_endpoint_id(sid) {
-              out.push(AutodialTarget::{
-                address: ws + "/" + sid,
-                workspace: ws,
-                peer_id: sid,
-                relays: relays,
-              })
-            }
-            _ => ()
-          }
+    match self.workspace_kept(ws) {
+      sql::SqlResult::Ok(k) => {
+        for sid in k.endpoint_station_ids() {
+          out.push(AutodialTarget::{
+            address: ws + "/" + sid,
+            workspace: ws,
+            peer_id: sid,
+            relays: relays,
+          })
         }
       }
-      _ => ()
+      _ => continue
     }
   }
   out

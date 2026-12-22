@@ -1,0 +1,390 @@
+// Real SQLite (`sqlite_shell`) verification for Wave #132 (8x Rule 20 guarded upserts + 1x Rule 24
+// guarded `list` `'chats'` upsert):
+// verifies `moved`, `profile_pace`, `profile_pace_part`, `session_detail_jobs`, `session_detail`
+// (`maint` + `transcript`), `thread_digest` (multi-row batch), and `station_events_snapshot` `list`
+// `'chats'` skip unchanged replays (0 changes, 0 `total_changes()` / `wal_dirty_writes()` growth,
+// 0 spurious triggers) while updating via single `AFTER UPDATE` (no `DELETE+INSERT`) on real changes.
+
+import "base_codec"
+import "effect"
+import "outbox"
+import "sql"
+import "sqlite_shell"
+import "store"
+
+fn r20w132_must(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("r20_session_moved_pace_upserts check failed: " + msg)
+  }
+}
+
+fn r20w132_int(db : sql::Sql, q : String) -> Int {
+  match db.all(q) {
+    sql::SqlResult::Ok(rows) => if rows.length() > 0 { sql::col_int(rows[0], 0) } else { -1 }
+    sql::SqlResult::Err(e) => panic("r20_session_moved_pace_upserts: " + q + ": " + e.message)
+  }
+}
+
+fn r20w132_opt_int(db : sql::Sql, q : String) -> Option[Int] {
+  match db.all(q) {
+    sql::SqlResult::Ok(rows) => if rows.length() > 0 {
+      match rows[0][0] {
+        base_codec::Json::Null => None
+        _ => Some(sql::col_int(rows[0], 0))
+      }
+    } else {
+      None
+    }
+    sql::SqlResult::Err(e) => panic("r20_session_moved_pace_upserts: " + q + ": " + e.message)
+  }
+}
+
+fn r20w132_text(db : sql::Sql, q : String) -> String {
+  match db.all(q) {
+    sql::SqlResult::Ok(rows) => if rows.length() > 0 { sql::col_text(rows[0], 0) } else { "" }
+    sql::SqlResult::Err(e) => panic("r20_session_moved_pace_upserts: " + q + ": " + e.message)
+  }
+}
+
+fn r20w132_total_changes(db : sql::Sql) -> Int {
+  r20w132_int(db, "SELECT total_changes()")
+}
+
+fn r20w132_run(db : sql::Sql, q : String, params : Array[base_codec::Json] = []) -> Int {
+  match db.run(q, params=params) {
+    sql::SqlResult::Ok(n) => n
+    sql::SqlResult::Err(e) => panic("r20_session_moved_pace_upserts: " + q + ": " + e.message)
+  }
+}
+
+fn r20w132_install_audit(db : sql::Sql, table : String, log_table : String) -> Unit {
+  let _ = r20w132_run(db, "CREATE TABLE " + log_table + " (op TEXT NOT NULL)")
+  let _ = r20w132_run(db, "CREATE TRIGGER " + log_table + "_ins AFTER INSERT ON " + table + " BEGIN INSERT INTO " + log_table + " VALUES ('ins'); END")
+  let _ = r20w132_run(db, "CREATE TRIGGER " + log_table + "_upd AFTER UPDATE ON " + table + " BEGIN INSERT INTO " + log_table + " VALUES ('upd'); END")
+  let _ = r20w132_run(db, "CREATE TRIGGER " + log_table + "_del AFTER DELETE ON " + table + " BEGIN INSERT INTO " + log_table + " VALUES ('del'); END")
+}
+
+fn r20w132_trigs(db : sql::Sql, log_table : String) -> (Int, Int, Int) {
+  (
+    r20w132_int(db, "SELECT count(*) FROM " + log_table + " WHERE op='ins'"),
+    r20w132_int(db, "SELECT count(*) FROM " + log_table + " WHERE op='upd'"),
+    r20w132_int(db, "SELECT count(*) FROM " + log_table + " WHERE op='del'"),
+  )
+}
+
+fn r20w132_clear_trigs(db : sql::Sql, log_table : String) -> Unit {
+  let _ = r20w132_run(db, "DELETE FROM " + log_table)
+}
+
+fn r20w132_moved_ver(db : sql::Sql) -> Int {
+  r20w132_int(db, "SELECT COALESCE((SELECT CAST(value AS INTEGER) FROM meta WHERE key = 'moved_ver'), 0)")
+}
+
+test "r20 guarded upsert: sql_moved_put skips unchanged replays (including NULLs) and avoids double moved_ver bumps" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let core = co_open(rt, s, "acct-r20w132-moved", 0)
+  let db = core.db
+  r20w132_install_audit(db, "moved", "r20w132_moved_log")
+  let put = fn(there_st : String, thread : base_codec::Json, there : base_codec::Json, at : base_codec::Json, came : Int) -> Int {
+    r20w132_run(db, store::sql_moved_put(), params=[
+      base_codec::json_str("ws/a"),
+      base_codec::json_str("sess-1"),
+      base_codec::json_str(there_st),
+      thread,
+      there,
+      at,
+      base_codec::json_int(came),
+    ])
+  }
+  // 1. First insert with NULL thread/there/at: changes == 1, moved_ver +1, ins trigger only.
+  let v0 = r20w132_moved_ver(db)
+  let w0 = db.wal_dirty_writes()
+  let c0 = put("ws/b", base_codec::json_null(), base_codec::json_null(), base_codec::json_null(), 0)
+  r20w132_must(c0 == 1, "first insert changes=1")
+  r20w132_must(db.wal_dirty_writes() - w0 == 1L, "first insert dirties wal once")
+  r20w132_must(r20w132_moved_ver(db) == v0 + 1, "first insert bumps moved_ver once")
+  r20w132_must(r20w132_trigs(db, "r20w132_moved_log") == (1, 0, 0), "first insert fires ins only")
+  r20w132_clear_trigs(db, "r20w132_moved_log")
+
+  // 2. Identical replay with NULLs: 0 changes, 0 total_changes, 0 wal writes, moved_ver unchanged, 0 triggers.
+  let tc1 = r20w132_total_changes(db)
+  let w1 = db.wal_dirty_writes()
+  let v1 = r20w132_moved_ver(db)
+  let c1 = put("ws/b", base_codec::json_null(), base_codec::json_null(), base_codec::json_null(), 0)
+  r20w132_must(c1 == 0, "identical NULL replay changes=0")
+  r20w132_must(r20w132_total_changes(db) == tc1 && db.wal_dirty_writes() == w1, "identical NULL replay 0 total_changes and 0 wal")
+  r20w132_must(r20w132_moved_ver(db) == v1, "identical NULL replay keeps moved_ver unchanged")
+  r20w132_must(r20w132_trigs(db, "r20w132_moved_log") == (0, 0, 0), "identical NULL replay fires 0 triggers")
+
+  // 3. Change came (0 -> 1): single AFTER UPDATE (no del+ins), moved_ver +1 (not +2).
+  let c2 = put("ws/b", base_codec::json_null(), base_codec::json_null(), base_codec::json_null(), 1)
+  r20w132_must(c2 == 1, "came change changes=1")
+  r20w132_must(r20w132_moved_ver(db) == v1 + 1, "came change bumps moved_ver once")
+  r20w132_must(r20w132_trigs(db, "r20w132_moved_log") == (0, 1, 0), "came change fires upd only")
+  r20w132_clear_trigs(db, "r20w132_moved_log")
+
+  // 4. Change thread (NULL -> 7): single AFTER UPDATE, moved_ver +1.
+  let v2 = r20w132_moved_ver(db)
+  let c3 = put("ws/b", base_codec::json_int(7), base_codec::json_null(), base_codec::json_null(), 1)
+  r20w132_must(c3 == 1, "thread NULL->Some changes=1")
+  r20w132_must(r20w132_moved_ver(db) == v2 + 1, "thread NULL->Some bumps moved_ver once")
+  r20w132_must(r20w132_trigs(db, "r20w132_moved_log") == (0, 1, 0), "thread NULL->Some fires upd only")
+  r20w132_must(r20w132_opt_int(db, "SELECT thread FROM moved WHERE station='ws/a' AND session='sess-1'") == Some(7), "thread updated to 7")
+  r20w132_clear_trigs(db, "r20w132_moved_log")
+
+  // 5. Identical replay with thread=7: 0 changes, 0 wal, 0 triggers.
+  let tc4 = r20w132_total_changes(db)
+  let w4 = db.wal_dirty_writes()
+  let c4 = put("ws/b", base_codec::json_int(7), base_codec::json_null(), base_codec::json_null(), 1)
+  r20w132_must(c4 == 0 && r20w132_total_changes(db) == tc4 && db.wal_dirty_writes() == w4, "identical non-NULL replay 0 writes")
+  r20w132_must(r20w132_trigs(db, "r20w132_moved_log") == (0, 0, 0), "identical non-NULL replay 0 triggers")
+  s.dispose()
+}
+
+test "r20 guarded upsert: profile_pace and profile_pace_part skip unchanged replays and drop parts when split removed" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let core = co_open(rt, s, "acct-r20w132-pace", 0)
+  let db = core.db
+  let st = "ws/pace-st"
+  let split_body = "{\"compact\":1,\"split\":3,\"profiles\":{},\"speedAgg\":{}}"
+  let cache_part = "{\"cacheHours\":[],\"cacheQuarters\":[]}"
+  let speed_part = "{\"speedHours\":[],\"speedQuarters\":[]}"
+  // Seed initial split row so tables and triggers are installed.
+  match store::put_profile_pace_split(db, st, "e1", "r1", -24, 10, 4, split_body, 1000L, Some(cache_part), Some(speed_part)) {
+    sql::SqlResult::Ok(_) => ()
+    sql::SqlResult::Err(e) => panic(e.message)
+  }
+  r20w132_install_audit(db, "profile_pace", "r20w132_pp_log")
+  r20w132_install_audit(db, "profile_pace_part", "r20w132_ppp_log")
+
+  // 1. Identical replay of head + both parts: 0 total_changes, 0 wal writes, 0 triggers.
+  let tc1 = r20w132_total_changes(db)
+  let w1 = db.wal_dirty_writes()
+  match store::put_profile_pace_split(db, st, "e1", "r1", -24, 10, 4, split_body, 1000L, Some(cache_part), Some(speed_part)) {
+    sql::SqlResult::Ok(_) => ()
+    sql::SqlResult::Err(e) => panic(e.message)
+  }
+  r20w132_must(r20w132_total_changes(db) == tc1 && db.wal_dirty_writes() == w1, "pace identical replay 0 total_changes and 0 wal")
+  r20w132_must(r20w132_trigs(db, "r20w132_pp_log") == (0, 0, 0), "pace head identical replay 0 triggers")
+  r20w132_must(r20w132_trigs(db, "r20w132_ppp_log") == (0, 0, 0), "pace parts identical replay 0 triggers")
+
+  // 2. Change cache part only (head + speed unchanged): head 0 triggers, part 1 upd trigger.
+  let cache_part2 = "{\"cacheHours\":[1],\"cacheQuarters\":[]}"
+  match store::put_profile_pace_split(db, st, "e1", "r1", -24, 10, 4, split_body, 1000L, Some(cache_part2), Some(speed_part)) {
+    sql::SqlResult::Ok(_) => ()
+    sql::SqlResult::Err(e) => panic(e.message)
+  }
+  r20w132_must(r20w132_trigs(db, "r20w132_pp_log") == (0, 0, 0), "pace head unchanged 0 triggers")
+  r20w132_must(r20w132_trigs(db, "r20w132_ppp_log") == (0, 1, 0), "pace cache part fires upd only")
+  r20w132_must(r20w132_text(db, "SELECT body FROM profile_pace_part WHERE address='ws/pace-st' AND kind='cache'") == cache_part2, "cache part updated")
+  r20w132_clear_trigs(db, "r20w132_pp_log")
+  r20w132_clear_trigs(db, "r20w132_ppp_log")
+
+  // 3. Update body to drop `"split":` -> fires AFTER UPDATE OF body -> `profile_pace_part_set` clears parts.
+  let unsplit_body = "{\"compact\":1,\"profiles\":{}}"
+  match store::put_profile_pace(db, st, "e2", "r2", -24, 10, 4, unsplit_body, 2000L) {
+    sql::SqlResult::Ok(_) => ()
+    sql::SqlResult::Err(e) => panic(e.message)
+  }
+  r20w132_must(r20w132_trigs(db, "r20w132_pp_log") == (0, 1, 0), "unsplit body fires upd only on head")
+  r20w132_must(r20w132_trigs(db, "r20w132_ppp_log") == (0, 0, 2), "profile_pace_part_set trigger deletes both parts")
+  r20w132_must(r20w132_int(db, "SELECT count(*) FROM profile_pace_part WHERE address='ws/pace-st'") == 0, "all parts cleared")
+  s.dispose()
+}
+
+test "r20 guarded upsert: session_detail_jobs and session_detail (maint + transcript) skip unchanged replays" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let core = co_open(rt, s, "acct-r20w132-detail", 0, fresh_schema=true)
+  let db = core.db
+  let st = "ws/det"
+  let key = "s-det"
+  // Drop session_job (and its triggers on session_detail_jobs) so write_jobs exercises JOBS_INSERT directly.
+  let _ = r20w132_run(db, "DROP TRIGGER IF EXISTS session_job_drop")
+  let _ = r20w132_run(db, "DROP TRIGGER IF EXISTS session_job_legacy_upd")
+  let _ = r20w132_run(db, "DROP TRIGGER IF EXISTS session_job_legacy_ins")
+  let _ = r20w132_run(db, "DROP TABLE IF EXISTS session_job")
+  db.verified_tables.set("session_job", false)
+  r20w132_install_audit(db, "session_detail", "r20w132_sd_log")
+  r20w132_install_audit(db, "session_detail_jobs", "r20w132_sdj_log")
+
+  // 1. session_detail_put (transcript.pion): inserts session_detail + session_detail_jobs via JOBS_INSERT.
+  let detail1 = base_codec::json_obj([
+    ("id", base_codec::json_str(key)),
+    ("jobs", base_codec::json_arr([base_codec::json_obj([("id", base_codec::json_str("j1")), ("status", base_codec::json_str("running"))])])),
+  ])
+  r20w132_must(store::session_detail_put(db, st, key, detail1), "initial session_detail_put changed")
+  r20w132_must(r20w132_trigs(db, "r20w132_sd_log") == (1, 0, 0), "session_detail first insert")
+  r20w132_must(r20w132_trigs(db, "r20w132_sdj_log") == (1, 0, 0), "session_detail_jobs first insert")
+  r20w132_clear_trigs(db, "r20w132_sd_log")
+  r20w132_clear_trigs(db, "r20w132_sdj_log")
+
+  // 2. Identical JOBS_INSERT replay via direct guarded upsert shape / session_detail_put:
+  // Updating jobs via session_detail_job_in_burst with changed job updates session_detail_jobs via upd only.
+  let job1_done = base_codec::json_obj([("id", base_codec::json_str("j1")), ("status", base_codec::json_str("done"))])
+  match sql::Burst::new(db).in_tx(fn(b) { store::session_detail_job_in_burst(b, st, key, job1_done) }) {
+    sql::SqlResult::Ok(changed) => r20w132_must(changed, "job update changed")
+    sql::SqlResult::Err(e) => panic(e.message)
+  }
+  r20w132_must(r20w132_trigs(db, "r20w132_sdj_log") == (0, 1, 0), "session_detail_jobs updated via upd only")
+  r20w132_clear_trigs(db, "r20w132_sdj_log")
+
+  // 3. Replaying identical job edit writes nothing.
+  let tc_j = r20w132_total_changes(db)
+  let w_j = db.wal_dirty_writes()
+  match sql::Burst::new(db).in_tx(fn(b) { store::session_detail_job_in_burst(b, st, key, job1_done) }) {
+    sql::SqlResult::Ok(changed) => r20w132_must(!changed, "identical job replay unchanged")
+    sql::SqlResult::Err(e) => panic(e.message)
+  }
+  r20w132_must(r20w132_total_changes(db) == tc_j && db.wal_dirty_writes() == w_j, "identical job replay 0 writes")
+  r20w132_must(r20w132_trigs(db, "r20w132_sdj_log") == (0, 0, 0), "identical job replay 0 triggers")
+
+  // 4. session_detail_put with changed detail body updates session_detail via upd only (no del+ins).
+  let detail2 = base_codec::json_obj([
+    ("id", base_codec::json_str(key)),
+    ("title", base_codec::json_str("Updated")),
+    ("jobs", base_codec::json_arr([job1_done])),
+  ])
+  r20w132_must(store::session_detail_put(db, st, key, detail2), "session_detail_put body change")
+  r20w132_must(r20w132_trigs(db, "r20w132_sd_log") == (0, 1, 0), "session_detail body change fires upd only")
+  r20w132_clear_trigs(db, "r20w132_sd_log")
+  r20w132_clear_trigs(db, "r20w132_sdj_log")
+
+  // 5. maint_session_detail_migrate: when session.detail already matches session_detail.detail,
+  // guarded upsert writes 0 rows to session_detail (0 triggers on session_detail) and clears session.detail.
+  let mig_key = "s-mig"
+  let mig_json = "{\"id\":\"s-mig\",\"v\":1}"
+  let _ = r20w132_run(db, "INSERT INTO session(station,key,listed,ord,detail) VALUES (?,?,1,0,?)", params=[
+    base_codec::json_str(st),
+    base_codec::json_str(mig_key),
+    base_codec::json_str(mig_json),
+  ])
+  let _ = r20w132_run(db, "INSERT INTO session_detail(station,key,detail) VALUES (?,?,?)", params=[
+    base_codec::json_str(st),
+    base_codec::json_str(mig_key),
+    base_codec::json_str(mig_json),
+  ])
+  r20w132_clear_trigs(db, "r20w132_sd_log")
+  match store::maint_session_detail_migrate(db, None, 10) {
+    store::MaintStepped::More(_) => ()
+    _ => panic("expected MaintStepped::More")
+  }
+  r20w132_must(r20w132_trigs(db, "r20w132_sd_log") == (0, 0, 0), "maint migrate skips unchanged session_detail")
+  r20w132_must(r20w132_int(db, "SELECT detail IS NULL FROM session WHERE station='ws/det' AND key='s-mig'") == 1, "maint migrate cleared legacy session.detail")
+
+  // 6. transcript.pion fallback path (no session_detail_jobs): session_detail_job_in_burst updates session_detail via upd only.
+  db.verified_tables.set("session_detail_jobs", false)
+  let fb_key = "s-fb"
+  let _ = r20w132_run(db, "INSERT INTO session(station,key,listed,ord) VALUES (?,?,1,0)", params=[
+    base_codec::json_str(st),
+    base_codec::json_str(fb_key),
+  ])
+  let _ = r20w132_run(db, "INSERT INTO session_detail(station,key,detail) VALUES (?,?,?)", params=[
+    base_codec::json_str(st),
+    base_codec::json_str(fb_key),
+    base_codec::json_str("{\"id\":\"s-fb\",\"jobs\":[{\"id\":\"j2\",\"status\":\"running\"}]}"),
+  ])
+  r20w132_clear_trigs(db, "r20w132_sd_log")
+  let job2_done = base_codec::json_obj([("id", base_codec::json_str("j2")), ("status", base_codec::json_str("done"))])
+  match sql::Burst::new(db).in_tx(fn(b) { store::session_detail_job_in_burst(b, st, fb_key, job2_done) }) {
+    sql::SqlResult::Ok(changed) => r20w132_must(changed, "fallback job update changed")
+    sql::SqlResult::Err(e) => panic(e.message)
+  }
+  r20w132_must(r20w132_trigs(db, "r20w132_sd_log") == (0, 1, 0), "fallback session_detail job update fires upd only")
+  r20w132_must(r20w132_text(db, "SELECT detail FROM session_detail WHERE station='ws/det' AND key='s-fb'").contains("\"done\""), "fallback detail updated")
+  s.dispose()
+}
+
+test "r20 guarded upsert: insert_thread_digests skips unchanged rows and applies exact diff on mixed batch" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let core = co_open(rt, s, "acct-r20w132-td", 0)
+  let db = core.db
+  let st = base_codec::json_str("ws/td")
+  r20w132_install_audit(db, "thread_digest", "r20w132_td_log")
+  let run_batch = fn(params : Array[base_codec::Json]) -> Unit {
+    match sql::Burst::new(db).in_tx(fn(b) { insert_thread_digests(b, params) }) {
+      sql::SqlResult::Ok(_) => ()
+      sql::SqlResult::Err(e) => panic(e.message)
+    }
+  }
+  // 1. First batch of 2 rows: 2 inserts.
+  let w0 = db.wal_dirty_writes()
+  run_batch([st, base_codec::json_int(1), base_codec::json_str("d1"), st, base_codec::json_int(2), base_codec::json_str("d2")])
+  r20w132_must(db.wal_dirty_writes() - w0 == 1L, "first batch dirties wal once")
+  r20w132_must(r20w132_trigs(db, "r20w132_td_log") == (2, 0, 0), "first batch 2 inserts")
+  r20w132_clear_trigs(db, "r20w132_td_log")
+
+  // 2. Identical batch replay: 0 total_changes, 0 wal writes, 0 triggers.
+  let tc1 = r20w132_total_changes(db)
+  let w1 = db.wal_dirty_writes()
+  run_batch([st, base_codec::json_int(1), base_codec::json_str("d1"), st, base_codec::json_int(2), base_codec::json_str("d2")])
+  r20w132_must(r20w132_total_changes(db) == tc1 && db.wal_dirty_writes() == w1, "identical batch 0 total_changes and 0 wal")
+  r20w132_must(r20w132_trigs(db, "r20w132_td_log") == (0, 0, 0), "identical batch 0 triggers")
+
+  // 3. Mixed batch: id=1 unchanged, id=2 changed, id=3 new -> exact 2 changes (1 ins + 1 upd + 0 del).
+  let tc2 = r20w132_total_changes(db)
+  run_batch([
+    st, base_codec::json_int(1), base_codec::json_str("d1"),
+    st, base_codec::json_int(2), base_codec::json_str("d2-updated"),
+    st, base_codec::json_int(3), base_codec::json_str("d3"),
+  ])
+  r20w132_must(r20w132_trigs(db, "r20w132_td_log") == (1, 1, 0), "mixed batch exact 1 ins + 1 upd")
+  // total_changes includes 2 row writes + 2 audit trigger inserts = 4.
+  r20w132_must(r20w132_total_changes(db) - tc2 == 4, "mixed batch exact 2 data changes + 2 audit rows")
+  r20w132_must(r20w132_text(db, "SELECT digest FROM thread_digest WHERE station='ws/td' AND id=2") == "d2-updated", "id=2 updated")
+  r20w132_must(r20w132_text(db, "SELECT digest FROM thread_digest WHERE station='ws/td' AND id=3") == "d3", "id=3 inserted")
+  s.dispose()
+}
+
+test "r24 guarded upsert: mark_chats_listed_in_burst skips rev+0 no-op and increments rev on wrote=true" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let core = co_open(rt, s, "acct-r20w132-list", 0)
+  let db = core.db
+  let ob : outbox::FrameOutbox[CoreEvent] = outbox::FrameOutbox::new(fn() -> Unit {})
+  let tr = StationTransport::{
+    request_k: fn(_m, _p, _h, _b, k) -> Unit { k(effect::Exit::Failed(effect::EffectError::Custom("unused"))) },
+    stream_k: fn(_p, _h, _c, _k) -> Unit { () },
+  }
+  let ev = StationEvents::new("ws", "ws/st-list", db, ob, tr)
+  r20w132_install_audit(db, "list", "r20w132_list_log")
+  let mark = fn(wrote : Bool) -> Unit {
+    match sql::Burst::new(db).in_tx(fn(b) { ev.mark_chats_listed_in_burst(b, wrote) }) {
+      sql::SqlResult::Ok(_) => ()
+      sql::SqlResult::Err(e) => panic(e.message)
+    }
+  }
+  // 1. First mark with wrote=false inserts the 'chats' row with rev=0.
+  let w0 = db.wal_dirty_writes()
+  mark(false)
+  r20w132_must(db.wal_dirty_writes() - w0 == 1L, "first mark dirties wal once")
+  r20w132_must(r20w132_trigs(db, "r20w132_list_log") == (1, 0, 0), "first mark fires ins only")
+  r20w132_must(r20w132_int(db, "SELECT rev FROM list WHERE station='ws/st-list' AND list='chats'") == 0, "first mark rev=0")
+  r20w132_clear_trigs(db, "r20w132_list_log")
+
+  // 2. Existing row + wrote=false (changed=0): 0 row changes, 0 wal writes, 0 triggers, rev stays 0.
+  let tc1 = r20w132_total_changes(db)
+  let w1 = db.wal_dirty_writes()
+  mark(false)
+  r20w132_must(r20w132_total_changes(db) == tc1 && db.wal_dirty_writes() == w1, "wrote=false no-op 0 total_changes and 0 wal")
+  r20w132_must(r20w132_trigs(db, "r20w132_list_log") == (0, 0, 0), "wrote=false no-op 0 triggers")
+  r20w132_must(r20w132_int(db, "SELECT rev FROM list WHERE station='ws/st-list' AND list='chats'") == 0, "rev still 0")
+
+  // 3. Existing row + wrote=true (changed=1): single upd trigger, rev becomes 1.
+  mark(true)
+  r20w132_must(r20w132_trigs(db, "r20w132_list_log") == (0, 1, 0), "wrote=true fires upd only")
+  r20w132_must(r20w132_int(db, "SELECT rev FROM list WHERE station='ws/st-list' AND list='chats'") == 1, "rev bumped to 1")
+  r20w132_clear_trigs(db, "r20w132_list_log")
+
+  // 4. Subsequent wrote=false again: 0 writes, rev stays 1.
+  let tc2 = r20w132_total_changes(db)
+  let w2 = db.wal_dirty_writes()
+  mark(false)
+  r20w132_must(r20w132_total_changes(db) == tc2 && db.wal_dirty_writes() == w2, "post-bump wrote=false 0 writes")
+  r20w132_must(r20w132_trigs(db, "r20w132_list_log") == (0, 0, 0), "post-bump wrote=false 0 triggers")
+  r20w132_must(r20w132_int(db, "SELECT rev FROM list WHERE station='ws/st-list' AND list='chats'") == 1, "rev stays 1")
+  s.dispose()
+}

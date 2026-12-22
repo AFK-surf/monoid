@@ -12,7 +12,8 @@ import "station_store"
 import "station_sys"
 import "url"
 
-test "parity(config-rows): MemberEvents::config_changed ignores profile/token/share edits and invalidates on connect/review changes" {
+test "parity(config-rows): MemberEvents::config_changed ignores profile/token/share edits and invalidates on connect/review changes" (w : World) {
+  station_sys::set_world(w)
   let dir = station_sys::tmpdir() + "/sf-cfgrows-" + host_shim::pid().to_string() + "-" + clock_monotonic_us().to_string()
   debug_assert(station_sys::mkdir_p(dir), "mkdir cfgrows dir")
   let db = match sql_db::Db::create(dir + "/stillfail.db") { Ok(d) => d; Err(e) => panic("open db: " + e.message) }
@@ -22,40 +23,40 @@ test "parity(config-rows): MemberEvents::config_changed ignores profile/token/sh
   let parse_cfg = fn(s : String) -> base_codec::Json {
     match base_codec::json_parse(s) { Ok(j) => j; Err(e) => panic(e) }
   }
-  let base = parse_cfg("{\"connects\":[{\"id\":\"ds\",\"kind\":\"slack\",\"slack\":{\"botName\":\"ember\",\"botToken\":\"xoxb-1\"}}],\"automaticDecisions\":{\"completion\":{\"enabled\":false}},\"profiles\":[{\"id\":\"cc\",\"runtime\":\"claude\",\"home\":\"homes/cc\"}]}")
+  let base = parse_cfg("{\"connects\":[{\"id\":\"ds\",\"kind\":\"slack\",\"slack\":{\"botName\":\"ember\",\"botToken\":\"xoxb-1\"}}],\"profiles\":[{\"id\":\"cc\",\"runtime\":\"claude\",\"home\":\"homes/cc\"}]}")
   let seq0 = ev.log.at()
   // Initial seed establishes baseline without emitting spurious chat-changed.
   debug_assert(!ev.config_changed(base), "initial seed must not emit chat-changed")
   debug_assert(ev.log.at() == seq0, "no event logged on initial seed")
 
-  let shared = parse_cfg("{\"connects\":[{\"id\":\"ds\",\"kind\":\"slack\",\"slack\":{\"botName\":\"ember\",\"botToken\":\"xoxb-1\"}}],\"automaticDecisions\":{\"completion\":{\"enabled\":false}},\"profiles\":[{\"id\":\"cc\",\"runtime\":\"claude\",\"home\":\"homes/cc\"},{\"id\":\"borrowed\",\"runtime\":\"codex\",\"home\":\"homes/b\",\"share\":{\"from\":\"other\"}}]}")
+  let shared = parse_cfg("{\"connects\":[{\"id\":\"ds\",\"kind\":\"slack\",\"slack\":{\"botName\":\"ember\",\"botToken\":\"xoxb-1\"}}],\"profiles\":[{\"id\":\"cc\",\"runtime\":\"claude\",\"home\":\"homes/cc\"},{\"id\":\"borrowed\",\"runtime\":\"codex\",\"home\":\"homes/b\",\"share\":{\"from\":\"other\"}}]}")
   debug_assert(!ev.config_changed(shared), "adding shared profile must not invalidate rows")
 
-  let edited_models = parse_cfg("{\"connects\":[{\"id\":\"ds\",\"kind\":\"slack\",\"slack\":{\"botName\":\"ember\",\"botToken\":\"xoxb-1\"}}],\"automaticDecisions\":{\"completion\":{\"enabled\":false}},\"profiles\":[{\"id\":\"cc\",\"runtime\":\"claude\",\"home\":\"homes/cc\",\"models\":[\"opus\"]}]}")
+  let edited_models = parse_cfg("{\"connects\":[{\"id\":\"ds\",\"kind\":\"slack\",\"slack\":{\"botName\":\"ember\",\"botToken\":\"xoxb-1\"}}],\"profiles\":[{\"id\":\"cc\",\"runtime\":\"claude\",\"home\":\"homes/cc\",\"models\":[\"opus\"]}]}")
   debug_assert(!ev.config_changed(edited_models), "editing profile models must not invalidate rows")
 
-  let edited_token = parse_cfg("{\"connects\":[{\"id\":\"ds\",\"kind\":\"slack\",\"slack\":{\"botName\":\"ember\",\"botToken\":\"xoxb-2\"}}],\"automaticDecisions\":{\"completion\":{\"enabled\":false}},\"profiles\":[{\"id\":\"cc\",\"runtime\":\"claude\",\"home\":\"homes/cc\"}]}")
+  let edited_token = parse_cfg("{\"connects\":[{\"id\":\"ds\",\"kind\":\"slack\",\"slack\":{\"botName\":\"ember\",\"botToken\":\"xoxb-2\"}}],\"profiles\":[{\"id\":\"cc\",\"runtime\":\"claude\",\"home\":\"homes/cc\"}]}")
   debug_assert(!ev.config_changed(edited_token), "rotating connect token must not invalidate rows")
   debug_assert(ev.log.at() == seq0, "no events emitted for profile/token/share edits")
 
-  let added_connect = parse_cfg("{\"connects\":[{\"id\":\"ds\",\"kind\":\"slack\",\"slack\":{\"botName\":\"ember\",\"botToken\":\"xoxb-1\"}},{\"id\":\"fs\",\"kind\":\"feishu\"}],\"automaticDecisions\":{\"completion\":{\"enabled\":false}},\"profiles\":[{\"id\":\"cc\",\"runtime\":\"claude\",\"home\":\"homes/cc\"}]}")
+  let added_connect = parse_cfg("{\"connects\":[{\"id\":\"ds\",\"kind\":\"slack\",\"slack\":{\"botName\":\"ember\",\"botToken\":\"xoxb-1\"}},{\"id\":\"fs\",\"kind\":\"feishu\"}],\"profiles\":[{\"id\":\"cc\",\"runtime\":\"claude\",\"home\":\"homes/cc\"}]}")
   debug_assert(ev.config_changed(added_connect), "adding connect must emit chat-changed")
   debug_assert(ev.log.at() != seq0, "event logged after adding connect")
 
   let seq1 = ev.log.at()
-  let removed_connect = parse_cfg("{\"connects\":[],\"automaticDecisions\":{\"completion\":{\"enabled\":false}},\"profiles\":[{\"id\":\"cc\",\"runtime\":\"claude\",\"home\":\"homes/cc\"}]}")
+  let removed_connect = parse_cfg("{\"connects\":[],\"profiles\":[{\"id\":\"cc\",\"runtime\":\"claude\",\"home\":\"homes/cc\"}]}")
   debug_assert(ev.config_changed(removed_connect), "removing connect must emit chat-changed")
   debug_assert(ev.log.at() != seq1, "event logged after removing connect")
 
   let seq2 = ev.log.at()
-  let renamed_connect = parse_cfg("{\"connects\":[{\"id\":\"ds\",\"kind\":\"slack\",\"slack\":{\"botName\":\"flint\"}}],\"automaticDecisions\":{\"completion\":{\"enabled\":false}},\"profiles\":[{\"id\":\"cc\",\"runtime\":\"claude\",\"home\":\"homes/cc\"}]}")
+  let renamed_connect = parse_cfg("{\"connects\":[{\"id\":\"ds\",\"kind\":\"slack\",\"slack\":{\"botName\":\"flint\"}}],\"profiles\":[{\"id\":\"cc\",\"runtime\":\"claude\",\"home\":\"homes/cc\"}]}")
   debug_assert(ev.config_changed(renamed_connect), "renaming connect botName must emit chat-changed")
   debug_assert(ev.log.at() != seq2, "event logged after renaming connect")
 
   let seq3 = ev.log.at()
   let reviews_on = parse_cfg("{\"connects\":[{\"id\":\"ds\",\"kind\":\"slack\",\"slack\":{\"botName\":\"flint\"}}],\"automaticDecisions\":{\"completion\":{\"enabled\":true}},\"profiles\":[{\"id\":\"cc\",\"runtime\":\"claude\",\"home\":\"homes/cc\"}]}")
-  debug_assert(ev.config_changed(reviews_on), "enabling automaticDecisions.completion must emit chat-changed")
-  debug_assert(ev.log.at() != seq3, "event logged after toggling reviews")
+  debug_assert(!ev.config_changed(reviews_on), "an old automaticDecisions key is passed over, never invalidating rows")
+  debug_assert(ev.log.at() == seq3, "no event logged for an old automaticDecisions key")
 
   let after = ev.log.after(seq0)
   debug_assert(after.length() >= 1 && after[after.length() - 1].text.contains("event: chat-changed\n"), "logged event is chat-changed")
@@ -63,7 +64,8 @@ test "parity(config-rows): MemberEvents::config_changed ignores profile/token/sh
   let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
 }
 
-test "parity(colab-service): PKCE authorize URL, code extraction, callback capture, and share refusal" {
+test "parity(colab-service): PKCE authorize URL, code extraction, callback capture, and share refusal" (w : World) {
+  station_sys::set_world(w)
   let pkce = match generate_colab_pkce() {
     Ok(p) => p
     Err(e) => panic("generate_colab_pkce failed: " + e)
@@ -122,7 +124,8 @@ fn colab_assert_mode_0600(path : String, label : String) -> Unit {
   }
 }
 
-test "parity(colab-service): scope rejection, atomic 0600 tightening, write error propagation, refresh-only auth, ccu-info XSSI + 401 retry, and invalid_grant signedOut" {
+test "parity(colab-service): scope rejection, atomic 0600 tightening, write error propagation, refresh-only auth, ccu-info XSSI + 401 retry, and invalid_grant signedOut" (w : World) {
+  station_sys::set_world(w)
   let dir = station_sys::tmpdir() + "/sf-colab-" + host_shim::pid().to_string() + "-" + clock_monotonic_us().to_string()
   debug_assert(station_sys::mkdir_p(dir), "mkdir colab dir")
   let urls = ColabUrls::{
@@ -144,12 +147,12 @@ test "parity(colab-service): scope rejection, atomic 0600 tightening, write erro
         if refresh_invalid_grant {
           return Ok((400, "{\"error\":\"invalid_grant\",\"error_description\":\"Token has been expired or revoked.\"}"))
         }
-        return Ok((200, "{\"access_token\":\"ya29.refreshed-token\",\"expires_in\":3600,\"scope\":\"" + COLAB_SCOPES.join(" ") + "\"}"))
+        return Ok((200, "{\"access_token\":\"ya29.refreshed-token\",\"expires_in\":3600,\"scope\":\"" + COLAB_SCOPES.to_array().join(" ") + "\"}"))
       }
       if partial_scope {
         return Ok((200, "{\"access_token\":\"ya29.initial-token\",\"refresh_token\":\"1//refresh-token\",\"expires_in\":3600,\"scope\":\"openid https://www.googleapis.com/auth/userinfo.email\"}"))
       }
-      return Ok((200, "{\"access_token\":\"ya29.initial-token\",\"refresh_token\":\"1//refresh-token\",\"expires_in\":3600,\"scope\":\"" + COLAB_SCOPES.join(" ") + "\"}"))
+      return Ok((200, "{\"access_token\":\"ya29.initial-token\",\"refresh_token\":\"1//refresh-token\",\"expires_in\":3600,\"scope\":\"" + COLAB_SCOPES.to_array().join(" ") + "\"}"))
     }
     if method == "GET" && target.ends_with("/userinfo") {
       return Ok((200, "{\"email\":\"colab-user@example.com\"}"))

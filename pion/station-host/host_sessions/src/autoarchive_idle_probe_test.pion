@@ -1,0 +1,415 @@
+// The auto-archive schedule (`AutoArchiveSchedule`): once a pass left nothing more it runs again only after
+// `AUTO_ARCHIVE_IDLE_MS`, looking at the store file's stamp every `auto_iv` with no SQL; another process's write
+// (a real process here) runs the pass at the next look, this process's own commits do not; a session held back by
+// memory alone runs it as its room is let go or at the next look; a config read again, archiving turned off and on,
+// the 500 ms interval, a pass with more to do, a prep's end or failure, the clock gone back and a store with no stamp
+// all run it as before.
+
+import "base_codec"
+import "host_runtime"
+import "host_shim"
+import "sql_db"
+import "station_jobs"
+import "station_store"
+import "station_sys"
+
+let AIP_NOW : Int64 = 864000000L
+
+// A WAL store with the archive marks, session bindings and up jobs ready.
+fn aip_store(d : String) -> sql_db::Db {
+  sql_db::clear_file_stamp_cache()
+  let db = wt_setup_db(d)
+  debug_assert(db.set_journal_wal().is_ok(), "wal")
+  debug_assert(station_store::install_archive_mark_index(db).is_ok(), "marks")
+  debug_assert(station_store::install_session_binding_index(db).is_ok(), "bindings")
+  debug_assert(station_store::install_session_up_jobs(db).is_ok(), "up jobs")
+  db
+}
+
+fn aip_seed(db : sql_db::Db, key : String, last_active_at : Int64, running : Int) -> Unit {
+  debug_assert(
+    db.run(
+      "INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,running,created_at,last_active_at) VALUES(?1,'ember',?1,'claude','cc','/w',?1,?2,1,?3)",
+      [base_codec::json_str(key), base_codec::json_int(running), base_codec::json_int64(last_active_at)],
+    ).is_ok(),
+    "seed session " + key,
+  )
+}
+
+// An old session a pass looks at and keeps: a delivery to it is still pending.
+fn aip_seed_blocked(db : sql_db::Db, key : String, n : Int) -> Unit {
+  aip_seed(db, key, 1L, 0)
+  debug_assert(db.run("INSERT INTO deliveries(thread,n,session) VALUES(1,?1,?2)", [base_codec::json_int(n), base_codec::json_str(key)]).is_ok(), "seed delivery " + key)
+}
+
+fn aip_archived(db : sql_db::Db) -> Int64 {
+  abp_count(db, "SELECT COUNT(*) AS n FROM sessions WHERE archived_by='auto'")
+}
+
+// How many statements `db` ran since `mark`.
+fn aip_ran(db : sql_db::Db, mark : sql_db::MeterMark) -> Int {
+  let (ran, whole) = db.ran_since(mark)
+  debug_assert(whole, "the meter told all of it")
+  let mut n = 0
+  for r in ran { n += r.calls }
+  n
+}
+
+// `sql` committed by another process: python3's own SQLite, as a hand-over's other station or a tool writes.
+fn aip_external(path : String, sql : String, event : Int64) -> Unit {
+  let opts = station_sys::SpawnOptions::{
+    program: "/bin/sh",
+    args: ["-c", "exec python3 -c 'import sqlite3,sys; c=sqlite3.connect(sys.argv[1], timeout=5); c.executescript(sys.argv[2]); c.close()' \"$0\" \"$1\"", path, sql],
+    env: Some(["PATH=/usr/local/bin:/usr/bin:/bin"]),
+    cwd: "/",
+    new_pgid: false,
+    strip_malloc_space_efficient: false,
+    pipe_stdin: false,
+    pipe_stdout: false,
+    pipe_stderr: false,
+  }
+  let _cp = match station_sys::proc_spawn(event, opts) {
+    Ok(c) => c
+    Err(e) => panic("spawn python3: " + e)
+  }
+  match jl_wait_exit(event, host_shim::now_ms() + 10000L) {
+    Some(st) => debug_assert(st.code == 0, "python3 wrote: exit " + st.code.to_string())
+    None => panic("python3 did not end")
+  }
+}
+
+// The actor's pass on the real store at the clock `now`.
+fn aip_fire(db : sql_db::Db, timer : AutoArchiveTimer, jobs : station_jobs::JobManager, owner : TurnOwner, now : Int64) -> (Option[Int64], Array[String], Bool) {
+  timer.fire(db, jobs, owner, 1.0, now, fn(_c : host_runtime::CancelToken) -> Bool { true })
+  (timer.next_delay_ms, timer.mem_wait_keys, timer.mem_wait_overflow)
+}
+
+test "autoarchive-idle-probe: T1 idle for 10 minutes runs no SQL between passes whatever this process commits" (w : World) {
+  station_sys::set_world(w)
+  if station_sys::os_name() == "win32" { return }
+  let d = scratch("aip-t1")
+  let db = aip_store(d)
+  let jobs = abp_jobs(d)
+  let owner = wt_test_owner(d)
+  for i in 0..<450 { aip_seed(db, "recent-" + i.to_string(), AIP_NOW - 60000L, 0) }
+  for i in 0..<50 { aip_seed_blocked(db, "kept-" + i.to_string(), i + 1) }
+  let other = match sql_db::Db::attach(d + "/stillfail.db", wait_ms=5000) { Ok(x) => x; Err(e) => panic(e.message) }
+  let timer = AutoArchiveTimer::new()
+  let sched = AutoArchiveSchedule::new(AIP_NOW)
+  let mut cur = AIP_NOW
+  let run = fn() -> (Option[Int64], Array[String], Bool) {
+    timer.fire(db, jobs, owner, 1.0, cur, fn(_c : host_runtime::CancelToken) -> Bool { true })
+    (timer.next_delay_ms, timer.mem_wait_keys, timer.mem_wait_overflow)
+  }
+  debug_assert(sched.tick(true, 5000L, 1, cur, db, jobs, owner, run), "the first pass runs at once")
+  debug_assert(timer.next_delay_ms == Some(AUTO_ARCHIVE_IDLE_MS) && sched.probe_token is Some(_), "idle: 10 minutes, stamp armed")
+  debug_assert(aip_archived(db) == 0L, "nothing archivable")
+  for i in 1..<120 {
+    cur = AIP_NOW + i.to_int64() * 5000L
+    let conn = if i % 2 == 0 { db } else { other }
+    debug_assert(conn.run("UPDATE sessions SET last_active_at = ?1 WHERE key = ?2", [base_codec::json_int64(cur), base_codec::json_str("recent-" + i.to_string())]).is_ok(), "own session write")
+    debug_assert(conn.run("INSERT INTO entries(thread,n,kind,author_kind,author,text,at) VALUES(7,?1,'message','person','me','hi',?2)", [base_codec::json_int(i), base_codec::json_int64(cur)]).is_ok(), "own entry write")
+    debug_assert(sched.wait_delay_ms(true, 5000L, cur) == 0L, "a look is due")
+    let mark = db.meter_mark()
+    debug_assert(!sched.tick(true, 5000L, 1, cur, db, jobs, owner, run), "no pass at tick " + i.to_string())
+    debug_assert(aip_ran(db, mark) == 0, "no SQL at tick " + i.to_string())
+  }
+  debug_assert(sched.fires == 1 && sched.probes == 119, "one pass, 119 looks: " + sched.fires.to_string() + "/" + sched.probes.to_string())
+  cur = AIP_NOW + AUTO_ARCHIVE_IDLE_MS
+  debug_assert(sched.tick(true, 5000L, 1, cur, db, jobs, owner, run), "the next pass at 10 minutes")
+  debug_assert(sched.fires == 2, "two passes")
+  timer.stop()
+  other.close()
+  db.close()
+}
+
+test "autoarchive-idle-probe: T2a another process's write runs the pass at the next look" (w : World) {
+  station_sys::set_world(w)
+  if station_sys::os_name() == "win32" { return }
+  let d = scratch("aip-t2a")
+  let db = aip_store(d)
+  aip_seed(db, "target", AIP_NOW - 1000L, 1)
+  aip_seed(db, "fresh", AIP_NOW - 1000L, 0)
+  let jobs = abp_jobs(d)
+  let owner = wt_test_owner(d)
+  let timer = AutoArchiveTimer::new()
+  let sched = AutoArchiveSchedule::new(AIP_NOW)
+  let mut cur = AIP_NOW
+  let run = fn() -> (Option[Int64], Array[String], Bool) { aip_fire(db, timer, jobs, owner, cur) }
+  debug_assert(sched.tick(true, 5000L, 1, cur, db, jobs, owner, run), "first pass")
+  cur = AIP_NOW + 5000L
+  debug_assert(!sched.tick(true, 5000L, 1, cur, db, jobs, owner, run), "nothing written: no pass")
+  aip_external(d + "/stillfail.db", "UPDATE sessions SET last_active_at = 1 WHERE key = 'target'; UPDATE sessions SET running = 0 WHERE key = 'target';", 9101L)
+  cur = AIP_NOW + 7000L
+  debug_assert(sched.wait_delay_ms(true, 5000L, cur) == 3000L, "the next look in 3 s")
+  debug_assert(!sched.tick(true, 5000L, 1, cur, db, jobs, owner, run), "before the look: no pass")
+  cur = AIP_NOW + 10000L
+  debug_assert(sched.tick(true, 5000L, 1, cur, db, jobs, owner, run), "the look tells the write: a pass")
+  debug_assert(abp_count(db, "SELECT COUNT(*) AS n FROM sessions WHERE key='target' AND archived_by='auto'") == 1L, "target archived")
+  debug_assert(aip_archived(db) == 1L, "only target")
+  debug_assert(sched.fires == 2 && sched.probe_token is Some(_), "armed again after it")
+  cur = AIP_NOW + 15000L
+  debug_assert(!sched.tick(true, 5000L, 1, cur, db, jobs, owner, run), "quiet again")
+  timer.stop()
+  db.close()
+}
+
+test "autoarchive-idle-probe: T2b a write landing while the pass runs is told by the next look" (w : World) {
+  station_sys::set_world(w)
+  if station_sys::os_name() == "win32" { return }
+  let d = scratch("aip-t2b")
+  let db = aip_store(d)
+  aip_seed(db, "target", AIP_NOW - 1000L, 1)
+  let jobs = abp_jobs(d)
+  let owner = wt_test_owner(d)
+  let timer = AutoArchiveTimer::new()
+  let sched = AutoArchiveSchedule::new(AIP_NOW)
+  let mut cur = AIP_NOW
+  let mut write_in_pass = true
+  let run = fn() -> (Option[Int64], Array[String], Bool) {
+    let next = aip_fire(db, timer, jobs, owner, cur)
+    // (the pass read the store and archived nothing; then another process makes target archivable)
+    if write_in_pass {
+      write_in_pass = false
+      debug_assert(aip_archived(db) == 0L, "nothing archived by the racing pass")
+      aip_external(d + "/stillfail.db", "UPDATE sessions SET last_active_at = 1, running = 0 WHERE key = 'target';", 9102L)
+    }
+    next
+  }
+  debug_assert(sched.tick(true, 5000L, 1, cur, db, jobs, owner, run), "first pass")
+  debug_assert(sched.probe_token is Some(_), "armed")
+  cur = AIP_NOW + 5000L
+  debug_assert(sched.tick(true, 5000L, 1, cur, db, jobs, owner, run), "the write in the pass is told at the next look")
+  debug_assert(aip_archived(db) == 1L, "target archived")
+  timer.stop()
+  db.close()
+}
+
+test "autoarchive-idle-probe: T3 a config read again, turned off and on, and the 500 ms interval" (w : World) {
+  station_sys::set_world(w)
+  let ai = ArchiveInterval::new()
+  debug_assert(ai.get(1, Some("a"), fn() -> Double { 1.0 }) == 5000L && ai.rev == 1, "first read")
+  debug_assert(ai.get(1, Some("a"), fn() -> Double { panic("not read again") }) == 5000L && ai.rev == 1, "same stamp: kept")
+  debug_assert(ai.get(1, Some("b"), fn() -> Double { 0.5 }) == 5000L && ai.rev == 2, "edited: read again, same interval")
+  debug_assert(ai.get(2, Some("b"), fn() -> Double { 0.0 }) == -1L && ai.rev == 3, "turned off")
+  let d = scratch("aip-t3")
+  let db = aip_store(d)
+  let jobs = abp_jobs(d)
+  let owner = wt_test_owner(d)
+  let sched = AutoArchiveSchedule::new(AIP_NOW)
+  let run = fn() -> (Option[Int64], Array[String], Bool) { (Some(AUTO_ARCHIVE_IDLE_MS), [], false) }
+  debug_assert(sched.tick(true, 5000L, 1, AIP_NOW, db, jobs, owner, run), "first pass")
+  debug_assert(!sched.tick(true, 5000L, 1, AIP_NOW + 5000L, db, jobs, owner, run), "idle")
+  debug_assert(sched.tick(true, 5000L, 2, AIP_NOW + 7000L, db, jobs, owner, run), "config read again: a pass at once")
+  debug_assert(sched.probe_token is Some(_) && sched.next_at == AIP_NOW + 7000L + AUTO_ARCHIVE_IDLE_MS, "idle again from there")
+  debug_assert(!sched.tick(true, -1L, 3, AIP_NOW + 8000L, db, jobs, owner, run), "turned off: no pass")
+  debug_assert(sched.probe_token is None && sched.wait_delay_ms(true, -1L, AIP_NOW + 8000L) == -1L, "no look, no wait")
+  debug_assert(sched.tick(true, 5000L, 4, AIP_NOW + 9000L, db, jobs, owner, run), "turned on again: a pass at once")
+  debug_assert(sched.fires == 3, "three passes: " + sched.fires.to_string())
+  // (not serving: nothing runs, nothing is waited on)
+  debug_assert(!sched.tick(false, 5000L, 4, AIP_NOW + 700000L, db, jobs, owner, run) && sched.wait_delay_ms(false, 5000L, AIP_NOW + 700000L) == -1L, "not serving")
+  // The 500 ms interval never skips a pass.
+  let fast = AutoArchiveSchedule::new(AIP_NOW)
+  for i in 0..<20 {
+    let t = AIP_NOW + i.to_int64() * 500L
+    debug_assert(fast.tick(true, 500L, 1, t, db, jobs, owner, run), "a pass every 500 ms: " + i.to_string())
+    debug_assert(fast.probe_token is None && fast.wait_delay_ms(true, 500L, t) == 500L, "no look at 500 ms")
+  }
+  debug_assert(fast.fires == 20 && fast.probes == 0, "20 passes")
+  db.close()
+}
+
+test "autoarchive-idle-probe: T4 a pass with more to do and a prep's end run as before" (w : World) {
+  station_sys::set_world(w)
+  let d = scratch("aip-t4")
+  let db = aip_store(d)
+  for i in 0..<12 { aip_seed(db, "idle-" + i.to_string(), 1L, 0) }
+  let jobs = abp_jobs(d)
+  let owner = wt_test_owner(d)
+  let timer = AutoArchiveTimer::new()
+  let sched = AutoArchiveSchedule::new(AIP_NOW)
+  let mut cur = AIP_NOW
+  let run = fn() -> (Option[Int64], Array[String], Bool) { aip_fire(db, timer, jobs, owner, cur) }
+  debug_assert(sched.tick(true, 5000L, 1, cur, db, jobs, owner, run), "first pass")
+  debug_assert(aip_archived(db) == AUTO_ARCHIVE_PER_PASS.to_int64(), "8 archived")
+  debug_assert(sched.next_at == AIP_NOW + AUTO_ARCHIVE_CONTINUE_MS && sched.probe_token is None, "more: 5 s, no look")
+  cur = AIP_NOW + AUTO_ARCHIVE_CONTINUE_MS
+  debug_assert(sched.tick(true, 5000L, 1, cur, db, jobs, owner, run), "second pass")
+  debug_assert(aip_archived(db) == 12L, "all 12 archived")
+  debug_assert(sched.next_at == cur + AUTO_ARCHIVE_IDLE_MS && sched.probe_token is Some(_), "drained: idle, armed")
+  // A prep's end with no pass waiting on it leaves the schedule as it was.
+  sched.on_bindings_gen(timer, cur + 1000L)
+  debug_assert(sched.next_at == cur + AUTO_ARCHIVE_IDLE_MS && sched.probe_token is Some(_), "untouched")
+  // One a pass waits on runs it at once.
+  timer.prep_in_flight = true
+  sched.on_bindings_gen(timer, cur + 1000L)
+  debug_assert(sched.next_at == cur + 1000L && sched.probe_token is None, "a pass at once, no stale look")
+  debug_assert(sched.wait_delay_ms(true, 5000L, cur + 1000L) == 0L, "due now")
+  debug_assert(sched.tick(true, 5000L, 1, cur + 1000L, db, jobs, owner, run), "it runs")
+  timer.stop()
+  db.close()
+}
+
+test "autoarchive-idle-probe: T5 the clock gone back looks again, a store with no stamp runs every 5 s" (w : World) {
+  station_sys::set_world(w)
+  let d = scratch("aip-t5")
+  let db = aip_store(d)
+  let jobs = abp_jobs(d)
+  let owner = wt_test_owner(d)
+  let sched = AutoArchiveSchedule::new(AIP_NOW)
+  let run = fn() -> (Option[Int64], Array[String], Bool) { (Some(AUTO_ARCHIVE_IDLE_MS), [], false) }
+  debug_assert(sched.tick(true, 5000L, 1, AIP_NOW, db, jobs, owner, run), "first pass")
+  let back = AIP_NOW - 3600000L
+  debug_assert(sched.tick(true, 5000L, 1, back, db, jobs, owner, run), "an hour back: a pass at once")
+  debug_assert(sched.probe_armed_at == back && sched.probe_at == back + 5000L && sched.next_at == back + AUTO_ARCHIVE_IDLE_MS, "armed on the new clock")
+  debug_assert(!sched.tick(true, 5000L, 1, back + 5000L, db, jobs, owner, run), "quiet after")
+  db.close()
+  let mem = match sql_db::Db::create(":memory:") { Ok(x) => x; Err(e) => panic(e.message) }
+  debug_assert(mem.external_write_token() is None, "no stamp")
+  let ms = AutoArchiveSchedule::new(AIP_NOW)
+  for i in 0..<11 {
+    let t = AIP_NOW + i.to_int64() * 5000L
+    debug_assert(ms.tick(true, 5000L, 1, t, mem, jobs, owner, run), "a pass every 5 s: " + i.to_string())
+    debug_assert(ms.probe_token is None && ms.next_at == t + 5000L, "never idle without a stamp")
+  }
+  debug_assert(ms.fires == 11 && ms.probes == 0, "11 passes")
+  mem.close()
+}
+
+test "autoarchive-idle-probe: T6 a burst of wakes before the look runs nothing and looks at nothing" (w : World) {
+  station_sys::set_world(w)
+  let d = scratch("aip-t6")
+  let db = aip_store(d)
+  let jobs = abp_jobs(d)
+  let owner = wt_test_owner(d)
+  let sched = AutoArchiveSchedule::new(AIP_NOW)
+  let run = fn() -> (Option[Int64], Array[String], Bool) { (Some(AUTO_ARCHIVE_IDLE_MS), [], false) }
+  debug_assert(sched.tick(true, 5000L, 1, AIP_NOW, db, jobs, owner, run), "first pass")
+  let mark = db.meter_mark()
+  for i in 0..<1000 {
+    let t = AIP_NOW + 1L + i.to_int64() * 4998L / 999L
+    debug_assert(!sched.tick(true, 5000L, 1, t, db, jobs, owner, run), "no pass")
+    debug_assert(sched.wait_delay_ms(true, 5000L, t) == AIP_NOW + 5000L - t, "counts down to the look")
+  }
+  debug_assert(sched.fires == 1 && sched.probes == 0, "no look: " + sched.probes.to_string())
+  debug_assert(aip_ran(db, mark) == 0, "no SQL")
+  db.close()
+}
+
+fn aip_archived_key(db : sql_db::Db, key : String) -> Bool {
+  match db.first("SELECT 1 AS n FROM sessions WHERE key = ?1 AND archived_by = 'auto'", [base_codec::json_str(key)]) {
+    Ok(Some(_)) => true
+    _ => false
+  }
+}
+
+test "autoarchive-idle-probe: T7 a room let go with no write runs the pass at the next wake, another's at none" (w : World) {
+  station_sys::set_world(w)
+  if station_sys::os_name() == "win32" { return }
+  let d = scratch("aip-t7")
+  let db = aip_store(d)
+  // (a conversation of two, both brought back and being restored, as an unarchive leaves them; and another session)
+  aip_seed(db, "anchor", AIP_NOW - 1000L, 0)
+  aip_seed(db, "member", AIP_NOW - 1000L, 0)
+  aip_seed(db, "other", AIP_NOW - 1000L, 0)
+  debug_assert(db.run("UPDATE sessions SET conv = 'anchor' WHERE key = 'member'", []).is_ok(), "conversation")
+  let jobs = abp_jobs(d)
+  let owner = wt_test_owner(d)
+  let timer = AutoArchiveTimer::new()
+  let sched = AutoArchiveSchedule::new(AIP_NOW)
+  let mut cur = AIP_NOW
+  let run = fn() -> (Option[Int64], Array[String], Bool) { aip_fire(db, timer, jobs, owner, cur) }
+  debug_assert(sched.tick(true, 5000L, 1, cur, db, jobs, owner, run), "first pass")
+  debug_assert(owner.rooms.start_restore("anchor") && owner.rooms.start_restore("member") && owner.rooms.start_restore("other"), "restoring")
+  aip_external(d + "/stillfail.db", "UPDATE sessions SET last_active_at = 1, shown_at = 1 WHERE key IN ('anchor', 'member');", 9171L)
+  cur = AIP_NOW + 5000L
+  debug_assert(sched.tick(true, 5000L, 1, cur, db, jobs, owner, run), "the write runs the pass")
+  debug_assert(aip_archived(db) == 0L, "held: nothing archived")
+  debug_assert(sched.probe_token is Some(_) && sched.next_at == cur + AUTO_ARCHIVE_IDLE_MS, "idle, armed")
+  // (the pass stops at the first member held: that one is kept as held back)
+  debug_assert(sched.mem_wait_keys.length() == 1, "one member kept as held back")
+  let first = sched.mem_wait_keys[0]
+  let second = if first == "anchor" { "member" } else { "anchor" }
+  debug_assert(first == "anchor" || first == "member", "a member kept: " + first)
+  // Another's room let go: one wake, no pass, no SQL.
+  owner.rooms.end("other")
+  cur = AIP_NOW + 6000L
+  debug_assert(sched.wait_delay_ms(true, 5000L, cur, release_gen=Some(owner.rooms.release_gen())) == 0L, "woken by the release")
+  let m1 = db.meter_mark()
+  debug_assert(!sched.tick(true, 5000L, 1, cur, db, jobs, owner, run), "another's room: no pass")
+  debug_assert(aip_ran(db, m1) == 0, "no SQL for another's room")
+  debug_assert(sched.wait_delay_ms(true, 5000L, cur, release_gen=Some(owner.rooms.release_gen())) == 4000L, "back to the next look")
+  cur = AIP_NOW + 10000L
+  let m2 = db.meter_mark()
+  debug_assert(!sched.tick(true, 5000L, 1, cur, db, jobs, owner, run), "still held at the look: no pass")
+  debug_assert(aip_ran(db, m2) == 0, "no SQL at the look")
+  // That member's room let go, with no write: the next wake runs the pass, which finds the other still held.
+  owner.rooms.end(first)
+  cur = AIP_NOW + 11000L
+  debug_assert(sched.wait_delay_ms(true, 5000L, cur, release_gen=Some(owner.rooms.release_gen())) == 0L, "woken at once")
+  debug_assert(sched.tick(true, 5000L, 1, cur, db, jobs, owner, run), "a pass at once")
+  debug_assert(aip_archived(db) == 0L && sched.mem_wait_keys.length() == 1 && sched.mem_wait_keys[0] == second, "the other still held")
+  owner.rooms.end(second)
+  cur = AIP_NOW + 11500L
+  debug_assert(sched.tick(true, 5000L, 1, cur, db, jobs, owner, run), "a pass at once again")
+  debug_assert(aip_archived_key(db, "anchor") && aip_archived_key(db, "member") && !aip_archived_key(db, "other"), "the conversation archived whole")
+  debug_assert(sched.mem_wait_keys.length() == 0, "nothing held back")
+  // A room let go while the pass runs, after it looked: told as the pass ends, a pass at once.
+  aip_seed(db, "late", 1L, 0)
+  debug_assert(owner.rooms.start_restore("late"), "late restoring")
+  let mid = fn() -> (Option[Int64], Array[String], Bool) {
+    let out = aip_fire(db, timer, jobs, owner, cur)
+    owner.rooms.end("late")
+    out
+  }
+  cur = AIP_NOW + 12000L
+  debug_assert(sched.tick(true, 5000L, 2, cur, db, jobs, owner, mid), "config read again: a pass")
+  debug_assert(!aip_archived_key(db, "late") && sched.next_at == cur && sched.probe_token is None, "let go during the pass: due at once")
+  debug_assert(sched.tick(true, 5000L, 2, cur, db, jobs, owner, run), "the pass again")
+  debug_assert(aip_archived_key(db, "late"), "late archived")
+  timer.stop()
+  db.close()
+}
+
+test "autoarchive-idle-probe: T8 a turn's end is told at the next look; a prep failed or not begun tries again in 5 s" (w : World) {
+  station_sys::set_world(w)
+  let d = scratch("aip-t8")
+  let db = aip_store(d)
+  aip_seed(db, "busy-old", 1L, 0)
+  let jobs = abp_jobs(d)
+  let owner = wt_test_owner(d)
+  owner.active.set("busy-old", nac_fake_running("cc", "busy-old", 1L))
+  let timer = AutoArchiveTimer::new()
+  let sched = AutoArchiveSchedule::new(AIP_NOW)
+  let mut cur = AIP_NOW
+  let run = fn() -> (Option[Int64], Array[String], Bool) { aip_fire(db, timer, jobs, owner, cur) }
+  debug_assert(sched.tick(true, 5000L, 1, cur, db, jobs, owner, run), "first pass")
+  debug_assert(!aip_archived_key(db, "busy-old") && sched.mem_wait_keys.length() == 1, "a turn holds it back")
+  cur = AIP_NOW + 5000L
+  debug_assert(!sched.tick(true, 5000L, 1, cur, db, jobs, owner, run), "still busy at the look")
+  let _ = owner.active.remove("busy-old")
+  cur = AIP_NOW + 7000L
+  debug_assert(!sched.tick(true, 5000L, 1, cur, db, jobs, owner, run), "before the look: nothing")
+  cur = AIP_NOW + 10000L
+  let m = db.meter_mark()
+  debug_assert(sched.tick(true, 5000L, 1, cur, db, jobs, owner, run), "the look tells the turn's end: a pass")
+  debug_assert(aip_ran(db, m) > 0 && aip_archived_key(db, "busy-old"), "archived")
+  // A prep the pass needs that could not begin: again in 5 s.
+  aal_seed_long_thread(db, 31L, 150)
+  let t2 = AutoArchiveTimer::new()
+  t2.fire(db, jobs, owner, 1.0, AIP_NOW, fn(_c : host_runtime::CancelToken) -> Bool { false })
+  debug_assert(!t2.prep_in_flight && t2.next_delay_ms == Some(AUTO_ARCHIVE_CONTINUE_MS), "prep not begun: 5 s")
+  // A prep the pass waited on failed: again within 5 s, never the idle wait; one no pass waited on moves nothing.
+  let s2 = AutoArchiveSchedule::new(AIP_NOW)
+  s2.next_at = AIP_NOW + AUTO_ARCHIVE_IDLE_MS
+  s2.probe_token = Some(("k", 0))
+  t2.prep_in_flight = false
+  s2.on_bindings_failed(t2, AIP_NOW + 1000L, 5000L)
+  debug_assert(s2.next_at == AIP_NOW + AUTO_ARCHIVE_IDLE_MS && s2.probe_token is Some(_), "no pass waited: untouched")
+  t2.prep_in_flight = true
+  s2.on_bindings_failed(t2, AIP_NOW + 1000L, 5000L)
+  debug_assert(!t2.prep_in_flight && s2.next_at == AIP_NOW + 6000L && s2.probe_token is None, "failed: again in 5 s")
+  timer.stop()
+  t2.stop()
+  db.close()
+}

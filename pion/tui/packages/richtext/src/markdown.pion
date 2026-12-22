@@ -49,7 +49,9 @@ fn Context::inline(self : Context, node : codec::Json, out : Array[Span], ink : 
     "a" => { link = string(field(attrs, "href")); current = widgets::style(theme.accent, ink.bg, ink.attrs | 8) }
     "img" => {
       link = string(field(attrs, "src"))
-      words = "［" + string(field(attrs, "alt")) + "］"
+      let open = "［" // non-ui: glyph
+      let close = "］" // non-ui: glyph
+      words = open + string(field(attrs, "alt")) + close
       current = widgets::style(theme.accent, ink.bg, ink.attrs | 8)
     }
     "code" => {

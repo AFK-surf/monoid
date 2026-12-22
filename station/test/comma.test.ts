@@ -604,6 +604,7 @@ test("CommaSurface.ask cancels its timeout timer immediately when answered or cl
     // 1. Answered via response frame: long timeout must be scheduled then cleared immediately.
     let respond!: () => void;
     (surface as any).socket_ = {
+      readyState: 1,
       send: (raw: string) => {
         const f = JSON.parse(raw);
         respond = () => (surface as any).frame((surface as any).socket_, { type: "response", id: f.id, result: { ok: true } }, () => {});
@@ -618,7 +619,7 @@ test("CommaSurface.ask cancels its timeout timer immediately when answered or cl
     assert.equal(activeLong.size, 0, "answering ask() must cancel its pending timeout timer");
 
     // 2. Rejected via closed(): long timeout must also be cleared immediately.
-    (surface as any).socket_ = { send: () => {} };
+    (surface as any).socket_ = { readyState: 1, send: () => {} };
     const p2 = (surface as any).ask("task.post", { text: "bye" }, 60_000);
     await settle();
     assert.equal(activeLong.size, 1, "pending ask() should hold one timeout timer before close");
@@ -628,7 +629,7 @@ test("CommaSurface.ask cancels its timeout timer immediately when answered or cl
     assert.equal(activeLong.size, 0, "closed() rejecting ask() must cancel its pending timeout timer");
 
     // 3. Unanswered request still rejects when its timeout expires.
-    (surface as any).socket_ = { send: () => {} };
+    (surface as any).socket_ = { readyState: 1, send: () => {} };
     await assert.rejects(() => (surface as any).ask("task.post", { text: "late" }, 20), /Comma did not answer task\.post in time/);
   } finally {
     globalThis.setTimeout = realSetTimeout;
@@ -718,7 +719,7 @@ test("Comma memory overlay: validTaskMemory, persistence in CommaTasks, host rea
     assert.ok(opts.instructions.includes("HOST_SAFETY_RULE"));
     assert.ok(opts.instructions.includes("HOST_MACHINE_MEM"));
     assert.ok(!opts.instructions.includes("HOST_PERSON_MEM"));
-    assert.ok(opts.instructions.includes("strictly read-only in a Comma Task"));
+    assert.ok(opts.instructions.includes("read-only in a Comma Task"));
     assert.ok(!opts.instructions.includes("Route memory into four layers"));
     assert.ok(!opts.instructions.includes("project_manage"));
 
@@ -727,9 +728,9 @@ test("Comma memory overlay: validTaskMemory, persistence in CommaTasks, host rea
     assert.ok(emptyInstr.includes(`<memory path="${memoryPath}">\nHOST_KEEP_ME\n</memory>`));
     assert.ok(!emptyInstr.includes("\n\n<comma-memory>\n") && !emptyInstr.includes("</comma-memory>"));
     assert.ok(!emptyInstr.includes("Route memory into four layers"));
-    assert.ok(emptyInstr.includes("strictly read-only in a Comma Task"));
+    assert.ok(emptyInstr.includes("read-only in a Comma Task"));
 
-    // Personal Comma / omitted start.memory still enters read-only overlay mode (skips <person-memory> & PROJECTS_BLOCK).
+    // Personal Comma / omitted start.memory still enters read-only overlay mode (skips <person-memory>).
     const omittedWs = join(dir, "omitted-ws");
     mkdirSync(omittedWs, { recursive: true });
     const omittedRow = { key: omittedKey, workspace: omittedWs, token: "tok2", cwd: null };
@@ -740,13 +741,13 @@ test("Comma memory overlay: validTaskMemory, persistence in CommaTasks, host rea
     assert.ok(existsSync(join(omittedWs, ".agents", "skills", "team-secret")));
     const omittedOpts = await openOptions(omittedRow, profile, deps, omittedMem, "alice@example.com");
     assert.equal(omittedOpts.skills, join(agentHome, "skills"));
-    assert.ok(omittedOpts.instructions.includes("strictly read-only in a Comma Task"));
+    assert.ok(omittedOpts.instructions.includes("read-only in a Comma Task"));
     assert.ok(!omittedOpts.instructions.includes("\n\n<comma-memory>\n") && !omittedOpts.instructions.includes("</comma-memory>"));
     assert.ok(!omittedOpts.instructions.includes("Route memory into four layers"));
     assert.ok(!omittedOpts.instructions.includes("project_manage"));
     assert.ok(!omittedOpts.instructions.includes("HOST_PERSON_MEM"));
 
-    // Normal non-Comma session keeps four-layer memory, <person-memory>, and PROJECTS_BLOCK.
+    // Normal non-Comma session keeps four-layer memory and <person-memory>.
     const normalWs = join(dir, "normal-ws");
     mkdirSync(normalWs, { recursive: true });
     const normalRow = { key: "ember:CHAT:1.0", workspace: normalWs, token: "tok3", cwd: null };
@@ -754,7 +755,7 @@ test("Comma memory overlay: validTaskMemory, persistence in CommaTasks, host rea
     assert.ok(normalMem.includes("HOST_PERSON_MEM"));
     const normalOpts = await openOptions(normalRow, profile, deps, normalMem, "alice@example.com");
     assert.ok(normalOpts.instructions.includes("Route memory into four layers"));
-    assert.ok(normalOpts.instructions.includes("project_manage"));
+    assert.ok(!normalOpts.instructions.includes("project_manage"));
     assert.ok(normalOpts.instructions.includes("HOST_PERSON_MEM"));
 
     // skill_read & search allow workspace skills and memory/skill kinds for Comma Tasks.

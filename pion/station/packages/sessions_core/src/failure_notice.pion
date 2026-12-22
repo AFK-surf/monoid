@@ -1,0 +1,13 @@
+// Failure notices keep the raw provider message after a blank line. Quota details
+// can change on every automatic retry while the visible reason stays the same.
+pub fn same_failure_notice(text : String, key : String, previous : String, previous_key : String) -> Bool {
+  match key {
+    "station.notice.rateLimit" | "station.notice.modelLimit" => {
+      text.split("\n\n")[0] == previous.split("\n\n")[0] ||
+      (key == "station.notice.rateLimit" && (previous_key == key ||
+        previous.starts_with("⚠️ 已达到额度或速率限制") || previous.starts_with("⚠️ Hit a usage or rate limit")))
+    }
+    "station.notice.overloaded" | "station.notice.networkRetrying" => previous_key == key || previous == text
+    _ => previous == text
+  }
+}

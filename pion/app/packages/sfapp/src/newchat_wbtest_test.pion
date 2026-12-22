@@ -292,9 +292,11 @@ test "a new chat: its station picked in the sheet, its model in the model's pane
     t.tap_text("Opus 5.5")
     if !(t.find("思考深度") is Some(_)) { panic("assertion failed at newchat_wbtest.mbt:281: expected true") }
     run_to_sheet_rest(t)
-    // (picked, made what it runs on: the panel closed, nothing to confirm)
+    // (picked, made what it runs on: confirm closes the panel)
     let (gx, gy) = collections::opt_unwrap(t.find_last("GPT-6"))
     t.tap(gx, gy)
+    t.draw()
+    t.click(.Button, label="确认")
     if !(!sf::presented_open_of(sf::last_presented())) { panic("assertion failed at newchat_wbtest.mbt:286: expected true") }
     if !(t.find("GPT-6") is Some(_)) { panic("assertion failed at newchat_wbtest.mbt:287: expected true") }
     // cancelled, it sinks back down

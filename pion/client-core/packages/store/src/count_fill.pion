@@ -1,0 +1,99 @@
+import "sql"
+import "base_codec"
+
+enum CountSource {
+  Running
+  ConnectRunning
+  ConnectActive
+  MovedListed
+  Tags
+  Workspace
+}
+
+fn CountSource::defs(self : CountSource, filling : Bool) -> Array[(String, String)] {
+  match self {
+    CountSource::ConnectRunning => connect_running_defs(filling)
+    CountSource::MovedListed => moved_listed_defs(filling)
+    CountSource::ConnectActive => connect_active_defs(filling)
+    CountSource::Running => run_count_defs(filling)
+    CountSource::Tags => tag_count_defs(filling)
+    CountSource::Workspace => workspace_count_defs(filling)
+  }
+}
+
+// Walk the primary key, including invisible rows so each step visits at most n rows.
+fn count_step(db : sql::Sql, n : Int, source : CountSource) -> sql::SqlResult[Bool] {
+  let (keys, cursor, table, slots, first) = match source {
+    CountSource::ConnectRunning => ("station, key", "session_connect_running_fill", "session", "?, ?", "station")
+    CountSource::MovedListed => ("station, session", "moved_listed_fill", "moved", "?, ?", "station")
+    CountSource::ConnectActive => ("station, key", "session_connect_active_fill", "session", "?, ?", "station")
+    CountSource::Running => ("station, archived, id", "chat_running_counts_fill", "chat", "?, ?, ?", "station")
+    CountSource::Tags => ("tag, archived, station, id", "chat_tag_counts_fill", "chat_tag", "?, ?, ?, ?", "tag")
+    CountSource::Workspace => (CHAT_WS_KEYS, "chat_ws_counts_fill", "chat_counts", "?,?,?,?,?,?,?", "station")
+  }
+  let params : Array[base_codec::Json] = match db.all("SELECT " + keys + " FROM " + cursor + " WHERE k = 1") {
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(rows) => if rows.length() == 0 { [] } else { rows[0] }
+  }
+  let lower = if params.length() == 0 { first + " >= ''" } else { "(" + keys + ") > (" + slots + ")" }
+  params.push(base_codec::json_int(n))
+  let page = " FROM " + table + " WHERE " + lower + " ORDER BY " + keys + " LIMIT ?"
+  let rows = match db.all("SELECT " + keys + page, params~) {
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(r) => r
+  }
+  if rows.length() > 0 {
+    let put = match source {
+      CountSource::ConnectRunning => connect_count_page(page)
+      CountSource::MovedListed => moved_listed_page(page)
+      CountSource::ConnectActive => connect_active_page(page)
+      CountSource::Workspace => if params.length() == 1 { CHAT_WS_FIRST } else { CHAT_WS_NEXT }
+      CountSource::Running =>
+      "INSERT INTO chat_running_counts SELECT station, 1 FROM (SELECT station, archived, id, state" + page + ") WHERE archived=0 AND state IS 'run' AND id<>'' ON CONFLICT DO UPDATE SET n=n+1"
+      CountSource::Tags =>
+      "INSERT INTO chat_tag_counts (station, tag, n) SELECT station, tag, 1 FROM (SELECT station, tag, archived, hidden, led" + page + ") WHERE archived = 0 AND hidden = 0 AND led = 0 ON CONFLICT(station, tag) DO UPDATE SET n = n + 1"
+    }
+    match db.run(put, params~) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      _ => ()
+    }
+  }
+  if rows.length() == n {
+    match db.run("INSERT OR REPLACE INTO " + cursor + " VALUES (1, " + slots + ")", params=rows[n - 1]) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      _ => return sql::SqlResult::Ok(true)
+    }
+  }
+  let fill = source.defs(true)
+  let whole = source.defs(false)
+  for i in 1..<fill.length() {
+    match db.exec("DROP TRIGGER " + fill[i].0) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      _ => ()
+    }
+  }
+  match db.exec("DROP TABLE " + cursor) {
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    _ => ()
+  }
+  for i in 1..<whole.length() {
+    match db.exec(whole[i].1) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      _ => ()
+    }
+  }
+  sql::SqlResult::Ok(false)
+}
+
+fn maint_counts(db : sql::Sql, b : Option[sql::Budget], n : Int, source : CountSource) -> MaintStepped {
+  let step = maint_stepped_of(maint_within(db, b, fn(d : sql::Sql) -> sql::SqlResult[Bool] { count_step(d, n, source) }), fn(more : Bool) -> Bool { more })
+  match step {
+    MaintStepped::More(false) => {
+      let name = source.defs(false)[0].0
+      db.verified_tables.remove(source.defs(true)[0].0)
+      db.verified_tables.set(name, true)
+    }
+    _ => ()
+  }
+  step
+}

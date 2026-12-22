@@ -1,0 +1,72 @@
+import "base_codec"
+
+test "typed usage recap extracts arrays and compares head and NaN safely" {
+  let raw = base_codec::json_obj([
+    ("year", base_codec::json_int(2026)),
+    ("reading", base_codec::json_bool(false)),
+    ("costText", base_codec::json_str("$14,820")),
+    ("dailyBars", base_codec::json_arr([base_codec::json_num(0.0), base_codec::json_num(0.5), base_codec::json_num(1.0)])),
+    ("monthlyBars", base_codec::json_arr([base_codec::json_num(0.25), base_codec::json_num(1.0)])),
+    ("models", base_codec::json_arr([
+      base_codec::json_obj([
+        ("title", base_codec::json_str("Opus 5.5")),
+        ("share", base_codec::json_num(0.48)),
+        ("costText", base_codec::json_str("$7,114")),
+        ("tokensText", base_codec::json_str("8.1B")),
+      ]),
+    ])),
+    ("topChats", base_codec::json_arr([
+      base_codec::json_obj([
+        ("title", base_codec::json_str("GPU Layout Engine")),
+        ("valueText", base_codec::json_str("$1,420")),
+        ("tokensText", base_codec::json_str("1.6B")),
+        ("costText", base_codec::json_str("$1,420")),
+      ]),
+    ])),
+  ])
+  let a = typed_usage_recap_from_base(raw)
+  let b = typed_usage_recap_from_base(raw)
+  if a.daily_bars.length() != 3 || a.monthly_bars.length() != 2 || a.models.length() != 1 || a.top_chats.length() != 1 {
+    panic("recap lengths")
+  }
+  if a.models[0].title != "Opus 5.5" || !bdouble_eq(a.models[0].share, 0.48) || a.top_chats[0].value_text != "$1,420" {
+    panic("recap fields")
+  }
+  if !typed_usage_recap_same(a, b) || !typed_view_same(TypedView::UsageRecap(a), TypedView::UsageRecap(b)) {
+    panic("recap same")
+  }
+  let head_expected = from_base(base_codec::json_obj([
+    ("year", base_codec::json_int(2026)),
+    ("reading", base_codec::json_bool(false)),
+    ("costText", base_codec::json_str("$14,820")),
+  ]))
+  if !bus_json_equal(a.head, head_expected) {
+    panic("recap head must omit dailyBars/monthlyBars/models/topChats")
+  }
+  let changed = typed_usage_recap_from_base(base_codec::json_obj([
+    ("year", base_codec::json_int(2026)),
+    ("reading", base_codec::json_bool(true)),
+    ("costText", base_codec::json_str("$14,820")),
+    ("dailyBars", base_codec::json_arr([base_codec::json_num(0.0), base_codec::json_num(0.5), base_codec::json_num(1.0)])),
+    ("monthlyBars", base_codec::json_arr([base_codec::json_num(0.25), base_codec::json_num(1.0)])),
+    ("models", base_codec::json_arr([
+      base_codec::json_obj([
+        ("title", base_codec::json_str("Opus 5.5")),
+        ("share", base_codec::json_num(0.48)),
+        ("costText", base_codec::json_str("$7,114")),
+        ("tokensText", base_codec::json_str("8.1B")),
+      ]),
+    ])),
+    ("topChats", base_codec::json_arr([
+      base_codec::json_obj([
+        ("title", base_codec::json_str("GPU Layout Engine")),
+        ("valueText", base_codec::json_str("$1,420")),
+        ("tokensText", base_codec::json_str("1.6B")),
+        ("costText", base_codec::json_str("$1,420")),
+      ]),
+    ])),
+  ]))
+  if typed_usage_recap_same(a, changed) {
+    panic("head change must differ")
+  }
+}

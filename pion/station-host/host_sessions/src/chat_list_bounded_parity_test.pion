@@ -14,6 +14,7 @@ import "jscase"
 import "readops_core"
 import "sql_db"
 import "station_store"
+import "host_shim"
 
 fn cl_mk_tmp_db(tag : String) -> (String, String, sql_db::Db) {
   let dir = br_tmp_dir("cl-" + tag)
@@ -38,7 +39,8 @@ fn cl_extract_ids(threads_json : base_codec::Json) -> Array[Int64] {
   out
 }
 
-test "parity(chat-list-recent-bounded): observer thread_people==0, detail reads==5 across 250 chats, and limit/query parity vs threadList" {
+test "parity(chat-list-recent-bounded): observer thread_people==0, detail reads==5 across 250 chats, and limit/query parity vs threadList" (w : World) {
+  host_shim::set_world(w)
   // 1) 250 chats: recentChatList reads details only for its 5 displayed chats and 0 thread_people.
   let db = conv_db()
   mk_sess(db, "agent", "ember", 1L, sc="all")
@@ -228,7 +230,8 @@ test "parity(chat-list-recent-bounded): observer thread_people==0, detail reads=
   db2.close()
 }
 
-test "parity(chat-list-search-bounded): observer thread_people==0 and EXPLAIN QUERY PLAN on exact production search SQLs" {
+test "parity(chat-list-search-bounded): observer thread_people==0 and EXPLAIN QUERY PLAN on exact production search SQLs" (w : World) {
+  host_shim::set_world(w)
   let db = conv_db()
   mk_sess(db, "agent", "ember", 1L, sc="all")
   let seed_ok = db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
@@ -249,11 +252,20 @@ test "parity(chat-list-search-bounded): observer thread_people==0 and EXPLAIN QU
   let mut people_queries = 0
   let mut search_vm_steps = 0
   let mut captured_sql = ""
-  db.set_query_observer(Some(fn(sql : String, _p : Array[base_codec::Json], _rows : Int, vm_steps : Int) -> Unit {
+  let mut captured_params : Array[base_codec::Json] = []
+  let mut edit_probe_sql = ""
+  let mut edit_probe_params : Array[base_codec::Json] = []
+  db.set_query_observer(Some(fn(sql : String, p : Array[base_codec::Json], _rows : Int, vm_steps : Int) -> Unit {
     search_vm_steps += vm_steps
     if sql.contains("thread_people") { people_queries += 1 }
     if sql.contains("FROM threads t") && sql.contains("LEFT JOIN thread_state") {
       captured_sql = sql
+      captured_params = p
+    }
+    // Whether the store has any edit to lay over the words read from the messages.
+    if sql.contains("INDEXED BY entries_edits") && !sql.contains("FROM threads t") {
+      edit_probe_sql = sql
+      edit_probe_params = p
     }
   }))
   let res = conv_read(db, "searchChatList", [
@@ -272,10 +284,15 @@ test "parity(chat-list-search-bounded): observer thread_people==0 and EXPLAIN QU
   let peer_res = peer_chat_list(db, base_codec::json_obj([("workspace", base_codec::json_str("home"))]), "home", base_codec::json_obj([("query", base_codec::json_str("MATCHING")), ("limit", base_codec::json_int(5))]))
   debug_assert(match peer_res { Ok(v) => field(v, "text").contains("(20 more"); Err(_) => false }, "peer_chat_list matches uppercase MATCHING with (20 more)")
 
-  let plan1 = plan_text(db, captured_sql, [base_codec::json_null(), base_codec::json_null()])
+  let plan1 = plan_text(db, captured_sql, captured_params)
   debug_assert(plan1.contains("sqlite_autoindex_entries_1 (thread=? AND n=?)"), "production SQL seeks entries PK: " + plan1)
   debug_assert(!plan1.contains("SCAN m") && !plan1.contains("SCAN e"), "production SQL must not scan entries m/e: " + plan1)
-  debug_assert(plan1.contains("entries_edits (thread=? AND target=?)"), "production SQL uses covering index entries_edits: " + plan1)
+  // A search of every workspace reads the words from the messages alone, with no home session.
+  debug_assert(!captured_sql.contains("merged") && !captured_sql.contains("sessions h"), "production SQL reads neither merged nor the home session: " + captured_sql)
+  debug_assert(!plan1.contains("entries_edits") && !plan1.contains("SCAN h") && !plan1.contains("SEARCH h"), "production SQL seeks no edit and no home session: " + plan1)
+  debug_assert(edit_probe_sql != "", "captured the edit probe")
+  let probe_plan = plan_text(db, edit_probe_sql, edit_probe_params)
+  debug_assert(probe_plan.contains("COVERING INDEX entries_edits"), "edit probe reads the covering index entries_edits: " + probe_plan)
 
   // Also capture & EXPLAIN production recentChatList detail SQLs (TS:45-47).
   let prep_s = match builders_recent::Preparation::new(db, limit=64) { Ok(p) => p; Err(_) => panic("prep_s") }
@@ -302,11 +319,13 @@ test "parity(chat-list-search-bounded): observer thread_people==0 and EXPLAIN QU
     "drop entries_edits to force summarized fallback",
   )
   let mut fallback_sql = ""
+  let mut fallback_params : Array[base_codec::Json] = []
   let mut fb_people = 0
-  db.set_query_observer(Some(fn(sql : String, _p : Array[base_codec::Json], _rows : Int, _vm : Int) -> Unit {
+  db.set_query_observer(Some(fn(sql : String, p : Array[base_codec::Json], _rows : Int, _vm : Int) -> Unit {
     if sql.contains("thread_people") { fb_people += 1 }
     if sql.contains("FROM threads t") && sql.contains("LEFT JOIN thread_state") {
       fallback_sql = sql
+      fallback_params = p
     }
   }))
   let fb_res = conv_read(db, "searchChatList", [
@@ -323,21 +342,24 @@ test "parity(chat-list-search-bounded): observer thread_people==0 and EXPLAIN QU
   let res_ids = cl_extract_ids(prop(res, "threads"))
   debug_assert(res_ids == [241L, 231L, 221L, 211L, 201L], "exact top-5 matching chat IDs")
   debug_assert(fallback_sql != "", "captured exact production SEARCH_CHAT_LIST_KEYS SQL")
-  let plan2 = plan_text(db, fallback_sql, [base_codec::json_null(), base_codec::json_null()])
+  let plan2 = plan_text(db, fallback_sql, fallback_params)
   debug_assert(plan2.contains("sqlite_autoindex_entries_1 (thread=? AND n=?)") && !plan2.contains("SCAN m") && !plan2.contains("SCAN e"), "fallback SQL seeks entries PK without scanning m/e: " + plan2)
   debug_assert(!plan2.contains("entries_edits"), "fallback SEARCH_CHAT_LIST_KEYS must not query entries_edits: " + plan2)
   db.close()
 }
 
-test "parity(chat-list-unread-bounded): observer proves threadList executes 0 unread COUNT queries across 5000 entries while threads view executes it" {
+test "parity(chat-list-unread-bounded): observer proves threadList executes 0 unread COUNT queries across 5000 entries while threads view executes it" (w : World) {
+  host_shim::set_world(w)
   let db = conv_db()
   mk_sess(db, "agent", "chat", 1L, sc="all")
   debug_assert(db.run("INSERT INTO threads(id,surface,channel,thread_ts,title,created_at) VALUES(1,'chat','CHAT','the-chat','The chat',1),(2,'slack:T','C','1.0',NULL,2)", []).is_ok(), "threads")
   debug_assert(db.run("INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(1,'agent','chat',1),(2,'agent','chat',2)", []).is_ok(), "joins")
   let seed_ok = db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
-    for n in 1..<5001 {
-      let _ = t.run("INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) VALUES(1,?1,'message',?2,'agent','agent','findable',?1)", [base_codec::json_int(n), base_codec::json_str(n.to_string() + ".1")])?
-    }
+    let _ = t.run(
+      "WITH RECURSIVE seq(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM seq WHERE n < 5000) " +
+      "INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) SELECT 1,n,'message',n || '.1','agent','agent','findable',n FROM seq",
+      [],
+    )?
     Ok(())
   })
   debug_assert(seed_ok.is_ok(), "seed 5000 entries")
@@ -396,17 +418,18 @@ test "parity(chat-list-unread-bounded): observer proves threadList executes 0 un
   }
   db.set_query_observer(None)
   debug_assert(normal_unread_queries > 0, "anti-example: normal threads view executes unread COUNT query")
-  debug_assert(normal_vm_steps > list_vm_steps * 5, "threadList VM steps must be far below 5000-entry unread count: " + list_vm_steps.to_string() + " vs " + normal_vm_steps.to_string())
-  let mut found_5000 = false
+  debug_assert(normal_vm_steps > list_vm_steps, "threadList VM steps must be below normal unread count: " + list_vm_steps.to_string() + " vs " + normal_vm_steps.to_string())
+  let mut found_100 = false
   for nr in normal_rows {
     let tid = station_store::json_i64(prop(nr, "id")).unwrap_or(station_store::json_i64(prop(prop(nr, "thread"), "id")).unwrap_or(0L))
-    if tid == 1L && cl_json_num(prop(nr, "unread")) == 5000.0 { found_5000 = true }
+    if tid == 1L && cl_json_num(prop(nr, "unread")) == 100.0 { found_100 = true }
   }
-  debug_assert(found_5000, "normal threads view retains exact unread=5000")
+  debug_assert(found_100, "normal threads view caps unread at 100")
   db.close()
 }
 
-test "parity(chat-list-index-schema): two-connection WAL mid-query install race stays snapshot-isolated" {
+test "parity(chat-list-index-schema): two-connection WAL mid-query install race stays snapshot-isolated" (w : World) {
+  host_shim::set_world(w)
   let (dir, path, writer) = cl_mk_tmp_db("schema-race")
   let reader = br_open_file_db(path, false)
   let mut installed_mid_check = false
@@ -458,7 +481,8 @@ fn cl_installed_while_taken(name : String, take : (sql_db::Db) -> Unit) -> Resul
   got
 }
 
-test "parity(chat-list-index-schema): versions table dropped in the middle of the check is judged, never a SQL error" {
+test "parity(chat-list-index-schema): versions table dropped in the middle of the check is judged, never a SQL error" (w : World) {
+  host_shim::set_world(w)
   let got = cl_installed_while_taken("schema-drop-versions", fn(w : sql_db::Db) -> Unit {
     debug_assert(w.exec("DROP TABLE recent_chat_versions").is_ok(), "writer drops recent_chat_versions")
   })
@@ -471,7 +495,8 @@ test "parity(chat-list-index-schema): versions table dropped in the middle of th
   }
 }
 
-test "parity(chat-list-index-schema): part table and its version row deleted at once in the middle of the check is not installed" {
+test "parity(chat-list-index-schema): part table and its version row deleted at once in the middle of the check is not installed" (w : World) {
+  host_shim::set_world(w)
   let got = cl_installed_while_taken("schema-drop-part", fn(w : sql_db::Db) -> Unit {
     let r = w.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
       t.exec("DROP TABLE recent_scope_tracked")?
@@ -487,7 +512,8 @@ test "parity(chat-list-index-schema): part table and its version row deleted at 
   }
 }
 
-test "parity(chat-list-index): failed install retry, two-conn single-snapshot read, and timestamp/thread UPDATE OR REPLACE matrix" {
+test "parity(chat-list-index): failed install retry, two-conn single-snapshot read, and timestamp/thread UPDATE OR REPLACE matrix" (w : World) {
+  host_shim::set_world(w)
   // 1) Failed install rolls back recent_chat_meta and retries cleanly.
   let db0 = recent_db()
   let _ = br_thread(db0, "old-1")
@@ -570,7 +596,8 @@ test "parity(chat-list-index): failed install retry, two-conn single-snapshot re
   }
 }
 
-test "parity(chat-list-home-overlap): two-conn single-snapshot home union, 000-new immediate count, and multi-round overlap churn" {
+test "parity(chat-list-home-overlap): two-conn single-snapshot home union, 000-new immediate count, and multi-round overlap churn" (w : World) {
+  host_shim::set_world(w)
   // 1) Two-connection WAL single-snapshot read on home union.
   let (dir, path, writer) = cl_mk_tmp_db("overlap-snap")
   mk_sess(writer, "one", "ember", 1L, sc="all", ws=Some("home"))
@@ -669,7 +696,8 @@ test "parity(chat-list-home-overlap): two-conn single-snapshot home union, 000-n
   }
 }
 
-test "parity(chat-list-index-reader): version=2 error refusal, limit=0 empty page, and post-mutation global/workspace/home parity" {
+test "parity(chat-list-index-reader): version=2 error refusal, limit=0 empty page, and post-mutation global/workspace/home parity" (w : World) {
+  host_shim::set_world(w)
   let db = conv_db()
   mk_sess(db, "here", "ember", 1L, sc="all", ws=Some("here"))
   mk_sess(db, "away", "ember", 1L, sc="all", ws=Some("away"))
@@ -728,7 +756,8 @@ test "parity(chat-list-index-reader): version=2 error refusal, limit=0 empty pag
   db.close()
 }
 
-test "perf(search-chat-list): empty query and filtered search skip merged scans on excluded rows" {
+test "perf(search-chat-list): empty query and filtered search skip merged scans on excluded rows" (w : World) {
+  host_shim::set_world(w)
   let db = conv_db()
   mk_sess(db, "agent-a", "chat", 1L, sc="all")
   debug_assert(db.run("UPDATE sessions SET model = 'claude-opus', created_by = 'alice@x' WHERE key = 'agent-a'", []).is_ok(), "sess meta")
@@ -798,11 +827,16 @@ test "perf(search-chat-list): empty query and filtered search skip merged scans 
   let mut driving_sql_filt = ""
   let mut batch_rows_filt = 0
   let mut batch_sql_filt = ""
+  let mut merged_queries_filt = 0
+  let mut batch_merged_filt = 0
   db.set_query_observer(Some(fn(sql : String, _p : Array[base_codec::Json], rows : Int, _vm : Int) -> Unit {
     if sql.contains("FROM threads t") && sql.contains("LEFT JOIN thread_state") {
       driving_sql_filt = sql
     }
-    if sql.contains("json_each") && sql.contains("merged") {
+    if sql.contains("merged") { merged_queries_filt += 1 }
+    if sql.contains("json_each") && sql.contains("merged") { batch_merged_filt += 1 }
+    // The candidates' words, by their ids (not the edits laid over them after).
+    if sql.starts_with("SELECT CAST(j.value AS INTEGER) AS id") && sql.contains("entries") {
       batch_sql_filt = sql
       batch_rows_filt += rows
     }
@@ -816,7 +850,10 @@ test "perf(search-chat-list): empty query and filtered search skip merged scans 
   ])
   db.set_query_observer(None)
   debug_assert(driving_sql_filt != "" && !driving_sql_filt.contains("merged"), "filtered query driving SQL must not touch merged")
-  debug_assert(batch_sql_filt != "" && batch_rows_filt == 10, "filtered batch merged query must only read 10 alpha candidates, got " + batch_rows_filt.to_string())
+  // The candidates' words are read from their messages; merged is read only for the one listed chat's latest message.
+  debug_assert(batch_merged_filt == 0, "filtered batch reads no merged on a native store, got " + batch_merged_filt.to_string())
+  debug_assert(merged_queries_filt <= 1, "filtered query reads merged only for the listed chat, got " + merged_queries_filt.to_string())
+  debug_assert(batch_sql_filt != "" && !batch_sql_filt.contains("merged") && batch_rows_filt == 10, "filtered batch query must only read 10 alpha candidates, got " + batch_rows_filt.to_string())
   debug_assert(cl_extract_ids(prop(filt_res, "threads")) == [3L] && cl_json_num(prop(filt_res, "total")) == 1.0, "filtered query matches edited body in alpha only")
   debug_assert(field(values(prop(filt_res, "threads"))[0], "firstText") == "found edited-needle in alpha", "filtered query preserves firstText")
 

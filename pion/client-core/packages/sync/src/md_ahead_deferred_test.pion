@@ -1,0 +1,222 @@
+// A history page applied names its thread for MdAhead and reads none of it: the thread is looked through by a later
+// `md_ahead_step`, one a step, and what is kept in the end is what looking it through at once kept.
+
+import "base_codec"
+import "effect"
+import "sql"
+import "sqlite_shell"
+import "store"
+
+let MDD_ST : String = "01ARZ3NDEKTSV4RRFFQ69G5FAV/st1"
+
+fn mdd_must(cond : Bool, msg : String) -> Unit {
+  if !cond { panic("md_ahead_deferred: " + msg) }
+}
+
+fn mdd_entry(th : Int, n : Int) -> base_codec::Json {
+  let agent = n % 2 == 0
+  base_codec::json_obj([
+    ("thread", base_codec::json_int(th)),
+    ("n", base_codec::json_int(n)),
+    ("kind", base_codec::json_str("message")),
+    ("ts", base_codec::json_str("m" + th.to_string() + "-" + n.to_string())),
+    ("authorKind", base_codec::json_str(if agent { "agent" } else { "person" })),
+    ("author", base_codec::json_str(if agent { "bot" } else { "lin" })),
+    ("at", base_codec::json_int(1000 + n)),
+    ("text", base_codec::json_str(if agent { "## Step " + n.to_string() + "\n\n- **item** of `" + th.to_string() + "`\n" } else { "look at " + n.to_string() })),
+  ])
+}
+
+fn mdd_body(th : Int, from : Int, to : Int) -> base_codec::Json {
+  let es : Array[base_codec::Json] = []
+  for n in from..=to { es.push(mdd_entry(th, n)) }
+  base_codec::json_obj([("last", base_codec::json_int(to)), ("entries", base_codec::json_arr(es))])
+}
+
+fn mdd_run(db : sql::Sql, q : String, params : Array[base_codec::Json]) -> Unit {
+  match db.run(q, params~) {
+    sql::SqlResult::Ok(_) => ()
+    sql::SqlResult::Err(e) => panic(q + ": " + e.message)
+  }
+}
+
+/// A core on its own database: threads 1..4 holding 60 entries each (odd ones unread from 31), thread 5 empty.
+fn mdd_core(rt : effect::Runtime, s : sqlite_shell::SqliteShell, name : String) -> ClientCore {
+  seed_empty_account(s, name)
+  let db = match store::open_account_db(s.sh, name) {
+    sql::SqlResult::Ok(h) => h.db
+    sql::SqlResult::Err(e) => panic("open " + name + ": " + e.message)
+  }
+  let core = ClientCore::new("01ARZ3NDEKTSV4RRFFQ69G5FAV", MDD_ST, rt, db, core_offline_transport(), fn() -> Unit {})
+  let _ = core.set_db_account_sub("u-mdd")
+  core.attach_station_transport(MDD_ST, FileStation::new().transport(), workspace="01ARZ3NDEKTSV4RRFFQ69G5FAV")
+  core.note_station_link(MDD_ST, ConnectionState::Connected)
+  let _ = core.history_link(MDD_ST)
+  mdd_run(db, "BEGIN", [])
+  for th in 1..=5 {
+    let held = th <= 4
+    mdd_run(
+      db,
+      "INSERT INTO thread (station, id, listed, last, read, unread, sort_at, created_at, json) VALUES (?, ?, 1, ?, ?, ?, 1, 1, '{}')",
+      [base_codec::json_str(MDD_ST), base_codec::json_int(th), base_codec::json_int(if held { 60 } else { 0 }), base_codec::json_int(if th % 2 == 1 { 30 } else { 60 }), base_codec::json_int(if th % 2 == 1 { 30 } else { 0 })],
+    )
+    if held {
+      for n in 1..=60 {
+        let raw = base_codec::json_stringify(split_entry(mdd_entry(th, n), n).0)
+        mdd_run(db, "INSERT INTO entry (station, thread, n, json) VALUES (?, ?, ?, ?)", [base_codec::json_str(MDD_ST), base_codec::json_int(th), base_codec::json_int(n), base_codec::json_str(raw)])
+      }
+    }
+  }
+  mdd_run(db, "COMMIT", [])
+  core
+}
+
+fn mdd_drain(rt : effect::Runtime, core : ClientCore) -> Unit {
+  while core.md_ahead_step() { }
+  let _ = rt.advance(HISTORY_FLUSH_MS + 10)
+}
+
+fn mdd_dump(db : sql::Sql, q : String) -> String {
+  let sb = StringBuilder::new()
+  match db.all(q) {
+    sql::SqlResult::Ok(rows) => {
+      for r in rows {
+        for c in r { sb.write_string(base_codec::json_stringify(c) + "\u{1}") }
+        sb.write_string("\n")
+      }
+    }
+    sql::SqlResult::Err(e) => panic(q + ": " + e.message)
+  }
+  sb.to_string()
+}
+
+/// How many of the statements run since `from` contain `part`.
+fn mdd_count(s : sqlite_shell::SqliteShell, from : Int, part : String) -> Int {
+  let mut n = 0
+  for i in from..<s.ran.length() { if s.ran[i].contains(part) { n += 1 } }
+  n
+}
+
+fn mdd_group() -> Array[(Int, TRead, base_codec::Json)] {
+  [
+    (1, TRead::After(60), mdd_body(1, 61, 64)),
+    (2, TRead::After(60), mdd_body(2, 61, 66)),
+    (3, TRead::After(55), mdd_body(3, 56, 60)),
+    (4, TRead::After(60), mdd_body(4, 61, 61)),
+    (5, TRead::Latest, mdd_body(5, 1, 50)),
+  ]
+}
+
+test "md_ahead deferred: a POST /batch answer and a single page read no thread's Markdown, only name it" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let core = mdd_core(rt, s, "mdd-answer")
+  let from = s.ran.length()
+  let _ = core.history_apply_entries_group(MDD_ST, mdd_group(), false)
+  mdd_must(mdd_count(s, from, "md_kept") == 0, "the answer asked md_kept")
+  mdd_must(mdd_count(s, from, "SELECT read, unread FROM thread") == 0, "the answer looked for where a chat opens")
+  // (the one comparison read of each multi-entry page, `put_page_rows`, is all of the entry reads)
+  mdd_must(mdd_count(s, from, "SELECT n, json FROM entry") == 4, "entry reads beyond the pages' comparisons")
+  mdd_must(core.md_ahead.remaining() == 0 && core.md_ahead.pending_threads_remaining() == 5 && core.md_ahead_has_work(), "all five named")
+  let one = s.ran.length()
+  mdd_must(core.md_ahead_step(), "more after the first thread")
+  mdd_must(core.md_ahead.pending_threads_remaining() == 4 && core.md_ahead.remaining() > 0, "a step looks through one thread")
+  mdd_must(mdd_count(s, one, "md_kept") == 1, "the step asked md_kept once")
+  mdd_drain(rt, core)
+  mdd_must(!core.md_ahead_has_work(), "drained")
+  let single = s.ran.length()
+  let _ = core.history_apply(MDD_ST, HistoryRead::Entries(2, TRead::After(66)), 200, mdd_body(2, 67, 70))
+  mdd_must(mdd_count(s, single, "md_kept") == 0 && mdd_count(s, single, "SELECT read, unread FROM thread") == 0, "GET page asked MdAhead's reads")
+  mdd_must(core.md_ahead.pending_threads_remaining() == 1 && core.md_ahead.remaining() == 0, "GET page names its thread")
+  core.stop()
+  core.db.close()
+  s.dispose()
+}
+
+test "md_ahead deferred: a thread named twice is looked through once, and a step gives way before reading it" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let core = mdd_core(rt, s, "mdd-dedup")
+  core.md_ahead_schedule_thread(MDD_ST, 2)
+  core.md_ahead_schedule_thread(MDD_ST, 2)
+  core.md_ahead_schedule_thread(MDD_ST, 4)
+  mdd_must(core.md_ahead.pending_threads_remaining() == 2 && core.md_ahead.pending_threads.length() == 2, "named once each")
+  let from = s.ran.length()
+  mdd_must(core.md_ahead_step(yield_now=fn() { true }), "giving way leaves the work")
+  mdd_must(s.ran.length() == from && core.md_ahead.pending_threads_remaining() == 2, "giving way read nothing")
+  mdd_must(core.md_ahead_step(), "thread 2 looked through")
+  mdd_must(core.md_ahead.remaining() > 0 && core.md_ahead.pending_threads_remaining() == 1, "thread 4 still named")
+  // (the replies queued go first; the next thread waits till they are read)
+  let queued = core.md_ahead.remaining()
+  let _ = core.md_ahead_step()
+  mdd_must(core.md_ahead.pending_threads_remaining() == 1 && core.md_ahead.remaining() < queued, "a step of replies looks through no thread")
+  mdd_drain(rt, core)
+  mdd_must(!core.md_ahead_has_work() && core.md_ahead.pending_threads.length() == 0, "drained and let go of")
+  core.stop()
+  core.db.close()
+  s.dispose()
+}
+
+test "md_ahead deferred: a chat forgotten, the queue reset and a workspace dropped leave no thread to look through" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let core = mdd_core(rt, s, "mdd-cancel")
+  core.md_ahead_schedule_thread(MDD_ST, 1)
+  core.md_ahead_schedule_thread(MDD_ST, 2)
+  core.md_ahead_cancel_chat(MDD_ST, 1)
+  mdd_must(core.md_ahead.pending_threads_remaining() == 1, "the forgotten chat is no longer named")
+  let _ = core.md_ahead_step()
+  mdd_must(core.md_ahead.pending_threads_remaining() == 0, "thread 2 taken")
+  for i in core.md_ahead.queue_head..<core.md_ahead.queue.length() {
+    mdd_must(core.md_ahead.queue[i].of_ != "t:1", "the forgotten chat was never looked through")
+  }
+  core.md_ahead_schedule_thread(MDD_ST, 3)
+  core.md_ahead_reset()
+  mdd_must(core.md_ahead.pending_threads_remaining() == 0 && !core.md_ahead_has_work(), "reset lets go of named threads")
+  core.md_ahead_schedule_thread(MDD_ST, 4)
+  core.drop_md_stores_for([MDD_ST])
+  mdd_must(core.md_ahead.pending_threads_remaining() == 0 && core.md_ahead.pending_threads.length() == 0, "a workspace dropped lets go of named threads")
+  core.stop()
+  core.db.close()
+  s.dispose()
+}
+
+test "md_ahead deferred: a page writing nothing names a thread only where this sweep has not warmed it" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let core = mdd_core(rt, s, "mdd-zero")
+  // (entries 56..60 of thread 2 are held as they come: the page writes nothing)
+  let _ = core.history_apply(MDD_ST, HistoryRead::Entries(2, TRead::After(55)), 200, mdd_body(2, 56, 60))
+  mdd_must(core.md_ahead.pending_threads_remaining() == 1, "not yet warmed: named")
+  mdd_drain(rt, core)
+  let _ = core.history_apply(MDD_ST, HistoryRead::Entries(2, TRead::After(55)), 200, mdd_body(2, 56, 60))
+  mdd_must(core.md_ahead.pending_threads_remaining() == 0 && !core.md_ahead_has_work(), "warmed and nothing written: not named")
+  let _ = core.history_apply(MDD_ST, HistoryRead::Entries(2, TRead::After(60)), 200, mdd_body(2, 61, 62))
+  mdd_must(core.md_ahead.pending_threads_remaining() == 1, "warmed but written: named")
+  core.stop()
+  core.db.close()
+  s.dispose()
+}
+
+test "md_ahead deferred: what is kept after draining is what looking each thread through at once kept" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let later = mdd_core(rt, s, "mdd-later")
+  let _ = later.history_apply_entries_group(MDD_ST, mdd_group(), false)
+  mdd_drain(rt, later)
+  // (the same pages put in without MdAhead, then each thread looked through at once, in the same order)
+  let now = mdd_core(rt, s, "mdd-now")
+  let _ = now.history_apply_entries_group(MDD_ST, mdd_group(), true)
+  for g in mdd_group() { now.md_ahead_thread(MDD_ST, g.0) }
+  mdd_drain(rt, now)
+  let entries = "SELECT station, thread, n, json FROM entry ORDER BY station, thread, n"
+  let kept = "SELECT station, key, of, size, json FROM md_kept ORDER BY station, key"
+  mdd_must(mdd_dump(later.db, entries) == mdd_dump(now.db, entries), "entries differ")
+  let k = mdd_dump(later.db, kept)
+  mdd_must(k.length() > 0 && k == mdd_dump(now.db, kept), "md_kept differs")
+  later.stop()
+  later.db.close()
+  now.stop()
+  now.db.close()
+  s.dispose()
+}

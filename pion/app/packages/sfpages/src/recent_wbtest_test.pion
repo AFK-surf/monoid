@@ -553,3 +553,94 @@ test "recent photos: silent prewarm populates photos before ＋ opens and skips 
   }
   recent_reset()
 }
+
+///|
+/// What the strip's instances say of their fades across in the last frame: (from its start, from its end), each
+/// negative where eased (View::fades' `smooth`), 0 none that way.
+fn strip_fades_across(t : ui::Tester) -> Array[(Double, Double)] {
+  collections::arr_filter_map(t.drawn_instances(), fn(i) { if i[57] != 0.0 || i[59] != 0.0 { Some((i[57], i[59])) } else { Option::None } })
+}
+
+///|
+test "recent photos: the strip fades eased towards an end a tile is cut at, none where its first stands whole" {
+  sf::set_words(sfbase::fill)
+  let tapped = []
+  let t = strip_tester(8, tapped, w=380.0, access=.Chosen)
+  // at its start: its end faded alone, eased
+  let rest = strip_fades_across(t)
+  if rest.is_empty() { panic("assertion failed: nothing faded towards its end at rest") }
+  if !(collections::arr_iter(rest).all(fn(f) { f.0 == 0.0 && f.1 < 0.0 })) { panic("assertion failed: at rest a fade at its start, or a linear one at its end") }
+  // dragged on to between its ends: both ends faded, each eased
+  strip_dragged(t, 300.0, 100.0)
+  let mid = strip_fades_across(t)
+  if !(collections::arr_iter(mid).any(fn(f) { f.0 < 0.0 })) { panic("assertion failed: its start not faded eased once a tile is cut there") }
+  if !(collections::arr_iter(mid).all(fn(f) { f.0 <= 0.0 && f.1 <= 0.0 })) { panic("assertion failed: a linear fade between its ends") }
+  recent_reset()
+}
+
+///|
+test "recent photos: revoking gallery access clears selected photos and hides the add button" {
+  recent_reset()
+  sf::set_words(sfbase::fill)
+  let src_obj = sfbase::made_source()
+  let gallery : Array[hostapi::GalleryPhoto] = []
+  for i in 1..=4 {
+    gallery.push(photo(i.to_int64(), recent_now - i.to_int64(), -1L, -1L))
+  }
+  let t = ui::Tester::new(
+    fn(c) { c.with_theme(sf::ui_theme(), fn() { ui::old_views_here(c) }) },
+    tree=fn(root) {
+      root.box(fn(v) {
+        recent_reads_node(v, src_obj)
+        recent_strip_node(v, fn(_) { })
+        v.show(fn() { recent.chosen.length() > 0 }, at_once=true, fn(a) { recent_adding_node(a, fn(_) { }, fn() { }, false) }, loc="src/sfpages/recent_wbtest_test.pion@stillfail")
+      }, loc="src/sfpages/recent_wbtest_test.pion@stillfail")
+      |> ignore
+    },
+    w=390.0,
+    h=844.0,
+    platform=2,
+    loc="src/sfpages/recent_wbtest_test.pion:572@stillfail",
+  )
+  t.gallery(gallery)
+  recent_opened()
+  t.draw()
+  t.draw()
+  if !(recent.photos.length() == 4) {
+    panic("expected 4 photos before selection, got \{recent.photos.length()}")
+  }
+  let corner = attach_block_corner(false)
+  let ring_center = recent_mark_in(corner) + recent_mark_side / 2.0
+  let (x1, y1) = strip_tile(1)
+  t.tap(x1 + recent_tile_w - ring_center, y1 + ring_center)
+  t.draw()
+  let add_label = sf::t("web-mobile.files.addCount", args=[("n", "1")])
+  if !(recent.chosen.length() == 1) {
+    panic("expected 1 selected photo before permission revocation")
+  }
+  if !(t.find(add_label) is Some(_)) {
+    panic("expected add button before permission revocation")
+  }
+
+  let host = hostapi::host()
+  let before = host.ga_access
+  host.ga_access = fn() { 0 }
+  t.gallery([], changed=true)
+  t.draw()
+  t.draw()
+  let photos_after = recent.photos.length()
+  let chosen_after = recent.chosen.length()
+  let stale_add = t.find(add_label) is Some(_)
+  host.ga_access = before
+  recent_reset()
+
+  if !(photos_after == 0) {
+    panic("expected recent photos to clear after permission revocation, got \{photos_after}")
+  }
+  if !(chosen_after == 0) {
+    panic("expected selected photos to clear after permission revocation, got \{chosen_after}")
+  }
+  if stale_add {
+    panic("add button must disappear once gallery access is revoked")
+  }
+}

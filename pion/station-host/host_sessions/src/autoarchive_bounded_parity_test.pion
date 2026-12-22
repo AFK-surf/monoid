@@ -66,7 +66,8 @@ fn abp_seed_job(db : sql_db::Db, id : String, session : String, state : String, 
   )
 }
 
-test "parity(autoarchive-jobs-bounded): AUTO_ARCHIVE_PER_PASS pacing with AUTO_ARCHIVE_CONTINUE_MS and bounded session_up_job_rows" {
+test "parity(autoarchive-jobs-bounded): AUTO_ARCHIVE_PER_PASS pacing with AUTO_ARCHIVE_CONTINUE_MS and bounded session_up_job_rows" (w : World) {
+  station_sys::set_world(w)
   // 1. Pacing: AUTO_ARCHIVE_PER_PASS + 3 idle sessions -> Pass 1 archives 8 & schedules 5000ms; Pass 2 drains 3 & returns to 600000ms.
   let data = scratch("abp-pacing")
   let db = wt_setup_db(data)
@@ -101,10 +102,12 @@ test "parity(autoarchive-jobs-bounded): AUTO_ARCHIVE_PER_PASS pacing with AUTO_A
     abp_seed_session(db2, "mine")
     abp_seed_job(db2, "mine-job", "mine", "running", None)
     let _ = db2.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
-      for i in 0..<other_n {
-        let k = "other-" + i.to_string()
-        let _ = t.run("INSERT INTO jobs(id,session_key,name,command,cwd,port,token,state,started_at,restarts,log,watch) VALUES(?1,?2,?1,'true','/',NULL,?1,'running',1,0,'/dev/null',0)", [base_codec::json_str(k), base_codec::json_str("s-" + i.to_string())])?
-      }
+      let _ = t.run(
+        "WITH RECURSIVE seq(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM seq WHERE i + 1 < ?1) " +
+        "INSERT INTO jobs(id,session_key,name,command,cwd,port,token,state,started_at,restarts,log,watch) " +
+        "SELECT 'other-' || i,'s-' || i,'other-' || i,'true','/',NULL,'other-' || i,'running',1,0,'/dev/null',0 FROM seq",
+        [base_codec::json_int(other_n)],
+      )?
       Ok(())
     })
     let mut up_steps = 0
@@ -112,7 +115,7 @@ test "parity(autoarchive-jobs-bounded): AUTO_ARCHIVE_PER_PASS pacing with AUTO_A
     db2.set_query_observer(Some(fn(sql : String, _p : Array[base_codec::Json], _rows : Int, st : Int) -> Unit {
       if sql.contains("session_up_job_rows") { saw_up = true; up_steps += st }
     }))
-    autoarchive_pass_with_days(db2, jobs2, owner2, 1.0, false, now)
+    autoarchive_pass_with_days(db2, jobs2, owner2, 1.0, now)
     db2.set_query_observer(None)
     debug_assert(saw_up, "queried session_up_job_rows")
     debug_assert(abp_count(db2, "SELECT COUNT(*) AS n FROM sessions WHERE key='mine' AND archived_at IS NULL") == 1L, "mine kept live")
@@ -124,7 +127,8 @@ test "parity(autoarchive-jobs-bounded): AUTO_ARCHIVE_PER_PASS pacing with AUTO_A
   debug_assert(steps_arr[1] <= steps_arr[0] + 15, "40 vs 400 other jobs O(1): " + steps_arr[0].to_string() + " vs " + steps_arr[1].to_string())
 }
 
-test "parity(autoarchive-mark-viewers & marks-bounded): 40 vs 400 viewer invariance, 5000-row <= 512 bound, 300-viewer agreement, own-thread hiding, and timer stop cancel" {
+test "parity(autoarchive-mark-viewers & marks-bounded): 40 vs 400 viewer invariance, 5000-row <= 512 bound, 300-viewer agreement, own-thread hiding, and timer stop cancel" (w : World) {
+  station_sys::set_world(w)
   // 1. 40 vs 400 unrelated viewers: pins & kept_chats visit count stays invariant (O(1))
   let pin_steps : Array[Int] = []
   let keep_steps : Array[Int] = []
@@ -138,11 +142,16 @@ test "parity(autoarchive-mark-viewers & marks-bounded): 40 vs 400 viewer invaria
     abp_seed_session(db, "mine")
     debug_assert(db.exec("INSERT INTO threads(id,surface,channel,thread_ts,created_at) VALUES(1,'chat','CHAT','own',1)").is_ok(), "own thread")
     let _ = db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
-      for i in 0..<viewers {
-        let v = base_codec::json_str("v" + i.to_string())
-        let _ = t.run("INSERT INTO pins(viewer,session,at) VALUES(?1,?2,1)", [v, base_codec::json_str("other-" + i.to_string())])?
-        let _ = t.run("INSERT INTO kept_chats(viewer,thread) VALUES(?1,?2)", [v, base_codec::json_int(10000 + i)])?
-      }
+      let _ = t.run(
+        "WITH RECURSIVE seq(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM seq WHERE i + 1 < ?1) " +
+        "INSERT INTO pins(viewer,session,at) SELECT 'v' || i,'other-' || i,1 FROM seq",
+        [base_codec::json_int(viewers)],
+      )?
+      let _ = t.run(
+        "WITH RECURSIVE seq(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM seq WHERE i + 1 < ?1) " +
+        "INSERT INTO kept_chats(viewer,thread) SELECT 'v' || i,10000 + i FROM seq",
+        [base_codec::json_int(viewers)],
+      )?
       let _ = t.run("INSERT INTO pins(viewer,session,at) VALUES('person','mine',1)", [])?
       let _ = t.run("INSERT INTO kept_chats(viewer,thread) VALUES('person',1)", [])?
       Ok(())
@@ -153,7 +162,7 @@ test "parity(autoarchive-mark-viewers & marks-bounded): 40 vs 400 viewer invaria
       if sql.contains("archive_pin_rows") { ps += st }
       if sql.contains("archive_keep_rows") { ks += st }
     }))
-    autoarchive_pass_with_days(db, jobs, owner, 1.0, false, 5L * 86400000L)
+    autoarchive_pass_with_days(db, jobs, owner, 1.0, 5L * 86400000L)
     db.set_query_observer(None)
     debug_assert(abp_count(db, "SELECT COUNT(*) AS n FROM sessions WHERE key='mine' AND archived_at IS NULL") == 1L, "pinned mine kept")
     debug_assert(abp_count(db, "SELECT COUNT(*) AS n FROM threads WHERE id=1 AND hidden_at IS NULL") == 1L, "kept own thread kept")
@@ -174,11 +183,16 @@ test "parity(autoarchive-mark-viewers & marks-bounded): 40 vs 400 viewer invaria
   abp_seed_session(db5, "live")
   debug_assert(db5.exec("INSERT INTO threads(id,surface,channel,thread_ts,created_at) VALUES(1,'chat','CHAT','kept-own',1),(2,'chat','CHAT','free-own',1)").is_ok(), "threads5")
   let _ = db5.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
-    for n in 0..<5000 {
-      let v = base_codec::json_str("viewer-" + (n % 40).to_string())
-      let _ = t.run("INSERT INTO pins(viewer,session,at) VALUES(?1,?2,1)", [v, base_codec::json_str("old-" + n.to_string())])?
-      let _ = t.run("INSERT INTO kept_chats(viewer,thread) VALUES(?1,?2)", [v, base_codec::json_int(n + 100)])?
-    }
+    let _ = t.run(
+      "WITH RECURSIVE seq(n) AS (SELECT 0 UNION ALL SELECT n + 1 FROM seq WHERE n + 1 < 5000) " +
+      "INSERT INTO pins(viewer,session,at) SELECT 'viewer-' || (n % 40),'old-' || n,1 FROM seq",
+      [],
+    )?
+    let _ = t.run(
+      "WITH RECURSIVE seq(n) AS (SELECT 0 UNION ALL SELECT n + 1 FROM seq WHERE n + 1 < 5000) " +
+      "INSERT INTO kept_chats(viewer,thread) SELECT 'viewer-' || (n % 40),n + 100 FROM seq",
+      [],
+    )?
     let _ = t.run("INSERT INTO pins(viewer,session,at) VALUES('viewer-39','live',1)", [])?
     let _ = t.run("INSERT INTO kept_chats(viewer,thread) VALUES('viewer-39',1)", [])?
     Ok(())
@@ -189,7 +203,7 @@ test "parity(autoarchive-mark-viewers & marks-bounded): 40 vs 400 viewer invaria
     if sql.contains("archive_pin_rows") { rows_pin += rows }
     if sql.contains("archive_keep_rows") { rows_keep += rows }
   }))
-  autoarchive_pass_with_days(db5, jobs5, owner5, 1.0, false, 5L * 86400000L)
+  autoarchive_pass_with_days(db5, jobs5, owner5, 1.0, 5L * 86400000L)
   db5.set_query_observer(None)
   debug_assert(rows_pin <= 512 && rows_keep <= 512, "5000-row marks rows bounded <= 512")
   debug_assert(abp_count(db5, "SELECT COUNT(*) AS n FROM sessions WHERE key='live' AND archived_at IS NULL") == 1L, "live pinned kept")
@@ -233,7 +247,8 @@ test "parity(autoarchive-mark-viewers & marks-bounded): 40 vs 400 viewer invaria
   db_s.close()
 }
 
-test "parity(autoarchive-unread-bounded): host_sessions unread_for_archive gating, reads_here, 7d hold, and single-snapshot WAL" {
+test "parity(autoarchive-unread-bounded): host_sessions unread_for_archive gating, reads_here, 7d hold, and single-snapshot WAL" (w : World) {
+  station_sys::set_world(w)
   let day : Int64 = 86400000L
   let data = scratch("abp-unread")
   debug_assert(station_sys::mkdir_p(data), "mkdir unread")
@@ -259,11 +274,11 @@ test "parity(autoarchive-unread-bounded): host_sessions unread_for_archive gatin
     "(2,1,'message','agent','a','answer',1)," +
     "(3,1,'message','agent','a','answer',1);",
   ).is_ok(), "seed starter threads")
-  autoarchive_pass_with_days(db, jobs, owner, 1.0, false, 3L * day)
+  autoarchive_pass_with_days(db, jobs, owner, 1.0, 3L * day)
   debug_assert(abp_count(db, "SELECT COUNT(*) AS n FROM threads WHERE id=1 AND hidden_at IS NULL") == 1L, "unread 'me' kept at 3d")
   debug_assert(abp_count(db, "SELECT COUNT(*) AS n FROM threads WHERE id=2 AND hidden_by='auto'") == 1L, "Feishu starter hidden at 3d")
   debug_assert(abp_count(db, "SELECT COUNT(*) AS n FROM threads WHERE id=3 AND hidden_by='auto'") == 1L, "Slack starter hidden at 3d")
-  autoarchive_pass_with_days(db, jobs, owner, 1.0, false, 8L * day)
+  autoarchive_pass_with_days(db, jobs, owner, 1.0, 8L * day)
   debug_assert(abp_count(db, "SELECT COUNT(*) AS n FROM threads WHERE id=1 AND hidden_by='auto'") == 1L, "unread 'me' hidden after 7d")
 
   // 2. Letters & own messages ignored; unknown boundary (said_other_known=0) holds until said_step completes.
@@ -297,7 +312,7 @@ test "parity(autoarchive-unread-bounded): host_sessions unread_for_archive gatin
   debug_assert(unread_for_archive(db, "me", 20L) is Ok(None), "unknown boundary returns None")
   db.set_query_observer(None)
   debug_assert(visited_entries <= 65, "bounded unread scan <= 65 rows, got " + visited_entries.to_string())
-  autoarchive_pass_with_days(db, jobs, owner, 1.0, false, 3L * day)
+  autoarchive_pass_with_days(db, jobs, owner, 1.0, 3L * day)
   debug_assert(abp_count(db, "SELECT COUNT(*) AS n FROM threads WHERE id=20 AND hidden_at IS NULL") == 1L, "unknown boundary keeps thread open")
   let mut sc : Option[builders_requested::SaidScan] = None
   let mut sd = false
@@ -310,7 +325,7 @@ test "parity(autoarchive-unread-bounded): host_sessions unread_for_archive gatin
   debug_assert(unread_for_archive(db, "me", 20L) is Ok(Some(true)), "after said_step, unread n=1 detected")
   debug_assert(db.exec("INSERT INTO reads(viewer,thread,n,at) VALUES('me',20,1,1)").is_ok(), "read n=1")
   debug_assert(unread_for_archive(db, "me", 20L) is Ok(Some(false)), "after read n=1, read")
-  autoarchive_pass_with_days(db, jobs, owner, 1.0, false, 3L * day)
+  autoarchive_pass_with_days(db, jobs, owner, 1.0, 3L * day)
   debug_assert(abp_count(db, "SELECT COUNT(*) AS n FROM threads WHERE id=20 AND hidden_by='auto'") == 1L, "once known and read, hidden by auto")
   db.close()
 
@@ -328,7 +343,8 @@ test "parity(autoarchive-unread-bounded): host_sessions unread_for_archive gatin
   wdb.close()
 }
 
-test "parity(autoarchive-last-bounded): 80 vs 800 bounded visits, rowid/oid replacement, nested triggers, i64 keys, and autoarchive_pass gating" {
+test "parity(autoarchive-last-bounded): 80 vs 800 bounded visits, rowid/oid replacement, nested triggers, i64 keys, and autoarchive_pass gating" (w : World) {
+  station_sys::set_world(w)
   // 1. 80 vs 800 non-message-letters and missing entries_letters index: archive_last_read stays O(1) bounded
   for scenario in ["non-message-letters", "missing-letter-index"] {
     let steps_list : Array[Int] = []
@@ -470,7 +486,8 @@ test "parity(autoarchive-last-bounded): 80 vs 800 bounded visits, rowid/oid repl
   }
 }
 
-test "regression(R2 autoarchive own-threads): platform surfaces never hidden, archived member sessions allow hiding, and keyset paging passes >32 blocked own threads" {
+test "regression(R2 autoarchive own-threads): platform surfaces never hidden, archived member sessions allow hiding, and keyset paging passes >32 blocked own threads" (w : World) {
+  station_sys::set_world(w)
   let day : Int64 = 86400000L
   let now = 10L * day
   let data = scratch("abp-r2-own")
@@ -513,7 +530,7 @@ test "regression(R2 autoarchive own-threads): platform surfaces never hidden, ar
     "seed member own threads",
   )
 
-  autoarchive_pass_with_days(db, jobs, owner, 1.0, false, now)
+  autoarchive_pass_with_days(db, jobs, owner, 1.0, now)
 
   debug_assert(abp_count(db, "SELECT COUNT(*) AS n FROM threads WHERE id=1 AND hidden_at IS NULL") == 1L, "slack thread must NOT be auto-hidden")
   debug_assert(abp_count(db, "SELECT COUNT(*) AS n FROM threads WHERE id=2 AND hidden_at IS NULL") == 1L, "feishu thread must NOT be auto-hidden")
@@ -545,13 +562,14 @@ test "regression(R2 autoarchive own-threads): platform surfaces never hidden, ar
     }).is_ok(),
     "seed 40 blocked + 1 eligible own threads",
   )
-  autoarchive_pass_with_days(db_pg, jobs_pg, owner_pg, 1.0, false, now)
+  autoarchive_pass_with_days(db_pg, jobs_pg, owner_pg, 1.0, now)
   debug_assert(abp_count(db_pg, "SELECT COUNT(*) AS n FROM threads WHERE id=41 AND hidden_by='auto'") == 1L, "eligible own thread past 32-row page boundary hidden")
   debug_assert(abp_count(db_pg, "SELECT COUNT(*) AS n FROM threads WHERE id<=40 AND hidden_at IS NOT NULL") == 0L, "none of the 40 pinned-member own threads hidden")
   db_pg.close()
 }
 
-test "parity(autoarchive-jobs-bounded): manual archive prepares unready session_up_job_rows with bounded vm_steps and falls back on prep failure" {
+test "parity(autoarchive-jobs-bounded): manual archive prepares unready session_up_job_rows with bounded vm_steps and falls back on prep failure" (w : World) {
+  station_sys::set_world(w)
   // Case 1: manual archive_chat_at / stop_archived_session_jobs prepares unready session_up_job_rows
   // before stopping exited services, and keeps up_job_ids vm_steps O(1) across 40 vs 400 unrelated jobs.
   let d = scratch("abp-manual-upjobs")
@@ -656,7 +674,8 @@ test "parity(autoarchive-jobs-bounded): manual archive prepares unready session_
   db.close()
 }
 
-test "parity(autoarchive-last-bounded): ReadIndexBuilder ArchiveLast waits for handover gate, coalesces callers, and triggers AutoArchiveTimer retry" {
+test "parity(autoarchive-last-bounded): ReadIndexBuilder ArchiveLast waits for handover gate, coalesces callers, and triggers AutoArchiveTimer retry" (w : World) {
+  station_sys::set_world(w)
   let d = scratch("abp-last-worker")
   let db = wt_setup_db(d)
   let db_path = d + "/stillfail.db"

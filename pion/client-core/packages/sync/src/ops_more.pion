@@ -140,6 +140,7 @@ fn ops_more_request(op : String, params : base_codec::Json) -> OpResult {
       })
     }
     "software.uninstall" => make_station_op(params, "POST", "/updates/uninstall", Some(p_pick(params, ["id"])), OpEffect::Overview)
+    "software.cancel" => make_station_op(params, "POST", "/updates/cancel", Some(p_pick(params, ["id"])), OpEffect::Overview)
     "machineLogin.code" => {
       let station = match op_str(params, "station") { Ok(v) => v; Err(e) => return OpResult::Invalid(e) }
       let id = match p_at(params, "id") { Ok(v) => v; Err(e) => return OpResult::Invalid(e) }

@@ -76,7 +76,7 @@ pub fn vf_kind_label(kind : Option[PKind]) -> String {
     Some(.KMarkdown) => "Markdown"
     Some(.KCsv) => sf::t("web-main.preview.kind.csv")
     Some(.KHtml) => sf::t("web-main.preview.kind.html")
-    Some(.KMbui) => "mbui"
+    Some(.KWidget) => "mbui"
     Some(.KCode) => sf::t("web-main.preview.kind.code")
     Some(.KText) => sf::t("web-main.preview.kind.text")
     Option::None => ""
@@ -97,8 +97,8 @@ pub fn vf_has_source(vw : Viewer) -> Bool {
 ///|
 /// The title shown in the viewer's bar: a `.mbui` / `.wasm` mini-program's resolved app title, else the file's name.
 pub fn vf_title(vw : Viewer) -> String {
-  if vw.shown_kind() == Some(KMbui) || is_mbui_viz(vw.file.name) {
-    viz_mbui_meta_of(vw.station, vw.key, vw.file.path, vw.file.name, vw.bytes.get()).0
+  if vw.shown_kind() == Some(KWidget) || is_widget_viz(vw.file.name) {
+    viz_widget_meta_of(vw.station, vw.key, vw.file.path, vw.file.name, vw.bytes.get()).0
   } else {
     vw.file.name
   }
@@ -175,7 +175,7 @@ pub fn vf_format_label(vw : Viewer) -> String {
 /// after them, as its message says it (the station read it from its header), else as its whole picture was decoded.
 /// (A film's and a song's are their player's bar's: player.mbt; a `.mbui` mini-program has none.)
 pub fn vf_meta(vw : Viewer, src : Source) -> String {
-  if vw.shown_kind() == Some(KMbui) || is_mbui_viz(vw.file.name) {
+  if vw.shown_kind() == Some(KWidget) || is_widget_viz(vw.file.name) {
     return ""
   }
   let (at, count) = viewer_place(vw, src)
@@ -219,7 +219,7 @@ fn vf_native(v : Viewer, c : ui::Ctx, src : Source) -> Unit {
     return
   }
   sf::native_over_act("close", sf::t("common.close"), "close", fn() { if !v.closing { v.shut(c) } }, lead=true)
-  if v.coming() || v.shown_kind() == Some(KMbui) {
+  if (v.coming() && !v.told_of()) || v.shown_kind() == Some(KWidget) {
     return
   }
   if vf_has_source(v) {
@@ -227,32 +227,34 @@ fn vf_native(v : Viewer, c : ui::Ctx, src : Source) -> Unit {
       sf::native_over_act("source", sf::t(if v.source { "web-main.preview.rendered" } else { "web-main.preview.source" }), "code", fn() {
         v.set_source(!v.source)
       })
-      vf_native_share(v)
+      vf_native_share(v, src)
       if !downloading(v.download(src)) {
         sf::native_over_act("download", sf::t("android-chat.file.download"), "download", fn() { v.ask_save() })
       }
     }
     return
   }
-  let z = v.zoom
-  if !z.fitted {
-    sf::native_over_act("fit", sf::t("web-main.preview.fitKey"), "shrink", fn() { z.reset(at=c.moment()) })
-  } else if z.fit() < 1.0 {
-    sf::native_over_act("actual", sf::t("web-main.preview.actualKey"), "expand", fn() {
-      z.zoom_to(1.0, z.bw / 2.0, z.bh / 2.0, true, at=c.moment())
-    })
-  }
-  match v.bytes.get() {
-    Some(_) => {
-      // (marked where its picture is shown, the window's tree's: one too big to show, told of, none)
-      if v.markable() {
-        sf::native_over_act("mark", sf::t("web-main.annotate.image"), "edit", fn() { marks_start() })
-      }
-      sf::native_over_act("copy", sf::t("common.copy"), "copy", fn() { v.ask_copy() |> ignore })
+  if !v.told_of() {
+    let z = v.zoom
+    if !z.fitted {
+      sf::native_over_act("fit", sf::t("web-main.preview.fitKey"), "shrink", fn() { z.reset(at=c.moment()) })
+    } else if z.fit() < 1.0 {
+      sf::native_over_act("actual", sf::t("web-main.preview.actualKey"), "expand", fn() {
+        z.zoom_to(1.0, z.bw / 2.0, z.bh / 2.0, true, at=c.moment())
+      })
     }
-    Option::None => ()
+    match v.bytes.get() {
+      Some(_) => {
+        // (marked where its picture is shown, the window's tree's: one too big to show, told of, none)
+        if v.markable() {
+          sf::native_over_act("mark", sf::t("web-main.annotate.image"), "edit", fn() { marks_start() })
+        }
+        sf::native_over_act("copy", sf::t("common.copy"), "copy", fn() { v.ask_copy() |> ignore })
+      }
+      Option::None => ()
+    }
   }
-  vf_native_share(v)
+  vf_native_share(v, src)
   vf_native_download(v, src, v.bytes.get() is Some(_) || (v.told_of() && !v.asked))
 }
 
@@ -287,9 +289,9 @@ fn vf_native_media(v : Viewer, c : ui::Ctx, src : Source, width : Double) -> Uni
 }
 
 ///|
-/// 分享 among the actions in the system's bars, on a phone (shares_out), once it is here or told of (read whole first).
-fn vf_native_share(v : Viewer) -> Unit {
-  if shares_out() && (v.bytes.get() is Some(_) || (v.told_of() && !v.asked)) {
+/// 分享 among the actions in the system's bars, on a phone (shares_out), when the file is available or ready to download.
+fn vf_native_share(v : Viewer, src : Source) -> Unit {
+  if shares_out() && !downloading(v.download(src)) && (v.bytes.get() is Some(_) || (v.told_of() && !v.asked)) {
     sf::native_over_act("share", sf::t("android-misc.drive.share"), "share", fn() { v.ask_share() })
   }
 }
@@ -314,10 +316,10 @@ fn vf_native_download(v : Viewer, src : Source, there : Bool) -> Unit {
 // moved to 00_init_order.pion: vf_tabs_item
 
 ///|
-/// What its reader reads it as (@sf.reader's key): the whole window's, or a tab's beside a chat, each its own place in
-/// it and its own panels, the two open at once (全屏 from the tab).
+/// Each full-window reader has its own panels and search even for the same file open in two windows.
+/// The file itself still owns the saved position. A tab beside a chat retains its stable key.
 pub fn Viewer::read_key(self : Viewer) -> String {
-  (if self.beside { "beside\n" } else { "chat\n" }) + self.id()
+  if self.beside { "beside\n" + self.id() } else { "chat\n\{self.serial}\n" + self.id() }
 }
 
 ///|

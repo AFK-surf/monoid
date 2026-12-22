@@ -12,7 +12,9 @@ import "builders_replica"
 import "host_runtime"
 import "locate"
 import "sql_db"
+import "station_common"
 import "station_sys"
+import "host_shim"
 
 fn ch_tmp(tag : String) -> String {
   let base = station_sys::tmpdir() + "/sf-cold-hub-" + tag + "-" + station_sys::random_hex(6).unwrap_or("0")
@@ -33,7 +35,8 @@ fn ch_write(path : String, text : String) -> Unit {
   match fs_write_atomic_bytes(path, text.to_bytes()) { Ok(_) => (); Err(e) => panic("write: " + e) }
 }
 
-test "parity(cold-hub): workspace.retiring busy-removal defers with backoff and finishes once unlocked" {
+test "parity(cold-hub): workspace.retiring busy-removal defers with backoff and finishes once unlocked" (w : World) {
+  host_shim::set_world(w)
   let root = ch_tmp("retiring")
   let t = host_runtime::CancelToken::new()
   let retries : Map[String, BusyRetryEntry] = Map::new()
@@ -93,7 +96,8 @@ test "parity(cold-hub): workspace.retiring busy-removal defers with backoff and 
   cold_test_rm_rf(root)
 }
 
-test "parity(cold-hub): pack_left_session packs old left transcripts and deletes carried-on subagent prefixes (plain & packed)" {
+test "parity(cold-hub): pack_left_session packs old left transcripts and deletes carried-on subagent prefixes (plain & packed)" (w : World) {
+  host_shim::set_world(w)
   if station_sys::os_name() == "win32" { return }
   let root = ch_tmp("left")
   let data = root + "/data"
@@ -125,23 +129,22 @@ test "parity(cold-hub): pack_left_session packs old left transcripts and deletes
   ch_write(cur_a2, "{\"type\":\"user\",\"text\":\"TWO\"}\n")
 
   let t = host_runtime::CancelToken::new()
-  let not_carried : Map[String, Bool] = Map::new()
-  let not_carried_order : Array[String] = []
+  let not_carried : station_common::BoundedFifoMap[Bool] = station_common::BoundedFifoMap::new(NOT_CARRIED_MOST)
   let now = 1700000000000L
 
   // 1) Written recently (< LEFT_PACK_AFTER_MS) -> returns 0, nothing packed or deleted.
   let recent_sec = ((now - LEFT_PACK_AFTER_MS + 60000L) / 1000L).to_double()
   for p in [left_main, left_a1, left_a2, left_a3] { debug_assert(builders_replica::c_utimes(p, recent_sec) == 0, "utimes recent") }
-  debug_assert(pack_left_session(t, db, data, "s1", left_id, now, not_carried, not_carried_order, left_main).unwrap_or(-1L) == 0L, "recent left untouched")
+  debug_assert(pack_left_session(t, db, data, "s1", left_id, now, not_carried, left_main).unwrap_or(-1L) == 0L, "recent left untouched")
   debug_assert(stat(left_main).kind == 2 && stat(left_a1).kind == 2, "recent files stay plain")
 
   // 2) Current runtime session is never packed.
-  debug_assert(pack_left_session(t, db, data, "s1", cur_id, now, not_carried, not_carried_order, cur_main).unwrap_or(-1L) == 0L, "current never packed")
+  debug_assert(pack_left_session(t, db, data, "s1", cur_id, now, not_carried, cur_main).unwrap_or(-1L) == 0L, "current never packed")
 
   // 3) Old enough -> a1 (prefix of current) is DELETED not packed; a2 (diverged), a3 (uncarried), main are PACKED.
   let old_sec = ((now - LEFT_PACK_AFTER_MS - 60000L) / 1000L).to_double()
   for p in [left_main, left_a1, left_a2, left_a3] { debug_assert(builders_replica::c_utimes(p, old_sec) == 0, "utimes old") }
-  let freed1 = pack_left_session(t, db, data, "s1", left_id, now, not_carried, not_carried_order, left_main).unwrap_or(-1L)
+  let freed1 = pack_left_session(t, db, data, "s1", left_id, now, not_carried, left_main).unwrap_or(-1L)
   debug_assert(freed1 > 0L, "pack_left_session freed bytes")
   debug_assert(stat(left_a1).kind == 0 && stat(left_a1 + ".zst").kind == 0, "carried prefix a1 deleted, not packed")
   debug_assert(stat(left_a2).kind == 0 && stat(left_a2 + ".zst").kind == 2, "diverged a2 packed")
@@ -156,7 +159,7 @@ test "parity(cold-hub): pack_left_session packs old left transcripts and deletes
   ch_write(left_a4, "{\"type\":\"user\",\"text\":\"four\"}\n")
   debug_assert(pack_transcript_file(t, data, left_a4, fn() { true }).unwrap_or(false), "pre-pack a4")
   ch_write(cur_a4, "{\"type\":\"user\",\"text\":\"four\"}\n{\"type\":\"user\",\"text\":\"more\"}\n")
-  let freed2 = pack_left_session(t, db, data, "s1", left_id, now, not_carried, not_carried_order, left_main).unwrap_or(-1L)
+  let freed2 = pack_left_session(t, db, data, "s1", left_id, now, not_carried, left_main).unwrap_or(-1L)
   debug_assert(freed2 > 0L, "packed carried a4.zst deleted")
   debug_assert(stat(left_a4 + ".zst").kind == 0 && stat(left_a4).kind == 0, "a4.zst removed")
   debug_assert(stat(left_a2 + ".zst").kind == 2, "diverged a2.zst stays packed")
@@ -164,7 +167,7 @@ test "parity(cold-hub): pack_left_session packs old left transcripts and deletes
     debug_assert(!name.contains("comparing"), "no .comparing temp file left behind")
   }
   debug_assert(not_carried.contains(left_a2 + "\x00" + cur_a2), "diverged a2 memoized in not_carried")
-  debug_assert(pack_left_session(t, db, data, "s1", left_id, now, not_carried, not_carried_order, left_main).unwrap_or(-1L) == 0L, "second pass skips memoized a2")
+  debug_assert(pack_left_session(t, db, data, "s1", left_id, now, not_carried, left_main).unwrap_or(-1L) == 0L, "second pass skips memoized a2")
 
   // 5) Archived session still referencing left_id -> packs instead of deleting; live session -> returns 0.
   let left_a5 = proj + "/" + left_id + "/subagents/agent-a5.jsonl"
@@ -173,14 +176,14 @@ test "parity(cold-hub): pack_left_session packs old left transcripts and deletes
   debug_assert(builders_replica::c_utimes(left_a5, old_sec) == 0, "utimes a5")
   ch_write(cur_a5, "{\"type\":\"user\",\"text\":\"five\"}\n{\"type\":\"user\",\"text\":\"on\"}\n")
   let _ = db.exec("INSERT INTO sessions VALUES('s-arch','claude','p','" + data + "/sessions/chat/sa/workspace',NULL,'" + left_id + "',500,0,NULL)")
-  let _ = pack_left_session(t, db, data, "s1", left_id, now, not_carried, not_carried_order, left_main)
+  let _ = pack_left_session(t, db, data, "s1", left_id, now, not_carried, left_main)
   debug_assert(stat(left_a5).kind == 0 && stat(left_a5 + ".zst").kind == 2, "archived reference packs instead of deleting")
 
   let left_a6 = proj + "/" + left_id + "/subagents/agent-a6.jsonl"
   ch_write(left_a6, "{\"type\":\"user\",\"text\":\"six\"}\n")
   debug_assert(builders_replica::c_utimes(left_a6, old_sec) == 0, "utimes a6")
   let _ = db.exec("INSERT INTO sessions VALUES('s-live','claude','p','" + data + "/sessions/chat/sl/workspace',NULL,'" + left_id + "',NULL,0,NULL)")
-  debug_assert(pack_left_session(t, db, data, "s1", left_id, now, not_carried, not_carried_order, left_main).unwrap_or(-1L) == 0L, "live session blocks pack_left")
+  debug_assert(pack_left_session(t, db, data, "s1", left_id, now, not_carried, left_main).unwrap_or(-1L) == 0L, "live session blocks pack_left")
   debug_assert(stat(left_a6).kind == 2, "a6 stays plain when live session uses left_id")
 
   // 6) Production ArchiveCadence::drop_left_packed_tmp -> session_history_files -> pack_left_session end-to-end.
@@ -199,7 +202,8 @@ test "parity(cold-hub): pack_left_session packs old left transcripts and deletes
   cold_test_rm_rf(root)
 }
 
-test "parity(cold-hub): Claude tmp cleanup on archive, drop_left_tmp threshold, and legacy /tmp removal" {
+test "parity(cold-hub): Claude tmp cleanup on archive, drop_left_tmp threshold, and legacy /tmp removal" (w : World) {
+  host_shim::set_world(w)
   if station_sys::os_name() == "win32" { return }
   let root = ch_tmp("claudetmp")
   let data = root + "/data"
@@ -262,9 +266,7 @@ test "parity(cold-hub): ColdPackQueue serializes packs & cancels queued immediat
   let active_tok = host_runtime::CancelToken::new()
   let shutdown_tok = host_runtime::CancelToken::new()
   let combined_tok = host_runtime::CancelToken::any(shutdown_tok, active_tok)
-  let cancels = cad.pack_control.active_cancels.lock()
-  cancels.set("cad-s1", active_tok)
-  cad.pack_control.active_cancels.unlock()
+  cad.pack_control.active_cancels.with_lock(fn(cancels) { cancels.set("cad-s1", active_tok) })
   debug_assert(cad.pack_control.cancel_pack("cad-s2"), "ColdPackControl::cancel_pack cancels queued cad-s2")
   debug_assert(cad_ch2.recv() == Some(false), "queued cad-s2 wakes immediately with false")
   debug_assert(cad.pack_control.cancel_pack("cad-s1"), "ColdPackControl::cancel_pack cancels active cad-s1")

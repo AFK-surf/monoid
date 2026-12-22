@@ -1,0 +1,155 @@
+import "base_codec"
+import "present"
+import "protocol"
+
+fn loading_snapshot(enabled : Bool, empty : Bool = false) -> String {
+  let flags = base_codec::json_obj([("enabled", base_codec::json_bool(enabled)), ("canEdit", base_codec::json_bool(true))])
+  let snapshot = present::cj_with(cp_j(ce_snapshot(false, "")), "autoChats", flags)
+  base_codec::json_stringify(if empty { present::cj_with(snapshot, "profiles", base_codec::json_arr([])) } else { snapshot })
+}
+
+fn loading_topic(of_name : String) -> protocol::Topic {
+  protocol::Topic::{ name: "pick", params: [("station", base_codec::json_str(DL_ST)), ("of", base_codec::json_str(of_name))] }
+}
+
+fn loading_panel(core : ClientCore, topic : protocol::Topic) -> base_codec::Json {
+  match core.evaluate_pick_topic(1L, topic) {
+    Some(protocol::CoreEvent::Value(_, v, _)) => v
+    _ => panic("missing pick")
+  }
+}
+
+test "auto pool loading: a connecting station joins or declines and clears the notice" {
+  for of_name in ["new", CPA_AUTO] {
+    for enabled in [true, false] {
+      let n = if of_name == "new" { 3 } else { 2 }
+      let (core, dbs) = pool_open(n)
+      let other = pcs_address(n)
+      core.note_station_link(other, ConnectionState::Connecting)
+      core.choose_keep_station(OPS_WS, present::AUTO_STATION)
+      let topic = loading_topic(of_name)
+      ch_must(core.evaluate_pick_topic(1L, topic) is Some(protocol::CoreEvent::Waiting(_)), of_name + " waits for the first overview")
+      ce_send(core, DL_ST, "overview", loading_snapshot(true))
+      if n == 3 {
+        ch_must(!present::cj_in(loading_panel(core, topic), "pendingStations"), "one known station uses its own picker")
+        ce_send(core, pcs_address(2), "overview", loading_snapshot(true))
+      }
+      let _ = ce_pick_refreshes(core, topic)
+      let partial = loading_panel(core, topic)
+      ch_must(ch_s(partial, "pendingStations") == "1", of_name + " missing one station: " + ch_s(partial, "pendingStations"))
+      ch_must(ch_s(partial, "options").contains("claude-opus-5-5"), of_name + " still lists known models")
+      ce_send(core, other, "overview", loading_snapshot(enabled, empty=enabled))
+      ch_must(ce_pick_refreshes(core, topic) == 1, of_name + " refreshes on arrival")
+      ch_must(ch_s(loading_panel(core, topic), "pendingStations") == "0", of_name + " empty profiles or opt-out have loaded")
+      ce_send(core, other, "overview", loading_snapshot(true))
+      ch_must(ch_s(loading_panel(core, topic), "pendingStations") == "0", of_name + " all models loaded")
+      dbs.dispose()
+    }
+  }
+}
+
+test "auto pool loading: exclude offline, tasks-only and opted-out stations" {
+  let (core, dbs) = pool_open(5)
+  pool_roster(core, [cp_j("{\"id\":\"st1\"}"), cp_j("{\"id\":\"st2\"}"), cp_j("{\"id\":\"st3\",\"mode\":\"tasks\"}"), cp_j("{\"id\":\"st4\"}"), cp_j("{\"id\":\"st5\"}")])
+  core.choose_keep_station(OPS_WS, present::AUTO_STATION)
+  core.set_choose_host(fn(st : String) -> Bool { st != pcs_address(4) }, fn() -> Int64 { 1000000L })
+  core.note_station_link(pcs_address(4), ConnectionState::Disconnected("offline"))
+  ce_send(core, DL_ST, "overview", loading_snapshot(true))
+  ce_send(core, pcs_address(2), "overview", loading_snapshot(true))
+  ce_send(core, pcs_address(5), "overview", loading_snapshot(false))
+  for of_name in ["new", CPA_AUTO] {
+    ch_must(ch_s(loading_panel(core, loading_topic(of_name)), "pendingStations") == "0", of_name + " excludes ineligible rows")
+  }
+  dbs.dispose()
+}
+
+test "auto pool loading: an opted-in row can precede its model overview" {
+  let (core, dbs) = pool_open(2)
+  let other = pcs_address(2)
+  core.choose_keep_station(OPS_WS, present::AUTO_STATION)
+  for st in [DL_ST, other] { ce_send(core, st, "overview", loading_snapshot(true)) }
+  let _ = core.choose_online(OPS_WS)
+  core.sync_borrow_cache()
+  // Keep the opt-in rows intact while the model projection is missing.
+  for st in [other, DL_ST] {
+    ch_must(core.overview_cache.model_keep(st, None, 0), "missing model projection")
+    for of_name in ["new", CPA_AUTO] {
+      let topic = loading_topic(of_name)
+      if st == other {
+        ch_must(ch_s(loading_panel(core, topic), "pendingStations") == "1", of_name + " missing model overview")
+      } else {
+        ch_must(core.evaluate_pick_topic(1L, topic) is Some(protocol::CoreEvent::Waiting(_)), of_name + " waits without sources")
+      }
+    }
+  }
+  dbs.dispose()
+}
+
+test "auto pool loading: an enforced pool counts an unknown station once with or without profiles" {
+  let (core, dbs) = pool_open(3)
+  core.choose_keep_station(OPS_WS, present::AUTO_STATION)
+  for st in [DL_ST, pcs_address(2)] { ce_send(core, st, "overview", ce_snapshot(true, "")) }
+  for empty in [false, true] {
+    if empty {
+      for st in [DL_ST, pcs_address(2)] { ce_send(core, st, "overview-patch", "{\"set\":{\"profiles\":[]}}") }
+    }
+    for of_name in ["new", CPA_AUTO] {
+      ch_must(ch_s(loading_panel(core, loading_topic(of_name)), "pendingStations") == "1", of_name + " enforcing")
+    }
+  }
+  dbs.dispose()
+}
+
+test "auto pool loading: a preset restricted to named stations does not count an unknown station" {
+  let (core, dbs) = pool_open(3)
+  for st in [DL_ST, pcs_address(2)] { ce_send(core, st, "overview", loading_snapshot(true)) }
+  core.choose_keep_station(OPS_WS, present::AUTO_STATION)
+  let topic = loading_topic("new")
+  ch_must(ch_s(loading_panel(core, topic), "pendingStations") == "1", "the third station could join")
+  let bound = cp_j("{\"id\":\"x\",\"record\":{\"id\":\"x\",\"home\":\"st1\",\"autoStation\":true,\"stations\":[\"st1\",\"st2\"]}}")
+  core.choose_put("ws:" + OPS_WS + ":preset", Some(bound))
+  ch_must(!present::cj_in(loading_panel(core, topic), "pendingStations"), "the binding rules out the third station")
+  dbs.dispose()
+}
+
+test "auto pool loading: an error or disconnect stops the notice until the station recovers" {
+  let (core, dbs) = pool_open(3)
+  for st in [DL_ST, pcs_address(2)] { ce_send(core, st, "overview", loading_snapshot(true)) }
+  core.choose_keep_station(OPS_WS, present::AUTO_STATION)
+  let other = pcs_address(3)
+  let mut up = true
+  core.set_choose_host(fn(st : String) -> Bool { st != other || up }, fn() -> Int64 { 1000000L })
+  let check = fn(expected : String) {
+    for of_name in ["new", CPA_AUTO] {
+      let count = ch_s(loading_panel(core, loading_topic(of_name)), "pendingStations")
+      ch_must(count == expected, of_name + " expected " + expected + " got " + count)
+    }
+  }
+  core.station_links.set(other, StationLinkSeen::{ ..link_seen("error", None, None, 1, None, None), told: true })
+  check("0")
+  core.note_station_link(other, ConnectionState::Connecting)
+  check("1")
+  up = false
+  core.note_station_link(other, ConnectionState::Disconnected("offline"))
+  check("0")
+  up = true
+  core.note_station_link(other, ConnectionState::Connected)
+  check("1")
+  ce_send(core, other, "overview", loading_snapshot(true))
+  check("0")
+  dbs.dispose()
+}
+
+test "auto pool loading: unreadable overviews do not count even with an opt-in row" {
+  let (core, dbs) = pool_open(4)
+  core.choose_keep_station(OPS_WS, present::AUTO_STATION)
+  for i in 1..<5 { ce_send(core, pcs_address(i), "overview", loading_snapshot(i != 4)) }
+  for i in [3, 4] {
+    mt_run(core.db, "UPDATE station_fit SET readable = 0 WHERE address = ?", params=[base_codec::json_str(pcs_address(i))])
+    ch_must(core.overview_readable_cached(pcs_address(i)) == Some(false), "unreadable")
+  }
+  for of_name in ["new", CPA_AUTO] {
+    ch_must(ch_s(loading_panel(core, loading_topic(of_name)), "pendingStations") == "0", of_name + " unreadable")
+  }
+  dbs.dispose()
+}

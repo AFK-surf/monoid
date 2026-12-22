@@ -1,0 +1,187 @@
+import "base_codec"
+
+// comma_notify.pion's tellings on fake rosters and stations (station/test/comma-keyed-rebuild.test.ts, the per-station
+// cases): what a station did not take is kept for it alone.
+
+// What moved: those chats; with `usage`, this station's spending too.
+fn nt_told(ts : Array[Int], usage : Bool) -> PeerNotifyPending {
+  let p = PeerNotifyPending::new()
+  for t in ts { p.moved.threads.set(t.to_string(), (t.to_double(), "")) }
+  p.usage = usage
+  p
+}
+
+fn nt_deltas(ts : Array[Int], usage : Bool) -> Map[String, WsNotifyDelta] {
+  let m : Map[String, WsNotifyDelta] = Map::new()
+  m.set("ws", WsNotifyDelta::{ told: nt_told(ts, usage), active: None })
+  m
+}
+
+// What a message says moved: its chats as JSON, or "any" when it says none (any chat); "+u" when it says spending.
+fn nt_said(msg : String) -> String {
+  let j = match base_codec::json_parse(msg) { Ok(j) => j; Err(_) => panic("bad message") }
+  let threads = match base_codec::json_get(j, "threads") { Some(t) => base_codec::json_stringify(t); None => "any" }
+  threads + (if base_codec::json_get(j, "usage") is Some(_) { "+u" } else { "" })
+}
+
+fn nt_is(got : Array[String], want : Array[String], what : String) -> Unit {
+  let mut same = got.length() == want.length()
+  if same { for i in 0..<got.length() { if got[i] != want[i] { same = false } } }
+  if !same {
+    let mut g = ""
+    for x in got { g = g + x + "; " }
+    panic(what + ": got " + g)
+  }
+}
+
+// One telling of `ts` (and spending) to the roster (None: not read), the stations in `down` refusing every try: each
+// station told, as "peer=said".
+fn nt_tell(tr : PeerNotifyTracker, cur : AtomicInt, ts : Array[Int], usage : Bool, roster : Option[Array[String]], down : Array[String]) -> Array[String] {
+  let sent : Array[String] = []
+  let gen = cur.fetch_add(1) + 1
+  notify_round(
+    tr,
+    ["ws"],
+    nt_deltas(ts, usage),
+    cur,
+    gen,
+    [1L, 2L],
+    fn(_ws : String) -> Option[Array[String]] { roster },
+    notify_message,
+    fn(targets : Array[NotifyTarget]) -> Array[Bool] {
+      let took : Array[Bool] = []
+      for t in targets { sent.push(t.peer + "=" + nt_said(t.msg)); took.push(!down.contains(t.peer)) }
+      took
+    },
+    fn(_ms : Int64) -> Bool { true },
+  )
+  sent
+}
+
+test "comma-notify: a station down past its tries is told any chat alone, round after round; the others only what moved; back, it reads whole once then by key" {
+  let tr = PeerNotifyTracker::new()
+  let cur = AtomicInt::new(0)
+  let both = Some(["off", "ok"])
+  nt_is(nt_tell(tr, cur, [1], false, both, ["off"]), ["off=[1]", "ok=[1]", "off=[1]", "off=[1]"], "first: off tried until its tries were spent")
+  for t in [2, 3, 4] {
+    let got = nt_tell(tr, cur, [t], false, both, ["off"])
+    debug_assert(got.contains("ok=[" + t.to_string() + "]") && !got.contains("ok=any"), "the station that takes it: only what moved")
+    for g in got { if g.starts_with("off=") { debug_assert(g == "off=any", "the station down: any chat") } }
+  }
+  nt_is(nt_tell(tr, cur, [5], false, both, []), ["off=any", "ok=[5]"], "back: any chat once")
+  nt_is(nt_tell(tr, cur, [6], false, both, []), ["off=[6]", "ok=[6]"], "then by key again")
+}
+
+test "comma-notify: a station that took a telling is not told it again when a newer one takes over while another is still hung" {
+  let tr = PeerNotifyTracker::new()
+  let cur = AtomicInt::new(0)
+  let sent : Array[String] = []
+  let gen = cur.fetch_add(1) + 1
+  notify_round(
+    tr,
+    ["ws"],
+    nt_deltas([1], false),
+    cur,
+    gen,
+    [1L, 2L],
+    fn(_ws : String) -> Option[Array[String]] { Some(["slow", "ok"]) },
+    notify_message,
+    fn(targets : Array[NotifyTarget]) -> Array[Bool] {
+      // (ok answers at once; slow does not, and a newer telling takes over while it is waited for)
+      let took : Array[Bool] = []
+      for t in targets { sent.push(t.peer + "=" + nt_said(t.msg)); took.push(t.peer == "ok") }
+      let _ = cur.fetch_add(1)
+      took
+    },
+    fn(_ms : Int64) -> Bool { panic("a telling taken over is not tried again") },
+  )
+  nt_is(sent, ["slow=[1]", "ok=[1]"], "both asked at once")
+  nt_is(nt_tell(tr, cur, [2], false, Some(["slow", "ok"]), []), ["slow=[1,2]", "ok=[2]"], "the newer: both chats to slow, only the new one to ok")
+  nt_is(nt_tell(tr, cur, [3], false, Some(["slow", "ok"]), []), ["slow=[3]", "ok=[3]"], "nothing owed after")
+}
+
+test "comma-notify: spending refused past its tries is told again to that station alone, as spending, never any chat" {
+  let tr = PeerNotifyTracker::new()
+  let cur = AtomicInt::new(0)
+  let both = Some(["off", "ok"])
+  let _ = nt_tell(tr, cur, [], true, both, ["off"])
+  nt_is(nt_tell(tr, cur, [5], false, both, []), ["off=[5]+u", "ok=[5]"], "spending again to off alone")
+  nt_is(nt_tell(tr, cur, [6], false, both, []), ["off=[6]", "ok=[6]"], "told once")
+}
+
+test "comma-notify: a roster not read is tried again; spent, its stations are told any chat; a station gone from it is owed nothing" {
+  let tr = PeerNotifyTracker::new()
+  let cur = AtomicInt::new(0)
+  // Read on its second try: told by key.
+  let mut asked = 0
+  let sent : Array[String] = []
+  let gen = cur.fetch_add(1) + 1
+  notify_round(
+    tr,
+    ["ws"],
+    nt_deltas([1], false),
+    cur,
+    gen,
+    [1L, 2L],
+    fn(_ws : String) -> Option[Array[String]] { asked = asked + 1; if asked == 1 { None } else { Some(["a", "b"]) } },
+    notify_message,
+    fn(targets : Array[NotifyTarget]) -> Array[Bool] {
+      let took : Array[Bool] = []
+      for t in targets { sent.push(t.peer + "=" + nt_said(t.msg)); took.push(true) }
+      took
+    },
+    fn(_ms : Int64) -> Bool { true },
+  )
+  debug_assert(asked == 2, "the roster asked again")
+  nt_is(sent, ["a=[1]", "b=[1]"], "read on the retry: told by key")
+  nt_is(nt_tell(tr, cur, [2], false, None, []), [], "not read at all")
+  nt_is(nt_tell(tr, cur, [3], false, Some(["a", "b"]), []), ["a=any", "b=any"], "its tries spent: any chat")
+  // b down past its tries, then gone from the workspace and back: owed nothing.
+  let _ = nt_tell(tr, cur, [4], false, Some(["a", "b"]), ["b"])
+  nt_is(nt_tell(tr, cur, [5], false, Some(["a"]), []), ["a=[5]"], "b gone")
+  debug_assert(tr.owed("ws", "b") is None, "b owed nothing once gone")
+  nt_is(nt_tell(tr, cur, [6], false, Some(["a", "b"]), []), ["a=[6]", "b=[6]"], "b, gone and back, by key")
+  // A workspace left: owed nothing.
+  let _ = nt_tell(tr, cur, [7], false, Some(["a"]), ["a"])
+  debug_assert(tr.owed("ws", "a") is Some(_), "a owed")
+  notify_round(tr, [], Map::new(), cur, cur.fetch_add(1) + 1, [1L], fn(_ws : String) -> Option[Array[String]] { None }, notify_message, fn(_t : Array[NotifyTarget]) -> Array[Bool] { [] }, fn(_ms : Int64) -> Bool { true })
+  debug_assert(tr.owed_by_ws.length() == 0 && tr.roster_owed.length() == 0, "nothing kept of a workspace left")
+}
+
+test "comma-notify: what the keeper puts while the worker is busy is merged, every chat and spending kept, and taken once" {
+  let mb : Mutex[NotifyMailbox] = Mutex::new(NotifyMailbox::new())
+  let cur = AtomicInt::new(0)
+  let _ = notify_mailbox_put_all(mb, cur, "st1", ["ws"], [("ws", nt_told([1], false), None)])
+  let _ = notify_mailbox_put_all(mb, cur, "st1", ["ws"], [("ws", nt_told([2], true), Some("{\"a\":1}"))])
+  let g = notify_mailbox_put_all(mb, cur, "st1", ["ws", "w2"], [("ws", nt_told([3], false), Some("{\"a\":2}")), ("w2", nt_told([9], false), None)])
+  debug_assert(g == 3 && cur.load() == 3, "each put a newer telling")
+  // (an older telling's worker takes nothing, and leaves it all for the newer)
+  debug_assert(notify_mailbox_take(mb, cur, 2) is None, "an older telling takes nothing")
+  let (here, wss, got) = match notify_mailbox_take(mb, cur, g) { Some(t) => t; None => panic("the newest takes it") }
+  debug_assert(here == "st1" && wss.length() == 2, "the station and its workspaces as last said")
+  let d = got["ws"]
+  debug_assert(d.told.moved.threads.length() == 3 && d.told.usage && !d.told.moved.whole, "every chat of the three, and spending")
+  debug_assert(d.active == Some("{\"a\":2}"), "the reads as last said")
+  debug_assert(got["w2"].told.moved.threads.length() == 1, "each workspace its own")
+  let again = match notify_mailbox_take(mb, cur, g) { Some(t) => { let (_, _, p) = t; p }; None => panic("same telling") }
+  debug_assert(again.length() == 0, "taken once")
+  // Past MOVED_MOST: any chat.
+  let many : Array[Int] = []
+  for i in 0..<(MOVED_MOST + 1) { many.push(i + 1) }
+  let _ = notify_mailbox_put_all(mb, cur, "st1", ["ws"], [("ws", nt_told([1], false), None)])
+  let g2 = notify_mailbox_put_all(mb, cur, "st1", ["ws"], [("ws", nt_told(many, false), None)])
+  let whole = match notify_mailbox_take(mb, cur, g2) { Some(t) => { let (_, _, p) = t; p }; None => panic("newest") }
+  debug_assert(whole["ws"].told.moved.whole, "past MOVED_MOST: any chat")
+}
+
+test "comma-notify: a message says the workspace's chats sorted, its reads and spending; nothing to say, none" {
+  debug_assert(notify_message("ws", nt_told([], false), None) is None, "nothing moved, spent or read: none")
+  debug_assert(notify_message("ws", nt_told([], false), Some("{\"a\":1}")) == Some("{\"method\":\"comma.changed\",\"workspace\":\"ws\",\"active\":{\"a\":1},\"threads\":[],\"sessions\":[]}"), "reads alone")
+  let p = nt_told([10, 2], true)
+  p.moved.sessions.set("s2", true)
+  p.moved.sessions.set("s1", true)
+  debug_assert(notify_message("ws", p, None) == Some("{\"method\":\"comma.changed\",\"workspace\":\"ws\",\"threads\":[2,10],\"sessions\":[\"s1\",\"s2\"],\"usage\":true}"), "sorted, with spending")
+  let w = PeerNotifyPending::new()
+  w.moved.take_whole()
+  debug_assert(notify_message("ws", w, None) == Some("{\"method\":\"comma.changed\",\"workspace\":\"ws\"}"), "any chat")
+}

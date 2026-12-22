@@ -127,7 +127,8 @@ test "parity(front-incoming): missing intermediate index after stream 0 does not
   debug_assert(fip_take_stream(p, front, 234L, 10L) == Some(16L), "6")
 }
 
-test "parity(front-incoming): early EOF vs PIPE_END EOF, conn.closed rejection cleanup, front_lost, sweep_streams, and streamNotHanded" {
+test "parity(front-incoming): early EOF vs PIPE_END EOF, conn.closed rejection cleanup, front_lost, sweep_streams, and streamNotHanded" (w : World) {
+  station_sys::set_world(w)
   let (p, front) = fip_plane("fip-eof")
   // 1. Truncated header (< 17 bytes) + EOF closes socket without registering in socks.
   front.calls.set(-500L, LinkHead(301L, Bytes::new(5)))

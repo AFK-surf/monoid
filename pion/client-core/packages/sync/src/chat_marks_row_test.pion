@@ -1,0 +1,175 @@
+// Exercise both query shapes on the account's real indexes, including the competing chat_listed.
+import "base_codec"
+import "sql"
+import "store"
+import "views"
+
+fn cmr_plan(db : sql::Sql, q : String, arg : String) -> Unit {
+  let plan = mbb_plan(db, q, arg)
+  mt_must(mbb_index_of(plan) == "chat_marks" && plan.contains("SEARCH m USING PRIMARY KEY") && plan.contains("LEFT-JOIN") &&
+    !plan.contains("SCAN c") && !plan.contains("chat_listed"), plan)
+  // The predicate mentions led, so 3.45.1 does not print COVERING. A DeferredSeek
+  // alone reads no row. Identify the table cursor by root page, not cursor order.
+  let root = sql::col_int(mt_rows(db, "SELECT rootpage FROM sqlite_master WHERE name='chat'")[0], 0)
+  let ops = mt_rows_p(db, "EXPLAIN " + q, [base_codec::json_str(arg)])
+  let mut cursor = -1
+  let mut columns = 0
+  for op in ops {
+    if sql::col_text(op, 1) == "OpenRead" && sql::col_int(op, 3) == root { cursor = sql::col_int(op, 2) }
+  }
+  for op in ops {
+    if sql::col_text(op, 1) == "Column" {
+      columns += 1
+      mt_must(sql::col_int(op, 2) != cursor, "no column fetched from chat")
+    }
+  }
+  mt_must(columns >= 4, "read the index and the sidecar")
+}
+
+fn cmr_index(db : sql::Sql) -> Unit {
+  let made = store::ensure_chat_indexes_later(db, fn(_name : String) -> Bool { true })
+  mt_must(made is sql::SqlResult::Ok(_) && db.verified_tables.contains("chat_marks") && mt_has_index(db, "chat_listed"), "full chat indexes")
+}
+
+fn cmr_count(db : sql::Sql) -> Int {
+  sql::col_int(mt_rows(db, "SELECT count(*) FROM chat_marks_row")[0], 0)
+}
+
+fn cmr_fill(db : sql::Sql) -> String {
+  let memo = views::MarksMemo::new()
+  let out = mbb_marks(db, memo, false)
+  mt_must(memo.flush_marks_rows(db) is sql::SqlResult::Ok(_), "flush")
+  out
+}
+
+test "marks rows read the partial index and the sidecar, batch misses once and survive a read-only reopen" {
+  let name = "marks-sidecar"
+  let (db, s) = mbb_open(name)
+  cmr_index(db)
+  cmr_plan(db, views::MARKS_ONE, OPS_WS + "/st1")
+  cmr_plan(db, views::MARKS_MANY, "[]")
+  mbb_roster(db, OPS_WS, "Core", 2)
+  for i in 1..<3 {
+    for k in 0..<6 { mbb_chat(db, OPS_WS + "/st" + i.to_string(), k, i * 1000 + k) }
+  }
+  mt_exec(db, "UPDATE chat SET json=json_set(json,'$.opened',json_array(hex(zeroblob(24000))))")
+  db.verified_tables.remove(store::CHAT_MARKS_ROW)
+  let expected = mbb_marks(db, views::MarksMemo::new(), false)
+  let summary = mbb_marks(db, views::MarksMemo::new(), true)
+  let only = Some(fn(st : String) -> Bool { st == OPS_WS + "/st1" })
+  let single = mbb_marks(db, views::MarksMemo::new(), false, allow=only)
+  db.verified_tables.set(store::CHAT_MARKS_ROW, true)
+  let memo = views::MarksMemo::new()
+  let cold = s.ran.length()
+  mt_must(mbb_marks(db, memo, false) == expected, "miss byte parity")
+  mt_must(om_writes(s, cold).length() == 0 && pcs_asked(s, cold, s.ran.length(), views::MARKS_MISSES) == 1 && cmr_count(db) == 0, "read only until flush")
+  mt_must(memo.flush_marks_rows(db) is sql::SqlResult::Ok(8) && cmr_count(db) == 8, "four per station")
+  mt_must(mt_rows(db, "SELECT m.id FROM chat_marks_row m JOIN chat c USING(station,id) WHERE c.archived=0 AND length(m.json)*50 < length(c.json) AND json_type(m.json,'$.opened') IS NULL").length() == 8, "small rows only")
+  let warm = s.ran.length()
+  mt_must(mbb_marks(db, views::MarksMemo::new(), false) == expected && mbb_marks(db, views::MarksMemo::new(), true) == summary, "warm parity")
+  mt_must(mbb_marks(db, views::MarksMemo::new(), false, allow=only) == single, "single parity")
+  mt_must(pcs_asked(s, warm, s.ran.length(), views::MARKS_MANY) == 2 && pcs_asked(s, warm, s.ran.length(), views::MARKS_ONE) == 1 &&
+    pcs_asked(s, warm, s.ran.length(), views::MARKS_MISSES) == 0, "no original rows")
+  mt_exec(db, "DROP INDEX chat_marks")
+  mt_must(mbb_marks(db, views::MarksMemo::new(), false) == expected && !db.verified_tables.contains("chat_marks"), "lost index falls back")
+  mt_exec(db, MBB_CHAT_MARKS + "; PRAGMA user_version=1000")
+  db.close()
+  let ro = css_real_db(s, name)
+  let at = s.ran.length()
+  mt_must(ro.read_only && cmr_fill(ro) == expected, "read-only reuse")
+  mt_must(pcs_asked(s, at, s.ran.length(), views::MARKS_MANY) == 1 && pcs_asked(s, at, s.ran.length(), views::MARKS_MISSES) == 0 && om_writes(s, at).length() == 0, "read-only hit")
+  ro.close()
+  s.dispose()
+}
+
+test "marks rows invalidate in the source write and discard snapshots on writes and rollbacks" {
+  let (db, s) = mbb_open("marks-row-writes")
+  cmr_index(db)
+  mbb_roster(db, OPS_WS, "Core", 1)
+  let st = OPS_WS + "/st1"
+  mbb_chat(db, st, 2, 1002)
+  for q in ["UPDATE chat SET unread=0", "BEGIN; ROLLBACK"] {
+    let memo = views::MarksMemo::new()
+    let _ = mbb_marks(db, memo, false)
+    mt_exec(db, q)
+    mt_must(memo.flush_marks_rows(db) is sql::SqlResult::Ok(0) && cmr_count(db) == 0, "stale fill refused")
+  }
+  let _ = cmr_fill(db)
+  for change in ["unread=1", "json=json_set(json,'$.title','new')", "json=json_set(json,'$.agents',json_array(json_object('key','new')))", "tone='alert'", "last_active=99", "id='other'", "station='other'", "archived=1", "led=1", "tone=NULL,asks=0"] {
+    mt_must(cmr_count(db) == 1, "before " + change)
+    mt_exec(db, "BEGIN")
+    mt_run(db, "UPDATE chat SET " + change)
+    mt_must(cmr_count(db) == 0, "drop " + change)
+    db.verified_tables.remove(store::CHAT_MARKS_ROW)
+    let full = mbb_marks(db, views::MarksMemo::new(), false)
+    db.verified_tables.set(store::CHAT_MARKS_ROW, true)
+    mt_must(mbb_marks(db, views::MarksMemo::new(), false) == full, "reread " + change)
+    mt_exec(db, "ROLLBACK")
+  }
+  mt_exec(db, "BEGIN; DELETE FROM chat")
+  mt_must(cmr_count(db) == 0, "delete")
+  mt_exec(db, "ROLLBACK; PRAGMA recursive_triggers=OFF")
+  mt_run(db, "INSERT OR REPLACE INTO chat(station,id,archived,ord,json) VALUES ('" + st + "','k1002',0,0,'{}')")
+  mt_must(cmr_count(db) == 0, "replace marked with unmarked")
+  // Restore both the row and the trigger between samples. Each pair pays for
+  // exactly the same unread transition and the same other indexes and triggers.
+  let steps = fn(enabled : Bool) -> Int64 {
+    mt_exec(db, "SAVEPOINT measure")
+    if !enabled { mt_exec(db, "DROP TRIGGER chat_marks_row_drop_upd") }
+    let at = s.ran.length()
+    mt_run(db, "UPDATE chat SET unread=1 WHERE station='" + st + "' AND archived=0 AND id='k1002'")
+    let n = s.ran_steps[at]
+    mt_exec(db, "ROLLBACK TO measure; RELEASE measure")
+    n
+  }
+  let plain = steps(true)
+  let plain_base = steps(false)
+  mt_run(db, "UPDATE chat SET tone='done'")
+  let _ = cmr_fill(db)
+  mt_must(cmr_count(db) == 1, "invalidate a populated row")
+  let marked = steps(true)
+  let marked_base = steps(false)
+  mt_must(marked - marked_base <= 64L && plain - plain_base <= 32L,
+    "marked " + marked.to_string() + " base " + marked_base.to_string() + " delta " + (marked - marked_base).to_string() +
+    " plain " + plain.to_string() + " base " + plain_base.to_string() + " delta " + (plain - plain_base).to_string())
+  s.dispose()
+}
+
+test "marks rows held as read are kept byte for byte as their slim text, once each, and dropped as chat is written" {
+  let (db, s) = mbb_open("marks-row-parsed")
+  cmr_index(db)
+  mbb_roster(db, OPS_WS, "Core", 1)
+  let st = OPS_WS + "/st1"
+  for k in 0..<4 { mbb_chat(db, st, k, 1000 + k) }
+  let ids = ["k1000", "k1001", "k1002"]
+  let texts : Array[String] = []
+  for id in ids {
+    texts.push(sql::col_text(mt_rows_p(db, "SELECT json FROM chat WHERE station = ? AND id = ?", [base_codec::json_str(st), base_codec::json_str(id)])[0], 0))
+  }
+  let hold_all = fn(p : store::MarksRowPending) -> Unit {
+    for i in 0..<ids.length() {
+      match store::chat_marks_slim_parsed(texts[i]) {
+        Some(slim) => if i % 2 == 0 { p.hold_parsed(db, st, ids[i], 7L, Some(1L), slim) } else { p.hold(db, st, ids[i], 7L, Some(1L), store::chat_marks_slim_json(texts[i])) }
+        None => panic("not an object")
+      }
+      // (held twice: kept once)
+      match store::chat_marks_slim_parsed(texts[i]) { Some(slim) => p.hold_parsed(db, st, ids[i], 8L, None, slim); None => () }
+    }
+  }
+  // (a write of chat, or a rollback, between: nothing kept)
+  for q in ["UPDATE chat SET unread=unread", "BEGIN; ROLLBACK"] {
+    let p = store::MarksRowPending::new()
+    hold_all(p)
+    mt_exec(db, q)
+    mt_must(p.flush(db) is sql::SqlResult::Ok(0) && cmr_count(db) == 0, "stale " + q)
+  }
+  let p = store::MarksRowPending::new()
+  hold_all(p)
+  mt_must(p.flush(db) is sql::SqlResult::Ok(3) && cmr_count(db) == 3, "kept")
+  for i in 0..<ids.length() {
+    let row = mt_rows_p(db, "SELECT json, last_active, unread FROM chat_marks_row WHERE station = ? AND id = ?", [base_codec::json_str(st), base_codec::json_str(ids[i])])[0]
+    mt_must(sql::col_text(row, 0) == store::chat_marks_slim_json(texts[i]) && sql::col_int(row, 1) == 7 && sql::col_int(row, 2) == 1, "byte parity " + ids[i])
+  }
+  mt_must(p.flush(db) is sql::SqlResult::Ok(0), "flushed once")
+  s.dispose()
+}

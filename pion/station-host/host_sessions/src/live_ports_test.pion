@@ -5,8 +5,10 @@ import "sql_db"
 import "station_sessions_host"
 import "station_store"
 import "station_sys"
+import "host_shim"
 
-test "parity(live-host-production): live_ports_for serves array state, cross-runtime locate+current, real usage_totals SQL, length/count, FsChange, and close" {
+test "parity(live-host-production): live_ports_for serves array state, cross-runtime locate+current, real usage_totals SQL, length/count, FsChange, and close" (w : World) {
+  host_shim::set_world(w)
   let root = station_sys::tmpdir() + "/live-ports-test-" + station_sys::random_hex(6).unwrap_or("000001")
   let data = root + "/data"
   let ws = data + "/sessions/chat/c-live/workspace"

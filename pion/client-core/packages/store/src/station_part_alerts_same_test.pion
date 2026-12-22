@@ -1,0 +1,147 @@
+// `same_part_alerts` against what it stands for, `same_part_value(part_alerts(a), part_alerts(b))`: the same answer for
+// profiles and connects kept by reference, moved, put in or out of alert, moved to another place, added or taken off,
+// a number written otherwise, a key named twice and items that are no objects; and over a long run of such moves.
+import "base_codec"
+
+fn spas_json(text : String) -> base_codec::Json {
+  match base_codec::json_parse(text) {
+    base_codec::JsonParseResult::Ok(j) => j
+    _ => panic("station part alerts same: unreadable: " + text)
+  }
+}
+
+/// A profile as a station tells one: `state` its check's (`login` is in alert), `reauth` its `reauthAt` where given.
+fn spas_profile(i : Int, used : Int, state : String, reauth : String) -> base_codec::Json {
+  let n = i.to_string()
+  let re = if reauth.length() > 0 { ",\"reauthAt\":" + reauth } else { "" }
+  spas_json(
+    "{\"id\":\"p-" + n + "\",\"name\":\"Claude " + n + "\",\"runtime\":\"claude\",\"access\":{\"kind\":\"subscription\"}," +
+    "\"check\":{\"state\":\"" + state + "\",\"checkedAt\":" + (1797225000000L + used.to_int64()).to_string() + re + "}," +
+    "\"quota\":{\"state\":\"ok\",\"windows\":[{\"label\":\"5h\",\"usedPercent\":" + used.to_string() + "}]}}",
+  )
+}
+
+fn spas_connect(i : Int, state : String) -> base_codec::Json {
+  spas_json("{\"id\":\"c" + i.to_string() + "\",\"name\":\"Bot\",\"kind\":\"slack\",\"enabled\":true,\"connection\":{\"state\":\"" + state + "\",\"error\":\"down\"}}")
+}
+
+fn spas_overview(cs : Array[base_codec::Json], ps : Array[base_codec::Json]) -> base_codec::Json {
+  base_codec::json_obj([("id", base_codec::json_str("a")), ("connects", base_codec::json_arr(cs)), ("profiles", base_codec::json_arr(ps))])
+}
+
+/// Both answers the same, and that answer `want`.
+fn spas_check(a : base_codec::Json, b : base_codec::Json, want : Bool, what : String) -> Unit {
+  let whole = same_part_value(part_alerts(a), part_alerts(b))
+  let got = same_part_alerts(a, b)
+  if got != whole { panic("station part alerts same: " + what + ": " + got.to_string() + " where whole says " + whole.to_string()) }
+  if got != want { panic("station part alerts same: " + what + ": " + got.to_string() + ", not " + want.to_string()) }
+}
+
+fn spas_profiles(n : Int) -> Array[base_codec::Json] {
+  let ps : Array[base_codec::Json] = []
+  for i in 0..<n {
+    ps.push(spas_profile(i, i, if i % 50 == 7 { "login" } else { "ok" }, ""))
+  }
+  ps
+}
+
+test "alerts compared of what moved: as the lists whole compare" {
+  let cs = [spas_connect(0, "connected"), spas_connect(1, "error")]
+  let ps = spas_profiles(300)
+  let a = spas_overview(cs, ps)
+  spas_check(a, a, true, "the very same")
+  // (three profiles' quota moved, the rest kept by reference)
+  let moved = ps.copy()
+  for at in [3, 140, 299] {
+    moved[at] = spas_profile(at, 900 + at, "ok", "")
+  }
+  spas_check(a, spas_overview(cs, moved), true, "quota moved")
+  // (one in alert moved, still in alert as it was: checkedAt is its `at`, so it differs)
+  let alerted = ps.copy()
+  alerted[7] = spas_profile(7, 7, "login", "")
+  spas_check(a, spas_overview(cs, alerted), true, "an alert made again the same")
+  alerted[57] = spas_profile(57, 58, "login", "")
+  spas_check(a, spas_overview(cs, alerted), false, "an alert's time moved")
+  // (into and out of alert)
+  let into = ps.copy()
+  into[10] = spas_profile(10, 10, "login", "")
+  spas_check(a, spas_overview(cs, into), false, "into alert")
+  let out = ps.copy()
+  out[7] = spas_profile(7, 7, "ok", "")
+  spas_check(a, spas_overview(cs, out), false, "out of alert")
+  // (an alert gone to another place, as two profiles swapped their states: the lists whole are the same)
+  let x = spas_profile(1, 1, "login", "")
+  let y = spas_profile(1, 1, "ok", "")
+  let z = spas_profile(2, 2, "ok", "")
+  spas_check(spas_overview(cs, [x, z]), spas_overview(cs, [y, x]), true, "an alert at another place")
+  spas_check(spas_overview(cs, [x, z]), spas_overview(cs, [z, x]), true, "two swapped")
+  // (added, taken off)
+  spas_check(a, spas_overview(cs, spas_profiles(299)), true, "one not in alert taken off")
+  let fewer = spas_profiles(300)
+  fewer.remove(7)
+  spas_check(a, spas_overview(cs, fewer), false, "one in alert taken off")
+  let more = ps.copy()
+  more.push(spas_profile(300, 300, "login", ""))
+  spas_check(a, spas_overview(cs, more), false, "one in alert added")
+  // (a number written otherwise: `1` and `1.0` are written apart)
+  let r1 = ps.copy()
+  r1[20] = spas_profile(20, 20, "ok", "1")
+  let r2 = ps.copy()
+  r2[20] = spas_profile(20, 20, "ok", "1.0")
+  spas_check(spas_overview(cs, r1), spas_overview(cs, r2), false, "reauthAt 1 and 1.0")
+  let r3 = ps.copy()
+  r3[20] = spas_profile(20, 20, "ok", "1")
+  spas_check(spas_overview(cs, r1), spas_overview(cs, r3), true, "reauthAt 1 told again")
+  // (items that are no objects, a key named twice)
+  let odd = ps.copy()
+  odd[30] = base_codec::json_int(5)
+  spas_check(a, spas_overview(cs, odd), true, "a number among them")
+  let twice = ps.copy()
+  twice[7] = spas_json("{\"id\":\"p-7\",\"id\":\"q\",\"name\":\"Claude 7\",\"runtime\":\"claude\",\"check\":{\"state\":\"login\",\"checkedAt\":1797225000007}}")
+  let ta = spas_overview(cs, twice)
+  if same_part_alerts(a, ta) != same_part_value(part_alerts(a), part_alerts(ta)) { panic("station part alerts same: a key named twice") }
+  // (connects: moved into error, swapped, not a list)
+  spas_check(a, spas_overview([spas_connect(0, "error"), cs[1]], ps), false, "a connect into error")
+  spas_check(a, spas_overview([spas_connect(0, "connected"), cs[1]], ps), true, "a connect made again the same")
+  spas_check(a, spas_overview([cs[1], cs[0]], ps), true, "connects swapped")
+  spas_check(a, base_codec::json_obj([("profiles", base_codec::json_arr(ps))]), false, "no connects")
+  spas_check(base_codec::json_obj([("profiles", base_codec::json_str("x"))]), base_codec::json_obj([]), true, "profiles not a list")
+}
+
+test "alerts compared of what moved: a long run of moves" {
+  let mut ps = spas_profiles(40)
+  let mut cs = [spas_connect(0, "connected"), spas_connect(1, "error"), spas_connect(2, "reconnecting")]
+  let mut seed = 7
+  let states = ["ok", "login", "failed"]
+  for round in 0..<400 {
+    let next = ps.copy()
+    let nc = cs.copy()
+    let moves = 1 + seed % 3
+    for m in 0..<moves {
+      seed = (seed * 75 + 74) % 65537
+      let at = seed % next.length()
+      let pick = (seed / 7) % 6
+      if pick == 0 {
+        next[at] = spas_profile(at, at, states[(seed / 11) % 3], "")
+      } else if pick == 1 {
+        next[at] = spas_profile(at, round, states[(seed / 13) % 3], if seed % 2 == 0 { "5" } else { "" })
+      } else if pick == 2 && next.length() > 2 {
+        let t = next[at]
+        next[at] = next[(at + 1) % next.length()]
+        next[(at + 1) % next.length()] = t
+      } else if pick == 3 && next.length() > 2 {
+        next.remove(at)
+      } else if pick == 4 {
+        next.push(spas_profile(next.length() + m, round, states[seed % 3], ""))
+      } else {
+        nc[seed % nc.length()] = spas_connect(seed % nc.length(), if seed % 2 == 0 { "error" } else { "connected" })
+      }
+    }
+    let a = spas_overview(cs, ps)
+    let b = spas_overview(nc, next)
+    let whole = same_part_value(part_alerts(a), part_alerts(b))
+    if same_part_alerts(a, b) != whole { panic("station part alerts same: round " + round.to_string() + " differs from the lists whole") }
+    ps = next
+    cs = nc
+  }
+}

@@ -1,0 +1,120 @@
+import "base_codec"
+
+fn records_must(ok : Bool, what : String) -> Unit { if !ok { panic("ws_records: " + what) } }
+
+fn parsed(text : String) -> base_codec::Json {
+  match base_codec::json_parse(text) { Ok(j) => j; Err(e) => panic("parse: " + e) }
+}
+
+let S : String = "5555555555555555555555555555555555555555555555555555555555555555"
+
+test "ranks step by one at the ends, halve between, as the TypeScript does" {
+  let mut p : Option[String] = None
+  let got : Array[String] = []
+  for _ in 0..<40 { let r = rank_between(p, None); got.push(r); p = Some(r) }
+  records_must(got.join(",") == "V,W,X,Y,Z,a,b,c,d,e,f,g,h,i,j,k,l,m,n,o,p,q,r,s,t,u,v,w,x,y,z,zV,zW,zX,zY,zZ,za,zb,zc,zd", "tail")
+  let mut h = "V"
+  let low : Array[String] = []
+  for _ in 0..<25 { h = rank_between(None, Some(h)); low.push(h) }
+  records_must(low.join(",") == "U,T,S,R,Q,P,O,N,M,L,K,J,I,H,G,F,E,D,C,B,A,9,8,7,6", "head")
+  records_must(ranks_between(Some("A"), Some("B"), 25).join(",") == "A2,A4,A6,A8,AA,AC,AG,AI,AK,AO,AQ,AS,AV,AX,AZ,Ab,Ad,Af,Ah,Al,An,Ap,At,Av,Ax", "spread")
+  records_must(rank_between(Some("a"), Some("b")) == "aV", "between")
+  records_must(rank_between(Some("k"), Some("k")) == "l" && rank_between(Some("k"), Some("c")) == "l", "tie")
+  records_must(rank_between(None, Some("V")) == "U" && rank_between(Some("a0"), Some("a1")) == "a0V" && rank_between(Some("z"), Some("zz")) == "zV", "edges")
+}
+
+test "a bookmark's body kept as the TypeScript keeps it, the refused refused" {
+  let body = record_body("remote_item", parsed("{\"folderId\":\"f\",\"title\":\"  t \",\"stationName\":\" Mac \",\"target\":{\"kind\":\"terminal\",\"station\":\"" + S + "\",\"cwd\":\"/w\",\"shell\":\"z\"}}"))
+  match body {
+    Ok(b) => records_must(base_codec::json_stringify(b) == "{\"folderId\":\"f\",\"title\":\"t\",\"target\":{\"kind\":\"terminal\",\"station\":\"" + S + "\",\"cwd\":\"/w\"},\"stationName\":\"Mac\"}", "body")
+    Err(e) => panic(e.message)
+  }
+  let code = fn(raw : String) -> String { match record_body("remote_item", parsed(raw)) { Ok(_) => ""; Err(e) => e.code } }
+  records_must(code("{\"folderId\":\"f\",\"title\":\"t\",\"until_gone\":true,\"target\":{\"kind\":\"screen\",\"station\":\"" + S + "\",\"screen\":\"m\"}}") == "station.refused.records.untilGone", "until_gone")
+  records_must(code("{\"folderId\":\"f\",\"title\":\"t\",\"target\":{\"kind\":\"terminal\",\"station\":\"" + S + "\",\"cwd\":\"/w\",\"id\":\"term-1\"}}") == "station.refused.records.termId", "term")
+  match record_body("remote_item", parsed("{\"folderId\":\"\",\"title\":\"t\",\"target\":{\"kind\":\"screen\",\"station\":\"" + S + "\",\"screen\":\"m\"}}")) {
+    Ok(b) => records_must(base_codec::json_stringify(b) == "{\"folderId\":\"\",\"title\":\"t\",\"target\":{\"kind\":\"screen\",\"station\":\"" + S + "\",\"screen\":\"m\"}}", "top-level pinned")
+    Err(e) => panic("top-level pinned refused: " + e.message)
+  }
+  records_must(code("{\"folderId\":\"bad id\",\"title\":\"t\",\"target\":{}}") == "station.refused.records.badFolder", "folder")
+  match record_body("remote_folder", parsed("{\"name\":\"" + "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx" + "\"}")) { Err(e) => records_must(e.code == "station.refused.records.badName", "name"); Ok(_) => panic("long name") }
+  match record_ops(parsed("{\"ops\":[{\"op\":\"upsert\",\"kind\":\"remote_folder\",\"scope\":\"personal\",\"id\":\"f\",\"owner\":\"bo@x\",\"body\":{\"name\":\"n\"}}]}"), "ana@x") {
+    Err(e) => records_must(e.code == "station.refused.records.notYours", "not yours"); Ok(_) => panic("another's row")
+  }
+  match record_ops(parsed("{\"ops\":[{\"op\":\"upsert\",\"kind\":\"remote_folder\",\"scope\":\"team\",\"id\":\"t\",\"rank\":\"V\",\"body\":{\"name\":\" n \",\"note\":\"\"}},{\"op\":\"delete\",\"kind\":\"remote_item\",\"scope\":\"personal\",\"id\":\"i\"}]}"), "ana@x") {
+    Ok(ops) => {
+      records_must(ops.length() == 2 && ops[0].owner == "" && ops[0].body_json == Some("{\"name\":\"n\"}") && ops[1].owner == "ana@x" && ops[1].body_json.is_none(), "ops")
+    }
+    Err(e) => panic(e.message)
+  }
+  match record_body("remote_item", parsed("{\"folderId\":\"f\",\"title\":\"t\",\"target\":{\"kind\":\"screen\",\"station\":\"st1\",\"screen\":\"m\"}}")) {
+    Ok(_) => ()
+    Err(e) => panic("a fixture's station id: " + e.message)
+  }
+  records_must(code("{\"folderId\":\"f\",\"title\":\"t\",\"target\":{\"kind\":\"screen\",\"station\":\"ws/st1\",\"screen\":\"m\"}}") == "station.refused.records.badTarget", "an address is no id")
+  records_must(record_owner_of("Ana@X", "s") == "ana@x" && record_owner_of("", "SUB") == "sub", "owner")
+  records_must(js_trim(" \u{3000}a b\u{a0} ") == "a b" && units("a\u{1F600}") == 3 && cut_units("a\u{1F600}b", 2) == "a", "text")
+}
+
+test "rows from a peer: the later wins, a malformed one is none" {
+  records_must(record_wins(5L, "b", Some((5L, "a"))) && !record_wins(5L, "a", Some((5L, "a"))) && record_wins(1L, "a", None), "wins")
+  let ok = "{\"kind\":\"remote_folder\",\"scope\":\"team\",\"owner\":\"\",\"id\":\"t1\",\"rank\":\"V\",\"bodyJson\":\"{\\\"name\\\":\\\"n\\\"}\",\"updatedAt\":5,\"updatedBy\":\"a\",\"deletedAt\":null}"
+  match record_from_wire(parsed(ok)) { Some(r) => records_must(base_codec::json_stringify(wire_json(r)) == ok, "round trip"); None => panic("ok row") }
+  records_must(record_from_wire(parsed("{\"kind\":\"remote_folder\",\"scope\":\"team\",\"owner\":\"x\",\"id\":\"t1\",\"rank\":\"\",\"bodyJson\":\"{}\",\"updatedAt\":5,\"updatedBy\":\"a\"}")).is_none(), "team owner")
+  records_must(record_from_wire(parsed("{\"kind\":\"remote_folder\",\"scope\":\"team\",\"owner\":\"\",\"id\":\"t1\",\"rank\":\"\",\"bodyJson\":\"{\",\"updatedAt\":5,\"updatedBy\":\"a\"}")).is_none(), "bad body")
+  match record_from_wire(parsed("{\"kind\":\"remote_folder\",\"scope\":\"team\",\"owner\":\"\",\"id\":\"t1\",\"rank\":\"\",\"bodyJson\":\"{\\\"x\\\":1}\",\"updatedAt\":5,\"updatedBy\":\"a\",\"deletedAt\":7}")) {
+    Some(r) => records_must(r.body_json == "{}" && r.deleted_at == Some(7L), "tombstone")
+    None => panic("tombstone")
+  }
+  records_must(record_kinds("").join(",") == "remote_folder,remote_item,station_folder,station_item" && record_kinds("remote_item,BAD,remote_item").join(",") == "remote_item", "kinds")
+}
+
+test "the 远程 page's plan by rules, byte for byte the TypeScript's" {
+  let raw = parsed("{\"folders\":[{\"id\":\"p1\",\"scope\":\"personal\",\"name\":\"Studio\"},{\"id\":\"t1\",\"scope\":\"team\",\"name\":\"build-box\"},{\"id\":\"bad\",\"scope\":\"world\",\"name\":\"x\"}],\"items\":[{\"key\":\"1\",\"title\":\"Desk\",\"station\":\"" + S + "\",\"stationName\":\"Studio\",\"targetKind\":\"screen\",\"screen\":\"main\"},{\"key\":\"2\",\"title\":\"Shell\",\"station\":\"aaaaaaaa\",\"stationName\":\"build-box\",\"targetKind\":\"terminal\",\"cwd\":\"/w/app\"},{\"key\":\"3\",\"title\":\"Shell 2\",\"station\":\"aaaaaaaa\",\"stationName\":\"build-box\",\"targetKind\":\"terminal\",\"cwd\":\"/w/lib\"},{\"key\":\"4\",\"title\":\"Desk\",\"station\":\"bbbbbbbb\",\"targetKind\":\"screen\"},{\"key\":\"4\",\"title\":\"dup\",\"station\":\"bbbbbbbb\",\"targetKind\":\"screen\"},{\"key\":\"5\",\"title\":\"Mixed\",\"station\":\"bbbbbbbb\",\"targetKind\":\"terminal\",\"cwd\":\"/x\"}]}")
+  let plan = base_codec::json_stringify(organize_by_rules(organize_input(raw)))
+  records_must(plan == "{\"newFolders\":[{\"tempId\":\"new-1\",\"scope\":\"personal\",\"name\":\"build-box 终端\"},{\"tempId\":\"new-2\",\"scope\":\"personal\",\"name\":\"机器 bbbbbb\"}],\"moves\":[{\"key\":\"1\",\"folderId\":\"p1\"},{\"key\":\"2\",\"newFolderTempId\":\"new-1\",\"teamFolderId\":\"t1\"},{\"key\":\"3\",\"newFolderTempId\":\"new-1\",\"teamFolderId\":\"t1\"},{\"key\":\"4\",\"newFolderTempId\":\"new-2\"},{\"key\":\"5\",\"newFolderTempId\":\"new-2\"}]}", "plan " + plan)
+  let input = organize_input(raw)
+  match organize_cleaned(parsed("{\"newFolders\":[{\"tempId\":\"x\",\"scope\":\"team\",\"name\":\"T\"}],\"moves\":[{\"key\":\"1\",\"folderId\":\"t1\"},{\"key\":\"nope\",\"folderId\":\"p1\"},{\"key\":\"2\",\"newFolderTempId\":\"x\"},{\"key\":\"3\",\"folderId\":\"zzz\"}]}"), input) {
+    Some(c) => records_must(base_codec::json_stringify(c) == "{\"newFolders\":[{\"tempId\":\"x\",\"scope\":\"personal\",\"name\":\"T\"}],\"moves\":[{\"key\":\"1\",\"teamFolderId\":\"t1\"},{\"key\":\"2\",\"newFolderTempId\":\"x\"}]}", "cleaned")
+    None => panic("cleaned")
+  }
+}
+
+test "station folder and membership canonical wire bodies match Node" {
+  for sample in [
+    ("station_folder", "{\"icon\":\" 🚀 \",\"name\":\" GPU \",\"note\":\" fast \"}", "{\"name\":\"GPU\",\"note\":\"fast\",\"icon\":\"🚀\"}"),
+    ("station_item", "{\"station\":\"exec-0\",\"folderId\":\"sf\"}", "{\"folderId\":\"sf\",\"station\":\"exec-0\"}"),
+  ] {
+    let (kind, input, expected) = sample
+    match record_body(kind, parsed(input)) {
+      Ok(j) => records_must(base_codec::json_stringify(j) == expected, "canonical")
+      Err(e) => panic(e.message)
+    }
+    let row = WireRow::{ kind, realm: "team", owner: "", id: "t1", rank: "V", body_json: expected, updated_at: 5L, updated_by: "a", deleted_at: None }
+    match record_from_wire(wire_json(row)) {
+      Some(r) => records_must(base_codec::json_stringify(wire_json(r)) == base_codec::json_stringify(wire_json(row)), "round trip")
+      None => panic("station wire row")
+    }
+  }
+  for bound in [("name", 80), ("note", 200), ("icon", 32)] {
+    let (key, limit) = bound
+    let buf = StringBuilder::new()
+    for _ in 0..<(limit / 2) { buf.write_string("🚀") }
+    let make = fn(value : String) {
+      let fields : Array[(String, base_codec::Json)] = [(key, base_codec::json_str(value))]
+      if key != "name" { fields.push(("name", base_codec::json_str("a"))) }
+      record_body("station_folder", base_codec::json_obj(fields))
+    }
+    records_must(make(buf.to_string()) is Ok(_), key)
+    records_must(make(buf.to_string() + "x") is Err(_), "over " + key)
+  }
+  for body in ["{}", "{\"folderId\":\"f\",\"station\":\"ws/st\"}", "{\"folderId\":\" \",\"station\":\"st\"}"] {
+    records_must(record_body("station_item", parsed(body)) is Err(_), "invalid station")
+  }
+  let ops : Array[base_codec::Json] = []
+  for _ in 0..<(WS_RECORDS_BATCH_MOST + 1) { ops.push(base_codec::json_null()) }
+  match record_ops(base_codec::json_obj([("ops", base_codec::json_arr(ops))]), "lin@example.com") {
+    Err(e) => records_must(e.code == "station.refused.records.tooMany", "batch limit")
+    Ok(_) => panic("over limit")
+  }
+}

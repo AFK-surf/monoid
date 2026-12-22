@@ -1,0 +1,63 @@
+import "base_codec"
+
+test "opened fields match full parsing byte for byte, including skipped values" {
+  let large = "[" + repeat_str("{\"key\":\"a\",\"session\":\"b\",\"agents\":[true,false,null,1.2e-3]},", 1024) + "{}]"
+  let at_limit = repeat_str("[", 511) + "0" + repeat_str("]", 511)
+  for raw in [
+    " {\"opened\":" + large + ",\"id\":\"🪐\",\"title\":\"a\\u0000b\",\"agents\":[1.2345678901234567,-0,9007199254740993]} \n",
+    "{\"x\":1,\"id\":1,\"title\":\"中文\",\"x\":false,\"\\u0069d\":2,\"thread\":-0,\"need\":1.2345678901234567,\"last\":9007199254740993}",
+    "{\"\\u0069d\":\"a\",\"x\":\"\\uD83D\\uDE00\\n\\r\\t\\b\\f\\/\\\\\\\"\"}",
+    "{\"id\":1,\"x\":" + at_limit + "}", "{\"id\":1,\"x\":[" + at_limit + "]}",
+    "{\"id\":1,\"card\":[" + at_limit + "]}", " { } ", "{\"ignored\":null}", "null", "[1]", "42", "\"x\"", "{id:1}", "{\"x\":1,}", "{\"id\":1} trailing",
+  ] {
+    let expected = match base_codec::json_parse(raw) {
+      base_codec::JsonParseResult::Ok(doc) if doc is base_codec::Json::Obj(_) => chat_opened_slim_from_json(doc)
+      _ => raw
+    }
+    if chat_opened_slim_json(raw) != expected { panic("opened field mismatch") }
+  }
+  for bad in ["01", "-", "1.", "+1", "1e", "1e+", "[0,]", "{\"a\":true,}", "[}", "\"\\u12g4\"", "\"\\q\"", "\"\u{1}\"", "tru", "false!", "nul", "[1 2]", "{\"a\" 1}"] {
+    let raw = "{\"id\":2,\"opened\":" + bad + "}"
+    if chat_opened_slim_json(raw) != raw { panic("accepted invalid skipped value " + bad) }
+  }
+}
+
+fn oft_parse(raw : String) -> base_codec::Json {
+  match base_codec::json_parse(raw) {
+    base_codec::JsonParseResult::Ok(v) => v
+    _ => panic("not JSON: " + raw)
+  }
+}
+
+test "opened records are cut at every depth to what is read, the same of the text as of the parsed record, and cut once" {
+  let big = repeat_str("x", 3000)
+  let agent = "{\"key\":\"a\",\"runtime\":\"claude\",\"model\":\"m\",\"effort\":\"high\",\"cwd\":\"/w/" + big + "\",\"profiles\":[\"p\"],\"compactionTimes\":[1,2],\"usage\":{\"in\":1},\"runtimeSessionId\":\"r\",\"transcript\":\"" + big + "\",\"process\":\"warm\",\"startFailed\":false,\"pending\":0,\"statusText\":\"t\",\"statusLead\":\"done\",\"statusRest\":\"r\",\"watch\":{\"names\":[\"ci\"],\"since\":1},\"lastTurn\":{\"startedAt\":1,\"about\":{\"seq\":4},\"endedAt\":2,\"usage\":{\"in\":3},\"ending\":\"all_done\",\"declared\":\"final\",\"outcome\":\"ok\",\"detail\":\"d\",\"done\":\"" + big + "\",\"error\":\"e\",\"need\":\"n\",\"waitFor\":\"w\",\"waitWatch\":false,\"tokens\":9}}"
+  let options = "[" + repeat_str("{\"label\":\"" + repeat_str("o", 200) + "\",\"detail\":\"d\"},", 5) + "{\"label\":\"last\"}]"
+  let raw = "{\"opened\":[1],\"id\":\"c\",\"title\":\"t\",\"thread\":7,\"state\":\"run\",\"unread\":true,\"agents\":[" + agent + ",7,\"s\",{\"watch\":[1],\"lastTurn\":\"x\"}],\"card\":{\"seq\":1,\"dismissed\":false,\"text\":\"tx\",\"card\":{\"kind\":\"options\",\"options\":" + options + "},\"message\":{\"text\":\"ask\",\"author\":\"a\",\"files\":[1]},\"by\":\"z\"},\"decision\":{\"seq\":2,\"dismissed\":true,\"text\":\"dt\",\"message\":{\"text\":\"m\",\"quotes\":[1]},\"options\":" + options + "},\"need\":{\"seq\":3,\"dismissed\":false,\"message\":{\"text\":\"k\",\"files\":[1]},\"text\":\"x\"},\"last\":{\"seq\":9,\"text\":\"hello\",\"quotes\":[{\"text\":\"" + big + "\"}],\"attachments\":[{\"path\":\"a\"}],\"files\":[],\"author\":\"u\",\"authorKind\":\"agent\",\"by\":\"b\",\"ts\":\"1.2\",\"at\":1,\"createdAt\":2,\"notice\":{\"x\":1},\"card\":{}},\"title\":\"again\"}"
+  let want = "{\"~slim\":1,\"id\":\"c\",\"title\":\"again\",\"thread\":7,\"state\":\"run\",\"unread\":true,\"agents\":[{\"key\":\"a\",\"runtime\":\"claude\",\"model\":\"m\",\"effort\":\"high\",\"process\":\"warm\",\"startFailed\":false,\"pending\":0,\"statusText\":\"t\",\"statusLead\":\"done\",\"statusRest\":\"r\",\"watch\":{},\"lastTurn\":{\"startedAt\":1,\"endedAt\":2,\"ending\":\"all_done\",\"declared\":\"final\",\"outcome\":\"ok\",\"detail\":\"d\",\"need\":\"n\",\"waitFor\":\"w\",\"waitWatch\":false}},7,\"s\",{\"watch\":[1],\"lastTurn\":\"x\"}],\"card\":{\"seq\":1,\"dismissed\":false,\"text\":\"tx\",\"card\":{},\"message\":{\"text\":\"ask\"}},\"decision\":{\"seq\":2,\"dismissed\":true,\"text\":\"dt\",\"message\":{\"text\":\"m\"}},\"need\":{\"seq\":3,\"dismissed\":false,\"message\":{}},\"last\":{\"seq\":9,\"text\":\"hello\"}}"
+  // (a field named twice: its last value in its first place, as the record is read)
+  let slim = chat_opened_slim_json(raw)
+  if slim != want { panic("cut:\n" + slim) }
+  if chat_opened_slim_from_json(oft_parse(raw)) != slim { panic("text and record cut alike") }
+  if !chat_opened_slim_marked(slim) || chat_opened_slim_marked(raw) { panic("marked as made here alone") }
+  if slim.length() * 20 > raw.length() { panic("cut small: " + slim.length().to_string() + " of " + raw.length().to_string()) }
+  // (cut once: what is cut is cut no further)
+  if chat_opened_slim_json(slim) != slim || chat_opened_slim_from_json(oft_parse(slim)) != slim { panic("cut again") }
+  // (fields not objects, as they came)
+  let odd = "{\"agents\":{\"a\":1},\"last\":\"text\",\"card\":[1],\"decision\":null,\"need\":3}"
+  if chat_opened_slim_json(odd) != "{\"~slim\":1," + odd.slice(1, odd.length()) { panic("odd fields as they came: " + chat_opened_slim_json(odd)) }
+}
+
+test "only a record this cut made is marked: another mark, or one not cut, is cut again" {
+  for raw in ["{\"~slim\":1,\"id\":\"a\"}", "{\"~slim\":1}"] {
+    if !chat_opened_slim_marked(raw) { panic("marked: " + raw) }
+  }
+  for raw in ["{\"~slim\":10,\"id\":\"a\"}", "{\"~slim\":1 ,\"id\":\"a\"}", "{\"~slim\":12}", "{\"~slim\":2,\"id\":1}", "{\"id\":\"a\"}", "[1]", "{\"~slim\":1"] {
+    if chat_opened_slim_marked(raw) { panic("not marked: " + raw) }
+  }
+  // (one not an object, or not JSON, comes out as it came: never marked, so never written again)
+  let long = "[" + repeat_str("1,", 400) + "1]"
+  if chat_opened_slim_json(long) != long || chat_opened_slim_marked(chat_opened_slim_json(long)) { panic("not an object") }
+  let broken = "{\"id\":\"" + repeat_str("x", 600)
+  if chat_opened_slim_json(broken) != broken { panic("not JSON") }
+}

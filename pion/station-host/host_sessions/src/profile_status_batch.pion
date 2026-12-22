@@ -1,0 +1,209 @@
+import "base_codec"
+import "sql_db"
+
+// Profile `id`'s check and allowance as kept (`profile_status`, as `profile_status_load_one` keeps it).
+let STATUS_WRITE_BATCH_MS : Int64 = 250L
+let STATUS_WRITE_RETRY_MS : Int64 = 1000L
+
+struct PendingStatusRow {
+  quota_hour : Option[(Int64,String,Int64)]
+  check_json : Option[(String, Option[Int64])]
+  quota_json : Option[(String, Option[Int64])]
+}
+
+struct PendingStatusWrites {
+  rows : Map[String, PendingStatusRow]
+  order : Array[String]
+  mut due_at : Int64
+}
+
+fn PendingStatusWrites::new() -> PendingStatusWrites {
+  PendingStatusWrites::{ rows: Map::new(), order: [], due_at: -1L }
+}
+
+fn PendingStatusWrites::queue(self : PendingStatusWrites, id : String, check_patch : Option[(String, Option[Int64])], quota_patch : Option[(String, Option[Int64])], now_mono : Int64, quota_hour~ : Option[(Int64,String,Int64)] = None) -> Unit {
+  if check_patch.is_none() && quota_patch.is_none() { return }
+  let old = match self.rows.get(id) {
+    Some(row) => row
+    None => {
+      self.order.push(id)
+      PendingStatusRow::{ check_json: None, quota_json: None, quota_hour: None }
+    }
+  }
+  self.rows.set(id, PendingStatusRow::{
+    quota_hour: if quota_hour.is_some() { quota_hour } else { old.quota_hour },
+    check_json: if check_patch.is_some() { check_patch } else { old.check_json },
+    quota_json: if quota_patch.is_some() { quota_patch } else { old.quota_json },
+  })
+  // The first answer sets the deadline. A stream of answers must not postpone it.
+  if self.due_at < 0L { self.due_at = now_mono + STATUS_WRITE_BATCH_MS }
+}
+
+fn PendingStatusWrites::clear(self : PendingStatusWrites) -> Unit {
+  self.rows.clear()
+  self.order.clear()
+  self.due_at = -1L
+}
+
+fn PendingStatusWrites::drop(self : PendingStatusWrites, id : String) -> Unit {
+  if !self.rows.contains(id) { return }
+  let _ = self.rows.remove(id)
+  if self.rows.length() == 0 { self.clear(); return }
+  // A profile recreated in this batch gets one new position at the end.
+  for i in 0..<self.order.length() {
+    if self.order[i] == id { self.order.remove(i); break }
+  }
+}
+
+fn ProfileDoor::status_writes_delay(self : ProfileDoor, now_mono : Int64) -> Int64 {
+  self.tokens.status_writes.delay(now_mono)
+}
+
+fn PendingStatusWrites::delay(self : PendingStatusWrites, now_mono : Int64) -> Int64 {
+  if self.due_at < 0L || self.rows.length() == 0 { return -1L }
+  if now_mono >= self.due_at { 0L } else { self.due_at - now_mono }
+}
+
+// Only the four fixed column names below can enter the statement. Omit untouched
+// columns from both clauses, including quota_at for provider quota reads.
+fn PendingStatusRow::write(self : PendingStatusRow, db : sql_db::Db, id : String) -> Result[Int, sql_db::SqlError] {
+  let params = [base_codec::json_str(id)]
+  let cols : Array[String] = ["profile"]
+  let values : Array[String] = ["?1"]
+  let updates : Array[String] = []
+  let add = fn(name : String, value : base_codec::Json) -> Unit {
+    params.push(value)
+    cols.push(name)
+    values.push("?" + params.length().to_string())
+    updates.push(name + "=excluded." + name)
+  }
+  match self.check_json {
+    Some((s, at)) => {
+      add("check_json", base_codec::json_str(s))
+      match at { Some(ts) => add("checked_at", sql_db::int64_to_json(ts)); None => () }
+    }
+    None => ()
+  }
+  match self.quota_json {
+    Some((s, at)) => {
+      add("quota_json", base_codec::json_str(s))
+      match at { Some(ts) => add("quota_at", sql_db::int64_to_json(ts)); None => () }
+    }
+    None => ()
+  }
+  db.run_profile_status_profile("INSERT INTO profile_status(" + cols.join(",") + ") VALUES(" + values.join(",") + ") ON CONFLICT(profile) DO UPDATE SET " + updates.join(","), params, id)
+}
+
+fn ProfileDoor::flush_status_writes(self : ProfileDoor, db : sql_db::Db, now_mono : Int64, only~ : Option[String] = None) -> Result[Int, sql_db::SqlError] {
+  let batch = self.tokens.status_writes
+  if batch.rows.length() == 0 { return Ok(0) }
+  let ids = match only { Some(id) => [id]; None => batch.order }
+  // Releasing a savepoint does not commit the outer transaction. Keep
+  // samples queued until we can publish the pace cache after a commit.
+  if !db.autocommit() {
+    for id in ids {
+      match batch.rows.get(id) {
+        Some(row) if row.quota_hour.is_some() => return Err(reject("quota samples need a write transaction"))
+        _ => ()
+      }
+    }
+  }
+  let write = fn(t : sql_db::Db) -> Result[Int, sql_db::SqlError] {
+    let mut n = 0
+    for id in ids {
+      match batch.rows.get(id) {
+        Some(row) => {
+          let _ = row.write(t, id)?
+          match row.quota_hour { Some((hour,wins,at)) => write_usage_hour(t,id,hour,wins,at)?; None => () }
+          n += 1
+        }
+        None => ()
+      }
+    }
+    Ok(n)
+  }
+  let identity = fn(e : sql_db::SqlError) -> sql_db::SqlError { e }
+  let result = if db.autocommit() { db.tx_err(write, identity) } else { db.savepoint_err("profile_status_batch", write, identity) }
+  match result {
+    Ok(_) => {
+      for id in ids {
+        match batch.rows.get(id) {
+          Some(row) => match row.quota_hour {
+            Some((hour,wins,at)) => pace_read_note_quota_upsert(self.data,id,hour,at,wins)
+            None => ()
+          }
+          None => ()
+        }
+      }
+      match only { Some(id) => batch.drop(id); None => batch.clear() }
+    }
+    Err(_) => batch.due_at = now_mono + STATUS_WRITE_RETRY_MS
+  }
+  result
+}
+
+// A synchronous writer must not leave an older answer for the same profile in the queue.
+fn ProfileDoor::flush_pending_profile(self : ProfileDoor, db : sql_db::Db, id : String) -> Unit {
+  if self.tokens.status_writes.rows.contains(id) { let _ = self.flush_status_writes(db, clock_monotonic_us() / 1000L) }
+}
+
+fn ProfileDoor::flush_status_writes_due(self : ProfileDoor, db : sql_db::Db, now_mono : Int64) -> Result[Int, sql_db::SqlError] {
+  if self.status_writes_delay(now_mono) == 0L { self.flush_status_writes(db, now_mono) } else { Ok(0) }
+}
+
+fn ProfileDoor::status_of_with_pending(self : ProfileDoor, db : sql_db::Db, id : String) -> (Option[base_codec::Json], Option[base_codec::Json]) {
+  self.overlay_status(id,status_of(db,id))
+}
+
+fn ProfileDoor::read_pending_status(self : ProfileDoor, db : sql_db::Db, id : String) -> Result[(Option[base_codec::Json], Option[base_codec::Json]),sql_db::SqlError] {
+  let (c,q) = match profile_status_load_one(db,id)? { Some((check,quota)) => (status_object(check),status_object(quota)); None => (None,None) }
+  Ok(self.overlay_status(id,(c,q)))
+}
+
+fn ProfileDoor::overlay_status(self : ProfileDoor, id : String, kept : (Option[base_codec::Json],Option[base_codec::Json])) -> (Option[base_codec::Json],Option[base_codec::Json]) {
+  let (c,q) = kept
+  match self.tokens.status_writes.rows.get(id) {
+    None => (c, q)
+    Some(row) => (
+      match row.check_json { Some((s, _)) => status_object(s); None => c },
+      match row.quota_json { Some((s, _)) => status_object(s); None => q }
+    )
+  }
+}
+
+fn ProfileDoor::queue_checked(self : ProfileDoor, id : String, check : base_codec::Json, quota_text : String, borrowed : Bool, now_ms : Int64, now_mono : Int64) -> Unit {
+  let quota = if borrowed || quota_text == "" { None } else {
+    match base_codec::json_parse(quota_text) {
+      Ok(Obj(fs)) => Some((base_codec::json_stringify(base_codec::json_obj(fs)), Some(now_ms)))
+      _ => None
+    }
+  }
+  self.tokens.status_writes.queue(id, Some((base_codec::json_stringify(check), Some(now_ms))), quota, now_mono)
+}
+
+fn checked_is_background_rollover(prev_check : Option[base_codec::Json], next : base_codec::Json) -> Bool {
+  prev_check.is_some() && same_check_ignoring_at(prev_check, next) && !check_models_or_efforts_moved(prev_check, next)
+}
+
+fn same_background_check(before : Option[base_codec::Json], next : base_codec::Json, quota : Option[base_codec::Json]) -> Bool {
+  let prev = match before { Some(c) => c; None => return false }
+  if !same_check_ignoring_at(before,next) || check_models_or_efforts_moved(before,next) { return false }
+  match (prop(prev,"checkedAt"),prop(next,"checkedAt")) {
+    (Num(a,_),Num(b,_)) if a > 0.0 && a.to_int64()/3600000L == b.to_int64()/3600000L => {
+      // Crossing the quota timestamp changes which answer takes precedence.
+      match quota {
+        Some(q) => match prop(q,"checkedAt") { Num(t,_) => (t > a) == (t > b); _ => true }
+        None => true
+      }
+    }
+    _ => false
+  }
+}
+
+// The overview deadline can precede the latest batch's write deadline.
+fn ProfileDoor::publisher(self : ProfileDoor, db : sql_db::Db, owner : TurnOwner, publish : () -> Unit) -> () -> Unit {
+  fn() -> Unit {
+    let _ = self.flush_status_writes(db,owner.mono_ms())
+    publish()
+  }
+}

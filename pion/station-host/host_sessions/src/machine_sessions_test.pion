@@ -10,6 +10,7 @@ import "station_common"
 import "station_drivers"
 import "station_store"
 import "station_sys"
+import "host_shim"
 
 fn machine_db() -> sql_db::Db {
   let db = match sql_db::Db::create("") { Ok(d) => d; Err(e) => panic(e.message) }
@@ -94,7 +95,8 @@ test "a machine session gone on with is found by its runtime's id, including thr
   db.close()
 }
 
-test "a Codex session's rollouts are copied under the station's transcripts, rejecting traversal, symlinks and cancellation" {
+test "a Codex session's rollouts are copied under the station's transcripts, rejecting traversal, symlinks and cancellation" (w : World) {
+  host_shim::set_world(w)
   let dir = scratch("machine-copy")
   let root = dir + "/codex/sessions"
   let id = "0199aaaa-bbbb-cccc-dddd-eeeeffff0000"
@@ -152,7 +154,8 @@ test "a Codex session's rollouts are copied under the station's transcripts, rej
   debug_assert(copy_transcript(roots, found, shared + "-cancel", stop).is_err(), "cancelled copy aborted")
 }
 
-test "in-process agy machine import snapshots SQLite, streams UTF-8 across 64 KiB boundary, publishes via hard links and discards on shutdown" {
+test "in-process agy machine import snapshots SQLite, streams UTF-8 across 64 KiB boundary, publishes via hard links and discards on shutdown" (w : World) {
+  host_shim::set_world(w)
   let dir = scratch("agy-import")
   let data = dir + "/data"
   let agy_root = dir + "/machine/.gemini/antigravity-cli"
@@ -236,7 +239,8 @@ test "in-process agy machine import snapshots SQLite, streams UTF-8 across 64 Ki
   debug_assert(agy_cleanup_staging(staged3), "cleanup staging3")
 }
 
-test "P1-1: interrupted/unregistered agy import recovers partial and full publish while preserving unrelated collision files" {
+test "P1-1: interrupted/unregistered agy import recovers partial and full publish while preserving unrelated collision files" (w : World) {
+  host_shim::set_world(w)
   let dir = scratch("agy-crash-recovery")
   let agy_root = dir + "/machine/.gemini/antigravity-cli"
   let id = "44444444-5555-6666-7777-888888888888"
@@ -331,8 +335,8 @@ test "filter_machine_reply hides station session keys belonging to other workspa
   let db = machine_db()
   debug_assert(db.run("INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws) VALUES('chat:home','ember','chat:home','claude','p','/w','t',0,5,NULL)", []).is_ok(), "home sess")
   debug_assert(db.run("INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws) VALUES('chat:w2','ember','chat:w2','claude','p','/w','t2',0,6,'w2')", []).is_ok(), "w2 sess")
-  let home_viewer = host_mesh::Viewer::{ sub: "u1", email: "a@example.com", name: "A", role: "owner", workspace: "w1", home: true, device: "d1", lock_base: None, lock_proof: None }
-  let w2_viewer = host_mesh::Viewer::{ sub: "u2", email: "b@example.com", name: "B", role: "owner", workspace: "w2", home: false, device: "d2", lock_base: None, lock_proof: None }
+  let home_viewer = host_mesh::Viewer::{ managed_by_org: false, org_mode: "", sub: "u1", email: "a@example.com", name: "A", role: "owner", workspace: "w1", home: true, device: "d1", lock_base: None, lock_proof: None }
+  let w2_viewer = host_mesh::Viewer::{ managed_by_org: false, org_mode: "", sub: "u2", email: "b@example.com", name: "B", role: "owner", workspace: "w2", home: false, device: "d2", lock_base: None, lock_proof: None }
   let list_raw = reply(200, "{\"sessions\":[{\"id\":\"s1\",\"session\":\"chat:home\"},{\"id\":\"s2\",\"session\":\"chat:w2\"}]}")
   let home_list = filter_machine_reply(db, home_viewer, list_raw, true)
   debug_assert(home_list.body.contains("\"chat:home\"") && !home_list.body.contains("\"chat:w2\""), home_list.body)
@@ -346,7 +350,8 @@ test "filter_machine_reply hides station session keys belonging to other workspa
   db.close()
 }
 
-test "hand_on delivers completion to mailbox and discards staged agy files when mailbox is stopped" {
+test "hand_on delivers completion to mailbox and discards staged agy files when mailbox is stopped" (w : World) {
+  host_shim::set_world(w)
   let opened : Result[host_runtime::Mailbox[Request], String] = host_runtime::Mailbox::new(1)
   let mbox = match opened { Ok(m) => m; Err(e) => panic(e) }
   let stop = host_runtime::CancelToken::new()
@@ -377,7 +382,8 @@ fn ms_query_reads_token_or_star(sql : String) -> Bool {
   false
 }
 
-test "parity(machine-sessions): machine_sessions entry forbids token/star reads, checks EXPLAIN QUERY PLAN, legacy schemas, and 2 MiB Codex rollout skip" {
+test "parity(machine-sessions): machine_sessions entry forbids token/star reads, checks EXPLAIN QUERY PLAN, legacy schemas, and 2 MiB Codex rollout skip" (w : World) {
+  host_shim::set_world(w)
   // Sanity-check mutation guard against `SELECT * FROM sessions` and `sessions.token`.
   debug_assert(ms_query_reads_token_or_star("SELECT * FROM sessions LIMIT 1"), "guard catches SELECT * FROM sessions")
   debug_assert(ms_query_reads_token_or_star("SELECT s.* FROM sessions s"), "guard catches SELECT s.*")

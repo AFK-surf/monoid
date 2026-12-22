@@ -11,8 +11,8 @@ import "station_jobs"
 // Session leases exclude live agents, jobs with a cwd in the workspace,
 // unarchive and restore. The session owner also owns transcript references.
 pub struct SessionMaintenance {
-  pub with_idle : (String,Int64,() -> Result[Unit,String]) -> Result[Bool,String]
-  pub with_archived : (String,Int64,() -> Result[Unit,String]) -> Result[Bool,String]
+  pub with_idle : (sql_db::Db,String,Int64,() -> Result[Unit,String]) -> Result[Bool,String]
+  pub with_archived : (sql_db::Db,String,Int64,() -> Result[Unit,String]) -> Result[Bool,String]
   pub pack_history : (String,host_runtime::CancelToken) -> Result[Unit,String]
 }
 
@@ -31,25 +31,27 @@ pub fn ColdPackControl::new() -> ColdPackControl {
 }
 
 pub fn ColdPackControl::cancel_pack(self : ColdPackControl, key : String) -> Bool {
-  let cleared = self.cleared_busy.lock()
-  cleared.set(key, true)
-  self.cleared_busy.unlock()
+  self.cleared_busy.with_lock(fn(cleared) {
+    cleared.set(key, true)
+  })
   let queued = self.pack_queue.cancel_pack(key)
-  let cancels = self.active_cancels.lock()
-  let mut active = false
-  if let Some(tok) = cancels.get(key) {
-    host_runtime::cancel(tok)
-    active = true
-  }
-  self.active_cancels.unlock()
+  let active = self.active_cancels.with_lock(fn(cancels) {
+    let mut active = false
+    if let Some(tok) = cancels.get(key) {
+      host_runtime::cancel(tok)
+      active = true
+    }
+    active
+  })
   queued || active
 }
 
 fn ColdPackControl::consume_cleared_busy(self : ColdPackControl, key : String) -> Bool {
-  let cleared = self.cleared_busy.lock()
-  let hit = cleared.contains(key)
-  if hit { let _ = cleared.remove(key) }
-  self.cleared_busy.unlock()
+  let hit = self.cleared_busy.with_lock(fn(cleared) {
+    let hit = cleared.contains(key)
+    if hit { let _ = cleared.remove(key) }
+    hit
+  })
   hit
 }
 
@@ -64,8 +66,7 @@ pub struct ArchiveCadence {
   in_use_cache : station_store::InUseSessionPathsCache
   mut last_in_use_gen : Int64
   pack_control : ColdPackControl
-  not_carried : Map[String, Bool]
-  not_carried_order : Array[String]
+  not_carried : station_common::BoundedFifoMap[Bool]
 }
 
 pub fn ArchiveCadence::new(started : Int64, pack_control : Option[ColdPackControl] = None) -> ArchiveCadence {
@@ -80,8 +81,7 @@ pub fn ArchiveCadence::new(started : Int64, pack_control : Option[ColdPackContro
     in_use_cache: station_store::InUseSessionPathsCache::new(),
     last_in_use_gen: -1L,
     pack_control: match pack_control { Some(c) => c; None => ColdPackControl::new() },
-    not_carried: Map::new(),
-    not_carried_order: [],
+    not_carried: station_common::BoundedFifoMap::new(NOT_CARRIED_MOST),
   }
 }
 
@@ -104,8 +104,7 @@ pub fn ArchiveCadence::from_cursor(
     in_use_cache: station_store::InUseSessionPathsCache::new(),
     last_in_use_gen: -1L,
     pack_control: match pack_control { Some(c) => c; None => ColdPackControl::new() },
-    not_carried: Map::new(),
-    not_carried_order: [],
+    not_carried: station_common::BoundedFifoMap::new(NOT_CARRIED_MOST),
   }
 }
 
@@ -132,16 +131,23 @@ pub fn ArchiveCadence::left_cursor(self : ArchiveCadence) -> (String, String) {
   (self.left_after_key, self.left_after_id)
 }
 
-fn state_fields(w : World,data : String) -> Result[Array[(String,base_codec::Json)],String] {
+fn state_fields_at(data : String) -> Result[Array[(String, base_codec::Json)], String] {
   let file = data + "/upkeep-state.json"
-  if !fs_exists(w,file) { return Ok([]) }
-  match fs_read(w,file) {
-    Ok(text) => match base_codec::json_parse(text) {
+  match station_sys::read_file_strict(file) {
+    Ok(bytes) => match base_codec::json_parse(bytes.to_string()) {
       Ok(Obj(fields)) => Ok(fields)
-      _ => Ok([])
+      Ok(_) => Err("invalid upkeep-state.json: expected JSON object")
+      Err(_) => Err("invalid upkeep-state.json: malformed JSON")
     }
-    Err(_) => Ok([])
+    Err(station_sys::StrictReadErr::NotFound) => Ok([])
+    Err(station_sys::StrictReadErr::PermissionDenied) => Err("read upkeep-state.json: permission denied")
+    Err(station_sys::StrictReadErr::TooLarge) => Err("read upkeep-state.json: file too large")
+    Err(_) => Err("read upkeep-state.json: read error")
   }
+}
+
+fn state_fields(_w : World, data : String) -> Result[Array[(String, base_codec::Json)], String] {
+  state_fields_at(data)
 }
 
 fn patch_upkeep_state_with(
@@ -169,7 +175,10 @@ fn patch_upkeep_state_with(
   }
 }
 
-fn upkeep_disk_fs() -> station_ops::OpsFs {
+// `durable` false: the file is written without fsync (`station_sys::write_file_mode`) before write_private renames it
+// into place, as Node writes what the next write replaces anyway (ops/health.ts `writeHealth`): on a filesystem whose
+// fsync waits for a whole commit (btrfs `wait_for_commit`) a heartbeat's file must not wait on it.
+fn upkeep_disk_fs(durable : Bool = true) -> station_ops::OpsFs {
   station_ops::OpsFs::{
     read_bytes: fn(p : String) -> Result[Bytes, station_ops::FsErr] {
       match station_sys::read_file_strict(p) {
@@ -180,7 +189,8 @@ fn upkeep_disk_fs() -> station_ops::OpsFs {
       }
     },
     write_bytes: fn(p : String, b : Bytes, mode : Int) -> Result[Unit, station_ops::FsErr] {
-      if station_sys::write_file_atomic(p, b, mode) { Ok(()) } else { Err(station_ops::FsErr::Other("write failed")) }
+      let ok = if durable { station_sys::write_file_atomic(p, b, mode) } else { station_sys::write_file_mode(p, b, mode=mode, append=false) }
+      if ok { Ok(()) } else { Err(station_ops::FsErr::Other("write failed")) }
     },
     stat: fn(_p : String) -> Result[station_ops::FileMeta, station_ops::FsErr] { Err(station_ops::FsErr::NotFound) },
     lstat: fn(_p : String) -> Result[station_ops::FileMeta, station_ops::FsErr] { Err(station_ops::FsErr::NotFound) },
@@ -211,18 +221,26 @@ fn upkeep_disk_fs() -> station_ops::OpsFs {
     readdir: fn(p : String) -> Result[Array[String], station_ops::FsErr] {
       match station_sys::read_dir(p) { Some(xs) => Ok(xs); None => Err(station_ops::FsErr::NotFound) }
     },
+    read_range: fn(p : String, at : Int64, len : Int64) -> Result[Bytes, station_ops::FsErr] { station_ops::ops_read_range_native(p, at, len) },
+    append_bytes: fn(p : String, data : Bytes, mode : Int) -> Result[Unit, station_ops::FsErr] { station_ops::ops_append_native(p, data, mode) },
     rotate_in_place_native: None,
   }
 }
 
-pub fn write_private_retrying(w : World, path : String, raw : String, pid : Int, seq : Int) -> Result[Unit, String] {
-  match station_ops::write_private(upkeep_disk_fs(), path, raw.to_bytes(), pid, seq, wait=fn(ms : Int) -> Unit { sleep_ms(w, ms) }) {
+/// `durable` false for a file the next write replaces (`health.json`): no fsync before the rename (`upkeep_disk_fs`).
+pub fn write_private_retrying(w : World, path : String, raw : String, pid : Int, seq : Int, durable : Bool = true) -> Result[Unit, String] {
+  match station_ops::write_private(upkeep_disk_fs(durable=durable), path, raw.to_bytes(), pid, seq, wait=fn(ms : Int) -> Unit { sleep_ms(w, ms) }) {
     Ok(_) => Ok(())
     Err(e) => Err(station_ops::fs_err_msg(e))
   }
 }
 
-fn save_field(w : World,data : String,key : String,value : base_codec::Json) -> Result[Unit,String] {
+fn save_field_with_wait(
+  data : String,
+  key : String,
+  value : base_codec::Json,
+  wait : (Int) -> Unit,
+) -> Result[Unit, String] {
   patch_upkeep_state_with(
     upkeep_disk_fs(),
     data + "/upkeep-state.json",
@@ -230,11 +248,15 @@ fn save_field(w : World,data : String,key : String,value : base_codec::Json) -> 
     value,
     getpid(),
     0,
-    wait=fn(ms : Int) -> Unit {
-      // timer: transient lock retry backoff when writing upkeep-state.json
-      sleep_ms(w, ms)
-    },
+    wait=wait,
   )
+}
+
+fn save_field(w : World, data : String, key : String, value : base_codec::Json) -> Result[Unit, String] {
+  save_field_with_wait(data, key, value, fn(ms : Int) -> Unit {
+    // timer: transient lock retry backoff when writing upkeep-state.json
+    sleep_ms(w, ms)
+  })
 }
 
 pub fn ArchiveCadence::pack_unfinished_archived(
@@ -326,11 +348,11 @@ pub fn ArchiveCadence::pack_unfinished_archived_limit(
       self.pack_control.pack_queue.release()
       return Err("archive upkeep cancelled")
     }
-    let cancels = self.pack_control.active_cancels.lock()
-    cancels.set(key, pack_tok)
-    self.pack_control.active_cancels.unlock()
+    self.pack_control.active_cancels.with_lock(fn(cancels) {
+      cancels.set(key, pack_tok)
+    })
     attempted += 1
-    let result = (owner.with_archived)(key,at,fn() -> Result[Unit,String] {
+    let result = (owner.with_archived)(db,key,at,fn() -> Result[Unit,String] {
       pack_archived_room_with(
         combined_tok,
         self.busy_retries,
@@ -366,9 +388,9 @@ pub fn ArchiveCadence::pack_unfinished_archived_limit(
         has_cwd=has_cwd,
       )
     })
-    let cancels_done = self.pack_control.active_cancels.lock()
-    let _ = cancels_done.remove(key)
-    self.pack_control.active_cancels.unlock()
+    self.pack_control.active_cancels.with_lock(fn(cancels_done) {
+      let _ = cancels_done.remove(key)
+    })
     self.pack_control.pack_queue.release()
     match result { Ok(true) => packed += 1; Ok(false) => (); Err(e) => error = Some(e) }
     if attempted == max_attempts { break }
@@ -474,7 +496,7 @@ pub fn ArchiveCadence::drop_left_packed_tmp(
             for hf in hist_files {
               if hf.contains(r.id) && hf.ends_with(".jsonl") {
                 packed_left += 1
-                match pack_left_session(t, db, data, r.key, r.id, now_ms, self.not_carried, self.not_carried_order, hf) {
+                match pack_left_session(t, db, data, r.key, r.id, now_ms, self.not_carried, hf) {
                   Ok(_) => ()
                   Err(e) => left_err = Some(e)
                 }
@@ -605,7 +627,7 @@ pub fn clean_idle_custom(w : World,t : host_runtime::CancelToken,db : sql_db::Db
       if station_common::json_int64_field(base_codec::json_obj(memo),key) == Some(at) { continue }
       let ws = match row.get("workspace") { Some(Str(s)) => archive_path(data,s); _ => continue }
       if room_for(data,ws).is_none() { continue }
-      match (owner.with_idle)(key,at,fn() -> Result[Unit,String] { let _ = reclaim_rebuildable(w,t,data,ws)?; Ok(()) }) {
+      match (owner.with_idle)(db,key,at,fn() -> Result[Unit,String] { let _ = reclaim_rebuildable(w,t,data,ws)?; Ok(()) }) {
         Ok(true) => {
           base_codec::json_obj_set(memo,key,base_codec::json_int64(at))
           added.push((key,at))
@@ -682,7 +704,7 @@ pub fn patrol_sessions(w : Option[World],t : host_runtime::CancelToken,data : St
     None => None
   }
   let db = match sql_db::Db::attach(data + "/stillfail.db") {
-    Ok(d) => d
+    Ok(d) => { let _ = d.set_read_pragmas(); d }
     Err(e) => {
       match (w, poll) { (Some(ww), Some(p)) => p.close(ww); _ => () }
       return Err(e.message)

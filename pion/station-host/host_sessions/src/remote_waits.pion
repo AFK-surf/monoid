@@ -19,9 +19,9 @@ struct DiskLowJob {
 }
 
 fn DiskLowJob::deliver(self : DiskLowJob, res : Result[Bool, String]) -> Unit {
-  let q = self.disk_low_done.lock()
-  q.push((self.token, res))
-  self.disk_low_done.unlock()
+  self.disk_low_done.with_lock(fn(q) {
+    q.push((self.token, res))
+  })
   let _ = self.box.try_send(Request::PlaceDrain)
   wake()
 }
@@ -31,21 +31,24 @@ fn DiskLowJob::run(self : DiskLowJob) -> Unit {
 }
 
 fn Remoting::drain_place_checks(self : Remoting) -> Unit {
-  let done = self.place_done.lock()
+  if self.trees.drain() { self.note_upkeep_progress() }
   let items : Array[(Int64, String, String)] = []
-  for item in done { items.push(item) }
-  while done.length() > 0 { let _ = done.pop() }
-  self.place_done.unlock()
+  self.place_done.with_lock(fn(done) {
+    for item in done { items.push(item) }
+    while done.length() > 0 { let _ = done.pop() }
+  })
   for item in items {
     self.finish_place_check(item.0, item.1, item.2)
   }
-  let dl = self.disk_low_done.lock()
   let dl_items : Array[(Int64, Result[Bool, String])] = []
-  for item in dl { dl_items.push(item) }
-  while dl.length() > 0 { let _ = dl.pop() }
-  self.disk_low_done.unlock()
+  self.disk_low_done.with_lock(fn(dl) {
+    for item in dl { dl_items.push(item) }
+    while dl.length() > 0 { let _ = dl.pop() }
+  })
+  let mut dl_matched = false
   for item in dl_items {
     if let Some(cb) = self.disk_low_waiters.get(item.0) {
+      dl_matched = true
       let _ = self.disk_low_waiters.remove(item.0)
       match item.1 {
         Ok(low) => cb(Ok(base_codec::json_bool(low)))
@@ -53,6 +56,7 @@ fn Remoting::drain_place_checks(self : Remoting) -> Unit {
       }
     }
   }
+  if dl_matched && self.relieve_below.is_some() { self.note_upkeep_progress() }
 }
 
 fn Remoting::finish_place_check(self : Remoting, token : Int64, reason : String, msg : String) -> Unit {
@@ -79,6 +83,7 @@ fn Remoting::close_place_waiters(self : Remoting) -> Unit {
     if let Some(cb) = self.disk_low_waiters.get(tok) { cb(Err(rpc_err("station stopping"))) }
   }
   self.disk_low_waiters.clear()
+  self.trees.close()
 }
 
 fn Remoting::open_member_events(self : Remoting, ask : host_mesh::MemberAsk, overview_of : (host_mesh::Viewer) -> Option[String]) -> Unit {

@@ -1,0 +1,158 @@
+fn ui_embed_manifest(caps : String, views : String) -> String {
+  let c = if caps.length() > 0 { ",\"capabilities\":{" + caps + "}" } else { "" }
+  "{\"schema\":1,\"id\":\"monoid.test.board\",\"version\":\"0.1.0\",\"name\":\"Board\",\"summary\":\"Daily board\",\"abi\":\"monoid-plugin-v1\",\"apiVersions\":{\"views.main_page\":\"v1alpha1\"},\"wasm\":{\"file\":\"plugin.wasm\",\"sha256\":\"0000000000000000000000000000000000000000000000000000000000000000\",\"profile\":\"core1+bulk+signext\"},\"contributes\":{\"views\":[" +
+  views + "]}" + c +
+  ",\"limits\":{\"maxMemoryPages\":64,\"fuelPerCall\":2000000,\"maxAsyncSteps\":1,\"maxConcurrentOps\":1}}"
+}
+
+let MAIN_VIEW : String = "{\"slot\":\"main_page\",\"id\":\"board\",\"title\":\"Board\",\"icon\":\"chart\"}"
+
+let SIDE_VIEW : String = "{\"slot\":\"sidebar_applet\",\"id\":\"side\",\"title\":\"Side\"}"
+
+test "ui_embed: manifest accepts valid uiServices and uiFiles and emits expected tiers" {
+  let m = mf_parsed(
+    ui_embed_manifest(
+      "\"uiServices\":[{\"station\":\"winbox\",\"jobName\":\"daily-board\"}],\"uiFiles\":[{\"station\":\"winbox\",\"root\":\"workspace\",\"path\":\"boards/today.html\"},{\"station\":\"winbox\",\"root\":\"docs\",\"path\":\"summary.MD\"}]",
+      MAIN_VIEW,
+    ),
+  )
+  ck(m.capabilities.ui_services.length() == 1, "one service")
+  ck(m.capabilities.ui_services[0].station == "winbox" && m.capabilities.ui_services[0].job_name == "daily-board", "service fields")
+  ck(m.capabilities.ui_files.length() == 2, "two files")
+  ck(m.capabilities.ui_files[0].root == "workspace" && m.capabilities.ui_files[0].path == "boards/today.html", "file 0")
+  ck(tier_rank(classify_tier(m)) == tier_rank(Tier::Tier2Networked), "ui.service classifies as Tier2Networked")
+  let m_file_only = mf_parsed(
+    ui_embed_manifest("\"uiFiles\":[{\"station\":\"winbox\",\"root\":\"workspace\",\"path\":\"boards/today.html\"}]", MAIN_VIEW),
+  )
+  ck(tier_rank(classify_tier(m_file_only)) == tier_rank(Tier::Tier1PureWorkspace), "ui.file alone classifies as Tier1PureWorkspace")
+  let perms = permissions(m)
+  let mut has_svc = false
+  let mut has_file = 0
+  for p in perms {
+    if p.key == "ui.service" && p.params == ["winbox", "daily-board"] {
+      has_svc = true
+    }
+    if p.key == "ui.file" {
+      has_file = has_file + 1
+    }
+  }
+  ck(has_svc && has_file == 2, "permissions emitted")
+  let caps = surface_capabilities(m, OpClass::Ui)
+  ck(caps.contains("ui.service") && caps.contains("ui.file"), "surface_capabilities advertises ui.service and ui.file")
+  ck(!surface_capabilities(m, OpClass::Tool).contains("ui.service"), "non-UI class never advertises ui.service")
+}
+
+test "ui_embed: manifest refuses path traversal, bad extensions, bad roots, duplicates, and missing main_page" {
+  // Missing main_page view
+  refused(
+    ui_embed_manifest("\"uiServices\":[{\"station\":\"winbox\",\"jobName\":\"daily\"}]", SIDE_VIEW),
+    "capabilities.uiServices#unused",
+  )
+  refused(
+    ui_embed_manifest("\"uiFiles\":[{\"station\":\"winbox\",\"root\":\"workspace\",\"path\":\"a.html\"}]", SIDE_VIEW),
+    "capabilities.uiFiles#unused",
+  )
+  // Path traversal and absolute / backslash / disallowed extension paths
+  for bad in ["../secret.html", "a/../b.html", "/etc/passwd.html", "a\\b.html", "a//b.html", ".html", "board.txt", "board.js", "board.exe"] {
+    refused(
+      ui_embed_manifest("\"uiFiles\":[{\"station\":\"winbox\",\"root\":\"workspace\",\"path\":\"" + bad + "\"}]", MAIN_VIEW),
+      "capabilities.uiFiles[0].path#invalid",
+    )
+  }
+  // Invalid stations (cross-workspace slash / backslash)
+  for bad_st in ["other-ws/winbox", "a\\b"] {
+    refused(
+      ui_embed_manifest("\"uiServices\":[{\"station\":\"" + bad_st + "\",\"jobName\":\"daily\"}]", MAIN_VIEW),
+      "capabilities.uiServices[0].station#invalid",
+    )
+    refused(
+      ui_embed_manifest("\"uiFiles\":[{\"station\":\"" + bad_st + "\",\"root\":\"workspace\",\"path\":\"a.html\"}]", MAIN_VIEW),
+      "capabilities.uiFiles[0].station#invalid",
+    )
+  }
+  // Invalid roots
+  for bad_root in ["a/b", "..", ".", "a\\b"] {
+    refused(
+      ui_embed_manifest("\"uiFiles\":[{\"station\":\"winbox\",\"root\":\"" + bad_root + "\",\"path\":\"a.html\"}]", MAIN_VIEW),
+      "capabilities.uiFiles[0].root#invalid",
+    )
+  }
+  // Duplicates
+  refused(
+    ui_embed_manifest(
+      "\"uiServices\":[{\"station\":\"winbox\",\"jobName\":\"daily\"},{\"station\":\"winbox\",\"jobName\":\"daily\"}]",
+      MAIN_VIEW,
+    ),
+    "capabilities.uiServices[1]#duplicate",
+  )
+  refused(
+    ui_embed_manifest(
+      "\"uiFiles\":[{\"station\":\"winbox\",\"root\":\"ws\",\"path\":\"a.md\"},{\"station\":\"winbox\",\"root\":\"ws\",\"path\":\"a.md\"}]",
+      MAIN_VIEW,
+    ),
+    "capabilities.uiFiles[1]#duplicate",
+  )
+}
+
+test "ui_embed: grants_within, effective_manifest, and grant_key prevent escalation and delimiter collisions" {
+  let m = mf_parsed(
+    ui_embed_manifest(
+      "\"uiServices\":[{\"station\":\"a:b\",\"jobName\":\"c\"},{\"station\":\"a\",\"jobName\":\"b:c\"}],\"uiFiles\":[{\"station\":\"winbox\",\"root\":\"ws\",\"path\":\"today.html\"},{\"station\":\"winbox\",\"root\":\"ws\",\"path\":\"other.md\"}]",
+      MAIN_VIEW,
+    ),
+  )
+  // Grant only ("a:b", "c") and ("winbox", "ws", "today.html")
+  let subset = "[{\"key\":\"ui.view\",\"params\":[\"main_page\",\"Board\"]},{\"key\":\"ui.service\",\"params\":[\"a:b\",\"c\"]},{\"key\":\"ui.file\",\"params\":[\"winbox\",\"ws\",\"today.html\"]}]"
+  ck(grants_within(m, subset) is Ok(_), "subset grants valid")
+  let keys = match granted_keys(m, subset) {
+    Ok(k) => k
+    Err(e) => panic("granted_keys: " + e)
+  }
+  let eff = effective_manifest(m, keys)
+  ck(eff.capabilities.ui_services.length() == 1 && eff.capabilities.ui_services[0].station == "a:b", "only a:b/c granted, no colon collision with a/b:c")
+  ck(eff.capabilities.ui_files.length() == 1 && eff.capabilities.ui_files[0].path == "today.html", "only today.html granted")
+  // Undeclared grant rejected
+  ck(grants_within(m, "[{\"key\":\"ui.service\",\"params\":[\"winbox\",\"evil\"]}]") is Err(_), "undeclared service grant rejected")
+  ck(grants_within(m, "[{\"key\":\"ui.file\",\"params\":[\"winbox\",\"ws\",\"evil.html\"]}]") is Err(_), "undeclared file grant rejected")
+}
+
+test "ui_embed: effect_policy enforces exact manifest scope, valid paths, and OpClass::Ui only" {
+  let m = mf_parsed(
+    ui_embed_manifest(
+      "\"uiServices\":[{\"station\":\"winbox\",\"jobName\":\"daily-board\"}],\"uiFiles\":[{\"station\":\"winbox\",\"root\":\"workspace\",\"path\":\"boards/today.mbui\"}]",
+      MAIN_VIEW,
+    ),
+  )
+  ck(check_effect(m, OpClass::Ui, Effect::UiEmbed("service", "winbox", "daily-board", "")) is Ok(_), "declared service allowed")
+  ck(check_effect(m, OpClass::Ui, Effect::UiEmbed("file", "winbox", "boards/today.mbui", "workspace")) is Ok(_), "declared file allowed")
+  // Wrong OpClass refused
+  for cls in [OpClass::Sched, OpClass::Tool, OpClass::Connect, OpClass::Hook, OpClass::Stt] {
+    ck(check_effect(m, cls, Effect::UiEmbed("service", "winbox", "daily-board", "")) is Err(_), "forbidden outside Ui")
+  }
+  // Undeclared targets refused
+  ck(check_effect(m, OpClass::Ui, Effect::UiEmbed("service", "winbox", "other-job", "")) is Err(_), "undeclared job")
+  ck(check_effect(m, OpClass::Ui, Effect::UiEmbed("service", "other-box", "daily-board", "")) is Err(_), "undeclared station")
+  ck(check_effect(m, OpClass::Ui, Effect::UiEmbed("file", "winbox", "boards/other.mbui", "workspace")) is Err(_), "undeclared file")
+  ck(check_effect(m, OpClass::Ui, Effect::UiEmbed("file", "winbox", "../secret.html", "workspace")) is Err(_), "traversal refused")
+  ck(check_effect(m, OpClass::Ui, Effect::UiEmbed("url", "winbox", "https://evil.com", "")) is Err(_), "unknown embedKind refused")
+}
+
+test "ui_embed: effect_policy and surface_capabilities enforce main_page slot even for hand-built manifests" {
+  let base = mf_parsed(
+    ui_embed_manifest(
+      "\"uiServices\":[{\"station\":\"winbox\",\"jobName\":\"daily-board\"}],\"uiFiles\":[{\"station\":\"winbox\",\"root\":\"workspace\",\"path\":\"today.html\"}]",
+      MAIN_VIEW,
+    ),
+  )
+  let sidebar_only : Manifest = {
+    ..base,
+    contributes: {
+      ..base.contributes,
+      views: [{ ..base.contributes.views[0], id: "side", title: "Side", slot: "sidebar" }],
+    },
+  }
+  ck(check_effect(sidebar_only, OpClass::Ui, Effect::UiEmbed("service", "winbox", "daily-board", "")) is Err(_), "sidebar-only manifest cannot emit service embed")
+  ck(check_effect(sidebar_only, OpClass::Ui, Effect::UiEmbed("file", "winbox", "today.html", "workspace")) is Err(_), "sidebar-only manifest cannot emit file embed")
+  let surfs = surface_capabilities(sidebar_only, OpClass::Ui)
+  ck(!surfs.contains("ui.service") && !surfs.contains("ui.file"), "surface_capabilities omits ui.service/ui.file without main_page view")
+}

@@ -1,0 +1,252 @@
+import "codec"
+import "collections"
+import "sfapp"
+import "sfbase"
+import "sffixture"
+import "sfrealsize"
+import "ui"
+import "utf16"
+
+// Home's list of 200 chats of every shape a row takes (its second line's six kinds, a mark before its title or none,
+// a project, an opener, a station's mark, a connect, one to three agents, none to three people), on a phone of the
+// size the field's frames came from (351×805, Android, 120 Hz), dragged and flung down the whole list (the Arc
+// sidebar's, by folder). A row taken for another (its list's pool, sidebar_node's home_row_shape) keeps what it holds where the
+// two are drawn alike: what the scroll lets go of and makes again is held to a bar.
+
+///|
+fn mixed_del(o : codec::Json, k : String) -> codec::Json {
+  match o {
+    codec::Json::Object(m) => {
+      let c = m.copy()
+      c.remove(k) |> ignore
+      codec::Json::Object(c)
+    }
+    _ => o
+  }
+}
+
+///|
+fn mixed_items(o : Option[codec::Json], k : String) -> Array[codec::Json] {
+  match json_field(o, k) {
+    Some(codec::Json::Array(a)) => a
+    _ => []
+  }
+}
+
+///|
+fn mixed_agent(i : Int) -> codec::Json {
+  let makers = [("claude", "anthropic", "Opus 5.5 · xhigh"), ("codex", "openai", "GPT-6 Astra · high"), ("agy", "google", "Gemini 4 Neon · high")]
+  let (rt, mk, tx) = makers[i % 3]
+  json_obj([("runtime", json_str(rt)), ("agentText", json_str(tx)), ("maker", json_obj([("id", json_str(mk))]))])
+}
+
+///|
+/// Row `i` of the synthesized workspace, made over real row `r`.
+fn mixed_row(i : Int, r : codec::Json, people_pool : Array[codec::Json]) -> codec::Json {
+  let id = "h-" + i.to_string()
+  let mut o = json_with(json_with(r, "id", json_str(id)), "session", json_str(id))
+  o = mixed_del(mixed_del(mixed_del(mixed_del(mixed_del(mixed_del(mixed_del(o, "stateText"), "stateLead"), "stateRest"), "stateLeadText"), "decision"), "pinned"), "tone")
+  o = mixed_del(mixed_del(mixed_del(mixed_del(o, "connect"), "originText"), "originKind"), "opener")
+  o = mixed_del(mixed_del(o, "pinFolder"), "stationIcon")
+  o = json_with(o, "title", json_str("对话 \{i}：" + json_text(Some(r), "title")))
+  o = json_with(o, "last", json_obj([("seq", json_num(10 + i)), ("by", json_obj([("mine", codec::Json::False)])), ("preview", json_str("第 \{i} 条的最新进展：构建跑完了，测试 2,431 个全部通过，等你看一下 PR。"))]))
+  // (its second line: None / static / wait / watch / decision / "")
+  match i % 6 {
+    0 => ()
+    1 => o = json_with(json_with(json_with(o, "stateText", json_str("已完成")), "stateLead", json_str("done")), "stateRest", json_str(""))
+    2 => o = json_with(json_with(json_with(o, "stateText", json_str("等待后台任务 · 构建 #\{i}")), "stateLead", json_str("wait")), "stateRest", json_str("后台任务 · 构建 #\{i}"))
+    3 => o = json_with(json_with(json_with(o, "stateText", json_str("盯着 CI · 第 \{i} 轮")), "stateLead", json_str("watch")), "stateRest", json_str("CI · 第 \{i} 轮"))
+    4 => o = json_with(json_with(json_with(json_with(o, "stateText", json_str("待处理 · 需要用 GitHub token 推送 PR，请批准。")), "stateLead", json_str("decision")), "stateLeadText", json_str("待处理")), "stateRest", json_str(" · 需要用 GitHub token 推送 PR，请批准。"))
+    _ => o = json_with(json_with(o, "stateText", json_str("正在写第 \{i} 个修复的回归测试")), "stateLead", json_str(""))
+  }
+  // (its mark before the title)
+  match (i / 6 + i) % 4 {
+    1 => o = json_with(o, "tone", json_str("busy"))
+    2 => o = json_with(o, "tone", json_str("wait"))
+    3 => o = json_with(o, "tone", json_str("alert"))
+    _ => ()
+  }
+  if i % 5 != 0 {
+    o = json_with(o, "pinFolder", json_str(["monoid", "invar", "pion", "farview"][i % 4]))
+  }
+  if i % 7 == 3 {
+    o = json_with(o, "opener", json_obj([("station", json_str(json_text(Some(r), "station"))), ("session", json_str("h-p\{i}")), ("title", json_str("父对话 \{i}")), ("text", json_str("由 父对话 \{i} 开启"))]))
+  }
+  if i % 3 == 0 {
+    o = json_with(o, "stationIcon", json_str("laptop"))
+  }
+  if i % 5 == 2 {
+    o = json_with(json_with(json_with(o, "connect", json_str("c-slack-1")), "originText", json_str("Slack · Acme · #android")), "originKind", json_str("slack"))
+  }
+  o = json_with(o, "unread", if i % 4 == 1 { codec::Json::True } else { codec::Json::False })
+  let agents : Array[codec::Json] = []
+  for a in 0..<(1 + i % 3) {
+    agents.push(mixed_agent(i + a))
+  }
+  o = json_with(o, "agents", codec::Json::Array(agents))
+  let np = (i / 2) % 4
+  let people : Array[codec::Json] = []
+  for p in 0..<np {
+    if p < people_pool.length() {
+      people.push(people_pool[p])
+    }
+  }
+  o = json_with(o, "people", codec::Json::Array(people))
+  o
+}
+
+///|
+struct MixedData {
+  flat : codec::Json
+  grouped : codec::Json
+}
+
+///|
+fn mixed_data(n : Int) -> MixedData {
+  let params = sfbase::chats_asked("ws1", "all")
+  let real = scroll_real("chats", params)
+  let real_rows : Array[codec::Json] = []
+  for day in mixed_items(real, "days") {
+    for r in mixed_items(Some(day), "items") {
+      real_rows.push(r)
+    }
+  }
+  let mut pool : Array[codec::Json] = []
+  for r in real_rows {
+    let ps = mixed_items(Some(r), "people")
+    if ps.length() > pool.length() {
+      pool = ps
+    }
+  }
+  let rows : Array[codec::Json] = []
+  for i in 0..<n {
+    rows.push(mixed_row(i, real_rows[i % real_rows.length()], pool))
+  }
+  // flat: 8 days of n/8
+  let per = (n + 7) / 8
+  let days : Array[codec::Json] = []
+  for d in 0..<8 {
+    let items : Array[codec::Json] = []
+    for i in (d * per)..<collections::cmp_minimum(n, (d + 1) * per) {
+      items.push(rows[i])
+    }
+    let label = if d == 0 { "今天" } else if d == 1 { "昨天" } else { "\{d} 天前" }
+    days.push(json_obj([("daysAgo", json_num(d)), ("label", json_str(label)), ("items", codec::Json::Array(items))]))
+  }
+  let whole = match real {
+    Some(v) => v
+    Option::None => json_obj([])
+  }
+  let flat = json_with(json_with(json_with(whole, "days", codec::Json::Array(days)), "more", json_num(0)), "folders", codec::Json::True)
+  // Arc folders have no day breaks. Only the remaining timeline has them.
+  let names = ["monoid", "invar", "pion", "farview", ""]
+  let groups : Array[codec::Json] = []
+  for p in names {
+    let items : Array[codec::Json] = []
+    for r in rows {
+      if json_text(Some(r), "pinFolder") == p {
+        items.push(r)
+      }
+    }
+    let breaks : Array[codec::Json] = []
+    let mut at = 0
+    let mut d = 0
+    while p == "" && at < items.length() {
+      breaks.push(json_obj([("at", json_num(at)), ("label", json_str(if d == 0 { "今天" } else { "\{d} 天前" }))]))
+      at = at + 10
+      d = d + 1
+    }
+    let key = if p == "" { "unclassified" } else { "folder:" + p }
+    let base = [("key", json_str(key)), ("kind", json_str(if p == "" { "unclassified" } else { "folder" })), ("label", json_str(if p == "" { "未归类" } else { p })), ("chatCount", json_num(items.length())), ("runningCount", json_num(0)), ("alertCount", json_num(0)), ("askingCount", json_num(0)), ("unreadCount", json_num(0)), ("dayBreaks", codec::Json::Array(breaks)), ("items", codec::Json::Array(items))]
+    if p != "" {
+      base.push(("folder", json_str(p)))
+    }
+    groups.push(json_obj(base))
+  }
+  let grouped = json_with(mixed_del(flat, "days"), "groups", codec::Json::Array(groups))
+  MixedData::{ flat, grouped }
+}
+
+///|
+fn mixed_source(base : sfbase::Source, data : MixedData) -> sfbase::Source {
+  sfbase::Source::{ ..base, topic_read: fn(name, params) {
+    let t = (base.topic_read)(name, params)
+    if name == "chats" && json_text(Some(codec::Json::Object(params)), "scope") == "ws1" {
+      let v = if params.get("groupBy") is Some(_) { data.grouped } else { data.flat }
+      return sfbase::Topic::{ value: Some(v), error: Option::None, version: t.version }
+    }
+    t
+  } }
+}
+
+///|
+/// Home on the phone with the 200 rows (the Arc sidebar's list), dragged down and flung six times (20 frames of a
+/// finger at 28 a frame, 50 of the fling, at 120 Hz): the nodes made and let go over it, and the rows' titles shown at its end.
+fn mixed_scroll() -> (Int, Int, Int) {
+  sfapp::new_run()
+  let data = mixed_data(200)
+  let changing = sfrealsize::RealSizeChanging::new()
+  let base = mixed_source(changing.source(sffixture::fixture("home")), data)
+  let src = sfbase::Source::{ ..sffixture::round_trip_again(base, 20.0), reads_ahead: fn() { true } }
+  let t = ui::Tester::new(fn(c) { sfapp::view(c, src) }, tree=sfapp::app_tree(src), w=351.0, h=805.0, platform=2, corners_held=false, loc="src/sfapp_realsize/home_mixed_scroll_test.pion:1:1-1:1@stillfail")
+  t.frames_unjudged(true)
+  t.draw()
+  t.run_for(1000.0)
+  t.tree_frames_from_now()
+  let period = 1000.0 / 120.0
+  let mut at = t.time()
+  for _ in 0..<6 {
+    let mut y = 700.0
+    t.touch_at(0, 175.0, y, at)
+    for s in 0..<70 {
+      at = at + period
+      if s < 20 {
+        y = y - 28.0
+        t.touch_at(1, 175.0, y, at)
+      } else if s == 20 {
+        t.touch_at(2, 175.0, y, at)
+      }
+      t.frame_at(at)
+    }
+  }
+  let mut made = 0
+  let mut let_go = 0
+  for f in t.tree_frames() {
+    made += f.made
+    let_go += f.let_go
+  }
+  // (the furthest row whose title shows at the end: its number, after 对话)
+  let mut last_shown = -1
+  for wd in t.words() {
+    if wd.0.starts_with("对话 ") && wd.5 > 0.5 {
+      let (n, digits) = match utf16::find(wd.0, "：") {
+        Some(i) =>
+        match utf16::parse_int(utf16::exact_view(wd.0, start=3, end=i)) {
+          Ok(k) => (k, 1)
+          _ => (0, 0)
+        }
+        None => (0, 0)
+      }
+      if digits > 0 && n > last_shown {
+        last_shown = n
+      }
+    }
+  }
+  (made, let_go, last_shown)
+}
+
+///|
+test "home's mixed rows scrolled down the whole list (the Arc sidebar's): rows taken for others keep their second line and faces" {
+  let arc = mixed_scroll()
+  let said = "made \{arc.0} let go \{arc.1}"
+  // (down to the list's last row)
+  if !(arc.2 >= 150) {
+    panic("not scrolled down the list (\{arc.2}): " + said)
+  }
+  // (a row taken for another of its pool (its second line's kind, its faces shown or not) makes again only what the two
+  // draw apart: 2787 and 1017, a twentieth over that the bar; pooled by its title's mark, its station's and where it
+  // came from instead, its faces and second line were made again: 3054 made and 1951 let go)
+  if !(arc.0 <= 2900 && arc.1 <= 1070) {
+    panic("Home's list scrolled made and let go more than its bar: " + said)
+  }
+}

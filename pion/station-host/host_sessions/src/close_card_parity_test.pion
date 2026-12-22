@@ -160,7 +160,8 @@ test "parity(close-card-bounded): Slack undelivered person message, later login 
   db3.close()
 }
 
-test "parity(close-card-bounded): untold choices use card_choices_untold, fall back on v13 under write lock, and commit_pending_input marks told per session" {
+test "parity(close-card-bounded): untold choices use card_choices_untold, fall back on v13 under write lock, and commit_pending_input marks told per session" (w : World) {
+  station_sys::set_world(w)
   let db = cc_open_db()
   let plan = cc_explain(db, UNTOLD_CARD_CHOICES_SQL, [base_codec::json_str("a")])
   let joined = plan.join(" | ")

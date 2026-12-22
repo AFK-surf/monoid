@@ -16,7 +16,9 @@ import {
   colabCodeOf,
   colabMachineRate,
   colabMachines,
+  colabPoolActive,
   colabPoolHeld,
+  colabQuotaWithPool,
   colabPoolVms,
   colabQuotaSeen,
   ensureColabToken,
@@ -690,6 +692,134 @@ describe("Google Colab service profile adapter", () => {
       assert.equal(logins.get("p-colab")?.state, "done");
     } finally {
       await logins.close();
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("colabPoolActive and colabQuotaWithPool include warm keep-alive VMs, synthesize unpolled VMs on ok, and isolate workspaces", async () => {
+    const pool = await mkdtemp(join(tmpdir(), "stillfail-colab-active-"));
+    try {
+      await mkdir(join(pool, "vms"));
+      const other = "b".repeat(64);
+      await writeFile(join(pool, "state.json"), JSON.stringify({
+        vms: {
+          "g4-01": { account: "colab-1", gpu: "G4", state: "ready", started: 1000, holder: 101, chat: "chat:c-1", ws: "ws-a" },
+          "l4-02": { account: "colab-1", gpu: "L4", state: "ready", started: 2000, holder: null, chat: `${other}:chat:c-2`, ws: "" },
+          "t4-03": { account: "colab-1", gpu: "T4", state: "starting", started: 3000, holder: 103, chat: "chat:c-3", ws: "ws-a" },
+          "t4-04": { account: "colab-1", gpu: "T4", state: "stopping", started: 4000, holder: null, chat: "chat:c-4", ws: "ws-a" },
+          "t4-05": { account: "colab-1", gpu: "T4", state: "ready", started: 5000, holder: 105, chat: "chat:c-5", ws: "ws-a" },
+          "t4-06": { account: "colab-1", gpu: "T4", state: "ready", started: 6000, holder: null, chat: "chat:c-6" },
+          "t4-07": { account: "colab-1", gpu: "T4", started: 7000, holder: null, chat: "chat:c-7", ws: "ws-a" },
+        },
+      }));
+      for (const [vm, ep] of [
+        ["g4-01", "gpu-g4-s-1"],
+        ["l4-02", "gpu-l4-s-2"],
+        ["t4-03", "gpu-t4-s-3"],
+        ["t4-04", "gpu-t4-s-4"],
+        ["t4-05", "gpu-t4-s-5"],
+        ["t4-06", "gpu-t4-s-6"],
+        ["t4-07", "gpu-t4-s-7"],
+      ]) {
+        await writeFile(join(pool, "vms", `${vm}.json`), JSON.stringify({ [vm]: { endpoint: ep } }));
+      }
+      // 105 is dead; 03 is starting; 04 is stopping; 06 misses ws; 07 has holder:null without state:"ready".
+      const active = await colabPoolActive(pool, "colab-1", (pid) => pid !== 105);
+      assert.deepEqual([...active.entries()], [
+        ["gpu-g4-s-1", { id: "gpu-g4-s-1", gpu: "G4", startedAt: 1000, chat: "chat:c-1", ws: "ws-a" }],
+        ["gpu-l4-s-2", { id: "gpu-l4-s-2", gpu: "L4", startedAt: 2000, chat: `${other}:chat:c-2`, ws: "" }],
+      ]);
+
+      // Existing listed machine gets pool.chat; missing warm VM gets synthesized on state:"ok" only for matching workspace.
+      const baseQuota = { state: "ok", windows: [], detail: null, checkedAt: 5000, machines: [{ id: "gpu-g4-s-1", gpu: "G4", highRam: true, rateHourly: 12.35 }] as QuotaMachine[] };
+      const seenA = colabQuotaWithPool(baseQuota, active, (ws) => ws === "ws-a");
+      assert.equal(seenA.machines?.length, 1);
+      assert.deepEqual(seenA.machines![0], {
+        id: "gpu-g4-s-1",
+        gpu: "G4",
+        highRam: true,
+        rateHourly: 12.35,
+        pool: { startedAt: 1000, chat: { session: "chat:c-1" } },
+      });
+
+      const seenHome = colabQuotaWithPool(baseQuota, active, (ws) => ws === null);
+      assert.equal(seenHome.machines?.length, 2);
+      assert.equal(seenHome.machines![0]!.pool, undefined);
+      assert.deepEqual(seenHome.machines![1], {
+        id: "gpu-l4-s-2",
+        gpu: "L4",
+        highRam: false,
+        pool: { startedAt: 2000, chat: { station: other, session: "chat:c-2" } },
+      });
+
+      // Synthesizes machines array when quota had none yet (previously 0 active VMs on last poll).
+      const emptyQuota: { state: string; windows: never[]; detail: null; checkedAt: number; machines?: QuotaMachine[] } = { state: "ok", windows: [], detail: null, checkedAt: 5000 };
+      const synthA = colabQuotaWithPool(emptyQuota, active, (ws) => ws === "ws-a");
+      assert.equal(synthA.machines?.length, 1);
+      assert.equal(synthA.machines![0]!.id, "gpu-g4-s-1");
+
+      // Strict workspace isolation: another workspace sees neither pool.chat nor synthesized VMs.
+      assert.equal(colabQuotaWithPool(baseQuota, active, (ws) => ws === "ws-b"), baseQuota);
+      assert.equal(colabQuotaWithPool(emptyQuota, active, (ws) => ws === "ws-b"), emptyQuota);
+
+      // Unavailable quota never synthesizes machines.
+      const unavail = { state: "unavailable", windows: [], detail: "err", checkedAt: 5000 };
+      assert.equal(colabQuotaWithPool(unavail, active, () => true), unavail);
+    } finally {
+      await rm(pool, { recursive: true, force: true });
+    }
+  });
+
+  test("Accounts.colabPoolChanged surfaces newly started warm VMs without waiting for quota machines and notifies listeners", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "stillfail-colab-changed-"));
+    const store = Store.open(join(dir, "stillfail.db"));
+    const config = new ConfigFile(dir);
+    await config.updateSoon((raw) => {
+      raw.profiles = [{ id: "colab-1", name: "colab-1", home: join(dir, "homes", "colab-1"), access: { kind: "service", service: COLAB_SERVICE_ID } }];
+      raw.connects = [];
+    });
+    let quotaCalls = 0;
+    const accounts = makeAccounts({
+      data: dir,
+      store,
+      config,
+      services: builtInServices(),
+      machine: null,
+      checkOnStart: false,
+      workspaces: () => ["ws-home", "ws-other"],
+      quota: async () => {
+        quotaCalls++;
+        return { state: "ok", windows: [], detail: null, checkedAt: 0 };
+      },
+    });
+    accounts.start();
+    const viewer = (workspace: string, home: boolean) => ({ sub: "u1", email: "owner@example.com", name: "Owner", role: "owner" as const, workspace, home, device: "d1" });
+    let changes = 0;
+    const stop = accounts.onChange(() => { changes++; });
+    try {
+      assert.equal((await accounts.askedQuota("colab-1"))?.state, "ok");
+      const beforeChanges = changes;
+      const beforeQuotas = quotaCalls;
+      await mkdir(join(dir, "colab", "vms"), { recursive: true });
+      await writeFile(join(dir, "colab", "state.json"), JSON.stringify({
+        vms: { "g4-01": { account: "colab-1", gpu: "G4", state: "ready", started: 1000, holder: null, chat: "chat:c-warm", ws: "ws-other" } },
+      }));
+      await writeFile(join(dir, "colab", "vms", "g4-01.json"), JSON.stringify({ "g4-01": { endpoint: "gpu-g4-s-warm" } }));
+      accounts.colabPoolChanged();
+      const deadline = Date.now() + 3000;
+      while (changes === beforeChanges && Date.now() < deadline) {
+        await new Promise((r) => setTimeout(r, 25));
+      }
+      assert.ok(changes > beforeChanges, "colabPoolChanged should notify onChange listeners");
+      assert.ok(quotaCalls > beforeQuotas, "colabPoolChanged should trigger background quota refresh");
+      const otherView = accounts.profilesView(viewer("ws-other", false)).find((x) => x.id === "colab-1");
+      assert.deepEqual(otherView?.quota?.machines?.[0]?.pool?.chat, { session: "chat:c-warm" });
+      const homeView = accounts.profilesView(viewer("ws-home", true)).find((x) => x.id === "colab-1");
+      assert.equal(homeView?.quota?.machines, undefined);
+    } finally {
+      stop();
+      await accounts.close();
+      store.close();
       await rm(dir, { recursive: true, force: true });
     }
   });

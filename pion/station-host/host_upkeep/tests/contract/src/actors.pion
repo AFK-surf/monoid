@@ -9,7 +9,7 @@ fn actors(w : World,data : String) -> Result[Unit,String] {
   let setup = db.exec("CREATE TABLE deliveries(session TEXT,thread INTEGER,n INTEGER,delivered_at INTEGER);CREATE TABLE letter_deliveries(session TEXT,thread INTEGER,n INTEGER,delivered_at INTEGER);INSERT INTO deliveries VALUES('s',1,1,NULL)")
   db.close()
   match setup { Err(e) => return Err(e.message); Ok(_) => () }
-  let cfg = host_upkeep::UpkeepConfig::{data:data,database:path,routes:None,patrol:None}
+  let cfg = host_upkeep::UpkeepConfig::{data:data,database:path}
   let errors : Channel[String] = Channel::new(1)
   scope(w,fn(s : Scope) -> Unit {
     let h = match host_upkeep::UpkeepHandle::start(w,s,cfg) { Ok(h) => h; Err(e) => { let _ = errors.send(e); return } }
@@ -44,9 +44,9 @@ fn quota(w : World,data : String,ws : String) -> Result[Unit,String] {
     let previous = fs_read(w,data + "/warned").unwrap_or("")
     fs_write(w,data + "/warned",previous + key + "\n")
   }
-  watch.consider(w,"q",ws,3600000L,active,hook)?
-  watch.consider(w,"q",ws,3600001L,active,hook)?
-  watch.consider(w,"q",ws,7200001L,active,hook)
+  watch.consider_disk("q",ws,3600000L,active,hook)?
+  watch.consider_disk("q",ws,3600001L,active,hook)?
+  watch.consider_disk("q",ws,7200001L,active,hook)
 }
 
 fn profile_change(w : World,data : String) -> Result[Unit,String] {
@@ -72,11 +72,70 @@ fn follow_peer(w : World,port : Int) -> Result[Unit,String] {
 }
 
 fn follow_peer_with(w : World,t : host_runtime::CancelToken,port : Int) -> Result[Unit,String] {
-  host_upkeep::follow_lock(w,t,fn(_token : host_runtime::CancelToken) -> Result[Unit,String] {
+  host_upkeep::follow_lock_with_backoff(w,t,20,80,fn(_token : host_runtime::CancelToken) -> Result[Unit,String] {
     let fd = tcp_connect(w,"127.0.0.1",port)
     if fd < 0 { return Err("connect refused") }
     let result = tcp_read(w,fd,1024)
     tcp_close(w,fd)
     if result == "current" { Ok(()) } else { Err("peer disconnected") }
   })
+}
+
+fn shell_flight(w : World, expected : String) -> Unit {
+  let logins = host_upkeep::MachineLogins::new()
+  let ready : Channel[Bool] = Channel::new(10)
+  let start : Channel[Bool] = Channel::new(10)
+  let results : Channel[String] = Channel::new(10)
+  scope(w, fn(s : Scope) -> Unit {
+    for _ in 0..<10 {
+      spawn(s, fn() -> Unit {
+        let _ = ready.send(true)
+        let _ = start.recv()
+        let _ = results.send(logins.command_path(w, "flight-cli"))
+      })
+    }
+    for _ in 0..<10 { let _ = ready.recv() }
+    for _ in 0..<10 { let _ = start.send(true) }
+    for _ in 0..<10 { debug_assert(results.recv() == Some(expected), "each worker gets the same PATH") }
+  })
+}
+
+fn patrol_start(w : World, root : String) -> Result[Unit, String] {
+  let path = root + "/stillfail.db"
+  let db = match sql_db::Db::create(path) { Ok(d) => d; Err(e) => return Err(e.message) }
+  db.close()
+  for database in [path, root] {
+    let stop = host_runtime::CancelToken::new()
+    let opened = AtomicInt::new(0)
+    let both : Channel[Bool] = Channel::new(1)
+    scope(w, fn(s : Scope) -> Unit {
+      let result = host_upkeep::start_patrol(w, s, root, database, Mutex::new(0), stop, fn(scope_ : Scope, worker : host_upkeep::PatrolWorker) -> Unit {
+        spawn(scope_, fn() -> Unit {
+          (move worker).run(host_upkeep::Patrol::{
+            sessions: None, jobs: fn() -> Unit { () },
+            remote: fn(_task : host_upkeep::RemoteMaintenance) -> Unit { () },
+            error: fn(_e : String) -> Unit { () },
+          }, machine=fn(_w : World, _data : String) -> host_upkeep::PatrolWorld {
+            host_upkeep::PatrolWorld::{
+              now: fn() -> Int64 { 0L },
+              disk: fn() -> Option[(Int64, Int64)] { None },
+              mono_now: fn() -> Int64 {
+                // The first worker cannot report ready until the second has opened its connection.
+                match opened.fetch_add(1) {
+                  0 => { let _ = both.recv() }
+                  1 => { let _ = both.send(true) }
+                  _ => ()
+                }
+                0L
+              },
+            }
+          })
+        })
+      })
+      debug_assert(result.is_ok() == (database == path), "an unreadable database fails startup")
+      debug_assert(!host_runtime::cancelled(stop), "a failed patrol leaves the station running")
+      host_runtime::cancel(stop)
+    })
+  }
+  Ok(())
 }

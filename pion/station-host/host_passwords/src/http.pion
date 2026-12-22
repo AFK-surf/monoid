@@ -18,6 +18,7 @@ fn PasswordsService::record_use_err(
     Ok(d) => d
     Err(e) => return Err("audit db attach failed for " + id + ": " + e.message)
   }
+  let _ = db.set_writer_wal_pragmas()
   let res = append_use_entry_in_db(db, id, command, host, now_ms)
   db.close()
   match res {
@@ -42,7 +43,7 @@ fn PasswordsService::record_use(
 }
 
 fn config_lang(w : World, data : String) -> station_ops::Lang {
-  let raw = match fs_read(w, data + "/config.json") {
+  let raw = match host_native::station_text(w, data + "/config.json") {
     Ok(s) => s
     Err(_) => return station_ops::Lang::En
   }
@@ -55,9 +56,8 @@ fn config_lang(w : World, data : String) -> station_ops::Lang {
   }
 }
 
-fn home_workspace_of(w : World, data : String) -> Option[String] {
-  let store = station_cloud::CloudStore::open(data, host_native::cloud_files(w))
-  store.home()
+fn home_workspace_of(_w : World, data : String) -> Option[String] {
+  host_native::cloud_home_workspace(data)
 }
 
 fn trim_end_ws(s : String) -> String {

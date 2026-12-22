@@ -1,0 +1,138 @@
+import "base_codec"
+import "host_runtime"
+import "host_upkeep"
+import "sql_db"
+import "station_drivers"
+import "station_ops"
+import "station_sys"
+
+test "runtime missing: launch, notice, repeat, retry and changed failure" (w : World) {
+  station_sys::set_world(w)
+  let (dir, db, _, engine) = nr_setup("runtime-notices")
+  let door = host_upkeep::UpdatesDoor::new()
+  let other = host_upkeep::UpdatesDoor::new()
+  let old = register_read_status_procs(dir, StatusProcesses::new(), updates=Some(other))
+  let gen = register_read_status_procs(dir, StatusProcesses::new(), updates=Some(door))
+  let other_gen = register_read_status_procs(dir + "/other", StatusProcesses::new(), updates=Some(other))
+  unregister_read_status_procs(dir, old)
+  let words = host_upkeep::Words::{ lang: station_ops::lang_of(Some("zh")), product: station_ops::stillfail_product() }
+  for pair in [("dsh", "DeepSeek Harness"), ("claude", "Claude Code"), ("cursor", "Cursor"), ("copilot", "GitHub Copilot")] {
+    let (rt, label) = pair
+    fo_seed_session(db, rt, rt, "cc1", 0, "NULL", "test")
+    let failure = [TurnFailKind::Other]
+    let msg = if rt == "cursor" || rt == "copilot" {
+      match check_launch_sdk(dir, words, rt, None, failure) { Err(e) => e; Ok(_) => panic("SDK required") }
+    } else {
+      let kind = station_drivers::runtime_kind_from_str(rt).unwrap_or(station_drivers::RuntimeKind::Claude)
+      let spec = make_test_launch_spec(kind, rt, [])
+      match apply_own_node_path_to_launch(spec, rt, dir, dir, "linux", "x64", words, failure~) {
+        Err(e) => e
+        Ok(_) => panic("command required")
+      }
+    }
+    match door.recv(0L) {
+      Ok(Some(RuntimeMissing(k))) => debug_assert(k == rt, "probe runtime")
+      _ => panic("no probe")
+    }
+    let reason = failure[0]
+    let expected = "⚠️ 无法启动 agent：此 station 尚未安装 " + label
+    debug_assert(msg == expected, msg)
+    let fail = fn(id : String, at : Int64, why : String, category : TurnFailKind) -> Int64 {
+      r2_seed_turn(db, rt, rt + id, "cc1", "message", at)
+      debug_assert(finish_turn_core(engine, db, rt, rt + id, Some(why), at + 1L, fail_kind=category, words=Some(words)).is_ok(), "finish")
+      int_column(ma_row(db, "SELECT about_n FROM turns WHERE id='" + rt + id + "'"), "about_n")
+    }
+    let first = fail("a", 10L, msg, reason)
+    let row = ma_row(db, "SELECT e.* FROM entries e JOIN threads t ON t.id=e.thread WHERE t.home='" + rt + "' ORDER BY n DESC LIMIT 1")
+    debug_assert(text_column(row,"text") == expected && text_column(row,"runtime") == rt && sql_db::row_val(row,"profile") is Null, "install target")
+    let notice = match base_codec::json_parse(text_column(row, "notice")) { Ok(j) => j; Err(e) => panic(e) }
+    debug_assert(field(notice,"key") == "station.notice.runtimeMissing" && field(prop(notice,"args"),"name") == label && prop(notice,"failed") is Bool(true), "notice")
+    debug_assert(first > 0L && fail("b", 20L, msg, reason) == first, "retry reuses notice")
+    debug_assert(fail("c", 30L, "other failure", TurnFailKind::Other) > first, "new failure")
+    let thread = int_column(row, "thread")
+    for at in [40L, 50L] {
+      debug_assert(post_retry_failure_notice_at_checked(db, rt, thread, msg, at, fail_kind=reason, language=Some(words)).is_ok(), "retry")
+    }
+    let posted = ma_row(db, "SELECT COUNT(*) AS count FROM entries WHERE runtime='" + rt + "'")
+    debug_assert(int_column(posted,"count") == 2L, "one coded retry")
+    debug_assert(compact_failed_notice_payload(words,msg,reason).1.runtime == Some(rt), "compact")
+    debug_assert(failed_turn_notice_payload(msg, words=Some(words)).1.runtime.is_none(), "untrusted text")
+  }
+  debug_assert(other.recv(0L).is_err(), "no probes for another store")
+  unregister_read_status_procs(dir, gen)
+  unregister_read_status_procs(dir + "/other", other_gen)
+  debug_assert(updates_door_for(dir).is_none(), "door removed on stop")
+  door.stop()
+  other.stop()
+  engine.close()
+  db.close()
+  nce_rm(dir)
+}
+
+test "runtime missing: member reads and status socket, store isolation and targeted restart" (w : World) {
+  station_sys::set_world(w)
+  let (dir, db, base, engine) = nr_setup("runtime-reads")
+  debug_assert(read_indexes(db).is_ok(), "read indexes")
+  let sp = StatusProcesses::new()
+  let owner = TurnOwner::{ ..base, status_procs: Some(sp) }
+  let old = register_read_status_procs(dir, StatusProcesses::new())
+  let gen = register_read_status_procs(dir, sp)
+  unregister_read_status_procs(dir, old)
+  fo_seed_session(db, "s1", "claude", "cc1", 0, "NULL", "opus")
+  debug_assert(db.exec("INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(1,'s1','ember',1)").is_ok(), "thread")
+  let check = fn(failed : Bool) -> Unit {
+    for op in ["summary", "chats"] {
+      let rep = answer_read_at_with_cancel(ReadConn::of(db), dir, Map::new(), "zh", op, [("key", base_codec::json_str("s1")), ("viewer", base_codec::json_obj([("workspace", base_codec::json_str("ws1"))]))], 100L, host_runtime::CancelToken::new())
+      debug_assert(rep.status == 200 && rep.body.to_string().contains("\"startFailed\":true") == failed, op + rep.body.to_string())
+    }
+  }
+  fail_input(owner, "s1", "m1")
+  debug_assert(read_processes_for(dir)[0] == ("s1","coldFailed") && read_processes_for(dir + "/other").length() == 0, "isolated cold failure")
+  debug_assert(sp.snapshot().length() == 0, "socket cold")
+  check(true)
+  owner.active.set("s1", dpe_run(1L, []))
+  sync_owner_read_procs(owner)
+  check(false)
+  owner.active.clear()
+  let made : Result[host_runtime::Mailbox[WarmTurn], String] = host_runtime::Mailbox::new(1)
+  let box = match made { Ok(m) => m; Err(e) => panic(e) }
+  let stop = host_runtime::CancelToken::new()
+  owner.warm.set("s1", WarmRunner::{ id: "r", stamp: "t", signature: "sig", box, stop, leave: host_runtime::CancelToken::new(), joined: Channel::new(1), told: Channel::new(1), idle_at: 0L, holding_background: false, no_local_tools: false, lease: None })
+  sync_owner_read_procs(owner)
+  let _ = sp.sync(owner.active, owner.warm)
+  debug_assert(sp.snapshot()[0].1 == "warm" && sp.read_snapshot()[0].1 == "warmFailed", "warm failure")
+  check(true)
+  fo_seed_session(db, "s2", "dsh", "cc1", 0, "NULL", "test")
+  fail_input(owner, "s2", "m2")
+  debug_assert(runtime_changed(db, owner, "claude", false, false).length() == 0, "removal")
+  let keys = runtime_changed(db, owner, "claude", true, false)
+  debug_assert(keys.length() == 1 && keys[0] == "s1" && owner.failed_input.contains("s2") && host_runtime::cancelled(stop), "only matching pending input")
+  clear_failed_input(owner, "s2")
+  check(false)
+  unregister_read_status_procs(dir, gen)
+  box.release(w)
+  engine.close()
+  db.close()
+  nce_rm(dir)
+}
+
+test "runtime missing: resume before SDK install returns readable refusal or one coded notice" (w : World) {
+  station_sys::set_world(w)
+  let cfg = "{\"language\":\"zh\",\"profiles\":[{\"id\":\"cur\",\"runtime\":\"cursor\",\"name\":\"Cursor\",\"home\":\"homes/cur\",\"enabled\":true,\"access\":{\"kind\":\"subscription\"}}]}"
+  let (dir, engine, db) = rpf_station("missing-sdk", cfg)
+  rpf_insert_session(db, dir, "sdk", 1L, "cur", 1)
+  debug_assert(db.exec("UPDATE sessions SET runtime='cursor',model=NULL WHERE key='sdk'").is_ok(), "cursor")
+  let owner = wt_test_owner(dir)
+  let row = ma_row(db, "SELECT * FROM sessions WHERE key='sdk'")
+  scope(w, fn(s : Scope) -> Unit {
+    match resume_turn(w, s, engine, db, owner, row, "sdk", 1L, "retry", fail_on_plan_err=true) {
+      Err((code, msg)) => debug_assert(code == 500 && msg.contains("Cursor") && msg.contains("⚠️"), msg)
+      Ok(_) => panic("expected missing SDK")
+    }
+    for _ in 0..<2 { debug_assert(resume_turn(w, s, engine, db, owner, row, "sdk", 1L, "retry").is_ok(), "retry") }
+  })
+  let count = ma_row(db, "SELECT COUNT(*) AS n FROM entries WHERE runtime='cursor' AND notice LIKE '%station.notice.runtimeMissing%'")
+  debug_assert(int_column(count, "n") == 1L, "one notice")
+  engine.close()
+  nce_rm(dir)
+}

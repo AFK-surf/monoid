@@ -127,7 +127,7 @@ fn ops_screen_drive_software_request(op : String, params : base_codec::Json) -> 
       Some(id_s) => if is_valid_tab_id(id_s) { OpEffect::Tab("browser:" + id_s) } else { OpEffect::None }
       None => OpEffect::None
     }
-    return make_station_op(params, "POST", "/screens/browser", Some(p_pick(params, ["url", "id"])), eff)
+    return make_station_op(params, "POST", "/screens/browser", Some(p_pick(params, ["url", "id", "from"])), eff)
   }
   if op == "screen.close" {
     let station = match op_str(params, "station") { Ok(s) => s; Err(e) => return OpResult::Invalid(e) }
@@ -327,9 +327,22 @@ fn ops_cloud_request(op : String, params : base_codec::Json) -> OpResult {
     let ws = match p_at(params, "workspace") { Ok(s) => s; Err(e) => return OpResult::Invalid(e) }
     return make_cloud_op(params, "DELETE", "/v1/workspaces/" + ws + "/l4es", None)
   }
+  // Monoid Garden (cloud garden.ts): connecting starts the device-authorization flow; finish polls once on click.
+  if op == "workspace.connectGarden" {
+    let ws = match p_at(params, "workspace") { Ok(s) => s; Err(e) => return OpResult::Invalid(e) }
+    return make_cloud_op(params, "POST", "/v1/workspaces/" + ws + "/garden/connect", Some(base_codec::json_obj([])))
+  }
+  if op == "workspace.finishGarden" {
+    let ws = match p_at(params, "workspace") { Ok(s) => s; Err(e) => return OpResult::Invalid(e) }
+    return make_cloud_op(params, "POST", "/v1/workspaces/" + ws + "/garden/finish", Some(base_codec::json_obj([])))
+  }
+  if op == "workspace.deleteGarden" {
+    let ws = match p_at(params, "workspace") { Ok(s) => s; Err(e) => return OpResult::Invalid(e) }
+    return make_cloud_op(params, "DELETE", "/v1/workspaces/" + ws + "/garden", None)
+  }
   if op == "workspace.addServerless" {
     let ws = match p_at(params, "workspace") { Ok(s) => s; Err(e) => return OpResult::Invalid(e) }
-    return make_cloud_op(params, "POST", "/v1/workspaces/" + ws + "/serverless-stations", Some(p_pick(params, ["size"])))
+    return make_cloud_op(params, "POST", "/v1/workspaces/" + ws + "/serverless-stations", Some(p_pick(params, ["size", "system"])))
   }
   if op == "workspace.deleteServerless" {
     let ws = match p_at(params, "workspace") { Ok(s) => s; Err(e) => return OpResult::Invalid(e) }
@@ -351,12 +364,12 @@ fn ops_cloud_request(op : String, params : base_codec::Json) -> OpResult {
   }
   if op == "workspace.invite" {
     let ws = match p_at(params, "workspace") { Ok(s) => s; Err(e) => return OpResult::Invalid(e) }
-    return make_cloud_op(params, "POST", "/v1/workspaces/" + ws + "/invitations", Some(p_pick(params, ["role", "email"])))
+    return make_cloud_op(params, "POST", "/v1/workspaces/" + ws + "/invitations", Some(p_pick(params, ["role", "email", "stations"])))
   }
   // (in the person's language, which the caller puts in: the cloud mails each one added in it, `api.ts` `mailAdded`)
   if op == "workspace.addMembers" {
     let ws = match p_at(params, "workspace") { Ok(s) => s; Err(e) => return OpResult::Invalid(e) }
-    return make_cloud_op(params, "POST", "/v1/workspaces/" + ws + "/members", Some(p_pick(params, ["role", "emails", "lang"])))
+    return make_cloud_op(params, "POST", "/v1/workspaces/" + ws + "/members", Some(p_pick(params, ["role", "emails", "lang", "stations"])))
   }
   if op == "workspace.removeAdded" {
     let ws = match p_at(params, "workspace") { Ok(s) => s; Err(e) => return OpResult::Invalid(e) }
@@ -381,14 +394,30 @@ fn ops_cloud_request(op : String, params : base_codec::Json) -> OpResult {
   if op == "workspace.enroll" {
     let ws = match p_at(params, "workspace") { Ok(s) => s; Err(e) => return OpResult::Invalid(e) }
     let body = match base_codec::json_get(params, "lang") {
-      Some(base_codec::Json::Str(_)) => p_pick(params, ["name", "lang"])
-      _ => j_set_field(p_pick(params, ["name"]), "lang", base_codec::json_str("zh"))
+      Some(base_codec::Json::Str(_)) => p_pick(params, ["name", "lang", "alone", "computer"])
+      _ => j_set_field(p_pick(params, ["name", "alone", "computer"]), "lang", base_codec::json_str("zh"))
     }
     return make_cloud_op(params, "POST", "/v1/workspaces/" + ws + "/enrollments", Some(body))
+  }
+  if op == "org.provisionTargets" {
+    return make_cloud_op(params, "GET", "/v1/orgs/provision-targets", None)
+  }
+  if op == "org.createProvisionKey" {
+    let org = match p_at(params, "org") { Ok(s) => s; Err(e) => return OpResult::Invalid(e) }
+    return make_cloud_op(params, "POST", "/v1/orgs/" + org + "/provision-keys", Some(p_pick(params, ["name", "mode", "workspace", "pool", "days"])))
   }
   if op == "workspace.createProvisionKey" {
     let ws = match p_at(params, "workspace") { Ok(s) => s; Err(e) => return OpResult::Invalid(e) }
     return make_cloud_op(params, "POST", "/v1/workspaces/" + ws + "/provision-keys", Some(p_pick(params, ["name", "days"])))
+  }
+  if op == "workspace.revokeProvisionKey" {
+    let ws = match p_at(params, "workspace") { Ok(s) => s; Err(e) => return OpResult::Invalid(e) }
+    let key = match p_at(params, "key") { Ok(s) => s; Err(e) => return OpResult::Invalid(e) }
+    return make_cloud_op(params, "DELETE", "/v1/workspaces/" + ws + "/provision-keys/" + key, None)
+  }
+  if op == "workspace.revokeOperatorProvision" {
+    let ws = match p_at(params, "workspace") { Ok(s) => s; Err(e) => return OpResult::Invalid(e) }
+    return make_cloud_op(params, "DELETE", "/v1/workspaces/" + ws + "/operator-provision", None)
   }
   if op == "workspace.renameStation" {
     let ws = match p_at(params, "workspace") { Ok(s) => s; Err(e) => return OpResult::Invalid(e) }

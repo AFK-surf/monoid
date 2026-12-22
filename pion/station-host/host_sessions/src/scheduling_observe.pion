@@ -181,17 +181,18 @@ fn SchedShadow::new(salt~ : String = "") -> SchedShadow {
 // Workspace `ws`'s chats held, each workspace's under a lock of its own (past `SHADOW_WORKSPACES_MOST` of them, the
 // first kept goes).
 fn SchedShadow::chats_of(self : SchedShadow, ws : String) -> Mutex[ChatHolds] {
-  let all = self.chats.lock()
-  let found = match all.get(ws) {
-    Some(m) => m
-    None => {
-      if all.keys().length() >= SHADOW_WORKSPACES_MOST { let _ = all.remove(all.keys()[0]) }
-      let m = Mutex::new(ChatHolds::{holds:[],next_seq:0L})
-      all.set(ws,m)
-      m
+  let found = self.chats.with_lock(fn(all) {
+    let found = match all.get(ws) {
+      Some(m) => m
+      None => {
+        if all.length() >= SHADOW_WORKSPACES_MOST { let _ = all.remove(all.keys()[0]) }
+        let m = Mutex::new(ChatHolds::{holds:[],next_seq:0L})
+        all.set(ws,m)
+        m
+      }
     }
-  }
-  self.chats.unlock()
+    found
+  })
   found
 }
 
@@ -349,46 +350,53 @@ fn ChatHolds::hold(self : ChatHolds, key : String, station : String, account : S
 fn SchedShadow::record(self : SchedShadow, ws : String, mark : String, kind : String, at_ms : Int64, actual : String, shadow : String, reason : String, judged~ : Option[(base_codec::Json,base_codec::Json)] = None) -> Unit {
   // (made before the lock: the others wait on it for nothing of this placement's)
   let sample = match judged { Some((world,request)) => self.sample(world,request,at_ms,actual); None => "" }
-  let books = self.books.lock()
-  let book = match books.get(ws) {
-    Some(b) => b
-    None => {
-      if books.keys().length() >= SHADOW_WORKSPACES_MOST { books.clear() }
-      let b = ShadowBook::{mark:mark,evaluated:0,diverged:0,last:[],samples:[]}
-      books.set(ws,b)
-      b
+  self.books.with_lock(fn(books) {
+    let book = match books.get(ws) {
+      Some(b) => b
+      None => {
+        if books.length() >= SHADOW_WORKSPACES_MOST { books.clear() }
+        let b = ShadowBook::{mark:mark,evaluated:0,diverged:0,last:[],samples:[]}
+        books.set(ws,b)
+        b
+      }
     }
-  }
-  if book.mark != mark { book.mark = mark; book.evaluated = 0; book.diverged = 0; book.last = []; book.samples = [] }
-  book.evaluated += 1
-  if sample != "" {
-    let from = if book.samples.length() >= SHADOW_SAMPLES_MOST { book.samples.length() - SHADOW_SAMPLES_MOST + 1 } else { 0 }
-    let kept : Array[String] = []
-    for i in from..<book.samples.length() { kept.push(book.samples[i]) }
-    kept.push(sample)
-    book.samples = kept
-  }
-  if actual != shadow {
-    book.diverged += 1
-    if book.last.length() >= SHADOW_KEPT_MOST {
+    if book.mark != mark { book.mark = mark; book.evaluated = 0; book.diverged = 0; book.last = []; book.samples = [] }
+    book.evaluated += 1
+    if sample != "" {
+      let from = if book.samples.length() >= SHADOW_SAMPLES_MOST { book.samples.length() - SHADOW_SAMPLES_MOST + 1 } else { 0 }
       let kept : Array[String] = []
-      for i in (book.last.length() - SHADOW_KEPT_MOST + 1)..<book.last.length() { kept.push(book.last[i]) }
-      book.last = kept
+      for i in from..<book.samples.length() { kept.push(book.samples[i]) }
+      kept.push(sample)
+      book.samples = kept
     }
-    book.last.push(base_codec::json_stringify(base_codec::json_obj([
-      ("kind",base_codec::json_str(kind)),("atMs",base_codec::json_int64(at_ms)),("actualStation",base_codec::json_str(actual)),
-      ("shadowStation",base_codec::json_str(shadow)),("reason",base_codec::json_str(reason)),
-    ])))
-  }
-  self.books.unlock()
+    if actual != shadow {
+      book.diverged += 1
+      if book.last.length() >= SHADOW_KEPT_MOST {
+        let kept : Array[String] = []
+        for i in (book.last.length() - SHADOW_KEPT_MOST + 1)..<book.last.length() { kept.push(book.last[i]) }
+        book.last = kept
+      }
+      book.last.push(base_codec::json_stringify(base_codec::json_obj([
+        ("kind",base_codec::json_str(kind)),("atMs",base_codec::json_int64(at_ms)),("actualStation",base_codec::json_str(actual)),
+        ("shadowStation",base_codec::json_str(shadow)),("reason",base_codec::json_str(reason)),
+      ])))
+    }
+  })
 }
 
 // `{evaluated, diverged, lastDivergences}` of workspace `ws` under the policy kept now (`mark`): none judged under it
 // (another, or none in shadow), all 0.
 fn SchedShadow::stats(self : SchedShadow, ws : String, mark : String) -> base_codec::Json {
-  let books = self.books.lock()
-  let (evaluated,diverged,last) = match books.get(ws) { Some(b) if b.mark == mark => (b.evaluated,b.diverged,b.last.copy()); _ => (0,0,[]) }
-  self.books.unlock()
+  let last : Array[String] = []
+  let (evaluated, diverged) = self.books.with_lock(fn(books) {
+    match books.get(ws) {
+      Some(b) if b.mark == mark => {
+        for line in b.last { last.push(line) }
+        (b.evaluated, b.diverged)
+      }
+      _ => (0, 0)
+    }
+  })
   let items : Array[base_codec::Json] = []
   for t in last { match base_codec::json_parse(t) { Ok(v) => items.push(v); Err(_) => () } }
   base_codec::json_obj([("evaluated",base_codec::json_int(evaluated)),("diverged",base_codec::json_int(diverged)),("lastDivergences",base_codec::json_arr(items))])
@@ -398,9 +406,13 @@ fn SchedShadow::stats(self : SchedShadow, ws : String, mark : String) -> base_co
 // (`unnamed_policy`) first: "" for none judged under it, and for a policy one of whose constraints reads what a sample
 // says by pseudonym (`sched_names_people`): its literals would say a name the pseudonyms keep back.
 fn SchedShadow::replay_lines(self : SchedShadow, ws : String, mark : String, policy : base_codec::Json) -> String {
-  let books = self.books.lock()
-  let samples = match books.get(ws) { Some(b) if b.mark == mark => b.samples.copy(); _ => [] }
-  self.books.unlock()
+  let samples : Array[String] = []
+  self.books.with_lock(fn(books) {
+    match books.get(ws) {
+      Some(b) if b.mark == mark => { for line in b.samples { samples.push(line) } }
+      _ => ()
+    }
+  })
   if samples.length() == 0 || sched_names_people(policy) { return "" }
   let head = "{\"policy\":" + base_codec::json_stringify(self.unnamed_policy(policy)) + ","
   let out = StringBuilder::new()
@@ -410,7 +422,7 @@ fn SchedShadow::replay_lines(self : SchedShadow, ws : String, mark : String, pol
 
 // What a constraint may not read for its policy's samples to be said: a person, an account's or profile's id, the
 // request's key or the repository it would find cached (or `req`/`account` by index, which could be any of them).
-let SAMPLE_UNSAID : Array[String] = ["requester","profileId","currentAccountId","cacheRepo","req.key","req[","account.id","account["]
+let SAMPLE_UNSAID : ImmArray[String] = ["requester","profileId","currentAccountId","cacheRepo","req.key","req[","account.id","account["]
 
 // Whether a constraint of `policy` reads what a sample says by pseudonym alone (`SAMPLE_UNSAID`).
 fn sched_names_people(policy : base_codec::Json) -> Bool {
@@ -444,7 +456,7 @@ fn sample_kept(j : base_codec::Json, keys : Array[String]) -> Array[(String,base
 // What of a request a sample says: the fields pion/sched reads of a chat or task (`sched_core::request_of`), `require`
 // and `prefer` too, the rest left out; who asked, its key, an account and a repository by pseudonym.
 fn SchedShadow::sample_request(self : SchedShadow, request : base_codec::Json) -> base_codec::Json {
-  let out = sample_kept(self.renamed(request,["requester","key","currentAccountId"]),["kind","key","source","connectId","presetId","project","channel","requester","runtime","model","taskClass","currentAccountId"])
+  let out = sample_kept(self.renamed(request,["requester","key","currentAccountId"]),["kind","key","source","connectId","presetId","project","channel","requester","runtime","model","speed","taskClass","currentAccountId"])
   match prop(request,"require") { Obj(_) => out.push(("require",base_codec::json_obj(sample_kept(prop(request,"require"),["os","arch","gpu","cpus","minMemGiB","minDiskGiB","labels","screen"])))); _ => () }
   match prop(request,"prefer") { Obj(_) => out.push(("prefer",base_codec::json_obj(sample_kept(self.renamed(prop(request,"prefer"),["cacheRepo"]),["stickyStation","cacheRepo"])))); _ => () }
   base_codec::json_obj(out)

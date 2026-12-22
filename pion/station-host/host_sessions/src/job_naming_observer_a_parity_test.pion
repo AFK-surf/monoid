@@ -1,3 +1,4 @@
+import "station_sys"
 // Observer & WAL-snapshot parity tests (part A):
 // `job-chat-metadata`, `job-own-chats-reuse`, `job-chat-latest-origin`.
 
@@ -111,7 +112,7 @@ test "parity(job-chat-metadata): observer confirms zero SELECTs from 9 sidebar/m
       let _ = t.run("INSERT INTO kept_chats VALUES('ann@x',1)", [])?
       let _ = t.run("INSERT INTO hidden_chats VALUES('ann@x',1)", [])?
       let _ = t.run("INSERT INTO muted_chats VALUES('ann@x',1)", [])?
-      let _ = t.run("INSERT INTO pins VALUES('ann@x','a',2)", [])?
+      let _ = t.run("INSERT INTO pins(viewer,session,at) VALUES('ann@x','a',2)", [])?
       Ok(())
     })
 
@@ -176,7 +177,8 @@ test "parity(job-chat-metadata): observer confirms zero SELECTs from 9 sidebar/m
   st2.close()
 }
 
-test "parity(job-own-chats-reuse): exact 1 memberRead & 1 saidRead per chat across 4/400 chats + WAL snapshot isolation" {
+test "parity(job-own-chats-reuse): exact 1 memberRead & 1 saidRead per chat across 4/400 chats + WAL snapshot isolation" (w : World) {
+  station_sys::set_world(w)
   let viewer = jp_viewer("A", true)
   for count in [4, 400] {
     for archived in [false, true] {
@@ -283,7 +285,8 @@ test "parity(job-own-chats-reuse): exact 1 memberRead & 1 saidRead per chat acro
   jno_rm_dir(dir)
 }
 
-test "parity(job-chat-latest-origin): 0 older-origin detail reads across 4/400, 1 batched query across 400 jobs, WAL snapshot" {
+test "parity(job-chat-latest-origin): 0 older-origin detail reads across 4/400, 1 batched query across 400 jobs, WAL snapshot" (w : World) {
+  station_sys::set_world(w)
   let viewer = jp_viewer("A", true)
   for older in [4, 400] {
     let st = jno_open_mem()

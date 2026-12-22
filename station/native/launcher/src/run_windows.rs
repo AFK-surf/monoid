@@ -56,9 +56,10 @@ use windows_sys::Win32::System::Threading::{
 };
 
 use crate::data::{self, Config};
-use crate::lifecycle::{Lifecycle, Os, Process, Times, UnbiasedClock, detect_system_wake};
+use crate::lifecycle::{BreakerFallback, Lifecycle, Os, Process, Times, UnbiasedClock, detect_system_wake};
 use crate::proxy::Entrance;
 pub use crate::lifecycle::Options;
+use crate::line_buffer::LineBuffer;
 use crate::log;
 
 enum Event {
@@ -200,8 +201,11 @@ struct System {
     admin: Entrance,
     /// Engine label recorded when `spawn()` last resolved `station_of` (avoids re-invoking `station_of` in logs).
     last_engine: Cell<&'static str>,
-    /// In-memory G6 Pion circuit breaker latch so ENOSPC / unwritable `<data>/run` still falls back to Node.
-    breaker_tripped: Cell<bool>,
+    /// Whether the last spawn started the last known good Pion (`Os::last_spawn_was_prev`).
+    last_prev: Cell<bool>,
+    /// In-memory G6 Pion circuit breaker latch so ENOSPC / unwritable `<data>/run` still falls back to the last known
+    /// good Pion or Node.
+    fallback: BreakerFallback,
 }
 
 impl Os for System {
@@ -216,13 +220,9 @@ impl Os for System {
         let name = format!(r"\\.\pipe\stillfail-launcher-{}-{}", std::process::id(), self.next);
         let pipe = Pipe::create(&name, &self.security).map_err(|error| io::Error::new(error.kind(), format!("{name}: {error}")))?;
         let app = &self.options.app;
-        let resolved = if self.breaker_tripped.get() {
-            crate::station(app)
-        } else {
-            crate::station_of(app, &self.options.data, crate::Invocation::Run)
-                .map_err(io::Error::other)?
-        };
+        let resolved = crate::station_while(app, &self.options.data, &self.fallback).map_err(io::Error::other)?;
         self.last_engine.set(resolved.engine_label());
+        self.last_prev.set(resolved.is_pion_prev());
         let mut command = resolved.command();
         // Node listens where it may (127.0.0.1, any port) and says where once it serves; the launcher's ports, which
         // agents and the CLI are told, it is given to say as its own.
@@ -261,7 +261,7 @@ impl Os for System {
     }
 
     fn program(&self) -> String {
-        crate::station_of(&self.options.app, &self.options.data, crate::Invocation::Run)
+        crate::station_while(&self.options.app, &self.options.data, &self.fallback)
             .map(|s| s.program.display().to_string())
             .unwrap_or_else(|e| format!("station ({e})"))
     }
@@ -270,16 +270,32 @@ impl Os for System {
         self.last_engine.get()
     }
 
+    fn last_spawn_was_prev(&self) -> bool {
+        self.last_prev.get()
+    }
+
     fn pion_status(&self) -> data::PionStatus {
         crate::pion_status(&self.options.app, &self.options.data)
     }
 
-    fn on_pion_breaker_tripped(&mut self, _record: &data::EngineCircuitBreakerRecord) {
-        self.breaker_tripped.set(true);
+    fn installed_pion_identity(&self) -> Option<data::PionIdentity> {
+        crate::installed_pion_identity(&self.options.app)
+    }
+
+    fn on_pion_breaker_tripped(&mut self, record: &data::EngineCircuitBreakerRecord) {
+        self.fallback = BreakerFallback::of(record);
     }
 
     fn on_pion_breaker_reset(&mut self) {
-        self.breaker_tripped.set(false);
+        self.fallback = BreakerFallback::None;
+    }
+
+    fn record_pion_known_good(&mut self, id: &data::PionIdentity) {
+        crate::save_pion_known_good(&self.options.app, &self.options.data, id);
+    }
+
+    fn pion_last_good(&self, failing: &data::PionIdentity) -> Option<data::PionIdentity> {
+        crate::pion_last_good(&self.options.data, failing)
     }
 
     fn route(&mut self, name: &str, port: Option<u16>) {
@@ -598,7 +614,7 @@ pub fn run(mut options: Options) -> i32 {
     let _ = std::fs::remove_file(run.join(RENEWED_TO));
     let own = hash_of(&options.app.join(LAUNCHER_IN_APP));
     let clock = UnbiasedClock::new(Instant::now(), query_unbiased_ticks().unwrap_or(0));
-    let system = System { clock, options, security, tx, rx, deferred: VecDeque::new(), lock: Some(lock), own, next: 0, parent, ports, mcp, admin, last_engine: Cell::new("Node"), breaker_tripped: Cell::new(false) };
+    let system = System { clock, options, security, tx, rx, deferred: VecDeque::new(), lock: Some(lock), own, next: 0, parent, ports, mcp, admin, last_engine: Cell::new("Node"), last_prev: Cell::new(false), fallback: BreakerFallback::None };
     let mut station = Lifecycle::new(system, Times::of_env(), run, with_parent);
     station.start();
     serve(&mut station)
@@ -674,7 +690,7 @@ fn resume(options: Options, run: PathBuf, name: &str) -> i32 {
     log::info(&format!("this launcher takes the place of launcher {from}"));
     let pid = node.pid;
     let clock = UnbiasedClock::new(Instant::now(), query_unbiased_ticks().unwrap_or(0));
-    let system = System { clock, options, security, tx, rx, deferred: VecDeque::new(), lock: Some(lock), own, next: 0, parent, ports, mcp, admin, last_engine: Cell::new(engine), breaker_tripped: Cell::new(false) };
+    let system = System { clock, options, security, tx, rx, deferred: VecDeque::new(), lock: Some(lock), own, next: 0, parent, ports, mcp, admin, last_engine: Cell::new(engine), last_prev: Cell::new(false), fallback: BreakerFallback::None };
     let mut station = Lifecycle::new(system, Times::of_env(), run, with_parent);
     station.renewed_from(from);
     station.adopt(node, version, served, heartbeats);
@@ -738,19 +754,16 @@ fn take_asks(security: &Security, tx: Sender<Event>) -> io::Result<()> {
     std::thread::spawn(move || {
         loop {
             if pipe.connect().is_ok() {
-                let mut pending = Vec::new();
+                let mut pending = LineBuffer::new();
                 let mut buf = [0u8; 1024];
                 while let Ok(got) = pipe.read(&mut buf).and_then(|n| if n == 0 { Err(io::ErrorKind::UnexpectedEof.into()) } else { Ok(n) }) {
-                    pending.extend_from_slice(&buf[..got]);
-                    while let Some(at) = pending.iter().position(|&b| b == b'\n') {
-                        let line: Vec<u8> = pending.drain(..=at).collect();
-                        match serde_json::from_slice::<Value>(&line).ok().and_then(|v| v["op"].as_str().map(str::to_string)) {
-                            Some(op) => {
-                                let _ = tx.send(Event::Ask(op));
-                            }
-                            None => log::warn(&format!("asked what the launcher does not read: {}", String::from_utf8_lossy(&line).trim())),
+                    pending.push(&buf[..got]);
+                    pending.drain_lines(|line| match serde_json::from_slice::<Value>(line).ok().and_then(|v| v["op"].as_str().map(str::to_string)) {
+                        Some(op) => {
+                            let _ = tx.send(Event::Ask(op));
                         }
-                    }
+                        None => log::warn(&format!("asked what the launcher does not read: {}", String::from_utf8_lossy(line).trim())),
+                    });
                 }
             }
             // The asker gone (or never there): the next one.
@@ -870,30 +883,28 @@ fn exit_code(process: &OwnedHandle) -> Option<i32> {
 /// Lines from Node on the pipe, once it has connected (`connected`: it is already, a Node handed on, `pending` what
 /// was read of a line before); until it closes, or until `stop` (a renew), which gives back what was read of a line
 /// not ended yet.
-fn read_lines(pid: u32, pipe: Pipe, tx: Sender<Event>, stop: Arc<AtomicBool>, connected: bool, mut pending: Vec<u8>) -> Vec<u8> {
+fn read_lines(pid: u32, pipe: Pipe, tx: Sender<Event>, stop: Arc<AtomicBool>, connected: bool, pending: Vec<u8>) -> Vec<u8> {
+    let mut pending = LineBuffer::from_pending(pending);
     if !connected && pipe.connect().is_err() {
-        return pending;
+        return pending.into_inner();
     }
     let mut buf = [0u8; 4096];
     loop {
         if stop.load(Ordering::SeqCst) {
-            return pending;
+            return pending.into_inner();
         }
         let got = match pipe.read(&mut buf) {
-            Ok(0) => return pending,
-            Err(_) => return pending,
+            Ok(0) => return pending.into_inner(),
+            Err(_) => return pending.into_inner(),
             Ok(got) => got,
         };
-        pending.extend_from_slice(&buf[..got]);
-        while let Some(at) = pending.iter().position(|&b| b == b'\n') {
-            let line: Vec<u8> = pending.drain(..=at).collect();
-            match serde_json::from_slice::<Value>(&line) {
-                Ok(message) => {
-                    let _ = tx.send(Event::Said(pid, message));
-                }
-                Err(_) => log::warn(&format!("an unreadable line from Node: {}", String::from_utf8_lossy(&line).trim())),
+        pending.push(&buf[..got]);
+        pending.drain_lines(|line| match serde_json::from_slice::<Value>(line) {
+            Ok(message) => {
+                let _ = tx.send(Event::Said(pid, message));
             }
-        }
+            Err(_) => log::warn(&format!("an unreadable line from Node: {}", String::from_utf8_lossy(line).trim())),
+        });
     }
 }
 

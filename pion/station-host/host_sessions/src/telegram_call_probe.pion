@@ -1,0 +1,66 @@
+import "base_codec"
+import "host_connects"
+import "host_http"
+import "host_runtime"
+
+// One of the Telegram calls the sessions side makes outside its connect's worker, by name, for host_connects' end-to-end
+// test of their stops (`telegram_call_stop_e2e.pion`): a test block here has no World, and the entries are not public.
+// Gives how the call ended: "unit" (it says nothing), "ok", "err" or "err-never" (Telegram can never take it).
+
+pub fn telegram_call_probe_for_test(w : World, which : String, data : String, connect_id : String, ts : String, st : host_runtime::CancelToken) -> String {
+  let id = connect_id
+  let tag_post = fn(r : Result[String, host_connects::TgPostError]) -> String {
+    match r {
+      Ok(_) => "ok"
+      Err(e) => if e.never { "err-never" } else { "err" }
+    }
+  }
+  let card = base_codec::json_obj([("type", base_codec::json_str("options")), ("options", base_codec::json_arr([base_codec::json_obj([("label", base_codec::json_str("yes"))])]))])
+  match which {
+    "telegram_download_file" => match telegram_download_file(w, data, id, "a.jpg", "tg-file:abc", st) { Ok(_) => "ok"; Err(_) => "err" }
+    "telegram_post_job_message" => {
+      let req_r : Result[host_runtime::Mailbox[Request], String] = host_runtime::Mailbox::new(4)
+      let box = match req_r { Ok(m) => m; Err(e) => return "mailbox: " + e }
+      let dummy : Channel[host_http::Reply] = Channel::new(1)
+      let files : Array[String] = []
+      let job = ConnectPostJob::{
+        stop: st, plane: None, stands: None, drive_state: None, data: data, box: box,
+        comma_bridge: host_connects::CommaBridge::new(), group_bridge: host_connects::GroupBridge::new(),
+        session: "s", connect_id: id, want_ws: "ws", home_ws: "ws",
+        is_slack: false, is_comma: false, is_group: false, is_weixin: false, is_telegram: true, is_plugin: false,
+        session_workspace: "/w", channel: "tg_5", reply_ts_opt: Some("tg_5"), explicit_reply_to: None, edit_ts_opt: None,
+        can_fold_opening: false, existing_tid: 0L, to: "tg_5/tg_5", text: "hi", files: files.to_imm(),
+        card_raw: None, slack_card_raw: None, kind: "message", state: "", why: "", about: None, turn_id: "", held_id: "",
+        identity: "{}", is_progress: false, args_str: "{}", signin: None, rid: "1", done: host_http::Pending::waiting(dummy),
+      }
+      let res = telegram_post_job_message(w, job, [])
+      box.release(w)
+      match res { Ok(_) => "ok"; Err(_) => "err" }
+    }
+    "telegram_peer_post_typed" => tag_post(telegram_peer_post_typed(w, data, id, st, "tg_5", "tg_5", "", "hi", [], None))
+    "post_connect_route_notice_told" => match post_connect_route_notice_told(w, st, data, "ws", "ws", id, "telegram", "tg_5", "tg_5", "hi", None) {
+      Ok(_) => "ok"
+      Err(e) => if e.never { "err-never" } else { "err" }
+    }
+    "telegram_peer_working" => {
+      telegram_peer_working(w, st, data, id, "tg_5", "tg_5", Some(ts), "Working")
+      "unit"
+    }
+    "telegram_peer_card_ended" => match telegram_peer_card_ended(w, st, data, id, "tg_5", "tg_5", ts, "merge?", card, "replaced", "", "") { Ok(_) => "unit"; Err(_) => "err" }
+    "TelegramShowJob working" => {
+      TelegramShowJob::{ data: data, connect_id: id, channel: "tg_5", thread_ts: "tg_5", status: "Working", react: false, ts: "", text: "", card: "", ended: "", by: "" }.run(w, st)
+      "unit"
+    }
+    // (no words of "typing": the first request a stop ends is the 👀's)
+    "TelegramShowJob react" => {
+      let kick = host_connects::telegram_react_want(id, "tg_5", "tg_5", ts, "Working")
+      TelegramShowJob::{ data: data, connect_id: id, channel: "tg_5", thread_ts: "tg_5", status: "", react: kick, ts: "", text: "", card: "", ended: "", by: "" }.run(w, st)
+      "unit"
+    }
+    "TelegramShowJob card end" => {
+      TelegramShowJob::{ data: data, connect_id: id, channel: "tg_5", thread_ts: "tg_5", status: "", react: false, ts: ts, text: "merge?", card: base_codec::json_stringify(card), ended: "replaced", by: "" }.run(w, st)
+      "unit"
+    }
+    _ => "no such call: " + which
+  }
+}

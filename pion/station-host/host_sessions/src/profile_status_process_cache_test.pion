@@ -1,0 +1,327 @@
+// `profile_status` kept for the process by the store's file (profile_status_kept.pion): every connection on the file,
+// short-lived ones too, takes what one read while this process committed nothing to the table and no other process
+// committed to the file, looking at no `PRAGMA data_version`; a write of this process to it, a rollback, a commit of
+// another process, a commit under way and a file made again at the path are each read at once.
+
+import "base_codec"
+import "host_runtime"
+import "host_upkeep"
+import "sql_db"
+import "sqlite_ffi"
+import "station_sys"
+
+fn pspc_attach(file : String) -> sql_db::Db {
+  match sql_db::Db::attach(file, wait_ms=5000) { Ok(d) => d; Err(e) => panic(e.message) }
+}
+
+fn pspc_rows(db : sql_db::Db) -> String {
+  match profile_status_load_rows(db) {
+    Ok(rows) => {
+      let sb = StringBuilder::new()
+      for r in rows {
+        sb.write_string(r.0 + "|" + r.1 + "|" + r.2 + "\n")
+      }
+      sb.to_string()
+    }
+    Err(e) => panic("load_rows: " + e.message)
+  }
+}
+
+fn pspc_one(db : sql_db::Db, id : String) -> String {
+  match profile_status_load_one(db, id) {
+    Ok(Some((c, q))) => c + "|" + q
+    Ok(None) => "none"
+    Err(e) => panic("load_one: " + e.message)
+  }
+}
+
+fn pspc_reads(db : sql_db::Db, mark : sql_db::MeterMark) -> Int { occ_ran(db, mark, "FROM profile_status") }
+
+// A store on disk in WAL with `n` profiles, each with a check and an allowance of about 4 KB.
+fn pspc_store(name : String, n : Int) -> (sql_db::Db, String) {
+  let (db, file) = psc_file_db(name)
+  let pad = StringBuilder::new()
+  for _ in 0..<400 { pad.write_string("0123456789") }
+  for i in 0..<n {
+    let id = "p" + i.to_string()
+    jno_must_run(db, "INSERT OR REPLACE INTO profile_status(profile,check_json,checked_at,quota_json,quota_at) VALUES(?1,?2,1,?3,1)", [
+      base_codec::json_str(id),
+      base_codec::json_str("{\"state\":\"ok\",\"pad\":\"" + pad.to_string() + "\"}"),
+      base_codec::json_str("{\"state\":\"ok\",\"pad\":\"" + pad.to_string() + "\"}"),
+    ])
+  }
+  (db, file)
+}
+
+// This process's commits to tables no `profile_status` read looks at: sessions, entries, turns, jobs, usage.
+fn pspc_noise(db : sql_db::Db, i : Int) -> Unit {
+  let k = "n" + i.to_string()
+  let sql = match i % 5 {
+    0 => "INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws) VALUES(?1,'c',?1,'claude','p0','/w',?1,1,?2,'w1')"
+    1 => "INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) VALUES(1,?2,'message',?1,'person','lin@example.com','hi',1)"
+    2 => "INSERT INTO turns(id,session_key,kind,started_at,ended_at,outcome,declared) VALUES(?1,'s1','message',?2,?2,'completed','all_done')"
+    3 => "INSERT INTO jobs(id,session_key,name,command,cwd,token,state,started_at,log) VALUES(?1,'s1','job','true','/w',?1,'done',?2,'')"
+    _ => "INSERT INTO usage(id,at,session,runtime,input,cache_read,cache_write,cache_write_long,output) VALUES(?1,?2,'s1','claude',1,0,0,0,1)"
+  }
+  jno_must_run(db, sql, [base_codec::json_str(k), base_codec::json_int(1000 + i)])
+}
+
+fn pspc_external(w : World, file : String, sql : String) -> Unit {
+  let py = "import sqlite3,sys\nc=sqlite3.connect(sys.argv[1],timeout=5)\nc.execute(sys.argv[2])\nc.commit()\nc.close()\n"
+  match host_upkeep::command(w, host_runtime::CancelToken::new(), ["python3", "-c", py, file, sql], 15000) {
+    Ok(_) => ()
+    Err(e) => panic("python3 sqlite3 write: " + e)
+  }
+}
+
+// `i` as six digits, so versions compare as text.
+fn pspc_pad(i : Int) -> String {
+  let t = i.to_string()
+  let sb = StringBuilder::new()
+  for _ in t.length()..<6 { sb.write_string("0") }
+  sb.write_string(t)
+  sb.to_string()
+}
+
+// p0's version (`{"v":NNNNNN}`) as one profile's read and the whole table's read say it; "" where it is not one yet.
+fn pspc_ver_of(check : String) -> String {
+  if check.starts_with("{\"v\":") && check.length() >= 11 { check.slice(5, 11) } else { "" }
+}
+
+fn pspc_ver_one(db : sql_db::Db) -> String {
+  match profile_status_load_one(db, "p0") { Ok(Some((c, _))) => pspc_ver_of(c); Ok(None) => ""; Err(e) => panic(e.message) }
+}
+
+fn pspc_ver_whole(db : sql_db::Db) -> String {
+  match profile_status_load_rows(db) {
+    Ok(rows) => {
+      let mut v = ""
+      for r in rows { if r.0 == "p0" { v = pspc_ver_of(r.1) } }
+      v
+    }
+    Err(e) => panic(e.message)
+  }
+}
+
+test "profile_status process cache: T1 another connection's commits to other tables read nothing again, no data_version" (w : World) {
+  station_sys::set_world(w)
+  let (writer, file) = pspc_store("pspc-t1", 20)
+  let reader = pspc_attach(file)
+  let rows0 = pspc_rows(reader)
+  let one0 = pspc_one(reader, "p3")
+  sched_must(rows0 != "" && one0 != "none", "cold read")
+  let mark = reader.meter_mark()
+  for i in 0..<20 {
+    pspc_noise(writer, i)
+    sched_must(pspc_rows(reader) == rows0, "rows the same after commit " + i.to_string())
+    sched_must(pspc_one(reader, "p3") == one0, "one the same after commit " + i.to_string())
+  }
+  sched_must(pspc_reads(reader, mark) == 0, "no profile_status read after 20 unrelated commits")
+  sched_must(occ_data_versions(reader, mark) == 0, "no PRAGMA data_version looked at")
+  reader.close()
+  writer.close()
+}
+
+test "profile_status process cache: T2 short-lived connections take what another read, and closing one keeps it" (w : World) {
+  station_sys::set_world(w)
+  let (writer, file) = pspc_store("pspc-t2", 20)
+  let a = pspc_attach(file)
+  let rows0 = pspc_rows(a)
+  let one0 = pspc_one(a, "p7")
+  let kept0 = profile_status_shared_count()
+  sched_must(kept0 >= 1, "the file is kept for the process")
+  for i in 0..<10 {
+    let c = pspc_attach(file)
+    let mark = c.meter_mark()
+    sched_must(pspc_rows(c) == rows0 && pspc_one(c, "p7") == one0 && pspc_one(c, "absent") == "none", "same values " + i.to_string())
+    sched_must(pspc_reads(c, mark) == 0 && occ_data_versions(c, mark) == 0, "a short connection reads nothing " + i.to_string())
+    profile_status_let_go(c)
+    c.close()
+    pspc_noise(writer, i)
+  }
+  sched_must(profile_status_shared_count() == kept0, "letting go of connections keeps the file's")
+  let mark = a.meter_mark()
+  sched_must(pspc_rows(a) == rows0 && pspc_reads(a, mark) == 0, "the first connection still takes it")
+  a.close()
+  writer.close()
+}
+
+test "profile_status process cache: T3 this process's writes to the table on another connection and rollbacks are read at once" (w : World) {
+  station_sys::set_world(w)
+  let (writer, file) = pspc_store("pspc-t3", 3)
+  let reader = pspc_attach(file)
+  let _ = pspc_rows(reader)
+  let steps : Array[(String, String)] = [
+    ("INSERT INTO profile_status(profile,check_json,quota_json) VALUES('pn','{\"state\":\"new\"}','{}')", "{\"state\":\"new\"}|{}"),
+    ("UPDATE profile_status SET check_json='{\"state\":\"spent\"}' WHERE profile='pn'", "{\"state\":\"spent\"}|{}"),
+    ("DELETE FROM profile_status WHERE profile='pn'", "none"),
+  ]
+  for st in steps {
+    jno_must_run(writer, st.0, [])
+    let mark = reader.meter_mark()
+    sched_must(pspc_rows(reader).contains("pn|") == (st.1 != "none"), "whole seen at once: " + st.0)
+    sched_must(pspc_one(reader, "pn") == st.1, "seen at once: " + st.0)
+    sched_must(pspc_reads(reader, mark) == 1, "read again once: " + st.0)
+  }
+  // A transaction's write, kept by no reader while it is open, and its rollback leave nothing of it.
+  let r = writer.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+    let _ = t.run("UPDATE profile_status SET check_json='{\"state\":\"dirty\"}' WHERE profile='p0'", [])?
+    sched_must(pspc_one(t, "p0").contains("dirty"), "the transaction reads its own write")
+    sched_must(!pspc_one(reader, "p0").contains("dirty"), "another connection reads what is committed")
+    Err(sql_db::sql_error(1, "roll back"))
+  })
+  sched_must(r.is_err() && writer.autocommit(), "rolled back")
+  sched_must(!pspc_one(reader, "p0").contains("dirty") && !pspc_rows(reader).contains("dirty"), "no dirty value after the rollback")
+  sched_must(!pspc_one(writer, "p0").contains("dirty"), "nor on the writer")
+  // A transaction's write read by another connection before its commit is read again as it commits.
+  let c = writer.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+    let _ = t.run("UPDATE profile_status SET check_json='{\"state\":\"login\"}' WHERE profile='p1'", [])?
+    sched_must(!pspc_one(reader, "p1").contains("login"), "before the commit: what is committed")
+    Ok(())
+  })
+  sched_must(c.is_ok(), "committed")
+  sched_must(pspc_one(reader, "p1").contains("login") && pspc_rows(reader).contains("login"), "after the commit: at once")
+  reader.close()
+  writer.close()
+}
+
+test "profile_status process cache: T4 another process's commit is read at once, with no window" (w : World) {
+  station_sys::set_world(w)
+  let (writer, file) = pspc_store("pspc-t4", 3)
+  let reader = pspc_attach(file)
+  let _ = pspc_rows(reader)
+  sched_must(pspc_one(reader, "p2").starts_with("{\"state\":\"ok\""), "kept")
+  pspc_external(w, file, "UPDATE profile_status SET check_json='{\"state\":\"revoked\"}' WHERE profile='p2'")
+  let mark = reader.meter_mark()
+  sched_must(pspc_rows(reader).contains("revoked"), "python3's commit seen at once, whole")
+  sched_must(pspc_one(reader, "p2").contains("revoked"), "and of the profile alone")
+  sched_must(pspc_reads(reader, mark) == 1, "read again once")
+  // A raw connection this process's sql_db does not track counts as another process too.
+  let raw = match sqlite_ffi::Db::open(file, sqlite_ffi::OPEN_READWRITE, busy_timeout_ms=5000) { Ok(d) => d; Err(_) => panic("raw open") }
+  sched_must(raw.exec("UPDATE profile_status SET check_json='{\"state\":\"raw\"}' WHERE profile='p2'").is_ok(), "raw write")
+  let _ = raw.close()
+  let fresh = pspc_attach(file)
+  sched_must(pspc_one(fresh, "p2").contains("raw") && pspc_one(reader, "p2").contains("raw"), "raw commit seen at once")
+  fresh.close()
+  reader.close()
+  writer.close()
+}
+
+test "profile_status process cache: T5 nothing kept or taken while a commit is under way; 4 readers and a writer agree" (w : World) {
+  station_sys::set_world(w)
+  let (writer, file) = pspc_store("pspc-t5", 4)
+  let reader = pspc_attach(file)
+  let _ = pspc_rows(reader)
+  // A real commit held up on SQLite's write lock (`blocker`'s open transaction, rolled back after, so the waiting
+  // writer's snapshot stays current and its commit goes through): its write to the table is marked committing before
+  // it steps, and stays so while it waits. On this file the file's own in-flight commit tells it
+  // too; on another file (`other`) the committing mark alone does, as this file's stamp has not moved.
+  let (owriter, other) = pspc_store("pspc-t5-other", 1)
+  owriter.close()
+  for target in [file, other] {
+    let blocker = pspc_attach(target)
+    let mut ok = false
+    let wrote = AtomicInt::new(0)
+    scope(w, fn(s : Scope) -> Unit {
+      let r = blocker.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+        pspc_noise(t, 20000)
+        spawn(s, fn() -> Unit {
+          let wr = pspc_attach(target)
+          jno_must_run(wr, "UPDATE profile_status SET check_json='{\"state\":\"committing\"}' WHERE profile='p0'", [])
+          wr.close()
+          wrote.store(1)
+        })
+        let end = clock_monotonic_us() + 5000000L
+        while !sql_db::profile_status_committing() && clock_monotonic_us() < end { () }
+        sched_must(sql_db::profile_status_committing(), "the writer is committing")
+        let mark = reader.meter_mark()
+        let _ = pspc_rows(reader)
+        let _ = pspc_rows(reader)
+        let _ = pspc_one(reader, "p0")
+        sched_must(pspc_reads(reader, mark) == 3, "read every time while a commit is under way, nothing kept")
+        Err(sql_db::sql_error(1, "let the writer go"))
+      })
+      // (the blocker's transaction rolled back: the writer goes on, and the scope joins it)
+      ok = r.is_err() && blocker.autocommit()
+    })
+    sched_must(ok && wrote.load() == 1, "blocker let go, the writer committed")
+    blocker.close()
+    sched_must(!sql_db::profile_status_committing(), "the commit ended")
+    let mark = reader.meter_mark()
+    let _ = pspc_rows(reader)
+    let _ = pspc_rows(reader)
+    sched_must(pspc_reads(reader, mark) == 1, "kept again after it")
+    // (the other file's commit leaves this file's p0 as the first round wrote it)
+    sched_must(pspc_one(reader, "p0").contains("committing"), "this file's commit seen at once")
+    let seen = pspc_attach(target)
+    sched_must(pspc_one(seen, "p0").contains("committing"), "the commit went through")
+    seen.close()
+  }
+  reader.close()
+  // One writer moves p0 through versions (and writes other tables); four readers each see them never go back.
+  let last = 150
+  let done = AtomicInt::new(0)
+  let bad = AtomicInt::new(0)
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      let wr = pspc_attach(file)
+      for i in 1..<(last + 1) {
+        jno_must_run(wr, "UPDATE profile_status SET check_json=?1 WHERE profile='p0'", [base_codec::json_str("{\"v\":" + pspc_pad(i) + "}")])
+        pspc_noise(wr, 10000 + i)
+      }
+      wr.close()
+      done.store(1)
+    })
+    for _ in 0..<4 {
+      spawn(s, fn() -> Unit {
+        let rd = pspc_attach(file)
+        let mut seen = ""
+        let mut turns = 0
+        while done.load() == 0 || turns < 20 {
+          let one = pspc_ver_one(rd)
+          let whole = pspc_ver_whole(rd)
+          if one < seen || whole < one { let _ = bad.fetch_add(1) }
+          seen = one
+          turns += 1
+        }
+        if pspc_ver_one(rd) != pspc_pad(last) || pspc_ver_whole(rd) != pspc_pad(last) { let _ = bad.fetch_add(1) }
+        rd.close()
+      })
+    }
+  })
+  sched_must(bad.load() == 0, "no reader saw a value go back or a stale one kept after the writer ended")
+  let end = pspc_attach(file)
+  sched_must(pspc_ver_one(end) == pspc_pad(last), "the last value")
+  end.close()
+  writer.close()
+}
+
+test "profile_status process cache: T6 a store with no file keeps by connection; a file made again at the path is read anew" (w : World) {
+  station_sys::set_world(w)
+  let kept0 = profile_status_shared_count()
+  let mem = sched_db()
+  psc_put(mem, "a", "ok")
+  let mut said = ("", "", "")
+  sched_must(psc_count(mem, fn() { said = psc_all_say(mem, "a") }) == (1, 0) && said.0 == "ok", ":memory: cold")
+  sched_must(psc_count(mem, fn() { said = psc_all_say(mem, "a") }) == (0, 0), ":memory: kept by connection")
+  sched_must(profile_status_shared_count() == kept0, ":memory: is never kept for the process")
+  mem.close()
+  let (writer, file) = pspc_store("pspc-t6", 2)
+  let reader = pspc_attach(file)
+  sched_must(pspc_one(reader, "p1").starts_with("{\"state\":\"ok\""), "kept from the first file")
+  reader.close()
+  writer.close()
+  match host_upkeep::command(w, host_runtime::CancelToken::new(), ["rm", "-f", "--", file, file + "-wal", file + "-shm"], 5000) {
+    Ok(_) => ()
+    Err(e) => panic("rm: " + e)
+  }
+  // (made by a connection this process's sql_db does not track: only the file's identity tells it)
+  let raw = match sqlite_ffi::Db::open(file, sqlite_ffi::OPEN_READWRITE | sqlite_ffi::OPEN_CREATE, busy_timeout_ms=5000) { Ok(d) => d; Err(_) => panic("raw create") }
+  sched_must(raw.exec("CREATE TABLE profile_status(profile TEXT PRIMARY KEY, check_json TEXT, checked_at INTEGER, quota_json TEXT, quota_at INTEGER)").is_ok(), "table")
+  sched_must(raw.exec("INSERT INTO profile_status(profile,check_json,quota_json) VALUES('p1','{\"state\":\"other\"}','{}')").is_ok(), "row")
+  let _ = raw.close()
+  let again = pspc_attach(file)
+  sched_must(pspc_one(again, "p1") == "{\"state\":\"other\"}|{}", "the new file's row")
+  sched_must(pspc_rows(again) == "p1|{\"state\":\"other\"}|{}\n", "the new file whole")
+  again.close()
+}

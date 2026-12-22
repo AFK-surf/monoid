@@ -122,7 +122,7 @@ fn covered(t : ui::Tester, label : String) -> Option[(Double, Double)] {
 
 ///|
 test "on the tape with the window's buttons in the app's top row (a Mac's) what shows at the window's left holds them, as much room past them as before them from the window's edge; the strip at the right as before" {
-  // (the host's buttons: 16 from the window's left, 60 across on macOS 27: mbui's mac_app.m)
+  // (the host's buttons: 16 from the window's left, 60 across on macOS 27: Invar's mac_app.m)
   let (buttons_in, buttons_w) = (16.0, 60.0)
   for w in [600.0, 720.0, 839.0] {
     let at = "\{dmath::format_double_shortest(w)}"
@@ -207,6 +207,134 @@ test "on the tape the window's buttons stand as far lower as its panels stand un
   t.resize(720.0, 840.0)
   t.run_for(ui::move_most_ms)
   if !(t.window_buttons_down() == moved) { panic("assert_eq failed at tape_wbtest.mbt:196") }
+}
+
+///|
+test "in Comma's look the window's buttons stand on its window bar's keys' line, off the tape and on it" {
+  new_run()
+  // (the fixture made under the Tester's env, its prefs Comma's look's)
+  let kept : Array[sfbase::Source] = []
+  let made = fn() -> sfbase::Source {
+    if kept.length() == 0 {
+      kept.push(sffixture::fixture("chat"))
+      sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" })
+    }
+    kept[0]
+  }
+  let t = ui::Tester::new(fn(c) { view(c, made()) }, tree=fn(root) { app_tree(made())(root) }, w=1280.0, h=840.0, platform=0, corners_held=false, env=[("STILLFAIL_LOOK", "comma")], loc="src/sfapp/tape_wbtest_test.pion:220@stillfail")
+  t.set_window_inset(true)
+  t.run_for(ui::move_most_ms)
+  let fails : Array[String] = []
+  if !sf::comma_look_now() { fails.push("not in Comma's look") }
+  let base = sfdesk::window_buttons_base()
+  // (off the tape: the bar's keys' line, half a key under bar_keys_top, where the host centres them on its first 44)
+  if !((base - (sf::bar_keys_top() + sf::bar_key_side() / 2.0 - 22.0)).abs() < 0.001 && base < 0.0) { fails.push("base \{base}") }
+  if t.window_buttons_down().0 != base { fails.push("off the tape \{t.window_buttons_down().0}, not \{base}") }
+  t.resize(720.0, 840.0)
+  t.run_for(ui::move_most_ms)
+  let on_tape = sfdesk::closed_bar_in + sfdesk::window_buttons_base_tape()
+  if t.window_buttons_down().0 != on_tape { fails.push("on the tape \{t.window_buttons_down().0}, not \{on_tape}") }
+  t.resize(1280.0, 840.0)
+  t.run_for(ui::move_most_ms)
+  if t.window_buttons_down().0 != base { fails.push("off the tape again \{t.window_buttons_down().0}, not \{base}") }
+  sf::set_comma_look(false)
+  if fails.length() > 0 { panic("comma buttons: " + fails.join("; ")) }
+}
+
+///|
+test "in Comma's look on the tape the sidebar's first row and the rail's first place stand on the page's bar's line beside them" {
+  new_run()
+  let kept : Array[sfbase::Source] = []
+  let made = fn() -> sfbase::Source {
+    if kept.length() == 0 {
+      kept.push(sffixture::fixture("chat"))
+      sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" })
+    }
+    kept[0]
+  }
+  let t = ui::Tester::new(fn(c) { view(c, made()) }, tree=fn(root) { app_tree(made())(root) }, w=760.0, h=700.0, platform=3, corners_held=false, env=[("STILLFAIL_LOOK", "comma")], loc="src/sfapp/tape_wbtest_test.pion:260@stillfail")
+  t.run_for(ui::move_most_ms)
+  let fails : Array[String] = []
+  if !sfdesk::wide.tape.get() { fails.push("not on the tape") }
+  // (the page's bar's keys' line: its panel closed_bar_in under the window's top, the line window_buttons_base_tape
+  // under the host's 22 there)
+  let line = sfdesk::closed_bar_in + sfdesk::window_buttons_base_tape() + 22.0
+  let row = words_middle(t, "新建对话")
+  match row {
+    Some(b) => if (line - b).abs() > 1.0 { fails.push("新建对话 \{b}, the page's bar's line \{line}") }
+    _ => fails.push("no 新建对话")
+  }
+  // (the rail's first place: the topmost button at the window's left)
+  let first = collections::arr_iter(collections::arr_filter(t.all(.Button), fn(n) { !n.hidden && n.rect.0 < 40.0 && n.rect.1 > 0.0 })).fold(init=None, fn(acc : Option[ui::SemNode], n) {
+    match acc {
+      Some(a) if a.rect.1 <= n.rect.1 => acc
+      _ => Some(n)
+    }
+  })
+  match (first, row) {
+    (Some(bell), Some(b)) => {
+      let mid = bell.rect.1 + bell.rect.3 / 2.0
+      if (mid - b).abs() > 1.0 { fails.push("the rail's first place \{mid}, 新建对话 \{b}") }
+    }
+    _ => fails.push("no rail place")
+  }
+  sf::set_comma_look(false)
+  if fails.length() > 0 { panic("comma tape line: " + fails.join("; ")) }
+}
+
+///|
+test "in Comma's look off the tape Windows, Linux and web leave no blank titlebar band above the rail and sidebar while macOS clears its window buttons" {
+  let fails : Array[String] = []
+  let topmost_rail = fn(t : ui::Tester) -> Option[ui::SemNode] {
+    collections::arr_iter(collections::arr_filter(t.all(.Button), fn(n) { !n.hidden && n.rect.0 < 40.0 && n.rect.1 > 0.0 })).fold(init=None, fn(acc : Option[ui::SemNode], n) {
+      match acc {
+        Some(a) if a.rect.1 <= n.rect.1 => acc
+        _ => Some(n)
+      }
+    })
+  }
+  for c in [(3, true, "win"), (5, true, "linux"), (0, false, "web"), (0, true, "mac")] {
+    let (platform, inset, tag) = c
+    new_run()
+    let kept : Array[sfbase::Source] = []
+    let made = fn() -> sfbase::Source {
+      if kept.length() == 0 {
+        kept.push(sffixture::fixture("chat"))
+        sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" })
+      }
+      kept[0]
+    }
+    let t = ui::Tester::new(fn(ctx) { view(ctx, made()) }, tree=fn(root) { app_tree(made())(root) }, w=1280.0, h=800.0, platform=platform, window_corner=if platform == 3 { 8.0 } else { 0.0 }, window_inset=inset, corners_held=false, env=[("STILLFAIL_LOOK", "comma")], loc="src/sfapp/tape_wbtest_test.pion:295@stillfail")
+    t.run_for(ui::move_most_ms)
+    if !sf::comma_look_now() { fails.push("\{tag}: not in Comma's look") }
+    let expect_under = platform == 0 && inset
+    match (topmost_rail(t), words_middle(t, "新建对话")) {
+      (Some(first), Some(row_mid)) => {
+        if expect_under {
+          if first.rect.1 < 44.0 { fails.push("\{tag}: rail top \{first.rect.1} did not clear macOS window buttons") }
+        } else {
+          if first.rect.1 > 20.0 { fails.push("\{tag}: rail top \{first.rect.1} left a blank band at top") }
+          if row_mid > 34.0 { fails.push("\{tag}: 新建对话 middle \{row_mid} left a blank band at top") }
+        }
+      }
+      _ => fails.push("\{tag}: missing rail or 新建对话")
+    }
+    // Folded sidebar: floating rail bar must also stay near the window top when there are no left window buttons
+    sfdesk::wide.folded.set(true)
+    t.run_for(ui::move_most_ms)
+    match topmost_rail(t) {
+      Some(first) => {
+        if expect_under {
+          if first.rect.1 < 44.0 { fails.push("\{tag} folded: rail top \{first.rect.1} did not clear macOS window buttons") }
+        } else if first.rect.1 > 20.0 {
+          fails.push("\{tag} folded: rail top \{first.rect.1} left a blank band at top")
+        }
+      }
+      None => fails.push("\{tag} folded: missing rail")
+    }
+    sf::set_comma_look(false)
+  }
+  if fails.length() > 0 { panic("comma top band: " + fails.join("; ")) }
 }
 
 ///|
@@ -1175,10 +1303,10 @@ test "on the tape a finger's search at the lists' top: tucked under the band at 
   let t = tape_chat(2, 750.0, 830.0, width="medium", height="medium")
   t.post(hostapi::system_channel, "{\"bars\":{\"top\":36,\"bottom\":24,\"left\":0,\"right\":0}}")
   t.run_for(ui::move_most_ms)
-  // the band's foot: 新建对话's row and the 2 under it
+  // the band's foot: 新建对话's row and the 6 under it (side_new_under)
   let band_foot = fn() {
     let (_, y, _, h) = collections::opt_unwrap(said_at(t, "新建对话"))
-    y + h + 2.0
+    y + h + 6.0
   }
   let (_, y, _, h) = collections::opt_unwrap(said_at(t, "搜索全部内容"))
   if !(y + h <= band_foot()) { panic("assertion failed at tape_wbtest.mbt:1116: the search at \{dmath::format_double_shortest(y)}..\{dmath::format_double_shortest(y + h)}, the band to \{dmath::format_double_shortest(band_foot())}") }

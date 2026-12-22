@@ -1,0 +1,229 @@
+// Accounts counted again (`cc_pc_regroup.pion` `pc_count_again`) take their members' sums as the station's reading
+// wrote them (`PcTouched.sums`) or a making's commit published them (`PcState.profile_sums`), reading only the rest
+// (`pc_members_sums`), and read their ranks and stations' heads a batch for all: on real SQLite (`sqlite_shell`), the
+// sums so taken are at every step those `pc_profile` keeps (`store::pc_members_sums_of_keys`), through a deferred
+// commit lost, a kept sum written past the core and marked, sums held of some stations alone, and a roster made whole
+// with shares; and what is kept, ranks and view included, is row for row what a making whole keeps.
+
+import "base_codec"
+import "effect"
+import "sql"
+import "sqlite_shell"
+import "store"
+
+/// Every account key kept of the workspace.
+fn pms_keys(core : ClientCore) -> Array[String] {
+  let out : Array[String] = []
+  match core.db.all("SELECT key FROM pc_account_member WHERE ws = ? GROUP BY key ORDER BY key", params=[base_codec::json_str(OPS_WS)]) {
+    sql::SqlResult::Ok(rows) => {
+      for r in rows {
+        out.push(sql::col_text(r, 0))
+      }
+    }
+    sql::SqlResult::Err(e) => panic("pc members sums: " + e.message)
+  }
+  out
+}
+
+/// The members and sums `pc_members_sums` takes of what is held are those `pc_profile` keeps, account by account.
+fn pms_agree(core : ClientCore, what : String) -> Unit {
+  let keys = pms_keys(core)
+  pcs_must(keys.length() > 0, what + ": accounts kept")
+  let kept = pcb_ok(store::pc_members_sums_of_keys(core.db, OPS_WS, keys))
+  let held = pcb_ok(core.pc_members_sums(OPS_WS, keys, Map::new()))
+  for k in keys {
+    let a = kept.get(k).unwrap_or(store::PcMembers::{ members: [], sums: [] })
+    let b = held.get(k).unwrap_or(store::PcMembers::{ members: [], sums: [] })
+    pcs_must(a.members.length() == b.members.length() && a.sums.length() == b.sums.length(), what + ": " + k + ": as many members")
+    for i in 0..<a.members.length() {
+      let x = a.members[i]
+      let y = b.members[i]
+      pcs_must(x.address == y.address && x.pid == y.pid && x.ord == y.ord && x.owns == y.owns && x.twin == y.twin, what + ": " + k + ": member " + i.to_string())
+      pcs_must(a.sums[i] == b.sums[i], what + ": " + k + ": " + x.address + "/" + x.pid + " sum " + a.sums[i].unwrap_or("none") + " kept, " + b.sums[i].unwrap_or("none") + " held")
+    }
+  }
+}
+
+/// Every table kept of the accounts, ranks and view (but its generation) too, table by table in its rows' order.
+fn pms_all(core : ClientCore) -> String {
+  let sb = StringBuilder::new()
+  for t in [
+    "pc_profile", "pc_share_allow", "pc_station_head", "pc_account_member", "pc_account_rank", "pc_account", "pc_machine_login", "pc_unread",
+    "pc_connect", "pc_dirty",
+  ] {
+    sb.write_string(t + "\n")
+    match core.db.all("SELECT * FROM " + t + " ORDER BY 1, 2, 3, 4", params=[]) {
+      sql::SqlResult::Ok(rows) => {
+        for r in rows {
+          sb.write_string(base_codec::json_stringify(base_codec::json_arr(r)))
+          sb.write_string("\n")
+        }
+      }
+      sql::SqlResult::Err(_) => {
+        // (a table of fewer columns: by all it has)
+        match core.db.all("SELECT * FROM " + t + " ORDER BY 1", params=[]) {
+          sql::SqlResult::Ok(rows) => {
+            for r in rows {
+              sb.write_string(base_codec::json_stringify(base_codec::json_arr(r)))
+              sb.write_string("\n")
+            }
+          }
+          sql::SqlResult::Err(e) => panic("pc members sums: " + t + ": " + e.message)
+        }
+      }
+    }
+  }
+  sb.write_string("pc_view_gen\n" + pcs_int(core, "SELECT count(*) FROM pc_view_gen").to_string() + " " + pcs_int(core, "SELECT accounts FROM pc_view_gen").to_string() + " " + pcs_int(core, "SELECT looks FROM pc_view_gen").to_string())
+  sb.to_string()
+}
+
+/// What is kept, ranks and view included, is what a making whole keeps of the same overviews.
+fn pms_same_as_whole(core : ClientCore, rt : effect::Runtime, what : String) -> Unit {
+  pms_agree(core, what)
+  let kept = pms_all(core)
+  match core.db.run("DELETE FROM pc_view_gen", params=[]) {
+    sql::SqlResult::Err(e) => panic("pc members sums: " + e.message)
+    _ => ()
+  }
+  core.pc_settle_soon(OPS_WS)
+  pcs_turns(rt)
+  let whole = pms_all(core)
+  pcs_must(kept == whole, what + ": kept as a making whole keeps it\nkept:\n" + kept + "\nwhole:\n" + whole)
+  pms_agree(core, what + ", made whole")
+}
+
+/// How many statements asked from `from` read kept sums of profiles by pair, and how many read members with their
+/// profiles' sums in one (the statement counting again no longer asks).
+fn pms_sum_reads(s : sqlite_shell::SqliteShell, from : Int) -> (Int, Int) {
+  let by_pairs = pcs_asked(s, from, s.ran.length(), "SELECT p.address, p.pid, p.sum FROM json_each(?)")
+  let joined = pcs_asked(s, from, s.ran.length(), "SELECT m.key, m.address, m.pid, m.ord, m.owns, m.twin, (SELECT p.sum")
+  (by_pairs, joined)
+}
+
+test "pc members sums: a deferred commit lost lets go of the sums it held, and those taken after are what is kept" {
+  let rt = effect::Runtime::new()
+  let (core, s) = pph_open(rt)
+  pms_agree(core, "opened")
+  // (station 3's subscription moves, and the making of it fails to commit: rolled back, its sums let go of)
+  pcs_write(core, 3, pph_overview(3, 40))
+  s.fail_commits = 1
+  pcs_turns(rt)
+  pcs_must(core.db.flush_soon() is sql::SqlResult::Err(_), "its deferred commit refused")
+  pcs_must(s.fail_commits == 0, "its commit failed")
+  core.pc_sync_losses()
+  pcs_must(core.pc.profile_sums.get(pcs_address(3)) is None, "the lost making's sums held no more")
+  pms_agree(core, "after the loss")
+  // (told again: made, its sums taken as written, never as the lost making held them)
+  pcs_write(core, 3, pph_overview(3, 30))
+  pcs_turns(rt)
+  pms_agree(core, "made again")
+  pms_same_as_whole(core, rt, "made again after its commit was lost")
+  core.stop()
+}
+
+test "pc members sums: a kept sum written past the core and its station marked is read again and counted as kept" {
+  let rt = effect::Runtime::new()
+  let (core, _s) = pph_open(rt)
+  match core.db.run("UPDATE pc_profile SET sum = 'written-past' WHERE address = ? AND pid = 'team'", params=[base_codec::json_str(pcs_address(4))]) {
+    sql::SqlResult::Err(e) => panic("pc members sums: " + e.message)
+    _ => ()
+  }
+  // (its station's overview written: marked and read again, the row set against what it says)
+  pcs_write(core, 4, pph_overview(4, 70))
+  pcs_turns(rt)
+  pcs_must(pcs_int(core, "SELECT count(*) FROM pc_profile WHERE sum = 'written-past'") == 0, "the row written again of what its station says")
+  pms_agree(core, "read again")
+  pms_same_as_whole(core, rt, "a sum written past the core")
+  core.stop()
+}
+
+test "pc members sums: sums held of some stations alone are read for the rest, one batch, and none where all are held" {
+  let rt = effect::Runtime::new()
+  let (core, s) = pph_open(rt)
+  // (all held: counting the account of twelve again reads no sum of `pc_profile`)
+  pcs_write(core, 2, pph_overview(2, 60))
+  let from = s.ran.length()
+  pcs_turns(rt)
+  let (pairs, joined) = pms_sum_reads(s, from)
+  pcs_must(pairs == 0 && joined == 0, "all held: " + pairs.to_string() + " read by pairs, " + joined.to_string() + " joined")
+  // (five stations' let go of, as a run's start holds none: theirs read, the others' taken as held)
+  for i in [5, 6, 7, 8, 9] {
+    core.pc.profile_sums.remove(pcs_address(i))
+  }
+  pcs_write(core, 2, pph_overview(2, 50))
+  let at = s.ran.length()
+  pcs_turns(rt)
+  let (pairs2, joined2) = pms_sum_reads(s, at)
+  pcs_must(pairs2 == 1 && joined2 == 0, "five unheld: " + pairs2.to_string() + " read by pairs, " + joined2.to_string() + " joined")
+  pms_agree(core, "five unheld")
+  // (none held but the station read: the rest one batch still)
+  for i in 1..<13 {
+    if i != 2 { core.pc.profile_sums.remove(pcs_address(i)) }
+  }
+  pms_agree(core, "none held")
+  pcs_write(core, 2, pph_overview(2, 45))
+  let at3 = s.ran.length()
+  pcs_turns(rt)
+  let (pairs3, _) = pms_sum_reads(s, at3)
+  pcs_must(pairs3 == 1, "none held: " + pairs3.to_string() + " read by pairs")
+  pms_same_as_whole(core, rt, "sums held of some stations alone")
+  core.stop()
+}
+
+test "pc members sums: a roster made whole with a share across stations keeps every table as a making whole keeps it" {
+  let rt = effect::Runtime::new()
+  let (core, s) = pcs_open(rt, 5)
+  for i in 1..<6 {
+    let profiles = [pcs_lent(if i == 1 { "host" } else { "user" })]
+    for j in 0..<24 {
+      let id = "team-" + j.to_string()
+      profiles.push(pcs_sub(id, id, id + "@example.com", true))
+    }
+    pcs_write(core, i, pcs_overview(profiles, 0))
+    pcs_turns(rt)
+  }
+  pcs_must(pcs_int(core, "SELECT count(*) FROM pc_account WHERE members = 5") == 25, "five stations on each account")
+  pms_same_as_whole(core, rt, "shared across five")
+  // (its host down and up: every copy counted again, a slice a turn, ranks and heads read a batch a turn)
+  for online in [false, true] {
+    core.note_station_link(pcs_address(1), if online { ConnectionState::Connected } else { ConnectionState::Disconnected("lost") })
+    let from = s.ran.length()
+    let mut turns = 0
+    while turns == 0 || (core.pc.regroup_left.contains(OPS_WS) && turns < 10) {
+      core.pc_settle(OPS_WS)
+      turns += 1
+    }
+    let to = s.ran.length()
+    pcs_must(pcs_asked(s, from, to, "SELECT address, pid, rank, ord FROM pc_account_rank WHERE ws = ? AND key = ?") == 0, "no account's ranks read alone")
+    let batches = pcs_asked(s, from, to, store::PC_RANKS_OF_KEYS)
+    pcs_must(batches >= 1 && batches <= turns, "the ranks read at most a batch a turn: " + batches.to_string() + " of " + turns.to_string())
+    pms_same_as_whole(core, rt, if online { "its host up" } else { "its host down" })
+  }
+  core.stop()
+}
+
+test "pc members sums: every account's ranks are read of their covering index" {
+  let rt = effect::Runtime::new()
+  let (core, _s) = pcs_open(rt, 3)
+  let plan = match core.db.all("EXPLAIN QUERY PLAN " + store::PC_RANKS_OF_KEYS, params=[base_codec::json_str(OPS_WS), base_codec::json_str("[\"a\"]")]) {
+    sql::SqlResult::Ok(rows) => rows
+    sql::SqlResult::Err(e) => panic("pc members sums: " + e.message)
+  }
+  let sb = StringBuilder::new()
+  for r in plan {
+    sb.write_string(sql::col_text(r, 3))
+    sb.write_string("\n")
+  }
+  let said = sb.to_string()
+  pcs_must(said.contains("COVERING INDEX pc_account_rank_key"), "ranks read of their covering index:\n" + said)
+  let ranks = pcb_ok(store::pc_ranks_of_keys(core.db, OPS_WS, pms_keys(core)))
+  for k in pms_keys(core) {
+    let one = pcb_ok(store::pc_ranks_of(core.db, OPS_WS, k))
+    let all = ranks.get(k).unwrap_or(Map::new())
+    pcs_must(one.length() == all.length(), k + ": as many ranks")
+    for x in one.keys() {
+      pcs_must(one.get(x) == all.get(x), k + ": " + x + " the same rank")
+    }
+  }
+  core.stop()
+}

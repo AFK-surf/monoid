@@ -1,0 +1,264 @@
+// `kept.complete` on real SQLite: `unfinished` reads the files not all kept alone (`kept_unfinished_read`), a file of
+// several parts found whole is marked so once, a part let go of or a file changed marks it not whole again, `keep_k`
+// marks one part whole only once it is written, an older database is made so as it opens, and files asked to load are
+// listed as before.
+
+import "base_codec"
+import "effect"
+import "shell"
+import "sql"
+import "sqlite_shell"
+
+/// The storage a `DriveKept` writes to: its writes refused while `fail[0]`.
+fn kc_host(fail : Array[Bool]) -> KeptHost {
+  let storage : Map[String, Bytes] = Map::new()
+  let counter = [0]
+  KeptHost::{
+    get_k: fn(key : String, k : (Result[Option[Bytes], String]) -> Unit) -> Unit { k(Ok(storage.get(key))) },
+    set_k: fn(key : String, v : Bytes, k : (Result[Unit, String]) -> Unit) -> Unit {
+      if fail[0] {
+        k(Err("disk full"))
+      } else {
+        storage.set(key, v)
+        k(Ok(()))
+      }
+    },
+    delete_k: fn(key : String, k : (Result[Unit, String]) -> Unit) -> Unit {
+      storage.remove(key)
+      k(Ok(()))
+    },
+    saved_read_k: None,
+    random: fn(n : Int) -> Bytes {
+      counter[0] = counter[0] + 1
+      let b = Bytes::new(n)
+      b[0] = (counter[0] % 256).to_byte()
+      b[1] = (counter[0] / 256).to_byte()
+      b
+    },
+  }
+}
+
+/// Real SQLite, every `sql.all` written down in `asked`; `KEPT_PART_SCHEMA` refused while `old[0]` (a `DriveKept`
+/// opened then reads as before, `kept_complete` false).
+fn kc_db(rt : effect::Runtime, asked : Array[String], old : Array[Bool]) -> sql::Sql {
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let sh = shell::Shell::stood_in(
+    rt,
+    fn(_ : Int64, _ : String, _ : base_codec::Json, _ : Option[Bytes]) -> Unit {},
+    fn(op : String, args : base_codec::Json) -> shell::AskResult {
+      if op == "sql.all" {
+        let q = cj_string(args, "sql").unwrap_or("")
+        asked.push(q)
+        if old[0] && q == KEPT_PART_SCHEMA {
+          return shell::AskResult::Err(shell::ShellError::{ message: "read as before" })
+        }
+      }
+      s.answer(op, args)
+    },
+    fn(n : Int) -> Bytes { Bytes::new(n) },
+  )
+  match sql::Sql::open(sh, "kept-complete") {
+    sql::SqlResult::Ok(d) => d
+    sql::SqlResult::Err(_) => panic("open kept-complete")
+  }
+}
+
+fn kc_kept(db : sql::Sql, rt : effect::Runtime, fail : Array[Bool]) -> DriveKept {
+  let kept = DriveKept::new(Some(db), kc_host(fail), fn() -> Int64 { rt.now() })
+  dl_must(kept.sql.is_some(), "drive-kept tables made on real SQLite")
+  kept
+}
+
+fn kc_int(db : sql::Sql, q : String, params : Array[base_codec::Json]) -> Int64 {
+  match db.all(q, params) {
+    sql::SqlResult::Ok(r) => if r.is_empty() { -1L } else { sql::col_int64(r[0], 0) }
+    sql::SqlResult::Err(e) => panic("kc read failed: " + e.message)
+  }
+}
+
+fn kc_complete(db : sql::Sql, id : String) -> Int64 {
+  kc_int(db, "SELECT complete FROM kept WHERE id = ?", [kj_str(id)])
+}
+
+fn kc_said(r : Array[Unfinished]) -> String {
+  let said : Array[String] = []
+  for u in r {
+    said.push(u.kind + ":" + u.id + "@" + u.at.to_string() + "+" + u.length.to_string() + "/" + u.have.to_string() + (if u.wanted { "!" } else { "" }))
+  }
+  said.join(",")
+}
+
+/// Something written to `kept` that changes no answer: `unfinished` reads again.
+fn kc_touch(db : sql::Sql) -> Unit {
+  kuq_run(db, "UPDATE kept SET type = type WHERE id = ?", [kj_str("none")])
+}
+
+test "kept complete: the recent read takes kept_unfinished_read, lists the files not all kept alone and reads their parts only" {
+  let rt = effect::Runtime::new()
+  let asked : Array[String] = []
+  let db = kc_db(rt, asked, [false])
+  let kept = kc_kept(db, rt, [false])
+  dl_must(kept.kept_complete, "kept.complete made on a new database")
+  rt.advance(100000)
+  for i in 0..<500 {
+    let kind = if i % 5 == 0 { "played" } else { "chat" }
+    kuq_file(db, kind + "/done" + i.to_string(), kind, 40L, 90000L + i.to_int64(), [(0L, 40L)])
+  }
+  kuq_file(db, "chat/open", "chat", 40L, 99000L, [(0L, 10L)])
+  kuq_file(db, "played/open", "played", 40L, 99001L, [(0L, 20L)])
+  kuq_run(db, KEPT_COMPLETE_FILL, [])
+  let two = [kj_str("chat"), kj_int(50000L)]
+  let plan = kuq_plan(db, KEPT_UNFINISHED_ROWS_RECENT_OPEN, two)
+  dl_must(plan.length() == 1 && plan[0].contains("SEARCH kept USING INDEX kept_unfinished_read (kind=? AND used>?)"), "rows by the index's range: " + plan.join(" | "))
+  let pplan = kuq_plan(db, KEPT_UNFINISHED_PARTS_RECENT_OPEN, two)
+  dl_must(pplan.join(" | ").contains("kept_unfinished_read"), "parts by the index's range: " + pplan.join(" | "))
+  dl_must(kuq_ids(db, KEPT_UNFINISHED_PARTS_RECENT_OPEN, two) == "chat/open", "parts of the file not all kept alone")
+  asked.clear()
+  let r = kept.unfinished(["chat", "played"], 50000L)
+  dl_must(kc_said(r) == "played:played/open@20+20/20,chat:chat/open@10+30/10", "the two files not all kept: " + kc_said(r))
+  dl_must(kuq_count(asked, KEPT_UNFINISHED_ROWS_RECENT) == 0 && kuq_count(asked, KEPT_UNFINISHED_ROWS_RECENT_OPEN) == 2, "the index's read alone")
+
+  // All kept: their rest written, the first read finds them whole, the next reads no part.
+  kuq_run(db, "INSERT INTO part (id, at, length, key) VALUES (?, ?, ?, ?)", [kj_str("chat/open"), kj_int(10L), kj_int(30L), kj_str("c2")])
+  kuq_run(db, "INSERT INTO part (id, at, length, key) VALUES (?, ?, ?, ?)", [kj_str("played/open"), kj_int(20L), kj_int(20L), kj_str("p2")])
+  dl_must(kept.unfinished(["chat", "played"], 50000L).length() == 0, "nothing left to bring")
+  dl_must(kc_complete(db, "chat/open") == 1L && kc_complete(db, "played/open") == 1L, "found whole, marked so")
+  kc_touch(db)
+  asked.clear()
+  dl_must(kept.unfinished(["chat", "played"], 50000L).length() == 0, "still nothing")
+  dl_must(kuq_count(asked, KEPT_UNFINISHED_ROWS_RECENT_OPEN) == 2 && kuq_count(asked, KEPT_UNFINISHED_PARTS_RECENT_OPEN) == 0, "no part read where every file is kept: " + asked.join(" || "))
+}
+
+test "kept complete: several parts that hold a file are marked once; overlapping parts with a gap never are" {
+  let rt = effect::Runtime::new()
+  let asked : Array[String] = []
+  let db = kc_db(rt, asked, [false])
+  let kept = kc_kept(db, rt, [false])
+  rt.advance(100000)
+  kuq_file(db, "chat/halves", "chat", 100L, 90000L, [(0L, 50L), (50L, 50L)])
+  kuq_file(db, "chat/overlap", "chat", 100L, 90001L, [(0L, 60L), (20L, 40L)])
+  let r = kept.unfinished(["chat"], 50000L)
+  dl_must(kc_said(r) == "chat:chat/overlap@60+40/60", "the overlapping file's gap, 100 bytes of parts but 60 kept: " + kc_said(r))
+  dl_must(kc_complete(db, "chat/halves") == 1L && kc_complete(db, "chat/overlap") == 0L, "only the whole one marked")
+  dl_must(kept.unfinished_cache.is_some(), "the answer kept past its own mark")
+  asked.clear()
+  let again = kept.unfinished(["chat"], 50000L)
+  dl_must(kc_said(again) == kc_said(r) && asked.length() == 0, "read again from what is held: " + asked.join(" || "))
+  kc_touch(db)
+  asked.clear()
+  let r2 = kept.unfinished(["chat"], 50000L)
+  dl_must(kc_said(r2) == kc_said(r), "the gap again")
+  dl_must(kuq_ids(db, KEPT_UNFINISHED_ROWS_RECENT_OPEN, [kj_str("chat"), kj_int(50000L)]) == "chat/overlap", "the whole one no longer read")
+}
+
+test "kept complete: a part let go of, a file changed or moved, and a write refused never leave a file marked whole" {
+  let rt = effect::Runtime::new()
+  let asked : Array[String] = []
+  let fail = [false]
+  let db = kc_db(rt, asked, [false])
+  let kept = kc_kept(db, rt, fail)
+  rt.advance(100000)
+  let a = chat_kept_id("st", "k", "a.mp4")
+  // One part whole, written: marked.
+  kept.keep_k(a, "chat", 7L, 40L, "video/mp4", 0L, Bytes::new(40), fn() -> Unit {})
+  dl_must(kc_complete(db, a) == 1L, "one part from the start written whole: marked")
+  // A part let go of: not whole again, and found so.
+  kuq_run(db, KEPT_PART_DROP, [kj_str(a), kj_int(0L), kj_int(40L)])
+  kuq_run(db, "INSERT INTO part (id, at, length, key) VALUES (?, ?, ?, ?)", [kj_str(a), kj_int(0L), kj_int(30L), kj_str("x")])
+  dl_must(kc_complete(db, a) == 0L, "a part let go of unmarks it")
+  dl_must(kc_said(kept.unfinished(["chat"], 50000L)) == "chat:" + a + "@30+10/30", "its gap found again")
+  // Whole again, then its size or its time changed: unmarked each time.
+  kuq_run(db, "INSERT INTO part (id, at, length, key) VALUES (?, ?, ?, ?)", [kj_str(a), kj_int(30L), kj_int(10L), kj_str("y")])
+  dl_must(kept.unfinished(["chat"], 50000L).length() == 0 && kc_complete(db, a) == 1L, "whole again")
+  kuq_run(db, "UPDATE kept SET size = 50 WHERE id = ?", [kj_str(a)])
+  dl_must(kc_complete(db, a) == 0L, "its size changed unmarks it")
+  dl_must(kc_said(kept.unfinished(["chat"], 50000L)) == "chat:" + a + "@40+10/40", "the rest of the larger file")
+  kuq_run(db, "UPDATE kept SET size = 40 WHERE id = ?", [kj_str(a)])
+  dl_must(kept.unfinished(["chat"], 50000L).length() == 0 && kc_complete(db, a) == 1L, "whole as it was")
+  kuq_run(db, "UPDATE kept SET mtime = 8 WHERE id = ?", [kj_str(a)])
+  dl_must(kc_complete(db, a) == 0L, "its time changed unmarks it")
+  kuq_run(db, "UPDATE part SET at = at WHERE id = ?", [kj_str(a)])
+  dl_must(kc_complete(db, a) == 0L, "parts moved leave it unmarked")
+  // A write the storage refused: never marked, its row let go of.
+  let b = chat_kept_id("st", "k", "b.mp4")
+  fail[0] = true
+  kept.keep_k(b, "chat", 1L, 40L, "video/mp4", 0L, Bytes::new(40), fn() -> Unit {})
+  dl_must(kc_complete(db, b) == 0L && kc_int(db, "SELECT count(*) FROM part WHERE id = ?", [kj_str(b)]) == 0L, "a refused write marks nothing")
+  fail[0] = false
+  // A part not from the start, or short, marks nothing.
+  let c = chat_kept_id("st", "k", "c.mp4")
+  kept.keep_k(c, "chat", 1L, 40L, "video/mp4", 10L, Bytes::new(30), fn() -> Unit {})
+  dl_must(kc_complete(db, c) == 0L, "a part past the start marks nothing")
+  kept.keep_k(c, "chat", 1L, 40L, "video/mp4", 0L, Bytes::new(10), fn() -> Unit {})
+  dl_must(kc_complete(db, c) == 0L, "a short part marks nothing")
+  dl_must(kept.unfinished(["chat"], 50000L).length() == 0 && kc_complete(db, c) == 1L, "found whole of its two parts")
+  // Moved under its station name: whole as it was, and found when a part goes.
+  let to = sent_kept_id("st", "c.mp4")
+  let moved = [false]
+  kept.rename_k(c, to, "sent", 40L, fn(ok : Bool) -> Unit { moved[0] = ok })
+  dl_must(moved[0] && kc_complete(db, to) == 1L && kc_complete(db, c) == -1L, "renamed whole, still marked")
+  kuq_run(db, KEPT_PART_DROP, [kj_str(to), kj_int(10L), kj_int(30L)])
+  dl_must(kc_complete(db, to) == 0L, "a part of the renamed file let go of unmarks it")
+  dl_must(kc_said(kept.unfinished(["sent"], 50000L)) == "sent:" + to + "@10+30/10", "its gap found under its new name")
+}
+
+test "kept complete: an older database is made so as it opens, its files of one part marked at once" {
+  let rt = effect::Runtime::new()
+  let asked : Array[String] = []
+  let db = kc_db(rt, asked, [false])
+  match db.exec(KEPT_DDL) {
+    sql::SqlResult::Ok(_) => ()
+    sql::SqlResult::Err(e) => panic("old tables: " + e.message)
+  }
+  rt.advance(100000)
+  kuq_file(db, "chat/one", "chat", 40L, 90000L, [(0L, 40L)])
+  kuq_file(db, "chat/two", "chat", 40L, 90001L, [(0L, 20L), (20L, 20L)])
+  kuq_file(db, "chat/part", "chat", 40L, 90002L, [(0L, 10L)])
+  kuq_file(db, "chat/empty", "chat", 0L, 90003L, [])
+  dl_must(kc_int(db, "SELECT count(*) FROM pragma_table_info('kept') WHERE name = 'complete'", []) == 0L, "the old table has no column")
+  let kept = kc_kept(db, rt, [false])
+  dl_must(kept.kept_complete && kept.part_bytes, "made as it opens")
+  dl_must(kc_complete(db, "chat/one") == 1L && kc_complete(db, "chat/empty") == 1L, "one part whole, or nothing to keep: marked")
+  dl_must(kc_complete(db, "chat/two") == 0L && kc_complete(db, "chat/part") == 0L, "several parts or a part: left to unfinished")
+  dl_must(kc_said(kept.unfinished(["chat"], 50000L)) == "chat:chat/part@10+30/10", "the one file not all kept")
+  dl_must(kc_complete(db, "chat/two") == 1L, "several parts found whole, marked")
+  // Opened again: one read, nothing made.
+  asked.clear()
+  let again = kc_kept(db, rt, [false])
+  dl_must(again.kept_complete && asked == [KEPT_PART_SCHEMA], "nothing made again: " + asked.join(" || "))
+}
+
+test "kept complete: files asked to load and every read come out as the reads before it" {
+  let rt = effect::Runtime::new()
+  let asked : Array[String] = []
+  let old = [false]
+  let db = kc_db(rt, asked, old)
+  let kept = kc_kept(db, rt, [false])
+  old[0] = true
+  let before = kc_kept(db, rt, [false])
+  dl_must(kept.kept_complete && !before.kept_complete, "one database read both ways")
+  rt.advance(100000)
+  kuq_file(db, "chat/recent", "chat", 40L, 90000L, [(0L, 10L)])
+  kuq_file(db, "chat/whole-wanted", "chat", 40L, 10L, [(0L, 40L)])
+  kuq_file(db, "chat/several-wanted", "chat", 40L, 90001L, [(0L, 20L), (20L, 20L)])
+  kuq_file(db, "chat/old-wanted", "chat", 40L, 10L, [(0L, 10L), (20L, 10L)])
+  kuq_file(db, "played/asked-as-chat", "played", 40L, 10L, [(0L, 5L)])
+  kuq_file(db, "played/whole", "played", 40L, 90000L, [(0L, 40L)])
+  kuq_run(db, KEPT_COMPLETE_FILL, [])
+  for since in [0L, 50L, 50000L, 200000L] {
+    kc_touch(db)
+    dl_must(kc_said(kept.unfinished(["chat", "played"], since)) == kc_said(before.unfinished(["chat", "played"], since)), "nothing asked to load, since " + since.to_string())
+  }
+  kept.want("chat/whole-wanted", "chat", 40L)
+  kept.want("chat/several-wanted", "chat", 40L)
+  kept.want("chat/old-wanted", "chat", 40L)
+  kept.want("played/asked-as-chat", "chat", 40L)
+  kept.want("chat/none-kept", "chat", 30L)
+  for since in [0L, 50L, 50000L, 200000L] {
+    kc_touch(db)
+    let now = kept.unfinished(["chat", "played"], since)
+    let was = before.unfinished(["chat", "played"], since)
+    dl_must(kc_said(now) == kc_said(was), "asked to load, since " + since.to_string() + ": " + kc_said(now) + " / " + kc_said(was))
+  }
+  dl_must(kc_complete(db, "chat/whole-wanted") == 1L && kc_complete(db, "chat/several-wanted") == 1L, "whole files asked to load stay marked, still read")
+}

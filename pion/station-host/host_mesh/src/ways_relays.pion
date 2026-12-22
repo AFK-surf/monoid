@@ -67,10 +67,18 @@ fn Plane::ways_roster(self : Plane, secs : Int64) -> station_mesh::CloudRoster {
       match station_common::json_str_field(p, "id") { Some(id) if id != "" => peers.push(station_mesh::PeerInfo::{ id: id, name: station_common::json_str_field(p, "name").unwrap_or("") }); _ => () }
     }
     let rigs : Array[station_mesh::RigInfo] = []
-    for id in rigs_of(store, m.workspace, secs) {
-      rigs.push(station_mesh::RigInfo::{ id: id, name: "", workspace: m.workspace, owner: "", owner_email: "", owner_name: "", version: None })
+    if m.rig.is_some() && !m.is_oneway() {
+      let self_id = match store.state { Some(s) if s.station != "" => s.station; _ => self.client.key.id }
+      let (admitted, _) = rig_self_rigs_info(store, m, self_id, secs)
+      for r in admitted {
+        rigs.push(station_mesh::RigInfo::{ id: r.id, name: r.name, workspace: m.workspace, owner: r.owner, owner_email: r.owner_email, owner_name: r.owner_name, version: r.version })
+      }
+    } else {
+      for id in rigs_of(store, m.workspace, secs) {
+        rigs.push(station_mesh::RigInfo::{ id: id, name: "", workspace: m.workspace, owner: "", owner_email: "", owner_name: "", version: None })
+      }
     }
-    out.push(station_mesh::WorkspaceMembership::{ workspace: m.workspace, name: m.name, home: m.home, is_rig_here: m.rig.is_some(), waiting: false, peers: peers, unprotected: [], rigs: rigs, rigs_named: rigs })
+    out.push(station_mesh::WorkspaceMembership::{ workspace: m.workspace, name: m.name, home: m.home, is_rig_here: m.is_restricted(), waiting: false, peers: peers, unprotected: [], rigs: rigs, rigs_named: rigs })
   }
   let st = store.state
   let moved_offered : Map[String, Array[String]] = Map::new()
@@ -414,6 +422,8 @@ fn Plane::tell_ways_members(self : Plane, ws : String) -> Unit {
 /// before the stations kept them): its devices told too (ways.ts `tellWays`, `look`).
 fn Plane::look_ways_said(self : Plane, secs : Int64) -> Unit {
   for m in self.client.store.memberships(secs.to_double()) {
+    // (a workspace this station is a rig of has no members' devices here to tell)
+    if m.is_restricted() { continue }
     let now = match m.ways {
       Some(w) => w.relays.join("\u{0}") + "\u{1}" + w.off.join("\u{0}")
       None => ""
@@ -446,4 +456,5 @@ fn Plane::ways_cloud_changed(self : Plane, now : Int64, secs : Int64) -> Unit {
   self.tell_ways_cloud(secs)
   self.look_ways_said(secs)
   self.sync_bound_relays(secs)
+  self.rescue_trust_changed(now)
 }

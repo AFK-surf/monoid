@@ -1,0 +1,56 @@
+test "rig enqueue waiters follow a rescan and finish on transient failure" {
+  let store = match DevicesStore::open(":memory:", "ws") { Ok(st) => st; Err(e) => panic(e) }
+  let state = build_host_rig_requests(store, fn() -> Int64 { 1000L }, [1L])
+  let dispatch = fn(_ws : String, _rig : String, _rows : ImmArray[(Int64, String, String)], _grants : ImmArray[RigPendingGrant], _bridge : Channel[RigHostOp]) -> Unit { () }
+  let a : Channel[Result[Bool, String]] = Channel::new(1)
+  let b : Channel[Result[Bool, String]] = Channel::new(1)
+  handle_rig_outbox_enqueue_async_with(store, state, "ws", "r", "settings", "{}", 1000L, a, dispatch)
+  debug_assert(a.try_recv() == Ok(Some(Ok(false))), "no bridge leaves the row for retry")
+  let bridge : Channel[RigHostOp] = Channel::new(1)
+  store.rig_host_bridge = Some(bridge)
+  for reply in [a, b] {
+    handle_rig_outbox_enqueue_async_with(store, state, "ws", "r", "settings", "{}", 1000L, reply, dispatch)
+  }
+  handle_rig_outbox_async_done_with(store, state, "ws", "r", [].to_imm(), [].to_imm(), true, 1001L, dispatch)
+  debug_assert(a.try_recv() is Err(_) && b.try_recv() is Err(_), "both callers wait for the rescan")
+  handle_rig_outbox_async_done_with(store, state, "ws", "r", [].to_imm(), [].to_imm(), true, 1002L, dispatch)
+  debug_assert(a.try_recv() == Ok(Some(Ok(false))) && b.try_recv() == Ok(Some(Ok(false))), "rescan answered both callers")
+  debug_assert(state.outbox.flush_waiters.length() == 0, "no waiter remains")
+  bridge.close()
+  store.close()
+}
+
+test "rig snapshot dispatches each describe once and a late failure preserves a hello" {
+  let store = match DevicesStore::open(":memory:", "ws") { Ok(st) => st; Err(e) => panic(e) }
+  let state = build_host_rig_requests(store, fn() -> Int64 { 1000L }, [1L])
+  let bridge : Channel[RigHostOp] = Channel::new(1)
+  store.rig_host_bridge = Some(bridge)
+  let dispatch = fn(_ws : String, _rig : String, _rows : ImmArray[(Int64, String, String)], _grants : ImmArray[RigPendingGrant], _bridge : Channel[RigHostOp]) -> Unit { panic("empty outbox") }
+  let sent : Array[String] = []
+  let describe = fn(_ws : String, rid : String, _bridge : Channel[RigHostOp]) -> Unit { sent.push(rid) }
+  let snapshot = fn() -> Unit {
+    let reply : Channel[Result[String, String]] = Channel::new(1)
+    handle_rig_workspace_snapshot_async_with(store, state, state.outbox, "ws", "r1,r2,r3", 1000L, reply, describe, dispatch)
+    debug_assert(reply.try_recv() is Ok(Some(Ok(_))), "immediate snapshot")
+  }
+  snapshot()
+  snapshot()
+  debug_assert(sent.join(",") == "r1,r2,r3", "one dispatch per pending rig")
+  let ev_q = DeviceEventsQueue::new()
+  handle_rig_heard_async_with(store, state, "ws", "r1", "{\"boot\":\"b1\",\"rev\":2}", 1001L, dispatch, event_subs=[ev_q])
+  let hello_evs = ev_q.drain()
+  debug_assert(hello_evs.length() == 1 && hello_evs[0].name == "rig.changed" && hello_evs[0].workspace == "ws" && hello_evs[0].email == "", "hello notifies subscribers")
+  handle_rig_heard_async_with(store, state, "ws", "r1", "{\"boot\":\"b1\",\"rev\":1}", 1001L, dispatch, event_subs=[ev_q])
+  debug_assert(ev_q.drain().length() == 0, "stale hello emits no rig.changed")
+  for rid in ["r1", "r2", "r3"] {
+    handle_rig_describe_done_with(store, state, "ws", rid, Err("dial timeout"), 1002L, [], dispatch)
+  }
+  snapshot()
+  debug_assert(sent.length() == 3 && state.outbox.describe_in_flight.length() == 0, "offline rigs stay cached")
+  match state.outbox.heard.get(rig_pair_key("ws", "r1")) {
+    Some(h) => debug_assert(h.reached && h.at_ms == 1001L, "hello wins over a late timeout")
+    None => panic("missing hello")
+  }
+  bridge.close()
+  store.close()
+}
