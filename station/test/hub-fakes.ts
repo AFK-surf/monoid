@@ -383,7 +383,16 @@ export class Rig {
   teamChat = new FakeChat("UTEAM");
   claude = new FakeDriver("claude");
   codex = new FakeDriver("codex");
-  hub: Hub;
+  #hub: Hub | null = null;
+  #defaultHub: () => Hub;
+
+  get hub(): Hub {
+    if (this.#hub === null) this.#hub = this.#defaultHub();
+    return this.#hub;
+  }
+  set hub(value: Hub) {
+    this.#hub = value;
+  }
   clock: Clock.Clock | undefined;
   /// The machine's own sessions (read/machine.ts `roots`): none until a test makes some.
   roots: Roots | null = null;
@@ -425,7 +434,7 @@ export class Rig {
     this.workspaces = o.workspaces;
     this.projectsOn = o.projectsOn;
     this.isRig = o.isRig;
-    this.hub = this.newHub({ chats: (id) => chats.get(id), link: o.link, cold: o.cold });
+    this.#defaultHub = () => this.newHub({ chats: (id) => chats.get(id), link: o.link, cold: o.cold });
     openRigs.add(this);
   }
 
@@ -451,7 +460,7 @@ export class Rig {
       ...(this.projectsOn ? { projectsOn: this.projectsOn } : {}),
       ...(this.isRig ? { isRig: this.isRig } : {}),
       internal: o.internal === false ? null : new InternalChat(),
-      link: o.link ? (key) => `https://ember.test/o/${this.hub?.wsOf(key) ?? this.place.workspace}/${this.place.station}/${key.replaceAll(":", "%3A")}` : undefined,
+      link: o.link ? (key) => `https://ember.test/o/${this.#hub?.wsOf(key) ?? this.place.workspace}/${this.place.station}/${key.replaceAll(":", "%3A")}` : undefined,
       linkAt: o.link ? (station, ws, key) => `https://ember.test/o/${ws}/${station}/${key.replaceAll(":", "%3A")}` : undefined,
       workspaces: this.workspaces ? () => this.workspaces! : undefined,
       station: () => this.place.station,
@@ -523,13 +532,20 @@ export class Rig {
   }
   /// Once what the sessions were asked has run: their queues' tasks, the files those read and write off the main thread
   /// (a session's instructions, its skills) and the transcripts read as turns end.
-  async quiet(): Promise<void> {
+  async quiet(rounds = 100): Promise<void> {
+    if (this.#hub === null) {
+      await settle(rounds);
+      return;
+    }
     do {
-      await settle();
-      await this.hub.live.idle();
-      await Promise.all([...this.hub.actors.values()].map((a) => a.flushed()));
-      await settle();
-    } while (![...this.hub.actors.values()].every((a) => a.settled()));
+      await settle(rounds);
+      const hub = this.#hub;
+      if (hub === null) return;
+      if (hub.live.isIdle() && hub.actors.size === 0) return;
+      await hub.live.idle();
+      await Promise.all([...hub.actors.values()].map((a) => a.flushed()));
+      await settle(rounds);
+    } while (this.#hub !== null && ![...this.#hub.actors.values()].every((a) => a.settled()));
   }
   /// Every hub made over this rig, `hub` the last put in its place.
   private hubs: Hub[] = [];
@@ -537,7 +553,7 @@ export class Rig {
     if (this.#closed) return;
     this.#closed = true;
     openRigs.delete(this);
-    await this.hub.shutdown();
+    if (this.#hub !== null) await this.#hub.shutdown();
     for (const hub of this.hubs) await hub.shutdown();
     while (this.background.size > 0) await Promise.allSettled([...this.background]);
     this.store.close();
