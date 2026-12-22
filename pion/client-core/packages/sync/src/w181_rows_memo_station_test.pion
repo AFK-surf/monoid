@@ -69,8 +69,10 @@ fn rm181_read(
   marks : views::ViewerMarks,
   limit : Int,
   row_openers : Option[(Array[base_codec::Json]) -> Array[base_codec::Json]] = None,
+  changed_keys : Option[Array[(String, String)]] = None,
+  header_only : Bool = false,
 ) -> String {
-  match views::project_chats(db, "ws", stations, 90000L, memo, marks, window_limit=limit, row_openers=row_openers) {
+  match views::project_chats(db, "ws", stations, 90000L, memo, marks, window_limit=limit, changed_keys=changed_keys, header_only=header_only, row_openers=row_openers) {
     sql::SqlResult::Ok(j) => base_codec::json_stringify(j)
     sql::SqlResult::Err(e) => panic("w181-rows-memo: read: " + e.message)
   }
@@ -394,11 +396,13 @@ test "w181-rows-memo: real apply_sse_batch archive, delete, and cross-station op
     sql::SqlResult::Err(e) => panic("w181-rows-memo: sse arch-op: " + e.message)
   }
   core.rows_memo.reset_counters()
-  let after_arch_op = rm181_read(db, stations, core.rows_memo, core.viewer_marks, 200, row_openers=Some(openers))
+  let after_arch_op_hdr = rm181_read(db, stations, core.rows_memo, core.viewer_marks, 200, row_openers=Some(openers), changed_keys=Some([]), header_only=true)
   let cold_arch_op = rm181_read(db, stations, views::RowsMemo::new(), core.viewer_marks, 200, row_openers=Some(openers))
-  rm181_must(after_arch_op == cold_arch_op, "sse archived opener matches cold")
-  rm181_must(after_arch_op.contains("NewArchOpener") && !after_arch_op.contains("OldArchOpener"), "B opener refreshed on A archived SSE")
+  rm181_must(after_arch_op_hdr == cold_arch_op, "sse archived opener header_only matches cold")
+  rm181_must(after_arch_op_hdr.contains("NewArchOpener") && !after_arch_op_hdr.contains("OldArchOpener"), "B opener refreshed on header_only+empty changed_keys read after A archived SSE")
   rm181_must(core.rows_memo.json_reads == 0 && core.rows_memo.rows_reused == 200, "all 200 active rows reused on archived opener SSE: " + core.rows_memo.json_reads.to_string() + "/" + core.rows_memo.rows_reused.to_string())
+  let after_arch_op = rm181_read(db, stations, core.rows_memo, core.viewer_marks, 200, row_openers=Some(openers))
+  rm181_must(after_arch_op == cold_arch_op, "sse archived opener matches cold")
 
   // 2) Real chat-shared active opener update on A -> refreshes B's c-1-1 opener, rereads only A's c-0-9.
   act_op_title[0] = "UpdatedActiveOpener"
