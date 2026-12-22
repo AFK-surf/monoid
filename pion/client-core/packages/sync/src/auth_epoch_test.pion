@@ -27,3 +27,74 @@ test "workspace changes before wiring are consumed once" {
   let _ = t.bump_workspace("ws")
   if !t.take_epoch_advance_missed() || t.take_epoch_advance_missed() { panic("missed boundary not consumed once") }
 }
+
+test "tx auth_epoch allocates only on permission changes and skips callback on rollback" {
+  let rt = effect::Runtime::new()
+  let (sim, db) = make_sim_db(rt)
+  let core = ClientCore::new(ULID_WS1, ULID_WS1 + "/st-1", rt, db, core_offline_transport(), fn() -> Unit {})
+  let _ = core.set_db_account_sub("u-alice")
+  let allocated = [100L]
+  let alloc_calls = [0]
+  let committed : Array[Int64] = []
+  core.auth.set_auth_epoch_tx(
+    Some(fn() { alloc_calls[0] += 1; allocated[0] += 1L; allocated[0] }),
+    Some(fn(ep) { committed.push(ep) }),
+  )
+  let db_epoch = fn() {
+    match store::get_account_doc(db, "auth_epoch") {
+      sql::SqlResult::Ok(Some(raw)) => store::parse_conn_seq_raw(raw)
+      _ => 0L
+    }
+  }
+  let _ = store::put_account_doc(db, "auth_epoch", "100")
+  // Initial seed (unknown -> known roles): must not allocate or advance auth_epoch.
+  match core.commit_cloud_me(mt_make_me("u-alice", "alice@still.fail", [(ULID_WS1, "W1", "owner"), (ULID_WS2, "W2", "owner")]), req_seq=1L) {
+    Ok(true) => ()
+    _ => panic("seed failed")
+  }
+  if alloc_calls[0] != 0 || committed.length() != 0 || db_epoch() != 100L {
+    panic("initial /v1/me unexpectedly advanced auth_epoch")
+  }
+  // Ordinary refresh without drop/rejoin/role change: must not allocate or advance auth_epoch.
+  match core.commit_cloud_me(mt_make_me("u-alice", "alice@still.fail", [(ULID_WS1, "W1", "owner"), (ULID_WS2, "W2", "owner")]), req_seq=2L) {
+    Ok(true) => ()
+    _ => panic("refresh failed")
+  }
+  if alloc_calls[0] != 0 || committed.length() != 0 || db_epoch() != 100L {
+    panic("ordinary /v1/me unexpectedly advanced auth_epoch")
+  }
+  // Workspace drop writes auth_epoch inside the tx and invokes on_committed once.
+  match core.commit_cloud_me(mt_make_me("u-alice", "alice@still.fail", [(ULID_WS1, "W1", "owner")]), req_seq=3L) {
+    Ok(true) => ()
+    _ => panic("drop failed")
+  }
+  if alloc_calls[0] != 1 || committed != [101L] || db_epoch() != 101L {
+    panic("drop did not atomically commit auth_epoch 101")
+  }
+  // Rejoin writes auth_epoch inside the tx.
+  match core.commit_cloud_me(mt_make_me("u-alice", "alice@still.fail", [(ULID_WS1, "W1", "owner"), (ULID_WS2, "W2", "owner")]), req_seq=4L) {
+    Ok(true) => ()
+    _ => panic("rejoin failed")
+  }
+  if alloc_calls[0] != 2 || committed != [101L, 102L] || db_epoch() != 102L {
+    panic("rejoin did not atomically commit auth_epoch 102")
+  }
+  // Role downgrade writes auth_epoch inside the tx.
+  match core.commit_cloud_me(mt_make_me("u-alice", "alice@still.fail", [(ULID_WS1, "W1", "owner"), (ULID_WS2, "W2", "member")]), req_seq=5L) {
+    Ok(true) => ()
+    _ => panic("role downgrade failed")
+  }
+  if alloc_calls[0] != 3 || committed != [101L, 102L, 103L] || db_epoch() != 103L {
+    panic("role downgrade did not atomically commit auth_epoch 103")
+  }
+  // SQLite tx failure on account_doc write must roll back without invoking on_committed or mutating db_epoch/role.
+  sim.fail_sql_contains = store::sql_account_doc_put()
+  match core.commit_cloud_me(mt_make_me("u-alice", "alice@still.fail", [(ULID_WS1, "W1", "member"), (ULID_WS2, "W2", "member")]), req_seq=6L) {
+    Err(_) => ()
+    _ => panic("expected injected sqlite failure")
+  }
+  sim.fail_sql_contains = ""
+  if committed != [101L, 102L, 103L] || db_epoch() != 103L || core.membership.role_of(ULID_WS1) != Some("owner") {
+    panic("rollback invoked on_committed or mutated db_epoch/role")
+  }
+}

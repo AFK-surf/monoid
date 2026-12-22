@@ -162,6 +162,39 @@ fn invalidate_unmounted_account(sess : RuntimeSession) -> Unit {
   let _ = dev.core.auth.bump_all()
 }
 
+fn mark_auth_epoch_persist_failed(sess : RuntimeSession, reason : String) -> Unit {
+  let dev = slot_dev(sess)
+  if dev.auth_epoch_persist_failed { return }
+  dev.auth_epoch_persist_failed = true
+  log_runtime_warn("auth_epoch persistence failed; epoch retention disabled (reason=" + reason + ")")
+}
+
+fn next_process_auth_epoch() -> Int64 {
+  store::next_monotonic_conn_seq(g_last_device_auth_epoch[0], now_ms=pion_core_wall_now_ms(), floor=g_last_device_auth_epoch[0])
+}
+
+fn note_process_auth_epoch_committed(epoch : Int64) -> Unit {
+  if epoch > g_last_device_auth_epoch[0] { g_last_device_auth_epoch[0] = epoch }
+}
+
+fn wire_process_auth_epoch_tx(core : sync::ClientCore) -> Unit {
+  core.auth.set_auth_epoch_tx(Some(next_process_auth_epoch), Some(note_process_auth_epoch_committed))
+}
+
+fn next_runtime_auth_epoch(sess : RuntimeSession) -> Int64 {
+  let dev = slot_dev(sess)
+  store::next_monotonic_conn_seq(dev.device_auth_epoch, now_ms=pion_core_wall_now_ms(), floor=g_last_device_auth_epoch[0])
+}
+
+fn note_runtime_auth_epoch_tx_committed(sess : RuntimeSession, epoch : Int64) -> Unit {
+  if epoch <= 0L { return }
+  let dev = slot_dev(sess)
+  if epoch > g_last_device_auth_epoch[0] { g_last_device_auth_epoch[0] = epoch }
+  if epoch > dev.device_auth_epoch { dev.device_auth_epoch = epoch }
+  dev.core.auth.set_auth_epoch(0L)
+  if epoch > store::MAX_PERSISTED_CONN_SEQ { mark_auth_epoch_persist_failed(dev, "epoch_overflow") }
+}
+
 // Record the new epoch in SQLite before queuing the host write.
 // No page may reuse the previous epoch while that write is in flight.
 fn bump_runtime_auth_epoch(sess : RuntimeSession) -> Int64 {
@@ -172,15 +205,19 @@ fn bump_runtime_auth_epoch(sess : RuntimeSession) -> Int64 {
   g_last_device_auth_epoch[0] = next
   dev.device_auth_epoch = next
   dev.core.auth.set_auth_epoch(0L)
-  if next > store::MAX_PERSISTED_CONN_SEQ { dev.auth_epoch_persist_failed = true }
+  if next > store::MAX_PERSISTED_CONN_SEQ { mark_auth_epoch_persist_failed(dev, "epoch_overflow") }
   for s in all_slots(dev) {
-    if !s.db.temporary && (s.db.is_read_only() || !write_auth_epoch(s.db, next)) {
-      dev.auth_epoch_persist_failed = true
+    if !s.db.temporary {
+      if s.db.is_read_only() {
+        mark_auth_epoch_persist_failed(dev, "sqlite_read_only")
+      } else if !write_auth_epoch(s.db, next) {
+        mark_auth_epoch_persist_failed(dev, "sqlite_write_failed")
+      }
     }
   }
   dev.pending_auth_epoch_target = next
   dev.pending_auth_epoch_gen = dev.device_writes.queue_gen(dev.sh, "device/conn_seq_floor", auth_floor_doc(dev.device_conn_seq, next))
-  if dev.pending_auth_epoch_gen == 0 { dev.auth_epoch_persist_failed = true }
+  if dev.pending_auth_epoch_gen == 0 { mark_auth_epoch_persist_failed(dev, "device_write_not_queued") }
   0L
 }
 
@@ -188,16 +225,17 @@ fn wire_runtime_auth_epoch(sess : RuntimeSession, epoch : Int64, ok : Bool) -> U
   let dev = slot_dev(sess)
   dev.device_auth_epoch = epoch
   dev.persisted_auth_epoch = if ok { epoch } else { 0L }
-  dev.auth_epoch_persist_failed = !ok
+  if ok { dev.auth_epoch_persist_failed = false } else { mark_auth_epoch_persist_failed(dev, "startup_persist_failed") }
   dev.core.auth.set_account_key(runtime_account_key(dev))
   dev.core.auth.set_auth_epoch(dev.persisted_auth_epoch)
   dev.core.auth.set_auth_epoch_bumper(Some(fn() { bump_runtime_auth_epoch(sess) }))
+  dev.core.auth.set_auth_epoch_tx(Some(fn() { next_runtime_auth_epoch(sess) }), Some(fn(ep) { note_runtime_auth_epoch_tx_committed(sess, ep) }))
   dev.device_writes.on_conn_seq_floor_done = Some(fn(gen, result) {
     let current = slot_dev(sess)
     if current.stopped || current.pending_auth_epoch_gen != gen || current.pending_auth_epoch_target != current.device_auth_epoch { return }
     match result {
       Err(_) => {
-        current.auth_epoch_persist_failed = true
+        mark_auth_epoch_persist_failed(current, "device_floor_write_failed")
         current.core.auth.set_auth_epoch(0L)
       }
       Ok(_) => if !current.auth_epoch_persist_failed {

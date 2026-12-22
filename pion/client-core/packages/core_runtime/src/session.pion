@@ -553,6 +553,7 @@ fn stop_runtime_session(sess : RuntimeSession) -> Unit {
   stop_other_slots(sess)
   sess.stopped = true
   sess.core.auth.set_auth_epoch_bumper(None)
+  sess.core.auth.set_auth_epoch_tx(None, None)
   sess.device_writes.on_conn_seq_floor_done = None
   sess.chat_emit_cache.clear()
   sess.router_typed.forget(None)
