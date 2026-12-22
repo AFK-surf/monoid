@@ -94,16 +94,27 @@ fn SocketStream::try_read_nb(self : SocketStream, w : World, max_received : Int 
   self.read_up_to(w,budget)
 }
 
-fn SocketStream::wait_screen_input(self : SocketStream, w : World, ms : Int) -> Result[Unit,String] {
+struct ScreenWaitResult {
+  source_ready : Bool
+  timed_out : Bool
+}
+
+/// Waits for client input (tag 0) and optionally attached source fd (tag 1).
+/// Only tag 0 calls `try_read_screen_nb`; tag 1 only wakes the loop so the caller reads on demand.
+fn SocketStream::wait_screen_events(self : SocketStream, w : World, ms : Int) -> Result[ScreenWaitResult,String] {
   if !self.reactor.interest(w,self.fd,true,false) { return Err("cannot watch the connected socket") }
+  let mut source_ready = false
+  let mut timed_out = false
   for event in self.reactor.wait(w,ms)? {
     match event {
-      Source(_,_) => self.try_read_screen_nb(w)?
+      Source(0,_) => self.try_read_screen_nb(w)?
+      Source(1,_) => source_ready = true
+      Source(_,_) => ()
       Cancelled => return Err("station stopping")
-      Timeout => ()
+      Timeout => timed_out = true
     }
   }
-  Ok(())
+  Ok(ScreenWaitResult::{source_ready,timed_out})
 }
 
 fn SocketStream::wait_input(self : SocketStream, w : World, ms : Int, max_received : Int = 0) -> Result[Unit,String] {

@@ -361,6 +361,7 @@ test "BrowserFfmpeg unexpected exit between frames returns error and falls back 
     farview: true,
     meta: None,
     gone: None,
+    wake: None,
   }
   let mut closed = 0
   let wrapped = wrap_browser_h264_fallback(

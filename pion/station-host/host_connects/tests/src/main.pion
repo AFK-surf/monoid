@@ -406,7 +406,11 @@ pub fn main(w : World) -> Int {
       Err(e) => return fail(w, e)
     }
     match test_screen_curtain_down_before_first_round(w) {
-      Ok(_) => { io_println(w, "PASS: screen_curtain_down_before_first_round"); return 0 }
+      Ok(_) => io_println(w, "PASS: screen_curtain_down_before_first_round")
+      Err(e) => return fail(w, e)
+    }
+    match test_screen_wake_e2e_all(w) {
+      Ok(_) => { io_println(w, "PASS: screen_wake_e2e_all"); return 0 }
       Err(e) => return fail(w, e)
     }
   }
@@ -700,6 +704,10 @@ fn run_main_with_base(w : World, args : Array[String], base : String) -> Int {
   }
   match test_screen_curtain_down_before_first_round(w) {
     Ok(_) => io_println(w, "PASS: screen_curtain_down_before_first_round")
+    Err(e) => return fail(w, e)
+  }
+  match test_screen_wake_e2e_all(w) {
+    Ok(_) => io_println(w, "PASS: screen_wake_e2e_all")
     Err(e) => return fail(w, e)
   }
   match test_win_frames_cancel_blocked_write(w) {

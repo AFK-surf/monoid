@@ -48,6 +48,8 @@ pub struct DesktopFrames {
   linux_keys : Map[Int,Bool]
   mut x11_releaser : Option[LinuxX11Releaser]
   mut on_close : Option[() -> Unit]
+  source_fd : Int
+  nonblock_read : Bool
 }
 
 pub fn DesktopFrames::release_target(self : DesktopFrames) -> ScreenReleaseTarget {
@@ -89,13 +91,45 @@ pub fn screen_packet(kind : Int, payload : String) -> String {
   head.to_string()+payload
 }
 
-fn DesktopFrames::fill(self : DesktopFrames, data : Bytes, until : Int64) -> Result[Bool,String] {
+fn DesktopFrames::can_watch(self : DesktopFrames) -> Bool {
+  self.source_fd >= 0 && !self.closed
+}
+
+/// Read-only check whether the userspace buffer already holds a complete record or oversized header error.
+fn DesktopFrames::has_ready_buffered(self : DesktopFrames) -> Bool {
+  if self.closed { return false }
+  let avail = self.buffer.length() - self.at
+  match self.pending {
+    Some(data) => avail >= data.length() - self.filled
+    None => {
+      let need_hdr = 5 - self.filled
+      if avail < need_hdr { return false }
+      let hdr = Bytes::new(5)
+      for i in 0..<self.filled { hdr[i] = self.header[i] }
+      for i in 0..<need_hdr { hdr[self.filled + i] = self.buffer[self.at + i] }
+      let size = screen_u32(hdr, 1)
+      if size > 16777216L { return true }
+      (avail - need_hdr).to_int64() >= size
+    }
+  }
+}
+
+/// Remaining wait in ms (ceil, >= 1) until `audio.video_at` when fps > 0 and no `op 1` is in flight.
+fn DesktopFrames::next_ask_wait_ms(self : DesktopFrames, now_us : Int64) -> Option[Int] {
+  let audio = match self.audio { Some(a) => a; None => return None }
+  if self.options.fps <= 0 || self.asked { return None }
+  if now_us >= audio.video_at { return Some(1) }
+  let rem = ((audio.video_at - now_us + 999L) / 1000L).to_int()
+  Some(if rem < 1 { 1 } else { rem })
+}
+
+fn DesktopFrames::fill(self : DesktopFrames, data : Bytes, until : Int64, nonblock : Bool = false) -> Result[Bool,String] {
   if self.closed { return Err("the desktop helper closed before sending a picture") }
   while self.filled < data.length() {
     if self.at == self.buffer.length() {
       let remaining = (until-clock_monotonic_us()+999L)/1000L
       if remaining <= 0L { return Ok(false) }
-      self.buffer = match self.read(remaining.to_int()) {
+      self.buffer = match self.read(if nonblock { 0 } else { remaining.to_int() }) {
         Ok(Some(bytes)) => bytes
         Ok(None) => return Ok(false)
         Err(e) => { self.closed = true; return Err(e) }
@@ -114,11 +148,11 @@ fn DesktopFrames::fill(self : DesktopFrames, data : Bytes, until : Int64) -> Res
   Ok(true)
 }
 
-fn DesktopFrames::record(self : DesktopFrames, until : Int64) -> Result[Option[(Int,Bytes)],String] {
+fn DesktopFrames::record(self : DesktopFrames, until : Int64, nonblock : Bool = false) -> Result[Option[(Int,Bytes)],String] {
   let payload = match self.pending {
     Some(data) => data
     None => {
-      if !self.fill(self.header,until)? { return Ok(None) }
+      if !self.fill(self.header,until,nonblock=nonblock)? { return Ok(None) }
       let size = screen_u32(self.header,1)
       if size > 16777216L { return Err("the desktop helper sent an oversized frame") }
       let data = Bytes::new(size.to_int())
@@ -126,7 +160,7 @@ fn DesktopFrames::record(self : DesktopFrames, until : Int64) -> Result[Option[(
       data
     }
   }
-  if !self.fill(payload,until)? { return Ok(None) }
+  if !self.fill(payload,until,nonblock=nonblock)? { return Ok(None) }
   self.pending = None
   Ok(Some((self.header[0].to_int(),payload)))
 }
@@ -206,8 +240,9 @@ fn DesktopFrames::video(self : DesktopFrames, first : Bool, force : Bool, ask_pi
     if let Some(audio) = self.audio { audio.request(self.write) }
   }
   let until = clock_monotonic_us()+if first { if self.wire is Simulator(_) { 30000000L } else { 10000000L } } else { 1000L }
+  let nonblock = !first && self.nonblock_read
   while !host_runtime::cancelled(self.stop) {
-    let (kind,data) = match self.record(until)? { Some(frame) => frame; None => return Ok(None) }
+    let (kind,data) = match self.record(until,nonblock=nonblock)? { Some(frame) => frame; None => return Ok(None) }
     match self.wire {
       LinuxPortal => {
         if kind == 1 { self.metadata(data)? }
@@ -380,7 +415,7 @@ fn desktop_pipe(stop : host_runtime::CancelToken, wire : DesktopWire, options : 
   let cursor = DesktopCursor::new(options.binary_cursor,options.custom_cursor)
   let mic = if native_helper && !options.peek { Some(DesktopMic::new()) } else { None }
   let pads = if native_helper && !options.peek { Some(DesktopPads::new()) } else { None }
-  DesktopFrames::{wire,read,write,stop,options,header:Bytes::new(5),buffer:Bytes::new(0),at:0,pending:None,filled:0,codec,config:"",width:0,height:0,started:false,asked:false,closed:false,released:false,last_jpeg:Bytes::new(0),last_ts:0L,lang,audio,clipboard,cursor,mic,linux_mic:None,pointer_lock:false,viewport:DesktopViewport::new(),pads,linux_keys:Map::new(),x11_releaser:None,on_close:None}
+  DesktopFrames::{wire,read,write,stop,options,header:Bytes::new(5),buffer:Bytes::new(0),at:0,pending:None,filled:0,codec,config:"",width:0,height:0,started:false,asked:false,closed:false,released:false,last_jpeg:Bytes::new(0),last_ts:0L,lang,audio,clipboard,cursor,mic,linux_mic:None,pointer_lock:false,viewport:DesktopViewport::new(),pads,linux_keys:Map::new(),x11_releaser:None,on_close:None,source_fd:-1,nonblock_read:false}
 }
 
 pub fn[T] with_desktop_frames(w : World, stop : host_runtime::CancelToken, helper : Option[DesktopHelper], data : String, assets : String, use : (DesktopFrames) -> Result[T,String]) -> Result[T,String] {
@@ -437,11 +472,31 @@ pub fn[T] with_simulator_pictures(w : World, stop : host_runtime::CancelToken, h
   with_simulator_frames(w,stop,helper,options,device,use)
 }
 
-fn[T] with_mac_helper_frames(w : World, stop : host_runtime::CancelToken, helper : DesktopHelper, options : DesktopVideoOptions, codec : String, fields : Array[(String,base_codec::Json)], wire : DesktopWire, use : (DesktopFrames) -> Result[T,String]) -> Result[T,String] {
-  let path = helper.data+"/helper/helper.sock"
-  let fd = hc_helper_dial(path.as_cstr())
-  let _ = path.length()
-  if fd < 0 { return Err("cannot reach still.fail Helper for the screen") }
+/// Shared socket-backed helper frame constructor (used by macOS Helper/Simulator and deterministic E2E tests).
+pub fn[T] with_helper_socket_frames(
+  w : World,
+  stop : host_runtime::CancelToken,
+  fd : Int,
+  options : DesktopVideoOptions,
+  codec : String,
+  wire_is_simulator : Bool,
+  use : (DesktopFrames) -> Result[T,String],
+  handshake : String = "",
+) -> Result[T,String] {
+  let wire = if wire_is_simulator { Simulator(SimulatorInput::{edge:-1,held:0,temporary:Map::new()}) } else { Helper }
+  with_helper_socket_wire(w,stop,fd,options,codec,wire,use,handshake=handshake)
+}
+
+fn[T] with_helper_socket_wire(
+  w : World,
+  stop : host_runtime::CancelToken,
+  fd : Int,
+  options : DesktopVideoOptions,
+  codec : String,
+  wire : DesktopWire,
+  use : (DesktopFrames) -> Result[T,String],
+  handshake : String = "",
+) -> Result[T,String] {
   let opened : Result[host_runtime::Reactor[Int],String] = host_runtime::Reactor::open(w,stop)
   match opened {
     Ok(reactor) => {
@@ -453,12 +508,13 @@ fn[T] with_mac_helper_frames(w : World, stop : host_runtime::CancelToken, helper
           tcp_close(w,fd)
         }
       }
-      let write = fn(text : String) -> Result[Unit,String] { write_helper_screen(w,reactor,fd,text) }
+      let write = fn(text : String) -> Result[Unit,String] { write_helper_screen(w,reactor,fd,stop,text) }
       let read = fn(wait : Int) -> Result[Option[Bytes],String] { read_helper_screen(w,reactor,fd,wait) }
       let result = if reactor.add(w,fd,0,net::EV_READ) {
-        match write(base_codec::json_stringify(base_codec::json_obj(fields))+"\n") {
+        let sent = if handshake != "" { write(handshake) } else { Ok(()) }
+        match sent {
           Ok(_) => {
-            let pipe = desktop_pipe(stop,wire,options,codec,read,write)
+            let pipe = DesktopFrames::{..desktop_pipe(stop,wire,options,codec,read,write),source_fd:fd,nonblock_read:true}
             pipe.on_close = Some(close_conn)
             use(pipe)
           }
@@ -475,9 +531,22 @@ fn[T] with_mac_helper_frames(w : World, stop : host_runtime::CancelToken, helper
   }
 }
 
-fn write_helper_screen(w : World, reactor : host_runtime::Reactor[Int], fd : Int, message : String) -> Result[Unit,String] {
+fn[T] with_mac_helper_frames(w : World, stop : host_runtime::CancelToken, helper : DesktopHelper, options : DesktopVideoOptions, codec : String, fields : Array[(String,base_codec::Json)], wire : DesktopWire, use : (DesktopFrames) -> Result[T,String]) -> Result[T,String] {
+  let path = helper.data+"/helper/helper.sock"
+  let fd = hc_helper_dial(path.as_cstr())
+  let _ = path.length()
+  if fd < 0 { return Err("cannot reach still.fail Helper for the screen") }
+  let handshake = base_codec::json_stringify(base_codec::json_obj(fields))+"\n"
+  with_helper_socket_wire(w,stop,fd,options,codec,wire,use,handshake=handshake)
+}
+
+fn write_helper_screen(w : World, reactor : host_runtime::Reactor[Int], fd : Int, stop : host_runtime::CancelToken, message : String) -> Result[Unit,String] {
+  if host_runtime::cancelled(stop) { return Err("station stopping") }
   let stream = host_runtime::Stream::new(fd)
-  if !stream.enqueue(message) || !reactor.interest(w,fd,false,true) { return Err("desktop input message is too large") }
+  if !stream.enqueue(message) { return Err("desktop input message is too large") }
+  if !stream.drain(w) { return Err("cannot write to the desktop helper") }
+  if stream.pending() == 0 { return Ok(()) }
+  if !reactor.interest(w,fd,false,true) { return Err("desktop input message is too large") }
   let until = clock_monotonic_us()+3000000L
   while stream.pending() > 0 {
     let left = (until-clock_monotonic_us()+999L)/1000L
@@ -494,6 +563,13 @@ fn write_helper_screen(w : World, reactor : host_runtime::Reactor[Int], fd : Int
 }
 
 fn read_helper_screen(w : World, reactor : host_runtime::Reactor[Int], fd : Int, wait : Int) -> Result[Option[Bytes],String] {
+  if wait <= 0 {
+    let buf = StringBuilder()
+    let n = tcp_read_nb(w,fd,buf,32768)
+    if n >= 0 { return Ok(Some(buf.to_string().to_bytes())) }
+    if n == net::IO_AGAIN { return Ok(None) }
+    return Err("cannot read still.fail Helper's desktop")
+  }
   if !reactor.interest(w,fd,true,false) { return Err("cannot watch still.fail Helper's desktop") }
   let until = clock_monotonic_us()+wait.to_int64()*1000L
   while clock_monotonic_us() < until {

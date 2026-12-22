@@ -90,6 +90,8 @@ fn bvv_frames_with_chunks(chunks : Array[Bytes]) -> DesktopFrames {
     linux_keys: Map::new(),
     x11_releaser: None,
     on_close: None,
+    source_fd: -1,
+    nonblock_read: false,
   }
 }
 
@@ -239,6 +241,7 @@ test "parity(browser-video-encode): H264FrameQueue bounds to 4, drops orphan P-f
     farview: false,
     meta: None,
     gone: None,
+    wake: None,
   }
   let wrapped = wrap_browser_h264_queue(raw_cap, fn() { wrap_key_asks += 1 })
   match (wrapped.next)(true, false) {
@@ -505,6 +508,7 @@ test "parity(browser-video): wrap_browser_h264_fallback switches seamlessly to J
       farview: true,
       meta: None,
       gone: None,
+      wake: None,
     }
   }
 
@@ -742,6 +746,7 @@ test "parity(browser-video): browser_h264 startup selection propagates first-fra
     farview: true,
     meta: None,
     gone: None,
+    wake: None,
   }
   let mut capture_failed = false
   let mut fallback_served = false
