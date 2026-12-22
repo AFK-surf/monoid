@@ -1117,6 +1117,7 @@ fn chats_view_panel(src : sfbase::Source, ws : String, from : sf::Anchor, shown 
       |> ignore
       filter_panel_rule_node(col, bleed?=rule_bleed)
       // Bottom nav
+      let can_organize = !in_board && folders_writable(src, ws) && !sfbase::local_space_is(ws)
       col.box(fn(nav) {
         let nav_px = if comma { 0.0 } else { body_px }
         nav.row(.Is(false), loc="src/sfpages/sidebar.pion@stillfail").gap(.Is(2.0), loc="src/sfpages/sidebar.pion@stillfail").padding(.Is((nav_px, 0.0, nav_px, 0.0)), loc="src/sfpages/sidebar.pion@stillfail").width_share(.Is(1.0), loc="src/sfpages/sidebar.pion@stillfail") |> ignore
@@ -1131,6 +1132,21 @@ fn chats_view_panel(src : sfbase::Source, ws : String, from : sf::Anchor, shown 
             go("attention")
             close()
           }, comma=comma)
+        }
+        if can_organize {
+          nav.show(at_once=true, fn() { !(organize_shown(ws) && og().stage.get() is .Applying) }, fn(slot) {
+            slot.row(.Is(false), loc="src/sfpages/sidebar.pion@stillfail").width_share(.Is(1.0), loc="src/sfpages/sidebar.pion@stillfail") |> ignore
+            filter_panel_nav_row_node(slot, "sparks", fn() {
+              if organize_shown(ws) && og().stage.get() is .Asking {
+                sf::t("web-main.folders.cancel")
+              } else {
+                sf::t("web-main.folders.organize")
+              }
+            }, fn() { false }, fn() {
+              close()
+              organize_from_menu(src, ws, from)
+            }, comma=comma)
+          }, loc="src/sfpages/sidebar.pion@stillfail")
         }
         if archive_ok {
           filter_panel_nav_row_node(nav, "archive", fn() { sf::t("web-main.filter.archived") }, fn() { false }, fn() {

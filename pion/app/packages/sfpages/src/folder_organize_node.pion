@@ -171,6 +171,16 @@ fn organize_press(src : sfbase::Source, ws : String, button : view::View) -> Uni
 }
 
 ///|
+/// Trigger, reopen, or cancel personal folder organization from the sidebar filter menu.
+fn organize_from_menu(src : sfbase::Source, ws : String, from : sf::Anchor) -> Unit {
+  if organize_shown(ws) {
+    if og().stage.untracked() is .Asking { organize_close() } else if og().panel.v == 0 && !(og().stage.untracked() is .Applying) { organize_preview(src, ws, from) }
+    return
+  }
+  organize_start(src, ws, from=from)
+}
+
+///|
 fn organize_here(src : sfbase::Source, ws : String) -> Bool {
   match signals::untracked(fn() { sfbase::workspace_in_view(src).0 }) {
     Some(w) => w.id == ws && signals::untracked(fn() { folders_writable(src, ws) })
@@ -211,7 +221,7 @@ pub fn organize_start(src : sfbase::Source, ws : String, from~ : sf::Anchor = .U
   og().reveal.set("")
   og().stage.set(.Asking)
   let mark = sf::last_presented()
-  if from is .Node(_) {
+  if !(from is .Unanchored) {
     sfbase::toast_later(sf::t("web-main.folders.organizing"))
     og().progress.v = sfbase::app.toast.untracked().n
   }

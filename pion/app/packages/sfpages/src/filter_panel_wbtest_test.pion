@@ -571,3 +571,64 @@ test "filter_panel_radio_row: none chosen while now is none of its keys, a pick 
     ui::run_let_go()
   }
 }
+
+///|
+test "chats_view_panel exposes organize entry for writable chat list and cancels when asking" {
+  sf::set_words(sfbase::fill)
+  sfbase::projects_reset()
+  sidebar_reset()
+  organize_reset()
+  let base = fp_source()
+  let calls : Array[String] = []
+  let src = sfbase::Source::{ ..base, call: fn(name, _params, _cb) {
+    calls.push(name)
+  } }
+  let t = ui::Tester::new(fn(_) { }, tree=fp_tree(fn(root) {
+    sf::action_box_node(root, fn() { "open-org-filter" }, fn(btn) {
+      filter_menu(.Node(btn), "all", fn(_) { }, src=Some(src), ws="ws1")
+    }, fn(b) {
+      b.width(.Is(Some(44.0))).height(.Is(Some(44.0))) |> ignore
+    }) |> ignore
+  }), w=800.0, h=700.0)
+  t.run_for(ui::move_most_ms)
+  t.click(.Button, label="open-org-filter")
+  t.run_for(ui::move_most_ms)
+  if !(t.audit() == []) { panic("filter panel with organize entry audit: " + t.audit().join("; ")) }
+  if t.query(.Button, label=sf::t("web-main.folders.organize")) is Option::None { panic("expected organize button in filter menu") }
+  t.click(.Button, label=sf::t("web-main.folders.organize"))
+  t.run_for(ui::move_most_ms)
+  if filter_menu_open() { panic("expected filter menu closed after clicking organize") }
+  if !(calls == ["folders.organizePlan"]) { panic("expected folders.organizePlan call") }
+  if !(organize_shown("ws1") && og().stage.untracked() is .Asking) { panic("expected organize stage Asking") }
+  // Reopening while Asking switches the row to Cancel and cancels on press.
+  t.click(.Button, label="open-org-filter")
+  t.run_for(ui::move_most_ms)
+  if t.query(.Button, label=sf::t("web-main.folders.cancel")) is Option::None { panic("expected cancel button while Asking") }
+  t.click(.Button, label=sf::t("web-main.folders.cancel"))
+  t.run_for(ui::move_most_ms)
+  if organize_shown("ws1") { panic("expected organize cancelled") }
+  // Read-only, board, and archive modes omit the organize entry.
+  let ro = sfbase::Source::{ ..src, read_only: true }
+  let t2 = ui::Tester::new(fn(_) { }, tree=fp_tree(fn(root) {
+    sf::action_box_node(root, fn() { "open-ro" }, fn(btn) {
+      filter_menu(.Node(btn), "all", fn(_) { }, src=Some(ro), ws="ws1")
+    }, fn(b) { b.width(.Is(Some(44.0))).height(.Is(Some(44.0))) |> ignore }) |> ignore
+    sf::action_box_node(root, fn() { "open-board" }, fn(btn) {
+      filter_menu(.Node(btn), "all", fn(_) { }, in_board=true, src=Some(src), ws="ws1")
+    }, fn(b) { b.width(.Is(Some(44.0))).height(.Is(Some(44.0))) |> ignore }) |> ignore
+    sf::action_box_node(root, fn() { "open-arch" }, fn(btn) {
+      filter_menu(.Node(btn), "archive", fn(_) { }, src=Some(src), ws="ws1")
+    }, fn(b) { b.width(.Is(Some(44.0))).height(.Is(Some(44.0))) |> ignore }) |> ignore
+  }), w=800.0, h=700.0)
+  t2.run_for(ui::move_most_ms)
+  for btn_name in ["open-ro", "open-board", "open-arch"] {
+    t2.click(.Button, label=btn_name)
+    t2.run_for(ui::move_most_ms)
+    if t2.query(.Button, label=sf::t("web-main.folders.organize")) is Some(_) { panic("unexpected organize button in " + btn_name) }
+    t2.key(ui::key_escape)
+    t2.run_for(ui::move_most_ms)
+  }
+  organize_reset()
+  sidebar_reset()
+  sfbase::projects_reset()
+}
