@@ -102,9 +102,13 @@ fn agy_catalog(w : World, stop : host_runtime::CancelToken, data : String, profi
   let _ = station_sys::mkdir_p(cwd)
   agy_prepare_vertex_key(p)?
   let auth_method = if p.access_kind is station_drivers::AccessKind::ApiProvider {
-    if p.access_provider == Some("google") { Some("gemini-api-key") }
-    else if p.access_provider == Some("google-vertex") { Some("agent-platform") }
-    else { None }
+    if p.access_provider == Some("google") {
+      Some("gemini-api-key")
+    } else if p.access_provider == Some("google-vertex") {
+      Some("agent-platform")
+    } else {
+      None
+    }
   } else {
     None
   }
@@ -144,10 +148,8 @@ fn agy_catalog(w : World, stop : host_runtime::CancelToken, data : String, profi
             let id = field(frame, "id")
             if id == "init" {
               match auth_method {
-                Some(m) if acp_has_auth_method(prop(frame, "result"), m) =>
-                  write_line(w, child, fx_walk_ask("auth", "authenticate", base_codec::json_obj([("methodId", base_codec::json_str(m))])))?
-                _ =>
-                  write_line(w, child, fx_walk_ask("open", "session/new", base_codec::json_obj([("cwd", base_codec::json_str(cwd)), ("mcpServers", base_codec::json_arr([]))])))?
+                Some(m) if acp_has_auth_method(prop(frame, "result"), m) => write_line(w, child, fx_walk_ask("auth", "authenticate", base_codec::json_obj([("methodId", base_codec::json_str(m))])))?
+                _ => write_line(w, child, fx_walk_ask("open", "session/new", base_codec::json_obj([("cwd", base_codec::json_str(cwd)), ("mcpServers", base_codec::json_arr([]))])))?
               }
             } else if id == "auth" {
               write_line(w, child, fx_walk_ask("open", "session/new", base_codec::json_obj([("cwd", base_codec::json_str(cwd)), ("mcpServers", base_codec::json_arr([]))])))?
