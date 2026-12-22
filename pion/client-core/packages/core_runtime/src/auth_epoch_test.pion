@@ -532,3 +532,76 @@ test "mounting a secondary slot with lower or equal sqlite auth_epoch does not b
   check("50")
   g_last_device_auth_epoch[0] = saved
 }
+
+test "mounting a secondary slot whose epoch is between startup baseline and primary bump still bumps all" {
+  let saved = g_last_device_auth_epoch[0]
+  let h = Harness::new()
+  let p = sl_account("personal")
+  let c = sl_account("company")
+  let s = sl_session(h, p, [p, c])
+  sl_me_came(h, s, p, [SL_WP], [SL_STP])
+  g_last_device_auth_epoch[0] = 100L
+  wr_must(write_auth_epoch(s.db, 100L), "seed primary sqlite auth_epoch")
+  wire_runtime_auth_epoch(s, 100L, true)
+  // Primary bumps first to a wall-clock epoch T2 > 101L.
+  let _ = s.core.auth.bump_workspace("workspace")
+  let _ = h.rt.run_ready()
+  wr_must(h.answer_storage("storage.set", "device/conn_seq_floor"), "primary floor pending")
+  let t2 = s.device_auth_epoch
+  wr_must(t2 > 101L, "expected wall-clock primary epoch > 101, got " + t2.to_string())
+  // Secondary DB holds a real intermediate epoch (101) between immutable startup baseline (100) and T2.
+  match h.own_docs.get(encode_account_db_name(c.sub)) {
+    Some(docs) => docs.set("auth_epoch", "101")
+    None => panic("missing secondary docs")
+  }
+  let global_before = s.core.auth.global_gen()
+  let slot = sl_open(h, s, c.sub)
+  let target = s.device_auth_epoch
+  let primary_ep = db_auth_epoch(s.db)
+  let secondary_ep = db_auth_epoch(slot.db)
+  let global_after = s.core.auth.global_gen()
+  let floor_ok = h.answer_storage("storage.set", "device/conn_seq_floor")
+  let persisted_after = s.persisted_auth_epoch
+  // Remounting the same account in this process must not trigger a second bump_all.
+  retire_slot(slot)
+  let global_mid = s.core.auth.global_gen()
+  let ep_mid = s.device_auth_epoch
+  let _ = sl_open(h, s, c.sub)
+  let _ = h.rt.run_ready()
+  let remount_global = s.core.auth.global_gen()
+  let remount_ep = s.device_auth_epoch
+  let remount_floor = rdp_take_storage(h, "storage.set", "device/conn_seq_floor")
+  g_last_device_auth_epoch[0] = saved
+  wr_must(global_after > global_before, "intermediate secondary epoch did not bump_all against startup baseline")
+  wr_must(target > t2 && primary_ep == target && secondary_ep == target, "epoch not raised above T2 across primary and secondary: target=" + target.to_string() + " t2=" + t2.to_string())
+  wr_must(floor_ok && persisted_after == target, "floor not confirmed after secondary recovery bump")
+  wr_must(remount_global == global_mid && remount_ep == ep_mid && remount_floor.is_none(), "same-process remount bumped auth_epoch again")
+}
+
+test "failed switch_account_db inside install_staged_account_db leaves auth_epoch untouched" {
+  let saved = g_last_device_auth_epoch[0]
+  let h = Harness::new()
+  let p = sl_account("personal")
+  let c = sl_account("company")
+  let s = sl_session(h, p, [p, c])
+  g_last_device_auth_epoch[0] = 100L
+  wr_must(write_auth_epoch(s.db, 100L), "seed primary sqlite auth_epoch")
+  wire_runtime_auth_epoch(s, 100L, true)
+  match h.own_docs.get(encode_account_db_name(c.sub)) {
+    Some(docs) => docs.set("auth_epoch", "500")
+    None => panic("missing secondary docs")
+  }
+  let staged_slot = match pool_stage(s, c.sub) {
+    Ok(st) => st
+    Err(e) => panic("pool_stage failed: " + e)
+  }
+  let st = StagedAccountDb::{ sub: c.sub, gen: staged_slot.gen, new_db: staged_slot.db, host_purges_read: sync::HostStorageRead::Absent, host_purges_shared: false, person_lock_opt: None }
+  // Mounting c.sub onto primary session already bound to p.sub fails switch_account_db with account_sub_mismatch.
+  let res = install_staged_account_db(s, st, c.sub, c.session)
+  let dev_after = s.device_auth_epoch
+  let last_after = g_last_device_auth_epoch[0]
+  let auth_after = s.core.auth.auth_epoch()
+  g_last_device_auth_epoch[0] = saved
+  wr_must(match res { Err(e) => e.contains("account_sub_mismatch"); Ok(_) => false }, "expected account_sub_mismatch")
+  wr_must(dev_after == 100L && last_after == 100L && auth_after == 100L, "failed install_staged_account_db mutated auth_epoch: dev=" + dev_after.to_string() + " last=" + last_after.to_string() + " auth=" + auth_after.to_string())
+}

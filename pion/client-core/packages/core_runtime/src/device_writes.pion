@@ -231,6 +231,11 @@ fn bump_runtime_auth_epoch(sess : RuntimeSession) -> Int64 {
 
 fn wire_runtime_auth_epoch(sess : RuntimeSession, epoch : Int64, ok : Bool) -> Unit {
   let dev = slot_dev(sess)
+  dev.slots.startup_auth_epoch_base = epoch
+  match dev.core.db_account_sub {
+    Some(primary_sub) => dev.slots.auth_epoch_checked_subs.set(primary_sub, true)
+    None => ()
+  }
   dev.device_auth_epoch = epoch
   dev.persisted_auth_epoch = if ok { epoch } else { 0L }
   if ok { dev.auth_epoch_persist_failed = false } else { mark_auth_epoch_persist_failed(dev, "startup_persist_failed") }

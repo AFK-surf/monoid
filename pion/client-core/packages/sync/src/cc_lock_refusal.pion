@@ -78,16 +78,19 @@ fn ClientCore::lock_heard_out(self : ClientCore, ws : String, raw : base_codec::
   if !is_moved {
     return false
   }
-  let logs_changed = match self.keep_moved_logs(ws, mv_arr(base_codec::json_get(out_j, "logs"))) {
-    Ok(b) => b
-    Err(_) => false
+  let now_secs = self.rt.now().to_double() / 1000.0
+  let (logs_changed, logs_tx, logs_made) = match self.keep_moved_logs_tx(ws, mv_arr(base_codec::json_get(out_j, "logs")), now_secs) {
+    Ok(triple) => triple
+    Err(_) => (false, false, None)
   }
-  let bodies_changed = match self.keep_moved_bodies(ws, mv_arr(base_codec::json_get(out_j, "bodies"))) {
-    Ok(b) => b
-    Err(_) => false
+  let (bodies_changed, bodies_tx, bodies_made) = match self.keep_moved_bodies_tx(ws, mv_arr(base_codec::json_get(out_j, "bodies")), now_secs) {
+    Ok(triple) => triple
+    Err(_) => (false, false, None)
   }
-  if logs_changed || bodies_changed {
-    self.refresh_moved_effective(ws, from_refusal=true)
+  let tx_committed = logs_tx || bodies_tx
+  let made_opt = if bodies_changed || bodies_tx { bodies_made } else { logs_made }
+  if logs_changed || bodies_changed || tx_committed {
+    self.refresh_moved_effective(ws, from_refusal=true, now_secs_opt=Some(now_secs), tx_epoch_committed=tx_committed, made_opt=made_opt)
     true
   } else {
     false

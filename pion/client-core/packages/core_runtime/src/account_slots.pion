@@ -111,6 +111,10 @@ struct SlotSet {
   /// The files a station sends this phone being fetched now, by name (`adb.ts` `#fetch`): one place they are staged
   /// on the device, whichever account's slot lends to the station.
   adb_fetching : Map[String, Bool]
+  /// Immutable auth_epoch baseline published at startup (`wire_runtime_auth_epoch`) and accounts already checked
+  /// once in this process so secondary-slot recovery fires even after primary bumps without re-bumping on remount.
+  mut startup_auth_epoch_base : Int64
+  auth_epoch_checked_subs : Map[String, Bool]
 }
 
 let CALLS_KEPT : Int = 256
@@ -145,6 +149,8 @@ fn SlotSet::new() -> SlotSet {
     verified: None,
     keys_shown: None,
     adb_fetching: Map::new(),
+    startup_auth_epoch_base: 0L,
+    auth_epoch_checked_subs: Map::new(),
   }
 }
 
@@ -757,11 +763,12 @@ fn strs_remove(xs : Array[String], x : String) -> Unit {
 /// `<dir>/accounts` left as it is (its place in the sign-in order is what owns its workspaces). `Err` where its database
 /// could not be installed (its staging let go of).
 fn mount_staged_slot_account(slot : RuntimeSession, a : AccountInfo, staged : StagedAccountDb) -> Result[Unit, String] {
-  let dev = slot_dev(slot)
-  let prev_dev_ep = dev.device_auth_epoch
   let pre_db_ep = db_auth_epoch(staged.new_db)
   install_staged_account_db(slot, staged, a.sub, a.session)?
-  if pre_db_ep > prev_dev_ep {
+  let dev = slot_dev(slot)
+  let first_mount = !dev.slots.auth_epoch_checked_subs.contains(a.sub)
+  dev.slots.auth_epoch_checked_subs.set(a.sub, true)
+  if first_mount && pre_db_ep > 0L && pre_db_ep > dev.slots.startup_auth_epoch_base {
     let _ = dev.core.auth.bump_all()
   }
   slot.login_gen += 1L

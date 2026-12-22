@@ -1,4 +1,6 @@
 import "base_codec"
+import "form"
+import "sql"
 
 test "workspace and account boundaries advance epoch before notification" {
   let t = AuthGenTracker::new()
@@ -148,5 +150,226 @@ test "drop_workspace_locked persists auth_epoch only when bumper is unset and sk
   }
   if alloc_calls[0] != prev_alloc || committed != [201L] || db_epoch() != 201L {
     panic("drop_workspace_locked allocated tx_auth_epoch while bumper was wired")
+  }
+}
+
+fn ae_wire_tx_and_bumper(core : ClientCore, db : sql::Sql, initial : Int64) -> (Array[Int], Array[Int64], Array[Int], Array[Int64]) {
+  let allocated = [initial]
+  let alloc_calls = [0]
+  let committed : Array[Int64] = []
+  let bump_calls = [0]
+  let snap = [0L]
+  let _ = store::put_account_doc(db, "auth_epoch", initial.to_string())
+  let read_ep = fn() {
+    match store::get_account_doc(db, "auth_epoch") {
+      sql::SqlResult::Ok(Some(raw)) => store::parse_conn_seq_raw(raw)
+      _ => 0L
+    }
+  }
+  core.auth.set_auth_epoch_tx(
+    Some(fn() { alloc_calls[0] += 1; allocated[0] += 1L; allocated[0] }),
+    Some(fn(ep) { committed.push(ep) }),
+  )
+  core.auth.set_auth_epoch_bumper(Some(fn() {
+    if bump_calls[0] == 0 { snap[0] = read_ep() }
+    bump_calls[0] += 1
+    allocated[0]
+  }))
+  (alloc_calls, committed, bump_calls, snap)
+}
+
+test "lock chain auth changes persist auth_epoch atomically before bumper and skip on initial or unchanged" {
+  let rt = effect::Runtime::new()
+  let (sim, db) = make_sim_db(rt)
+  let k = lw_keys()
+  let st = MvStation::new(rt)
+  let core = mv_core(rt, db, k, st, mv_st(), [])
+  let read_ep = fn() {
+    match store::get_account_doc(db, "auth_epoch") {
+      sql::SqlResult::Ok(Some(raw)) => store::parse_conn_seq_raw(raw)
+      _ => 0L
+    }
+  }
+  let (alloc_calls, committed, bump_calls, snap) = ae_wire_tx_and_bumper(core, db, 100L)
+  // Cold-start first verified lock seeds digest without allocating or bumping auth_epoch.
+  let g = mv_genesis(k, [mv_st()])
+  match core.apply_lock_chain([g], lw_hash(g)) {
+    Ok(_) => ()
+    Err(e) => panic("initial lock failed: " + e)
+  }
+  if alloc_calls[0] != 0 || committed.length() != 0 || bump_calls[0] != 0 || read_ep() != 100L {
+    panic("initial lock unexpectedly advanced auth_epoch")
+  }
+  // Unchanged duplicate lock must not allocate or bump auth_epoch.
+  let _ = core.apply_lock_chain([g], lw_hash(g))
+  if alloc_calls[0] != 0 || committed.length() != 0 || bump_calls[0] != 0 || read_ep() != 100L {
+    panic("duplicate lock unexpectedly advanced auth_epoch")
+  }
+  // Rollback on account_doc write skips on_committed, keeps db_epoch unchanged, and does not bump.
+  let dis = lw_entry(k.a1_sign, LW_WS, 1, Some(lw_hash(g)), 1.0, "disable", form::Json::Obj([]))
+  sim.fail_sql_contains = store::sql_account_doc_put()
+  match core.apply_lock_chain([g, dis], lw_hash(g)) {
+    Err(_) => ()
+    Ok(_) => panic("expected injected sqlite failure on lock disable")
+  }
+  sim.fail_sql_contains = ""
+  if committed.length() != 0 || bump_calls[0] != 0 || read_ep() != 100L {
+    panic("lock rollback leaked auth_epoch or invoked bumper")
+  }
+  // Exiting safe mode via lock disable persists auth_epoch=102 (101 was consumed by rolled-back attempt) inside the tx BEFORE bumper fires.
+  match core.apply_lock_chain([g, dis], lw_hash(g)) {
+    Ok(_) => ()
+    Err(e) => panic("lock disable failed: " + e)
+  }
+  if snap[0] != 102L || committed != [102L] || read_ep() != 102L || bump_calls[0] != 1 {
+    panic("lock disable did not atomically persist auth_epoch 102 before bumper: snap=" + snap[0].to_string() + " db=" + read_ep().to_string())
+  }
+  // Second core: distrusting this device (device.remove) persists auth_epoch inside the tx BEFORE bumper fires.
+  let (_sim2, db2) = make_sim_db(rt)
+  let core2 = mv_core(rt, db2, k, MvStation::new(rt), mv_st(), [])
+  let read_ep2 = fn() {
+    match store::get_account_doc(db2, "auth_epoch") {
+      sql::SqlResult::Ok(Some(raw)) => store::parse_conn_seq_raw(raw)
+      _ => 0L
+    }
+  }
+  let (alloc2, committed2, bump2, snap2) = ae_wire_tx_and_bumper(core2, db2, 200L)
+  match core2.apply_lock_chain([g], lw_hash(g)) {
+    Ok(_) => ()
+    Err(e) => panic("core2 initial lock failed: " + e)
+  }
+  let add_a2 = lw_entry(k.a1_sign, LW_WS, 1, Some(lw_hash(g)), 1.0, "device", form::Json::Obj([
+    ("id", lw_s(lw_pub_hex(lw_seed(29)))),
+    ("sub", lw_s("u-alice")),
+    ("kind", lw_s("app")),
+    ("label", lw_s("Alice Backup")),
+    ("sign_key", lw_s(ed25519_key_id(k.a2_sign))),
+  ]))
+  let rm_a1 = lw_entry(k.a2_sign, LW_WS, 2, Some(lw_hash(add_a2)), 2.0, "device.remove", form::Json::Obj([
+    ("id", lw_s(lw_pub_hex(k.a1_base))),
+  ]))
+  match core2.apply_lock_chain([g, add_a2, rm_a1], lw_hash(g)) {
+    Ok(_) => ()
+    Err(e) => panic("core2 distrust failed: " + e)
+  }
+  if alloc2[0] != 1 || snap2[0] != 201L || committed2 != [201L] || read_ep2() != 201L || bump2[0] != 1 {
+    panic("device distrust did not atomically persist auth_epoch 201 before bumper: snap=" + snap2[0].to_string() + " db=" + read_ep2().to_string())
+  }
+}
+
+test "end_confirmed_lock persists auth_epoch atomically before bumper and skips callback on rollback" {
+  let rt = effect::Runtime::new()
+  let (sim, db) = make_sim_db(rt)
+  let k = lw_keys()
+  let core = mv_core(rt, db, k, MvStation::new(rt), mv_st(), [])
+  let g = mv_genesis(k, [mv_st()])
+  match core.apply_lock_chain([g], lw_hash(g)) {
+    Ok(_) => ()
+    Err(e) => panic("initial lock failed: " + e)
+  }
+  let read_ep = fn() {
+    match store::get_account_doc(db, "auth_epoch") {
+      sql::SqlResult::Ok(Some(raw)) => store::parse_conn_seq_raw(raw)
+      _ => 0L
+    }
+  }
+  let (alloc_calls, committed, bump_calls, snap) = ae_wire_tx_and_bumper(core, db, 100L)
+  // Rollback on account_doc write skips on_committed and keeps lock/db_epoch intact.
+  sim.fail_sql_contains = store::sql_account_doc_put()
+  match core.end_confirmed_lock(LW_WS, lw_hash(g), lw_hash(g)) {
+    Err(_) => ()
+    _ => panic("expected injected sqlite failure on end_confirmed_lock")
+  }
+  sim.fail_sql_contains = ""
+  if committed.length() != 0 || bump_calls[0] != 0 || read_ep() != 100L {
+    panic("end_confirmed_lock rollback leaked auth_epoch or invoked bumper")
+  }
+  match core.end_confirmed_lock(LW_WS, lw_hash(g), lw_hash(g)) {
+    Ok(true) => ()
+    _ => panic("end_confirmed_lock failed")
+  }
+  if alloc_calls[0] < 1 || snap[0] != 102L || committed != [102L] || read_ep() != 102L || bump_calls[0] != 1 {
+    panic("end_confirmed_lock did not atomically persist auth_epoch before bumper: snap=" + snap[0].to_string() + " db=" + read_ep().to_string())
+  }
+  // Entering safe mode again after end_confirmed_lock (from LOCK_NONE_DIGEST) also persists atomically.
+  let g2 = mv_genesis(k, [mv_st(), mv_st2()])
+  match core.apply_lock_chain([g2], lw_hash(g2)) {
+    Ok(_) => ()
+    Err(e) => panic("re-lock failed: " + e)
+  }
+  if committed != [102L, 103L] || read_ep() != 103L || bump_calls[0] != 2 {
+    panic("re-lock after end_confirmed_lock did not persist auth_epoch atomically: db=" + read_ep().to_string())
+  }
+}
+
+test "moved lock keep_moved_given and keep_moved_logs/bodies persist auth_epoch atomically before bumper" {
+  let rt = effect::Runtime::new()
+  let (sim, db) = make_sim_db(rt)
+  let k = lw_keys()
+  let fx = mv_fixture(k, [mv_st()])
+  let core = mv_core(rt, db, k, MvStation::new(rt), mv_st(), fx.chain)
+  let read_ep = fn() {
+    match store::get_account_doc(db, "auth_epoch") {
+      sql::SqlResult::Ok(Some(raw)) => store::parse_conn_seq_raw(raw)
+      _ => 0L
+    }
+  }
+  let (_alloc, committed, bump_calls, snap) = ae_wire_tx_and_bumper(core, db, 100L)
+  let f = core.moved_read_fence(LW_WS, lw_hash(fx.chain[0]))
+  sim.fail_sql_contains = store::sql_account_doc_put()
+  match core.keep_moved_given(f, [mv_log_json(fx.root, fx.root_log)], [form_to_codec(fx.open)]) {
+    Err(_) => ()
+    _ => panic("expected injected sqlite failure on keep_moved_given")
+  }
+  sim.fail_sql_contains = ""
+  if committed.length() != 0 || bump_calls[0] != 0 || read_ep() != 100L {
+    panic("keep_moved_given rollback leaked auth_epoch or invoked bumper")
+  }
+  match core.keep_moved_given(f, [mv_log_json(fx.root, fx.root_log)], [form_to_codec(fx.open)]) {
+    Ok(true) => ()
+    _ => panic("keep_moved_given failed")
+  }
+  if snap[0] != 102L || committed != [102L] || read_ep() != 102L || bump_calls[0] != 1 {
+    panic("keep_moved_given did not atomically persist auth_epoch before bumper: snap=" + snap[0].to_string() + " db=" + read_ep().to_string())
+  }
+  // keep_moved_logs + keep_moved_bodies persists auth_epoch BEFORE refresh_moved_effective runs.
+  let (sim2, db2) = make_sim_db(rt)
+  let core2 = mv_core(rt, db2, k, MvStation::new(rt), mv_st(), fx.chain)
+  let read_ep2 = fn() {
+    match store::get_account_doc(db2, "auth_epoch") {
+      sql::SqlResult::Ok(Some(raw)) => store::parse_conn_seq_raw(raw)
+      _ => 0L
+    }
+  }
+  let (_alloc2, committed2, bump2, snap2) = ae_wire_tx_and_bumper(core2, db2, 200L)
+  match core2.keep_moved_logs(LW_WS, [mv_log_json(fx.root, fx.root_log)]) {
+    Ok(true) => ()
+    _ => panic("keep_moved_logs failed")
+  }
+  let before_bodies_ep = read_ep2()
+  let before_bodies_committed = committed2.length()
+  if bump2[0] != 0 {
+    panic("keep_moved_logs unexpectedly invoked bumper")
+  }
+  sim2.fail_sql_contains = store::sql_account_doc_put()
+  match core2.keep_moved_bodies(LW_WS, [form_to_codec(fx.open)]) {
+    Err(_) => ()
+    _ => panic("expected injected sqlite failure on keep_moved_bodies")
+  }
+  sim2.fail_sql_contains = ""
+  if committed2.length() != before_bodies_committed || read_ep2() != before_bodies_ep || bump2[0] != 0 {
+    panic("keep_moved_bodies rollback leaked auth_epoch: before=" + before_bodies_ep.to_string() + " after=" + read_ep2().to_string() + " c_before=" + before_bodies_committed.to_string() + " c_after=" + committed2.length().to_string())
+  }
+  match core2.keep_moved_bodies(LW_WS, [form_to_codec(fx.open)]) {
+    Ok(true) => ()
+    _ => panic("keep_moved_bodies failed")
+  }
+  let ep_before_refresh = read_ep2()
+  if ep_before_refresh <= before_bodies_ep || committed2.length() != before_bodies_committed + 1 || bump2[0] != 0 {
+    panic("keep_moved_bodies did not persist auth_epoch atomically before refresh: db=" + ep_before_refresh.to_string() + " before=" + before_bodies_ep.to_string())
+  }
+  core2.refresh_moved_effective(LW_WS)
+  if snap2[0] != ep_before_refresh || bump2[0] != 1 {
+    panic("refresh_moved_effective did not see atomic auth_epoch before bumper: snap=" + snap2[0].to_string())
   }
 }
