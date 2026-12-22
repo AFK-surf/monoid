@@ -30,6 +30,7 @@ pub struct ChatTally {
   /// A station's rows committed: the chat reads it covers read again (`Slice1Router::refresh_chat_reads`).
   pub mut commit : Bool
   pub mut chats : Bool
+  pub mut outbox_chats : Bool
   pub mut marks : Bool
   /// A chat's row topics read again of the rows changed (`chatRow`, `chatWatch`, `chatPeek`, `chatJobs`).
   pub mut rows_meta : Bool
@@ -55,6 +56,7 @@ pub fn ChatTally::new() -> ChatTally {
     search_stations: Map::new(),
     commit: false,
     chats: false,
+    outbox_chats: false,
     marks: false,
     rows_meta: false,
     keys: [],
@@ -317,6 +319,8 @@ pub fn ClientCore::chat_tally_refresh(
     }
     out.push(ChatRefresh::Topic("chatSearch", search_only))
     out.push(ChatRefresh::Topic("search", search_only))
+  } else if t.outbox_chats {
+    out.push(ChatRefresh::Chats(if t.all_dirty || t.keys.length() == 0 { None } else { Some(t.keys) }))
   }
   if t.rows_meta && !pending_made {
     out.push(ChatRefresh::Made(self.refresh_indexed_chat_rows(
