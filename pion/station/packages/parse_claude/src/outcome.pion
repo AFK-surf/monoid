@@ -150,6 +150,11 @@ fn failure_rest(text : String, lower : String) -> String {
   if any_contains(lower, context) {
     return "context"
   }
+  let trimmed = lower.trim()
+  if trimmed == "⚠ there was a network issue connecting to the server, please try again." ||
+  trimmed == "⚠\u{fe0f} there was a network issue connecting to the server, please try again." {
+    return "network"
+  }
   let folded = jscase::ascii_lower(text)
   let network : Array[String] = [
     "stream disconnected",

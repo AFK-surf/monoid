@@ -59,7 +59,9 @@ test "local_failure keeps setup and agent failures on the same account without m
   let dir = fo_temp("local-failure")
   let cfg = "{\"profiles\":[" +
   "{\"id\":\"a\",\"name\":\"a\",\"runtime\":\"claude\",\"home\":\"homes/a\",\"access\":{\"kind\":\"subscription\"},\"models\":[\"opus\"]}," +
-  "{\"id\":\"b\",\"name\":\"b\",\"runtime\":\"claude\",\"home\":\"homes/b\",\"access\":{\"kind\":\"subscription\"},\"models\":[\"opus\"]}" +
+  "{\"id\":\"b\",\"name\":\"b\",\"runtime\":\"claude\",\"home\":\"homes/b\",\"access\":{\"kind\":\"subscription\"},\"models\":[\"opus\"]}," +
+  "{\"id\":\"agy-a\",\"name\":\"agy-a\",\"runtime\":\"agy\",\"home\":\"homes/agy-a\",\"access\":{\"kind\":\"subscription\"},\"models\":[\"opus\"]}," +
+  "{\"id\":\"agy-b\",\"name\":\"agy-b\",\"runtime\":\"agy\",\"home\":\"homes/agy-b\",\"access\":{\"kind\":\"subscription\"},\"models\":[\"opus\"]}" +
   "]}"
   debug_assert(station_sys::write_file_atomic(dir + "/config.json", cfg.to_bytes()), "write cfg")
   let store = match station_store::Store::open(dir + "/stillfail.db") { Ok(s) => s; Err(e) => panic(e.message) }
@@ -70,6 +72,8 @@ test "local_failure keeps setup and agent failures on the same account without m
   let q0 = "{\"state\":\"ok\",\"windows\":[{\"usedPercent\":0}],\"checkedAt\":100}"
   fo_set_status(db, "a", ok_chk, q0)
   fo_set_status(db, "b", ok_chk, q0)
+  fo_set_status(db, "agy-a", ok_chk, q0)
+  fo_set_status(db, "agy-b", ok_chk, q0)
   let now = 1700000000000L
   let started : Array[String] = []
   let open_cb = fn(row : Map[String, base_codec::Json], _turn : String, _prompt : String, _tried : Array[String]) -> Result[Unit, String] {
@@ -110,16 +114,90 @@ test "local_failure keeps setup and agent failures on the same account without m
   debug_assert(started.length() == 0 && fo_session_profile(db, "s-local") == "a", "no account switched")
   debug_assert(owner.failover.breaker.circuits.length() == 0, "no circuit opened")
 
-  // (what the station cannot read otherwise is still taken as the model's, as Node's failureOf: moved on)
+  // Catch-all model / unknown / stall / Empty prompt failures stay on the current account
+  // (matching Node actor_run_turn / hub.ts): never switch accounts or poison model_unsupported cache.
   fo_seed_session(db, "s-model", "claude", "a", 0, "NULL", "opus")
   debug_assert(!local_failure("the agent said something unknown"), "a runtime's words are not this machine's")
-  debug_assert(
-    handle_turn_ended_failover_with(None, None, eng, db, owner, "s-model", r2_make_run("a", "t-model", ["a"]), "the agent said something unknown", now, 2000L, on_start=Some(open_cb)),
-    "a model failure moves on",
-  )
-  debug_assert(started == ["b"] && fo_session_profile(db, "s-model") == "b", "to b")
+  for unknown_err in [
+    "the agent said something unknown",
+    "Antigravity CLI heard nothing from its model for 15 minutes with no tool running: its process was ended",
+    "Antigravity CLI session/prompt: Empty prompt",
+  ] {
+    debug_assert(
+      !handle_turn_ended_failover_with(None, None, eng, db, owner, "s-model", r2_make_run("a", "t-model", ["a"]), unknown_err, now, 2000L, on_start=Some(open_cb)),
+      "generic/unknown failure must not switch accounts: " + unknown_err,
+    )
+  }
+  debug_assert(refreshed.length() == 0, "unknown failure must not refresh models")
+  debug_assert(!owner.failover.is_model_unsupported(acc_key, "opus", None, now), "unknown failure must not poison model_unsupported cache")
+  debug_assert(started.length() == 0 && fo_session_profile(db, "s-model") == "a", "unknown failure keeps account a")
 
-  debug_assert(refreshed == ["a"] && owner.failover.is_model_unsupported(acc_key, "opus", None, now), "unknown failure refreshes and marks a")
+  // Agy session ending with `Empty prompt` through actor_handle_ended_with stays on agy-a without poisoning cache.
+  let agy_acc_key = circuit_account(None, db, owner, "agy-a", "agy")
+  fo_seed_session(db, "s-agy-empty", "agy", "agy-a", 0, "NULL", "opus")
+  r2_seed_turn(db, "s-agy-empty", "t-agy-empty", "agy-a", "input", now)
+  owner.active.set("s-agy-empty", Running::{ ..r2_make_run("agy-a", "t-agy-empty", ["agy-a"]), prompt: "" })
+  let _ = actor_handle_ended_with(
+    None,
+    None,
+    eng,
+    db,
+    owner,
+    "s-agy-empty",
+    "t-agy-empty",
+    Some("Antigravity CLI session/prompt: Empty prompt"),
+    dir,
+    now,
+    2500L,
+    fail_kind=TurnFailKind::Other,
+  )
+  debug_assert(fo_session_profile(db, "s-agy-empty") == "agy-a", "agy empty prompt actor end keeps account agy-a")
+  debug_assert(refreshed.length() == 0, "agy empty prompt actor end must not refresh models")
+  debug_assert(owner.failover.model_unsupported.length() == 0, "agy empty prompt actor end leaves model_unsupported map empty")
+  debug_assert(!owner.failover.is_model_unsupported(agy_acc_key, "opus", None, now), "agy empty prompt actor end does not poison cache")
+
+  // Explicit model_unsupported (kind-only, without string prefix) moves to b.
+  debug_assert(
+    handle_turn_ended_failover_with(
+      None,
+      None,
+      eng,
+      db,
+      owner,
+      "s-model",
+      r2_make_run("a", "t-model", ["a"]),
+      "account rejected requested model",
+      now,
+      3000L,
+      on_start=Some(open_cb),
+      fail_kind=TurnFailKind::ModelUnsupported,
+    ),
+    "explicit TurnFailKind::ModelUnsupported (without prefix) moves on",
+  )
+  debug_assert(started == ["b"] && fo_session_profile(db, "s-model") == "b", "kind-only to b")
+  debug_assert(refreshed == ["a"] && owner.failover.is_model_unsupported(acc_key, "opus", None, now), "kind-only refreshes and marks a")
+
+  // Explicit model_unsupported (prefix-only, with TurnFailKind::Other) also moves to b.
+  fo_seed_session(db, "s-model-pfx", "claude", "a", 0, "NULL", "sonnet")
+  debug_assert(
+    handle_turn_ended_failover_with(
+      None,
+      None,
+      eng,
+      db,
+      owner,
+      "s-model-pfx",
+      r2_make_run("a", "t-model-pfx", ["a"]),
+      "model_unsupported: unknown model ID",
+      now,
+      3500L,
+      on_start=Some(open_cb),
+      fail_kind=TurnFailKind::Other,
+    ),
+    "explicit model_unsupported prefix (with TurnFailKind::Other) moves on",
+  )
+  debug_assert(started == ["b", "b"] && fo_session_profile(db, "s-model-pfx") == "b", "prefix-only to b")
+  debug_assert(owner.failover.is_model_unsupported(acc_key, "sonnet", None, now), "prefix-only marks a")
 
   eng.close()
   store.close()

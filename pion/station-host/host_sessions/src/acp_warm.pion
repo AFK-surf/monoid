@@ -207,7 +207,7 @@ fn acp_retune(run : AcpRun, p : AcpProcess) -> Result[Array[AcpAsk],String] {
     let valid_eff = if eff != "" && station_drivers::agy_levels().contains(eff) { eff } else { "" }
     run.model = base
     if base == p.warm.current_model && (valid_eff == "" || valid_eff == p.warm.current_effort) { return Ok([]) }
-    let asks : Array[AcpAsk] = [AcpAsk::{ ..acp_set_option(p.session, "model", family), optional: true }]
+    let asks : Array[AcpAsk] = [AcpAsk::{ ..acp_set_option(p.session, "model", family, sets_model=true), optional: true }]
     if valid_eff != "" {
       asks.push(AcpAsk::{ ..acp_set_option(p.session, "thought_level", valid_eff), optional: true })
       p.warm.current_effort = valid_eff
@@ -225,7 +225,7 @@ fn acp_retune(run : AcpRun, p : AcpProcess) -> Result[Array[AcpAsk],String] {
     run.model = current
     if run.asked != "" && run.asked != current {
       if !station_drivers::kiro_choices(picker).contains(run.asked) { return Err("model_unsupported") }
-      asks.push(acp_set_option(p.session, field(picker, "id"), run.asked))
+      asks.push(acp_set_option(p.session, field(picker, "id"), run.asked, sets_model=true))
       run.model = run.asked
       // (its effort by the new model's options, once it answered them: `followed`)
       return Ok(asks)
@@ -236,7 +236,7 @@ fn acp_retune(run : AcpRun, p : AcpProcess) -> Result[Array[AcpAsk],String] {
   if run.runtime == "grok" {
     let asks : Array[AcpAsk] = []
     if run.asked != "" && run.asked != p.warm.current_model {
-      asks.push(AcpAsk::{ ..acp_set_option(p.session, "model", run.asked), optional: true })
+      asks.push(AcpAsk::{ ..acp_set_option(p.session, "model", run.asked, sets_model=true), optional: true })
       run.model = run.asked
       p.warm.current_model = run.asked
     }

@@ -269,6 +269,8 @@ export const OVERLOADED = ["overloaded", "at capacity"];
 const CONTEXT = ["context window", "context_window", "context length", "context_length", "context overflow", "prompt is too long", "maximum context", "too many tokens", "input is too long"];
 /// What they say when the way to the provider broke: the request not sent, its answer cut off.
 const NETWORK = /stream disconnected|error sending request|connection (?:reset|refused|closed|error|failed)|network error|timed out|timeout|ECONNRESET|ECONNREFUSED|ETIMEDOUT|ENOTFOUND|EAI_AGAIN|EPIPE|socket hang up|fetch failed|dns error|tls handshake/i;
+const AGY_NETWORK_NOTICE = "⚠ there was a network issue connecting to the server, please try again.";
+const AGY_NETWORK_NOTICE_VS16 = "⚠\ufe0f there was a network issue connecting to the server, please try again.";
 
 /// The model whose own allowance a limit was, as the runtime named it (Claude Code's "You've reached your Fable limit.
 /// Switch to another model…", or "You've hit your Fable limit · resets …": Fable has a weekly cap of its own, under the
@@ -285,6 +287,8 @@ const ACCOUNT_LIMIT = /\b(?:usage|session|weekly|daily|monthly|spend|rate|\d+[- 
 export function failureRest(text: string): FailureReason {
   const lower = text.toLowerCase();
   if (CONTEXT.some((s) => lower.includes(s))) return "context";
+  const trimmed = lower.trim();
+  if (trimmed === AGY_NETWORK_NOTICE || trimmed === AGY_NETWORK_NOTICE_VS16) return "network";
   if (NETWORK.test(text)) return "network";
   return "model";
 }

@@ -1038,7 +1038,8 @@ fn apply_account_switch(
     Some(pair) => pair
     None => return None
   }
-  let next_prompt = match afresh_note { Some(note) => noted_prompt(run.prompt, note); None => run.prompt }
+  let base_prompt = failover_prompt(run.prompt, station_drivers::GO_ON_AFTER_FAILOVER)
+  let next_prompt = match afresh_note { Some(note) => noted_prompt(base_prompt, note); None => base_prompt }
   Some((row, next_prompt))
 }
 
@@ -1082,7 +1083,7 @@ fn handle_turn_ended_failover_with(
 ) -> Bool {
   // (this machine's own failure: another account would fail alike, local_failure.pion)
   if fail_kind is TurnFailKind::Other && local_failure(error_msg) { return false }
-  if error_msg == "model_unsupported" || error_msg.starts_with("model_unsupported:") {
+  if (fail_kind is TurnFailKind::ModelUnsupported) || error_msg == "model_unsupported" || error_msg.starts_with("model_unsupported:") {
     return switch_unsupported_with(w_opt, group_opt, engine, db, owner, key, run, now_ms, now_mono_ms, on_start=on_start)
   }
   if fail_kind is TurnFailKind::Overloaded {
@@ -1102,9 +1103,9 @@ fn handle_turn_ended_failover_with(
   if upstream_failed(fail_kind, error_msg) { return false }
   let reason = turn_fail_reason(fail_kind, error_msg)
   match reason {
-    station_drivers::FailureReason::Model => {
-      return switch_unsupported_with(w_opt, group_opt, engine, db, owner, key, run, now_ms, now_mono_ms, on_start=on_start)
-    }
+    // Only explicit model_unsupported (handled above) moves to another account and poisons the negative model
+    // cache (matching Node actor_run_turn / hub.ts); catch-all FailureReason::Model errors (stalls, Empty prompt,
+    // unknown runtime errors) stay on the current account.
     station_drivers::FailureReason::RateLimit => {
       let leaving_id = session_runtime_id_now(db, key)
       // (a subscription's session whose subscriptions here are all spent asks another station for one before any

@@ -2,6 +2,7 @@
 // waits for a slot or a login. Delivery cannot recover a prompt already acknowledged by Written.
 import "base_codec"
 import "sql_db"
+import "station_drivers"
 import "station_ops"
 import "station_store"
 
@@ -18,14 +19,22 @@ struct PendingFailover {
   on_start : Option[(Map[String, base_codec::Json], String, String, Array[String]) -> Result[Unit, String]]
 }
 
+// A turn adopted across station handover or self-started has no saved opening prompt (`run.prompt == ""`).
+// Failover onto a new conversation must send a valid UserInput continuation line so `noted_prompt` keeps the
+// read-back note and ACP runtimes do not reject `session/prompt` with Empty prompt.
+fn failover_prompt(prompt : String, fallback : String) -> String {
+  if prompt.trim() != "" { prompt } else { user_line(fallback) }
+}
+
 fn failover_launch(
   row : Map[String, base_codec::Json],
   run : Running,
   tried : Array[String],
   on_start : Option[(Map[String, base_codec::Json], String, String, Array[String]) -> Result[Unit, String]],
+  fallback~ : String = station_drivers::GO_ON_AFTER_FAILOVER,
 ) -> PendingFailover {
   PendingFailover::{
-    row, turn: run.turn, prompt: run.prompt, tried, pending: run.relaunch_pending(),
+    row, turn: run.turn, prompt: failover_prompt(run.prompt, fallback), tried, pending: run.relaunch_pending(),
     thread_id: run.thread_id, trigger_ts: run.trigger_ts, unsupported_from: None, on_start,
   }
 }

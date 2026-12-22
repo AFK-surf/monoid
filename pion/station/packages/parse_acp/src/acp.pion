@@ -690,6 +690,10 @@ pub fn notice_failure(said : String) -> Option[String] {
   if lower.starts_with("⚠") && lower.contains("user location is not supported") {
     return Some("refused")
   }
+  if lower == "⚠ there was a network issue connecting to the server, please try again." ||
+  lower == "⚠\u{fe0f} there was a network issue connecting to the server, please try again." {
+    return Some("network")
+  }
   if service_disabled(text).is_some() {
     return Some("auth")
   }

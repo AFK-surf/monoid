@@ -827,6 +827,11 @@ pub fn failure_rest(text : String) -> FailureReason {
   if any_contains(lower, context_words) {
     return FailureReason::Context
   }
+  let trimmed = lower.trim()
+  if trimmed == "⚠ there was a network issue connecting to the server, please try again." ||
+  trimmed == "⚠\u{fe0f} there was a network issue connecting to the server, please try again." {
+    return FailureReason::Network
+  }
   let net_words = [
     "stream disconnected",
     "error sending request",

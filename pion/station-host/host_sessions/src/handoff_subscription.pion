@@ -164,7 +164,7 @@ fn auth_paid_fallback(
     Some(pair) => pair
     None => return false
   }
-  begin_failover(w_opt, group_opt, engine, db, owner, key, failover_launch(updated, run, tried, on_start), now_ms)
+  begin_failover(w_opt, group_opt, engine, db, owner, key, failover_launch(updated, run, tried, on_start, fallback=station_drivers::GO_ON_AFTER_AUTH), now_ms)
 }
 
 /// A failed auth handoff that asked for subscriptions alone: a turn a person stopped meanwhile ends as stopped;

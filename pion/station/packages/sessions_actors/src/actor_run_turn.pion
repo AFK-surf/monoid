@@ -7177,7 +7177,7 @@ fn ActorsGen::on_turn_ended_notices_k(
                         if a.turn_text.length() > 0 {
                           cont(a.turn_text)
                         } else {
-                          self.words_k(a, "GO_ON_AFTER_FAILED", [], fn(ex_w : effect::Exit[String]) -> Unit {
+                          self.words_k(a, "GO_ON_AFTER_FAILOVER", [], fn(ex_w : effect::Exit[String]) -> Unit {
                             match ex_w {
                               effect::Exit::Interrupted => finish(effect::Exit::Interrupted)
                               effect::Exit::Failed(e) => finish(effect::Exit::Failed(e))

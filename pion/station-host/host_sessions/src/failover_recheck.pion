@@ -385,7 +385,7 @@ fn handle_auth_failure_ended(
       let next_tried : Array[String] = []
       for t in run.tried { next_tried.push(t) }
       if !has_name(next_tried, run.profile) { next_tried.push(run.profile) }
-      begin_failover(w_opt, group_opt, engine, db, owner, key, failover_launch(row, run, next_tried, on_start), now_ms)
+      begin_failover(w_opt, group_opt, engine, db, owner, key, failover_launch(row, run, next_tried, on_start, fallback=station_drivers::GO_ON_AFTER_AUTH), now_ms)
     }
     AuthAwaitCheck => {
       owner.release_slot(key)
@@ -708,7 +708,7 @@ fn settle_auth_recheck_failed_switch(
         Some(pair) => pair
         None => return false
       }
-      return begin_failover(w_opt, s_opt, engine, db, owner, wt.key, failover_launch(updated, wt.run, next_tried, on_start), now_ms)
+      return begin_failover(w_opt, s_opt, engine, db, owner, wt.key, failover_launch(updated, wt.run, next_tried, on_start, fallback=station_drivers::GO_ON_AFTER_AUTH), now_ms)
     }
     Err(_) => ()
   }
@@ -768,7 +768,7 @@ fn settle_auth_recheck_waiters(
     let retry_tried : Array[String] = []
     for t in wt.run.tried { retry_tried.push(t) }
     retry_tried.push(wt.run.profile)
-    if !begin_failover(Some(w), Some(s), engine, db, owner, wt.key, failover_launch(row, wt.run, retry_tried, None), owner.wall_ms(w)) {
+    if !begin_failover(Some(w), Some(s), engine, db, owner, wt.key, failover_launch(row, wt.run, retry_tried, None, fallback=station_drivers::GO_ON_AFTER_AUTH), owner.wall_ms(w)) {
       finish_suspended_auth_turn_no_deliver(w, s, engine, db, owner, wt)
       need_deliver = true
     }

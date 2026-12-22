@@ -18,6 +18,7 @@ struct AcpAsk {
   method : String
   params : base_codec::Json
   optional : Bool
+  sets_model : Bool
 }
 
 let AGY_NO_CATALOG_ERR : String = "Antigravity CLI could not load its model catalog: connection failed"
@@ -267,12 +268,12 @@ fn AcpRun::initialized(self : AcpRun, result : base_codec::Json) -> Result[Array
 
 fn acp_new_id(kind : String) -> String { kind + ":" + fresh_id() }
 
-fn acp_set_option(sid : String, id : String, value : String) -> AcpAsk {
-  acp_ask(acp_new_id("config"),"session/set_config_option",base_codec::json_obj([("sessionId",base_codec::json_str(sid)),("configId",base_codec::json_str(id)),("value",base_codec::json_str(value))]))
+fn acp_set_option(sid : String, id : String, value : String, sets_model~ : Bool = false) -> AcpAsk {
+  acp_ask(acp_new_id("config"),"session/set_config_option",base_codec::json_obj([("sessionId",base_codec::json_str(sid)),("configId",base_codec::json_str(id)),("value",base_codec::json_str(value))]),sets_model=sets_model)
 }
 
 fn acp_set_model(sid : String, model : String) -> AcpAsk {
-  acp_ask(acp_new_id("model"),"session/set_model",base_codec::json_obj([("sessionId",base_codec::json_str(sid)),("modelId",base_codec::json_str(model))]))
+  acp_ask(acp_new_id("model"),"session/set_model",base_codec::json_obj([("sessionId",base_codec::json_str(sid)),("modelId",base_codec::json_str(model))]),sets_model=true)
 }
 
 // Once its session is open (`res`: session/new's or session/load's answer), what it runs with (each driver's `opened`
@@ -323,7 +324,7 @@ fn AcpRun::opened(self : AcpRun, sid : String, res : base_codec::Json, caps : ba
       if wanted == "" { self.model = current; return Ok([]) }
       self.model = wanted
       if current == wanted { return Ok(fx_thought(self,sid)) }
-      Ok([match picker { Some(m) => acp_set_option(sid,field(m,"id"),wanted); None => acp_set_model(sid,wanted) }])
+      Ok([match picker { Some(m) => acp_set_option(sid,field(m,"id"),wanted,sets_model=true); None => acp_set_model(sid,wanted) }])
     }
     "grok" => {
       let models = prop(res,"models")
@@ -349,7 +350,7 @@ fn kiro_tune(run : AcpRun, sid : String, res : base_codec::Json) -> Array[AcpAsk
   match station_drivers::kiro_option(run.options,"model") {
     Some(picker) => {
       if run.model == "" { run.model = field(picker,"currentValue") }
-      if run.asked != "" && field(picker,"currentValue") != run.asked { return [acp_set_option(sid,field(picker,"id"),run.asked)] }
+      if run.asked != "" && field(picker,"currentValue") != run.asked { return [acp_set_option(sid,field(picker,"id"),run.asked,sets_model=true)] }
       return kiro_thought(run,sid,field(picker,"currentValue"))
     }
     None => ()
@@ -375,7 +376,7 @@ fn fx_tune(run : AcpRun, sid : String, res : base_codec::Json) -> Array[AcpAsk] 
   if run.model == "" { run.model = field(picker,"currentValue") }
   if run.asked != "" && field(picker,"currentValue") != run.asked {
     run.model = run.asked
-    return [acp_set_option(sid,field(picker,"id"),run.asked)]
+    return [acp_set_option(sid,field(picker,"id"),run.asked,sets_model=true)]
   }
   fx_thought(run,sid)
 }
