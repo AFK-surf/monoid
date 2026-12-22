@@ -65,27 +65,48 @@ fn own_person_chains(store : station_cloud::CloudStore, sub : String, ws_opt : O
   out
 }
 
-fn lock_given_to(store : station_cloud::CloudStore, ws : String, ws_opt : Option[String], key : String, now_d : Double) -> LockGivenTo {
-  if key.length() == 0 { return LockGivenTo::Hashes([]) }
-  let st = match store.list(now_d, ws=ws_opt) {
-    Some(eff) if !eff.waiting => match eff.state { Some(s) => s; None => return LockGivenTo::Hashes([]) }
-    _ => return LockGivenTo::Hashes([])
-  }
-  if st.stations.contains(key) || st.devices.contains(key) { return LockGivenTo::All }
+fn key_in_lock_state(st : lock::LockState, key : String) -> Bool {
+  if st.stations.contains(key) || st.devices.contains(key) { return true }
   for dk in st.devices.keys() {
     match st.devices.get(dk) {
-      Some(d) => match d.sign_key { Some(sk) if sk == key => return LockGivenTo::All; _ => () }
+      Some(d) => match d.sign_key { Some(sk) if sk == key => return true; _ => () }
       None => ()
     }
   }
   for ed in st.extra_devices {
     let d = ed.0
-    if d.id == key { return LockGivenTo::All }
-    match d.sign_key { Some(sk) if sk == key => return LockGivenTo::All; _ => () }
+    if d.id == key { return true }
+    match d.sign_key { Some(sk) if sk == key => return true; _ => () }
   }
+  false
+}
+
+// Whether `key` (not in the active lock state) was removed by an in-force removal in moved workspace `ws`, and when
+// `collect_hashes` is true, the removal chains' hashes to tell it (`Cloud.outOf`). Returns `Unknown` when the
+// lock state cannot be determined (fail-closed for callers such as `bootstrap_waiting_peer`).
+enum MovedOutCheck {
+  NotRemoved
+  Removed(Array[String])
+  Unknown
+}
+
+fn moved_out_of(
+  store : station_cloud::CloudStore,
+  ws : String,
+  ws_opt : Option[String],
+  key : String,
+  now_d : Double,
+  collect_hashes : Bool = true,
+) -> MovedOutCheck {
+  if key.length() == 0 { return MovedOutCheck::Unknown }
+  let st = match store.list(now_d, ws=ws_opt) {
+    Some(eff) if !eff.waiting => match eff.state { Some(s) => s; None => return MovedOutCheck::Unknown }
+    _ => return MovedOutCheck::Unknown
+  }
+  if key_in_lock_state(st, key) { return MovedOutCheck::NotRemoved }
   let kl = match store.chain(ws=ws_opt) {
-    Some(l) => match l.state { Some(s) if s.moved is Some(_) => l; _ => return LockGivenTo::Hashes([]) }
-    None => return LockGivenTo::Hashes([])
+    Some(l) => match l.state { Some(s) if s.moved is Some(_) => l; _ => return MovedOutCheck::Unknown }
+    None => return MovedOutCheck::Unknown
   }
   let chains : Array[Array[form::Json]] = []
   for kv in store.person_chains { chains.push(kv.1) }
@@ -115,42 +136,29 @@ fn lock_given_to(store : station_cloud::CloudStore, ws : String, ws_opt : Option
       None => ()
     }
   }
-  let named : Map[String, Bool] = Map::new()
-  for sk in st.stations.keys() { named.set(sk, true) }
-  for dk in st.devices.keys() {
-    match st.devices.get(dk) {
-      Some(d) => {
-        named.set(d.id, true)
-        match d.sign_key { Some(sk) => named.set(sk, true); None => () }
-      }
-      None => ()
-    }
-  }
-  for ed in st.extra_devices {
-    let d = ed.0
-    named.set(d.id, true)
-    match d.sign_key { Some(sk) => named.set(sk, true); None => () }
-  }
   let out_hashes : Array[String] = []
   let out_seen : Map[String, Bool] = Map::new()
+  let mut found = false
   for subj in subjects.keys() {
     let removals = match subjects.get(subj) { Some(r) => r; None => continue }
     let r = lock::roster_moved(ws, kl.entries, chains, bodies, removals, lc)
     let mut matches_key = false
-    for st_k in r.stations { if st_k == key && !named.contains(st_k) { matches_key = true; break } }
+    for st_k in r.stations { if st_k == key { matches_key = true; break } }
     if !matches_key {
       for m in r.members {
         match m.keys {
-          Some(mks) => { for mk in mks { if mk == key && !named.contains(mk) { matches_key = true; break } } }
+          Some(mks) => { for mk in mks { if mk == key { matches_key = true; break } } }
           None => ()
         }
         if matches_key { break }
       }
     }
     if !matches_key {
-      for ck in r.carried_keys { if ck.0 == key && !named.contains(ck.0) { matches_key = true; break } }
+      for ck in r.carried_keys { if ck.0 == key { matches_key = true; break } }
     }
     if !matches_key { continue }
+    if !collect_hashes { return MovedOutCheck::Removed([]) }
+    found = true
     for ke in kept_entries {
       let (h, b) = ke
       match lock_removal_subject(b) {
@@ -176,7 +184,20 @@ fn lock_given_to(store : station_cloud::CloudStore, ws : String, ws_opt : Option
       }
     }
   }
-  LockGivenTo::Hashes(out_hashes)
+  if found { MovedOutCheck::Removed(out_hashes) } else { MovedOutCheck::NotRemoved }
+}
+
+fn lock_given_to(store : station_cloud::CloudStore, ws : String, ws_opt : Option[String], key : String, now_d : Double) -> LockGivenTo {
+  if key.length() == 0 { return LockGivenTo::Hashes([]) }
+  let st = match store.list(now_d, ws=ws_opt) {
+    Some(eff) if !eff.waiting => match eff.state { Some(s) => s; None => return LockGivenTo::Hashes([]) }
+    _ => return LockGivenTo::Hashes([])
+  }
+  if key_in_lock_state(st, key) { return LockGivenTo::All }
+  match moved_out_of(store, ws, ws_opt, key, now_d, collect_hashes=true) {
+    MovedOutCheck::Removed(hs) => LockGivenTo::Hashes(hs)
+    MovedOutCheck::NotRemoved | MovedOutCheck::Unknown => LockGivenTo::Hashes([])
+  }
 }
 
 fn build_moved_left(state : lock::LockState, sub : String, ids : Array[String]) -> Option[base_codec::Json] {

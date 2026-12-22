@@ -65,10 +65,11 @@ fn Plane::accepted(self : Plane,handle : Int64,now : Int64,secs : Int64) -> Unit
         }
         if !allowed {
           for m in self.client.store.memberships(secs.to_double()) {
-            if eligible_rig_peer(self.client.store,m.workspace,id,secs).is_some() || bootstrap_rig_peer(self.client.store,m.workspace,id,secs) { allowed=true; break }
+            if eligible_rig_peer(self.client.store,m.workspace,id,secs).is_some() { allowed=true; break }
           }
         }
         if !allowed { allowed=peer_has_off_eligible(self.client.store,self.client.key.id,id) }
+        if !allowed { allowed=bootstrap_peer_any(self.client.store,self.client.key.id,id,secs) }
       }
       let outsider=!allowed && !is_peer_http && n.outsiders()<MAX_OUTSIDERS
       if (!allowed && !outsider) || (!is_peer_http && (!n.below_capacity(id,None) || !n.pool.below_inbound_conn_cap(id))) {
@@ -431,7 +432,7 @@ fn Plane::peer_completed(self : Plane,d : host_shim::ShellDone,now : Int64,secs 
       let revoked = if q.outside_reply_ok {
         !outside_still(self.client.store,self.inbox.reach,q,secs)
       } else if !q.outside && q.body.is_some() && q.workspace != "" && q.peer != "" {
-        still_admitted(self.client.store,q.workspace,q.peer,secs,Ok(PeerAnswer::of(base_codec::json_null(),None)),allow_rig=q.allow_rig,bootstrap_peer=q.bootstrap_peer).is_err()
+        still_admitted(self.client.store,self.client.key.id,q.workspace,q.peer,secs,Ok(PeerAnswer::of(base_codec::json_null(),None)),allow_rig=q.allow_rig,bootstrap_peer=q.bootstrap_peer).is_err()
       } else {
         false
       }
@@ -451,7 +452,7 @@ fn Plane::peer_completed(self : Plane,d : host_shim::ShellDone,now : Int64,secs 
       let revoked = if q.outside_reply_ok {
         !outside_still(self.client.store,self.inbox.reach,q,secs)
       } else if !q.outside && q.workspace != "" && q.peer != "" {
-        still_admitted(self.client.store,q.workspace,q.peer,secs,Ok(PeerAnswer::of(base_codec::json_null(),None)),allow_rig=q.allow_rig,bootstrap_peer=q.bootstrap_peer).is_err()
+        still_admitted(self.client.store,self.client.key.id,q.workspace,q.peer,secs,Ok(PeerAnswer::of(base_codec::json_null(),None)),allow_rig=q.allow_rig,bootstrap_peer=q.bootstrap_peer).is_err()
       } else {
         false
       }
@@ -532,10 +533,19 @@ fn Plane::request_head(self : Plane,q : Exchange,head : base_codec::Json,now : I
       q.allow_rig=true
       if method=="rig.added" || method=="rig.proof" { q.bootstrap_peer=true }
       req_is_rig=true
-    } else if bootstrap_rig_peer(self.client.store,env.workspace,q.peer,secs) {
-      // (and, told nothing, the persons' logs and the bodies its lock is made of: peer.ts `answerLockBootstrap`)
+    } else if bootstrap_waiting_peer(self.client.store,self.client.key.id,env.workspace,q.peer,secs) {
+      if self.client.store.rig_in(env.workspace).is_some() {
+        // (and, told nothing, the persons' logs and the bodies its lock is made of: peer.ts `answerLockBootstrap`)
+        if rig_delegate_method(method) { self.reply(q,station_mesh::encode_peer_answer_err(RIG_CANNOT_DELEGATE,true),None); return }
+        if method!="rig.added" && method!="rig.proof" && !(bootstrap_person_method(method) && !env.has_bytes) { self.reply(q,station_mesh::encode_peer_answer_err("peer not admitted",true),None); return }
+        q.allow_rig=true; q.bootstrap_peer=true; req_is_rig=true; req_bootstrap=true
+      } else {
+        if !bootstrap_person_method(method) || env.has_bytes { self.reply(q,station_mesh::encode_peer_answer_err("peer not admitted",true),None); return }
+        q.bootstrap_peer=true; req_bootstrap=true
+      }
+    } else if bootstrap_rig_pinning_peer(self.client.store,self.client.key.id,env.workspace,q.peer,secs) {
       if rig_delegate_method(method) { self.reply(q,station_mesh::encode_peer_answer_err(RIG_CANNOT_DELEGATE,true),None); return }
-      if method!="rig.added" && method!="rig.proof" && !bootstrap_person_method(method) { self.reply(q,station_mesh::encode_peer_answer_err("peer not admitted",true),None); return }
+      if method!="rig.added" && method!="rig.proof" { self.reply(q,station_mesh::encode_peer_answer_err("peer not admitted",true),None); return }
       q.allow_rig=true; q.bootstrap_peer=true; req_is_rig=true; req_bootstrap=true
     } else if rig_delegate_method(method) && rig_peer(self.client.store,env.workspace,q.peer,secs).is_some() {
       self.reply(q,station_mesh::encode_peer_answer_err(RIG_CANNOT_DELEGATE,true),None); return
