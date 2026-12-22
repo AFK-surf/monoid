@@ -188,7 +188,7 @@ jobs:
               fi
               ps_plan=$(python3 "$ps" "${ps_args[@]}" < "$RUNNER_TEMP/changed.z") || ps_plan=""
             fi
-            ps_any() { [ -z "$ps_plan" ] || printf '%s\n' "$ps_plan" | grep -qE "^($1)=true$"; }
+            ps_any() { [ -z "$ps_plan" ] || printf '%s\n' "$ps_plan" | grep -E "^($1)=true$" >/dev/null; }
             ps_need() { if ps_any "$1"; then echo true; else echo false; fi; }
             {
               echo "pion_station_need_x64=$(ps_need 'test_harness|host_unit|host_upkeep|host_portable_x64|host_e2e|host_token|host_engines|host_rows_parity|host_linux_bin_cache')"
@@ -3400,7 +3400,7 @@ jobs:
         uses: actions/cache/restore@v6
         with:
           path: ~/.cache/pion-ui-toolchain/${{ steps.pin.outputs.pion_sha }}
-          key: pion-ui-toolchain-linux-x64-v8-${{ steps.pin.outputs.pion_sha }}
+          key: pion-ui-toolchain-linux-x64-v9-${{ steps.pin.outputs.pion_sha }}
       - name: The pure-Pion UI's pionc
         env:
           PION_TOKEN: ${{ secrets.PION_TOKEN }}
@@ -4653,7 +4653,7 @@ jobs:
         uses: actions/cache/restore@v6
         with:
           path: ~/.cache/pion-ui-toolchain/${{ steps.pin.outputs.pion_sha }}
-          key: pion-ui-toolchain-linux-x64-v8-${{ steps.pin.outputs.pion_sha }}
+          key: pion-ui-toolchain-linux-x64-v9-${{ steps.pin.outputs.pion_sha }}
       - name: The pure-Pion UI's pionc (cache miss / fallback only)
         if: steps.mq-web.outputs.hit != 'true' || steps.pdf-worker.outputs.cache-hit != 'true'
         env:
@@ -4688,7 +4688,7 @@ jobs:
         continue-on-error: true
         with:
           path: ~/.cache/pion-ui-toolchain/${{ steps.pin.outputs.pion_sha }}
-          key: pion-ui-toolchain-linux-x64-v8-${{ steps.pin.outputs.pion_sha }}
+          key: pion-ui-toolchain-linux-x64-v9-${{ steps.pin.outputs.pion_sha }}
       - if: steps.mq-web.outputs.hit != 'true' || steps.pdf-worker.outputs.cache-hit != 'true'
         uses: actions/cache/restore@v6
         with:
@@ -5616,6 +5616,8 @@ jobs:
             /pion/app/scripts/ci_mq_artifact.py
             /pion/app/scripts/ci_plan_pion_ui.py
             /pion/app/scripts/mac-app.sh
+            /pion/app/scripts/fetch-skydive.sh
+            /pion/app/scripts/fetch-skydive-extract.py
             /scripts/app-station.ts
             /shared/release-keys.ts
             /shared/release-signed.ts

@@ -192,19 +192,20 @@ test "styles: screens with kit's components (switches, a sheet), drawn as before
   // The settings' list has one more row, 经典模式 (all 6 narrow draw lists match byte for byte).
   // The settings' list says what needs a look by a red dot, its words muted; its sidebar has the account's face and the
   // workspace's mark; its groups go by how often each is gone to; a page's head is its account's, large; a section's note stands nearer its title; a row's end button ends where the rows' values do.
+  // The settings' list has one more row, Skydive (macOS/Windows desktop; QCC rail button defaults off, all 6 narrow draw lists match origin/main byte for byte).
   inspect_eq((out.to_string()).to_string(), (
     #|settings narrow 34447:e73207bd
     #|station narrow 76759:400375d1
     #|me-reading narrow 34162:a647adc3
-    #|settings wide 90247:b6769c9d
-    #|station wide 112625:7d60919
-    #|me-reading wide 81010:e61bd163
+    #|settings wide 91703:2a794116
+    #|station wide 114086:980ee045
+    #|me-reading wide 82468:bb317abc
     #|settings-dark narrow 34471:c8d1c7ac
     #|station-dark narrow 76461:f28949dd
     #|me-reading-dark narrow 34201:e715f4be
-    #|settings-dark wide 89882:82d39855
-    #|station-dark wide 112083:de6e38d9
-    #|me-reading-dark wide 80774:8f25f64c
+    #|settings-dark wide 91328:743b773
+    #|station-dark wide 113534:4e5cf45b
+    #|me-reading-dark wide 82222:d7fb8798
     #|
 
   ), "style_ref_wbtest.mbt:186")

@@ -1,0 +1,38 @@
+// Non-desktop stub for Linux, iOS, Android, and Wasm builds.
+
+pub fn is_desktop_native() -> Bool {
+  false
+}
+
+pub fn skydive_exclude_bundles() -> Array[String] {
+  [
+    "fail.still.mbui",
+    "fail.still.desktop",
+    "fail.still.desktop.beta",
+    "build.monoid.desktop",
+    "build.monoid.desktop.beta",
+  ]
+}
+
+pub fn skydive_exclude_windows() -> Array[String] {
+  [
+    "still.fail preview",
+    "still.fail",
+    "youdid.wtf",
+    "monoid",
+    "monoid.zone",
+    "Skydive",
+    "QCC",
+  ]
+}
+
+pub fn confirm_review_wire(review : String) -> String {
+  match review {
+    "allow" | "continued" => "continued"
+    "elapsed" => "elapsed"
+    _ => "cancelled"
+  }
+}
+
+pub fn install(_w : World) -> Unit {
+}

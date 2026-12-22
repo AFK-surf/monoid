@@ -66,7 +66,7 @@ fn edge_rows(snapshot : String) -> Array[String] {
 fn latin_allowed(word : String) -> Bool {
   let allowed = [
     "Esc", "Enter", "Tab", "Ctrl", "Alt", "Shift", "Space", "Backspace", "PgUp", "PgDn", "Home", "End", "Del",
-    "Monoid", "Drive", "Station", "Hub", "OSC", "URL", "TeX", "MCP", "Profile", "PNG", "JSON", "SSH", "Web",
+    "Monoid", "Drive", "Station", "Hub", "OSC", "URL", "TeX", "MCP", "Profile", "PNG", "JSON", "SSH", "Web", "Skydive",
     // the scenes' own data (a path, a person, a file) is shown in a title as it is
     "srv", "build", "release", "toml", "Maya", "MEMORY",
   ]
@@ -527,7 +527,7 @@ fn settings_samples(settings : Settings) -> Unit {
   }
 }
 
-test "all 57 settings routes and 19 page bindings match the manifest at both sizes in every language" {
+test "all 58 settings routes and 19 page bindings match the manifest at both sizes in every language" {
   problems.clear()
   for lang in all_langs() {
     say(lang)
@@ -584,7 +584,7 @@ test "all 57 settings routes and 19 page bindings match the manifest at both siz
         }
       }
     }
-    require(pages == 19 && route_count == 57, "manifest size changed: update the surfaces binding and route list")
+    require(pages == 19 && route_count == 58, "manifest size changed: update the surfaces binding and route list")
   }
   report()
 }

@@ -4,12 +4,14 @@
 import "film"
 import "host"
 import "hostapi"
+import "settings"
 import "sf"
 import "sf_assets_native"
 import "sfapp"
 import "sfbase"
 import "sfdesk"
 import "sffixture"
+import "sfpages"
 import "sfapp_assets_native"
 import "sfnoel"
 import "sfnoel_threep"
@@ -206,7 +208,39 @@ fn main() -> Unit {
     // (移回主窗口) as a window beside the first has them)
     let lone = native_env("STILLFAIL_FILM_CHAT_WINDOW")
     let at = lone.index_of("|")
-    if at > 0 {
+    if native_env("STILLFAIL_FIXTURE") == "skydive-capsule" {
+      sfapp::app_looks_told(root, src)
+      sf::set_words(sfbase::fill)
+      ui::set_tree_theme(sf::ui_theme_now)
+      settings::skydive_set_state(settings::SkydiveUiState::{
+        ..settings::skydive_default_state(),
+        supported: true,
+        available: true,
+        running: true,
+        auth_status: "signed_in",
+        auth_email: "lin@example.com",
+        hotkey_enabled: true,
+        hotkey_registered: true,
+        emergency_stop_registered: false,
+        dry_run: false,
+        reasoning: "medium",
+        unrestricted_control: false,
+        capsule_open: true,
+        session_gen: 1,
+        phase: "confirming",
+        mic_on: true,
+        level: 0.35,
+        annotations_count: 2,
+        online: true,
+        steps: [("Preparing action", "working")],
+        confirm_id: "cmd_1",
+        confirm_action: "Move the selected drafts from Inbox to Archive, including drafts with attachments and scheduled replies. This will change where they appear on your other devices. You can move individual messages back from Archive later.",
+        confirm_remaining_ms: 4200,
+        confirm_total_ms: 8000,
+      })
+      root.grow(.Is(1.0), loc="src/sffilm/main.pion@stillfail") |> ignore
+      sfpages::skydive_capsule_node(root)
+    } else if at > 0 {
       let r = sfbase::chat_ref(lone.slice(0, at), lone.slice(at + 1, lone.length()))
       // (its looks and words as a window beside the first has them: sfapp's lone_window_tree)
       sfapp::app_looks_told(root, src)
@@ -214,6 +248,24 @@ fn main() -> Unit {
       ui::set_tree_theme(sf::ui_theme_now)
       sfdesk::chat_window_node(root, src, r, 1)
     } else {
+      let fix = native_env("STILLFAIL_FIXTURE")
+      if fix == "settings-skydive" || fix == "settings-skydive-dialog" {
+        settings::skydive_set_state(settings::SkydiveUiState::{
+          ..settings::skydive_default_state(),
+          supported: true,
+          available: true,
+          running: false,
+          auth_status: "signed_in",
+          auth_email: "lin@example.com",
+          hotkey_enabled: true,
+          hotkey_registered: true,
+          emergency_stop_registered: false,
+          dry_run: false,
+          reasoning: "medium",
+          unrestricted_control: false,
+          unrestricted_dialog_open: fix == "settings-skydive-dialog",
+        })
+      }
       (sfapp::app_tree(src))(root)
     }
     // (STILLFAIL_FILM_DETACHED=<ws>: with STILLFAIL_FILM_WINDOWS_HERE=1, that workspace sent to a window of its own as the run

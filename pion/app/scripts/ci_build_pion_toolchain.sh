@@ -208,14 +208,24 @@ try_prebuilt() (
   chmod +x "$pb_root/bin/pionc$EXE" "$pb_root/bin/qbe$EXE" || return 1
   "$pb_root/bin/pionc$EXE" --version >/dev/null 2>&1 || return 1
   mkdir -p "$PREFIX/bin" "$PREFIX/lib" "$PREFIX/share/pion/runtime" || return 1
-  for pb_file do
-    cp -p "$pb_root/$pb_file" "$PREFIX/$pb_file" || return 1
-  done
-  echo "Installed prebuilt $pb_asset from $pb_tag"
+  if [ -d "$pb_root/share/pion/std/proc" ]; then
+    rm -rf "$PREFIX/share/pion/std.tmp.$$" || return 1
+    cp -Rp "$pb_root/share/pion/std" "$PREFIX/share/pion/std.tmp.$$" || return 1
+    rm -rf "$PREFIX/share/pion/std" || return 1
+    mv "$PREFIX/share/pion/std.tmp.$$" "$PREFIX/share/pion/std" || return 1
+  fi
+  if [ ! -x "$PREFIX/bin/pionc$EXE" ]; then
+    for pb_file do
+      cp -p "$pb_root/$pb_file" "$PREFIX/$pb_file" || return 1
+    done
+    echo "Installed prebuilt $pb_asset from $pb_tag"
+  else
+    echo "Installed prebuilt share/pion/std from $pb_asset ($pb_tag)"
+  fi
   "$PREFIX/bin/pionc$EXE" doctor --json || true
 )
 
-if [ ! -x "$PREFIX/bin/pionc$EXE" ]; then
+if [ ! -x "$PREFIX/bin/pionc$EXE" ] || [ ! -d "$PREFIX/share/pion/std/proc" ]; then
   if [ "${PION_BUILD_FROM_SOURCE:-0}" != 1 ]; then
     if try_prebuilt; then
       exit 0
@@ -340,6 +350,12 @@ if [ ! -x "$PREFIX/bin/pionc$EXE" ]; then
   cp "$RT_DIR/pion_rt.h" "$PREFIX/share/pion/runtime/pion_rt.h"
   cp "$RT_DIR/pion_prof.c" "$PREFIX/share/pion/runtime/pion_prof.c"
   cp "$RT_DIR/pion_prof.h" "$PREFIX/share/pion/runtime/pion_prof.h"
+  if [ -d "$PION_SRC/std/proc" ]; then
+    rm -rf "$PREFIX/share/pion/std.tmp.$$"
+    cp -Rp "$PION_SRC/std" "$PREFIX/share/pion/std.tmp.$$"
+    rm -rf "$PREFIX/share/pion/std"
+    mv "$PREFIX/share/pion/std.tmp.$$" "$PREFIX/share/pion/std"
+  fi
   # (what this build keys its CAS on, `cache_fp`, said in the log of the run that built it; never fatal)
   "$PREFIX/bin/pionc$EXE" doctor --json || true
 fi

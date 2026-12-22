@@ -1030,7 +1030,11 @@ fn window_is_shell(wid : Int) -> Bool {
 /// The old frame round a window of this run's old views (ui's set_window_tree's `around`): the app's (view) in a window
 /// that is the app whole, a page alone's (lone_view) in any other.
 fn window_view(c : ui::Ctx, src : sfbase::Source) -> Unit {
-  if window_is_shell(ui::current_window_id()) {
+  let wid = ui::current_window_id()
+  if settings::skydive_is_capsule_window_id(wid) {
+    sf::begin(c) |> ignore
+    c.with_theme(sf::ui_theme(), fn() { })
+  } else if window_is_shell(wid) {
     view(c, src)
   } else {
     lone_view(c, src)
@@ -1225,9 +1229,13 @@ fn window_shell_tree(root : view::View, src : sfbase::Source, wid : Int) -> Unit
     // lone_window_tree, its old views in lone_view's frame; or the app whole for a workspace, shell_window_tree, its
     // old views in the app's (window_view))
     ui::set_window_tree(fn(wid, what) {
-      match sfbase::window_shell_workspace(what) {
-        Some(ws) => shell_window_tree(src, wid, ws)
-        None => lone_window_tree(src, wid)
+      if settings::skydive_is_capsule_window(what) {
+        sfpages::skydive_capsule_window_tree(wid)
+      } else {
+        match sfbase::window_shell_workspace(what) {
+          Some(ws) => shell_window_tree(src, wid, ws)
+          None => lone_window_tree(src, wid)
+        }
       }
     }, around=fn(c) { window_view(c, src) })
     // (what the splash waits by, kept by what lives through the app's states: splash_begin)

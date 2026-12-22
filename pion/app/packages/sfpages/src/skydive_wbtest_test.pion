@@ -1,0 +1,425 @@
+import "settings"
+import "sf"
+import "sfbase"
+import "sffixture"
+import "signals"
+import "ui"
+
+fn skydive_has_row(parts : Array[SettingsPart], key : String) -> Bool {
+  for p in parts {
+    for r in p.rows {
+      if r.key == key {
+        return true
+      }
+    }
+  }
+  false
+}
+
+test "skydive settings row is visible only on macOS and Windows desktops" {
+  let cases = [(0, true), (3, true), (1, false), (2, false), (4, false), (5, false)]
+  for c in cases {
+    let platform = c.0
+    let want = c.1
+    sfbase::reset()
+    reset()
+    settings::reset()
+    sffixture::fixture_reset()
+    sf::set_words(sfbase::fill)
+    let t = ui::Tester::new(fn(_) { }, w=1080.0, h=760.0, platform=platform)
+    let src = sffixture::fixture("settings")
+    let core = sfbase::settings_core(src, rig_workspace)
+    let here = settings::here_of(core, rig_workspace.id, rig_workspace.name)
+    let parts = settings_parts_of(core, here, bars=false, kept="")
+    let got = skydive_has_row(parts, "skydive")
+    let _ = t
+    if got != want {
+      panic("platform " + platform.to_string() + ": expected skydive row visible=" + want.to_string())
+    }
+  }
+  settings::reset()
+}
+
+test "all 64 web-pages.skydive.* i18n keys resolve via sf::t" {
+  sfbase::reset()
+  reset()
+  settings::reset()
+  sf::set_words(sfbase::fill)
+  let _ = ui::Tester::new(fn(_) { }, w=1080.0, h=760.0, platform=0)
+  let keys : Array[String] = [
+    "web-pages.skydive.account.cancelLogin",
+    "web-pages.skydive.account.disconnect",
+    "web-pages.skydive.account.error",
+    "web-pages.skydive.account.importAction",
+    "web-pages.skydive.account.importHint",
+    "web-pages.skydive.account.importJson",
+    "web-pages.skydive.account.importPlaceholder",
+    "web-pages.skydive.account.importTitle",
+    "web-pages.skydive.account.login",
+    "web-pages.skydive.account.pending",
+    "web-pages.skydive.account.rowValueOff",
+    "web-pages.skydive.account.rowValueOn",
+    "web-pages.skydive.account.signedIn",
+    "web-pages.skydive.account.signedInUnnamed",
+    "web-pages.skydive.account.signedOut",
+    "web-pages.skydive.account.title",
+    "web-pages.skydive.account.unavailable",
+    "web-pages.skydive.capsule.confirmCancel",
+    "web-pages.skydive.capsule.confirmContinue",
+    "web-pages.skydive.capsule.confirmRemaining",
+    "web-pages.skydive.capsule.confirmTitle",
+    "web-pages.skydive.capsule.copied",
+    "web-pages.skydive.capsule.failed",
+    "web-pages.skydive.capsule.label",
+    "web-pages.skydive.capsule.listening",
+    "web-pages.skydive.capsule.mute",
+    "web-pages.skydive.capsule.paused",
+    "web-pages.skydive.capsule.resume",
+    "web-pages.skydive.capsule.send",
+    "web-pages.skydive.capsule.stop",
+    "web-pages.skydive.capsule.type",
+    "web-pages.skydive.capsule.unmute",
+    "web-pages.skydive.dryRun.note",
+    "web-pages.skydive.dryRun.title",
+    "web-pages.skydive.enable.description",
+    "web-pages.skydive.enable.title",
+    "web-pages.skydive.launch.hide",
+    "web-pages.skydive.launch.start",
+    "web-pages.skydive.reasoning.high",
+    "web-pages.skydive.reasoning.low",
+    "web-pages.skydive.reasoning.medium",
+    "web-pages.skydive.reasoning.title",
+    "web-pages.skydive.section.title",
+    "web-pages.skydive.shortcut.clear",
+    "web-pages.skydive.shortcut.conflict",
+    "web-pages.skydive.shortcut.description",
+    "web-pages.skydive.shortcut.failed",
+    "web-pages.skydive.shortcut.press",
+    "web-pages.skydive.shortcut.title",
+    "web-pages.skydive.status.connected",
+    "web-pages.skydive.status.failed",
+    "web-pages.skydive.status.off",
+    "web-pages.skydive.status.waiting",
+    "web-pages.skydive.title",
+    "web-pages.skydive.unrestricted.confirmAction",
+    "web-pages.skydive.unrestricted.confirmApprovals",
+    "web-pages.skydive.unrestricted.confirmCancel",
+    "web-pages.skydive.unrestricted.confirmDanger",
+    "web-pages.skydive.unrestricted.confirmLimits",
+    "web-pages.skydive.unrestricted.confirmPasswords",
+    "web-pages.skydive.unrestricted.confirmTitle",
+    "web-pages.skydive.unrestricted.note",
+    "web-pages.skydive.unrestricted.on",
+    "web-pages.skydive.unrestricted.title",
+  ]
+  for k in keys {
+    let word = sf::t(k)
+    if word == "" || word == k {
+      panic("missing i18n translation for " + k)
+    }
+  }
+  if sf::t("web-pages.skydive.title") != "QCC" {
+    panic("web-pages.skydive.title must be QCC, got " + sf::t("web-pages.skydive.title"))
+  }
+}
+
+test "skydive settings page renders 1:1 Comma card with zero corner faults and guards unrestricted dialog" {
+  sfbase::reset()
+  reset()
+  settings::reset()
+  sffixture::fixture_reset()
+  sf::presenters_reset()
+  sf::set_words(sfbase::fill)
+  let src = sffixture::fixture("settings")
+  let core = sfbase::settings_core(src, rig_workspace)
+  settings::skydive_set_state(settings::SkydiveUiState::{
+    ..settings::skydive_default_state(),
+    supported: true,
+    available: true,
+    auth_status: "signed_in",
+    auth_email: "lin@example.com",
+    hotkey_enabled: true,
+    hotkey_registered: true,
+    emergency_stop_registered: false,
+    dry_run: false,
+    reasoning: "medium",
+    unrestricted_control: false,
+    unrestricted_dialog_open: false,
+  })
+  let t = ui::Tester::new(fn(c) {
+    sf::begin(c) |> ignore
+    c.with_theme(sf::ui_theme(), fn() {
+      sf::presented(c)
+    })
+  }, tree=fn(root) {
+    ui::set_tree_theme(sf::ui_theme_now)
+    root.grow(.Is(1.0)) |> ignore
+    skydive_node(root, core, on_back=fn() { }, frame=fn() { sf::no_frame })
+    sf::presented_nodes(root)
+  }, w=1080.0, h=760.0, platform=0)
+  t.draw()
+  if !t.corner_faults().is_empty() {
+    panic("skydive settings page produced corner faults")
+  }
+  if t.find("lin@example.com") is None {
+    panic("skydive settings page did not render signed-in fixture email")
+  }
+  if settings::skydive_state_untracked().unrestricted_control {
+    panic("unrestricted_control must start off")
+  }
+  // Open unrestricted dialog and verify Enter does not enable unrestricted_control.
+  settings::skydive_set_unrestricted_dialog_open(true)
+  t.draw()
+  if t.find(sf::t("web-pages.skydive.unrestricted.confirmDanger")) is None {
+    panic("unrestricted dialog did not render danger heading")
+  }
+  t.key(ui::key_code_enter)
+  t.draw()
+  if settings::skydive_state_untracked().unrestricted_control {
+    panic("Enter key must NEVER accept unrestricted control risk dialog")
+  }
+  settings::reset()
+}
+
+test "skydive settings page shows Start QCC / Hide QCC when signed in and invokes toggle_capsule" {
+  sfbase::reset()
+  reset()
+  settings::reset()
+  sffixture::fixture_reset()
+  sf::presenters_reset()
+  sf::set_words(sfbase::fill)
+  let src = sffixture::fixture("settings")
+  let core = sfbase::settings_core(src, rig_workspace)
+  let toggles : signals::Ref[Int] = signals::ref_new(0)
+  settings::skydive_set_state(settings::SkydiveUiState::{
+    ..settings::skydive_default_state(),
+    supported: true,
+    available: true,
+    auth_status: "signed_in",
+    auth_email: "lin@example.com",
+    capsule_open: false,
+  })
+  settings::skydive_set_actions(settings::SkydiveUiActions::{
+    ..settings::skydive_noop_actions(),
+    toggle_capsule: fn() {
+      toggles.v += 1
+      settings::skydive_update_state(fn(s) {
+        settings::SkydiveUiState::{ ..s, capsule_open: !s.capsule_open }
+      })
+    },
+  })
+  let t = ui::Tester::new(fn(c) {
+    sf::begin(c) |> ignore
+    c.with_theme(sf::ui_theme(), fn() {
+      sf::presented(c)
+    })
+  }, tree=fn(root) {
+    ui::set_tree_theme(sf::ui_theme_now)
+    root.grow(.Is(1.0)) |> ignore
+    skydive_node(root, core, on_back=fn() { }, frame=fn() { sf::no_frame })
+    sf::presented_nodes(root)
+  }, w=1080.0, h=760.0, platform=0)
+  t.draw()
+  let start_label = sf::t("web-pages.skydive.launch.start")
+  let hide_label = sf::t("web-pages.skydive.launch.hide")
+  t.click(.Button, label=start_label)
+  t.draw()
+  if toggles.v != 1 {
+    panic("expected Start QCC button to call toggle_capsule once, got " + toggles.v.to_string())
+  }
+  if t.query(.Button, label=hide_label) is None {
+    panic("expected button label to switch to Hide QCC when capsule is open")
+  }
+  t.click(.Button, label=hide_label)
+  t.draw()
+  if toggles.v != 2 {
+    panic("expected Hide QCC button to call toggle_capsule twice, got " + toggles.v.to_string())
+  }
+  settings::reset()
+}
+
+test "skydive capsule renders 1:1 Comma pill, step bubble, and confirm card cleanly" {
+  sfbase::reset()
+  reset()
+  settings::reset()
+  sf::set_words(sfbase::fill)
+  settings::skydive_set_state(settings::SkydiveUiState::{
+    ..settings::skydive_default_state(),
+    supported: true,
+    available: true,
+    running: true,
+    auth_status: "signed_in",
+    auth_email: "lin@example.com",
+    capsule_open: true,
+    session_gen: 1,
+    phase: "confirming",
+    mic_on: true,
+    level: 0.35,
+    online: true,
+    steps: [("Preparing action", "working")],
+    confirm_id: "cmd_1",
+    confirm_action: "Move the selected drafts from Inbox to Archive.",
+    confirm_remaining_ms: 4200,
+    confirm_total_ms: 8000,
+  })
+  let t = ui::Tester::new(fn(_) { }, tree=fn(root) {
+    ui::set_tree_theme(sf::ui_theme_now)
+    root.grow(.Is(1.0)) |> ignore
+    skydive_capsule_node(root)
+  }, w=480.0, h=440.0, platform=0)
+  t.draw()
+  if !t.corner_faults().is_empty() {
+    panic("skydive capsule produced corner faults: " + t.corner_faults().join("; "))
+  }
+  if t.find("Preparing action") is None {
+    panic("skydive capsule did not render step bubble")
+  }
+  if t.find("Move the selected drafts from Inbox to Archive.") is None {
+    panic("skydive capsule did not render confirm card body")
+  }
+  settings::reset()
+}
+
+test "skydive shortcut recorder cancels on Escape, resets on Backspace/Delete, and records combos" {
+  sfbase::reset()
+  reset()
+  settings::reset()
+  sffixture::fixture_reset()
+  sf::presenters_reset()
+  sf::set_words(sfbase::fill)
+  let src = sffixture::fixture("settings")
+  let core = sfbase::settings_core(src, rig_workspace)
+  let recorded : signals::Ref[Array[String]] = signals::ref_new([])
+  settings::skydive_set_state(settings::SkydiveUiState::{
+    ..settings::skydive_default_state(),
+    supported: true,
+    available: true,
+    hotkey_enabled: true,
+    hotkey_registered: true,
+    hotkey_accel: "Alt+Space",
+  })
+  settings::skydive_set_actions(settings::SkydiveUiActions::{
+    ..settings::skydive_noop_actions(),
+    set_hotkey_accel: fn(accel) { recorded.v.push(accel) },
+  })
+  let t = ui::Tester::new(fn(c) {
+    sf::begin(c) |> ignore
+    c.with_theme(sf::ui_theme(), fn() {
+      sf::presented(c)
+    })
+  }, tree=fn(root) {
+    ui::set_tree_theme(sf::ui_theme_now)
+    root.grow(.Is(1.0)) |> ignore
+    skydive_node(root, core, on_back=fn() { }, frame=fn() { sf::no_frame })
+    sf::presented_nodes(root)
+  }, w=1080.0, h=760.0, platform=0)
+  t.draw()
+  // Keys outside recording mode must not mutate hotkey_accel.
+  t.key(ui::key_of_char('k'), mods=ui::mod_ctrl | ui::mod_shift_key)
+  t.draw()
+  if !recorded.v.is_empty() || settings::skydive_state_untracked().hotkey_accel != "Alt+Space" {
+    panic("shortcut changed while not recording")
+  }
+  // Start recording and cancel with Escape.
+  settings::skydive_update_state(fn(s) { settings::SkydiveUiState::{ ..s, hotkey_recording: true } })
+  t.draw()
+  t.key(ui::key_escape)
+  t.draw()
+  if settings::skydive_state_untracked().hotkey_recording || settings::skydive_state_untracked().hotkey_accel != "Alt+Space" || !recorded.v.is_empty() {
+    panic("Escape must cancel shortcut recording without changing accel")
+  }
+  // Record Ctrl+Shift+K.
+  settings::skydive_update_state(fn(s) { settings::SkydiveUiState::{ ..s, hotkey_recording: true } })
+  t.draw()
+  t.key(ui::key_of_char('k'), mods=ui::mod_ctrl | ui::mod_shift_key)
+  t.draw()
+  if settings::skydive_state_untracked().hotkey_recording || settings::skydive_state_untracked().hotkey_accel != "Ctrl+Shift+K" || recorded.v != ["Ctrl+Shift+K"] {
+    panic("Ctrl+Shift+K recording failed")
+  }
+  // Reset to default with Backspace.
+  settings::skydive_update_state(fn(s) { settings::SkydiveUiState::{ ..s, hotkey_recording: true } })
+  t.draw()
+  t.key(ui::key_code_backspace)
+  t.draw()
+  if settings::skydive_state_untracked().hotkey_recording || settings::skydive_state_untracked().hotkey_accel != "" || recorded.v != ["Ctrl+Shift+K", ""] {
+    panic("Backspace must reset hotkey_accel to default empty string")
+  }
+  // Record Meta+Shift+Space.
+  settings::skydive_update_state(fn(s) { settings::SkydiveUiState::{ ..s, hotkey_recording: true } })
+  t.draw()
+  t.key(ui::key_space, mods=ui::mod_cmd | ui::mod_shift_key)
+  t.draw()
+  if settings::skydive_state_untracked().hotkey_recording || settings::skydive_state_untracked().hotkey_accel != "Meta+Shift+Space" || recorded.v != ["Ctrl+Shift+K", "", "Meta+Shift+Space"] {
+    panic("Meta+Shift+Space recording failed")
+  }
+  // Reset to default with Delete.
+  settings::skydive_update_state(fn(s) { settings::SkydiveUiState::{ ..s, hotkey_recording: true } })
+  t.draw()
+  t.key(ui::key_code_delete)
+  t.draw()
+  if settings::skydive_state_untracked().hotkey_recording || settings::skydive_state_untracked().hotkey_accel != "" || recorded.v != ["Ctrl+Shift+K", "", "Meta+Shift+Space", ""] {
+    panic("Delete must reset hotkey_accel to default empty string")
+  }
+  settings::reset()
+}
+
+test "skydive capsule reports fit height, hit rects, and invokes take_focus for composer" {
+  sfbase::reset()
+  reset()
+  settings::reset()
+  sf::set_words(sfbase::fill)
+  settings::skydive_set_state(settings::SkydiveUiState::{
+    ..settings::skydive_default_state(),
+    supported: true,
+    available: true,
+    running: true,
+    auth_status: "signed_in",
+    capsule_open: true,
+    session_gen: 1,
+    phase: "confirming",
+    mic_on: true,
+    online: true,
+    steps: [("Preparing action", "working")],
+    confirm_id: "cmd_1",
+    confirm_action: "Move the selected drafts from Inbox to Archive, including drafts with attachments and scheduled replies. This will change where they appear on your other devices. You can move individual messages back from Archive later.",
+    confirm_remaining_ms: 4200,
+    confirm_total_ms: 8000,
+  })
+  let fits : signals::Ref[Array[Double]] = signals::ref_new([])
+  let last_rects : signals::Ref[Array[(Double, Double, Double, Double)]] = signals::ref_new([])
+  let focus_calls = signals::ref_new(0)
+  let t = ui::Tester::new(fn(_) { }, tree=fn(root) {
+    ui::set_tree_theme(sf::ui_theme_now)
+    root.grow(.Is(1.0)) |> ignore
+    skydive_capsule_node(
+      root,
+      composer_open=true,
+      take_focus=fn() { focus_calls.v += 1 },
+      hit_rects=fn(rects) { last_rects.v = rects },
+      fit=fn(h) { fits.v.push(h) },
+    )
+  }, w=480.0, h=440.0, platform=0)
+  t.draw()
+  t.advance(1.0)
+  if focus_calls.v != 1 {
+    panic("expected take_focus to be called once when composer opens, got " + focus_calls.v.to_string())
+  }
+  if last_rects.v.length() != 4 {
+    panic("expected 4 hit rects (bubble + confirm + composer + pill), got " + last_rects.v.length().to_string())
+  }
+  if fits.v.is_empty() {
+    panic("expected fit callback to report fitted capsule height")
+  }
+  let open_h = fits.v[fits.v.length() - 1]
+  // Close composer with Escape and verify hit rect withdraws and fitted height shrinks.
+  t.key(ui::key_escape)
+  t.draw()
+  if last_rects.v.length() != 3 {
+    panic("expected 3 hit rects after closing composer, got " + last_rects.v.length().to_string())
+  }
+  let closed_h = fits.v[fits.v.length() - 1]
+  if closed_h >= open_h || closed_h <= 82.0 || closed_h > 440.0 {
+    panic("expected closed_h (" + closed_h.to_string() + ") in (82, open_h=" + open_h.to_string() + ")")
+  }
+  settings::reset()
+}

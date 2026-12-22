@@ -1,0 +1,26 @@
+[package]
+name = "sfskydive_native"
+version = "0.1.0"
+
+[dependencies]
+codec = { workspace = true }
+collections = { workspace = true }
+hostapi = { workspace = true }
+settings = { path = "../settings" }
+skydive_client = { workspace = true }
+ui = { workspace = true }
+
+[targets]
+"src/desktop.pion" = ["macos", "windows"]
+"src/stub.pion" = ["linux", "ios", "android", "wasm"]
+
+[link.macos]
+c_sources = ["native/skydive_secret_apple.m"]
+cc_flags = ["-O2", "-fobjc-arc"]
+frameworks = ["Foundation", "AppKit", "Security"]
+libs = ["pthread"]
+
+[link.windows]
+c_sources = ["native/skydive_secret_win.c"]
+cc_flags = ["-O2", "-D_CRT_SECURE_NO_WARNINGS"]
+libs = ["crypt32", "shell32", "kernel32", "ole32"]
