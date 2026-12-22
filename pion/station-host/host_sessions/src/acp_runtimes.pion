@@ -75,10 +75,12 @@ struct AcpRun {
   // What is taken out of anything said back of it: the station's tools' token, a sign-in key, the runtimes' keys its
   // environment carries.
   secrets : Array[String]
-  // Antigravity CLI: per-process `--log-file` path from launch args, consumer-subscription gate, and whether retries
-  // remain (once retries exhaust with models loaded, `opened` logs and continues rather than hard-failing).
+  // Antigravity CLI: per-process `--log-file` path from launch args, consumer-subscription gate, API-provider auth
+  // method (`gemini-api-key` or `agent-platform`), and whether retries remain (once retries exhaust with models
+  // loaded, `opened` logs and continues rather than hard-failing).
   agy_log : Option[String]
   agy_consumer : Bool
+  agy_auth : Option[String]
   mut agy_retry_experiments : Bool
   // Devin: the key its profile's sign-in left, read once.
   devin_key : Option[String]
@@ -140,15 +142,25 @@ fn AcpRun::of(spec : station_drivers::DriverLaunchSpec, input : RunnerInput) -> 
     _ => []
   }
   let secrets = if input.credential != "" { [input.credential] } else { [] }
-  for name in ["WINDSURF_API_KEY","XAI_API_KEY","GROK_CODE_XAI_API_KEY","KIRO_API_KEY","MISTRAL_API_KEY"] {
+  for name in ["WINDSURF_API_KEY","XAI_API_KEY","GROK_CODE_XAI_API_KEY","KIRO_API_KEY","MISTRAL_API_KEY","GEMINI_API_KEY"] {
     match spec.env_var(name) { Some(v) if v != "" => secrets.push(v); _ => () }
   }
   let agy_log = match spec.runtime { Agy => agy_log_file_from_args(spec.args); _ => None }
   let agy_consumer = match spec.runtime { Agy => agy_log.is_some() && agy_is_consumer_profile(input.profile_home); _ => false }
+  let agy_auth = match spec.runtime {
+    Agy => if spec.env_var("AGY_ADC_AUTH") == Some("1") {
+      Some("agent-platform")
+    } else if spec.env_var("GEMINI_API_KEY").unwrap_or("") != "" {
+      Some("gemini-api-key")
+    } else {
+      None
+    }
+    _ => None
+  }
   let key = match spec.runtime { Devin => devin_key(input.profile_home); _ => None }
   match key { Some(k) => secrets.push(k); None => () }
   let init_model = if spec.runtime is Devin && input.model != "" { station_sessions::devin_fusion_base(input.model) } else { input.model }
-  AcpRun::{runtime:runtime,label:station_drivers::runtime_label(spec.runtime),home:input.profile_home,asked:input.model,effort:input.effort,instructions:input.instructions,meta:meta,opening:opening,header:header,keeps:!(spec.runtime is Grok),secrets:secrets,agy_log:agy_log,agy_consumer:agy_consumer,agy_retry_experiments:false,devin_key:key,options:base_codec::json_null(),model:init_model,context:[0,0],devin_run:"",calls:0,last_call:"",windows:Map::new(),fx_hash:if spec.runtime is Fx || spec.runtime is Vibe || spec.runtime is Acp { station_drivers::fx_instructions_hash(input.instructions) } else { "" },fx_due:false,fx_sid:"",fx_said:false,generic_prompt:false,generic_mcp:base_codec::json_arr([]),data:input.data}
+  AcpRun::{runtime:runtime,label:station_drivers::runtime_label(spec.runtime),home:input.profile_home,asked:input.model,effort:input.effort,instructions:input.instructions,meta:meta,opening:opening,header:header,keeps:!(spec.runtime is Grok),secrets:secrets,agy_log:agy_log,agy_consumer:agy_consumer,agy_auth:agy_auth,agy_retry_experiments:false,devin_key:key,options:base_codec::json_null(),model:init_model,context:[0,0],devin_run:"",calls:0,last_call:"",windows:Map::new(),fx_hash:if spec.runtime is Fx || spec.runtime is Vibe || spec.runtime is Acp { station_drivers::fx_instructions_hash(input.instructions) } else { "" },fx_due:false,fx_sid:"",fx_said:false,generic_prompt:false,generic_mcp:base_codec::json_arr([]),data:input.data}
 }
 
 // The key a Devin profile's sign-in left (devin.ts `devinKey`).
@@ -163,12 +175,35 @@ fn is_acp_runtime(rt : String) -> Bool {
   rt == "agy" || rt == "devin" || rt == "hermes" || rt == "kiro" || rt == "grok" || rt == "fx" || rt == "vibe" || rt == "acp"
 }
 
+// Materializes the private service-account JSON file for a Google Vertex AI `agy` profile before spawn
+// (`station/src/agents/agy.ts` `beginOnce`).
+fn agy_prepare_vertex_key(profile : station_drivers::Profile) -> Result[Unit,String] {
+  if !(profile.access_kind is station_drivers::AccessKind::ApiProvider) || profile.access_provider != Some("google-vertex") {
+    return Ok(())
+  }
+  let key = profile.access_key.trim()
+  if key == "" { return Ok(()) }
+  let sep = if station_sys::os_name() == "win32" { "\\" } else { "/" }
+  let dir = station_drivers::agy_home(profile.home, sep)
+  if !station_sys::mkdir_p(dir) { return Err("cannot create Antigravity CLI home") }
+  let file = station_drivers::vertex_key_file(profile.home, sep)
+  let existing = match station_sys::read_file_strict(file) { Ok(b) => Some(b.to_string()); Err(_) => None }
+  if existing != Some(key) {
+    if !station_sys::write_file_atomic(file, key.to_bytes(), mode=384) {
+      return Err("cannot write Vertex AI credentials")
+    }
+  }
+  Ok(())
+}
+
 // What must be there before the process starts (each driver's `starting`): Devin's configuration, store and folder of
 // the station's rules (given as another workspace directory); Kiro's session-private home with the rules as steering,
-// and on macOS the `HOME` its launch names; the directories where the station keeps their transcripts.
+// and on macOS the `HOME` its launch names; Vertex AI's private key file for Antigravity CLI; the directories where
+// the station keeps their transcripts.
 fn acp_prepare_launch(kind : station_drivers::RuntimeKind, profile : station_drivers::Profile, spec : station_drivers::DriverLaunchSpec, key : String, instructions : String, skills : Option[String]) -> Result[Unit,String] {
   let home = profile.home
   match kind {
+    Agy => agy_prepare_vertex_key(profile)
     Devin => {
       if !station_sys::mkdir_p(home + "/devin/sessions/store") { return Err("cannot create Devin sessions directory") }
       if !station_sys::write_file_atomic(home + "/devin/config.json",station_drivers::DEVIN_CONFIG.to_bytes()) { return Err("cannot write Devin configuration") }
@@ -251,8 +286,21 @@ fn AcpRun::resumable(self : AcpRun, input : RunnerInput, sid : String) -> Bool {
   }
 }
 
+// Whether an ACP `initialize` result advertises `method_id` in `authMethods`.
+fn acp_has_auth_method(result : base_codec::Json, method_id : String) -> Bool {
+  match prop(result, "authMethods") {
+    Arr(methods) => {
+      for m in methods {
+        if field(m, "id") == method_id { return true }
+      }
+      false
+    }
+    _ => false
+  }
+}
+
 // Once initialize is answered (each driver's `initialized`): Hermes Agent's version checked, Devin signed in with the
-// profile's key.
+// profile's key, Antigravity CLI authenticated when using a Gemini API key or Vertex AI profile.
 fn AcpRun::initialized(self : AcpRun, result : base_codec::Json) -> Result[Array[AcpAsk],String] {
   match self.runtime {
     "hermes" => { station_drivers::hermes_version_ok(result)?; Ok([]) }
@@ -261,6 +309,10 @@ fn AcpRun::initialized(self : AcpRun, result : base_codec::Json) -> Result[Array
     "devin" => match self.devin_key {
       Some(key) => Ok([acp_ask("auth","authenticate",base_codec::json_obj([("methodId",base_codec::json_str("devin-browser")),("_meta",base_codec::json_obj([("api_key",base_codec::json_str(key))]))]))])
       None => Ok([])
+    }
+    "agy" => match self.agy_auth {
+      Some(method_id) if acp_has_auth_method(result, method_id) => Ok([acp_ask(acp_new_id("auth"),"authenticate",base_codec::json_obj([("methodId",base_codec::json_str(method_id))]))])
+      _ => Ok([])
     }
     _ => Ok([])
   }

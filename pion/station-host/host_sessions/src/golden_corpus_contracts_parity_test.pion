@@ -328,6 +328,14 @@ test "parity(golden-corpus): pi-setup launch arguments and non-OpenAI gateway su
       supports_dev == gc_jbool(exp, "supportsDeveloperRole"),
       id + ": provider.compat.supportsDeveloperRole mismatch",
     )
+    let supports_store = match prop(compat, "supportsStore") {
+      Bool(b) => b
+      _ => true
+    }
+    debug_assert(
+      supports_store == gc_jbool(exp, "supportsStore"),
+      id + ": provider.compat.supportsStore mismatch",
+    )
   }
   debug_assert(ran == 1, "expected 1 pi-setup case in pi.jsonl")
 }
