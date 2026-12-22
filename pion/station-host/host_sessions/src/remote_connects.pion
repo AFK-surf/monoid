@@ -1138,9 +1138,14 @@ fn handle_connect_event_db(db : sql_db::Db, data : String, here : String, home_w
   match ev_opt {
     None => reconcile_own_notice_from_remote(db, local, prop(request, "event"), prop(request, "described"), now, hub_inbox_key~, hub_relay_key~, hub_dup~)
     Some(ev) => {
+      let peer_forwarded = !from_hub && origin != PLUGIN_ORIGIN && imported.is_none() && !(prop(request, "kept") is Bool(true))
       let desc = if from_hub {
         match remote_connect_of(data,local) { Some((_,known)) => known; None => prop(request,"described") }
-      } else { base_codec::json_null() }
+      } else if peer_forwarded {
+        prop(request, "described")
+      } else {
+        base_codec::json_null()
+      }
       let bind = prop(if from_hub { desc } else { prop(request,"described") },"bind")
       let auto = if ev.kind == "slack-edit" || ev.explicit_runtime != "" || ev.explicit_model != "" || imported.is_some() {
         None
