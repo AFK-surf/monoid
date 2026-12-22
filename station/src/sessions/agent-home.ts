@@ -23,7 +23,9 @@ export const agentHomePaths = (agentHome: string): [string, string] => [join(age
 /// yet (`workspaceAgentHome` makes it). A session is given its workspace's; the station shares the home workspace's
 /// skills only (share/index.ts).
 export function workspaceAgentHomePath(agentHome: string, ws: string | null, home: string | null): string {
-  if (ws === null || home === null || ws === home) return agentHome;
+  if (ws === null) return agentHome;
+  if (home === null) throw new Error("station not enrolled");
+  if (ws === home) return agentHome;
   if (!/^[0-9A-Za-z_-]{1,128}$/.test(ws)) throw new Error(`not a workspace id: ${JSON.stringify(ws)}`);
   return join(agentHome, "workspaces", ws);
 }

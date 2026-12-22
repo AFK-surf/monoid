@@ -64,7 +64,7 @@ test "phase3 memory-sync-history: skills restored from backup propagate via rec_
   debug_assert(!rec_descends(r_del, r_restored), "older tombstone cannot re-delete restored skill")
 
   // Persist Kept state to disk and reload (simulating station restart): ancestry & clock survive intact.
-  let kept = Kept::{ clock: 300L, files: Map::new(), dir: Some("") }
+  let kept = Kept::{ clock: 300L, files: Map::new(), dir: KeptDir::At("") }
   kept.files.set("skills/restored/SKILL.md", r_restored)
   let state_path = root + "/state.json"
   debug_assert(station_sys::write_file_atomic(state_path, base_codec::json_stringify(kept.to_json()).to_bytes()), "save kept state")
