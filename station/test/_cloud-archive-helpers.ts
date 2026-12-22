@@ -19,7 +19,7 @@ export type Opts = { s3?: boolean; includeAttachments?: boolean; includeTranscri
 export function rig(o: Opts = {}, clock?: ReturnType<typeof testClock>["clock"]) {
   let r!: Rig;
   const cold = new ColdRooms(() => r.hub);
-  r = new Rig({ cold, ...(clock ? { clock } : {}) });
+  r = new Rig({ cold, workspaces: ["ws"], ...(clock ? { clock } : {}) });
   const bucket = new Bucket();
   let now = 0;
   const cloudOf = (c: { origin?: string; formerly?: string[]; bucket?: string; diskLow?: () => boolean; most?: { check?: number; seal?: number; evict?: number; evictEveryMs?: number; diskLowEvict?: number; diskLowEvictEveryMs?: number } } = {}) => {

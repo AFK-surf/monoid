@@ -55,7 +55,7 @@ type Station = {
 function workspace(o: { more?: Json[] } = {}): { h: Station; s: Station; close(): Promise<void> } {
   const stations = new Map<string, Station>();
   const make = (id: string): Station => {
-    const rig = new Rig({ place: { workspace: "ws", station: id } });
+    const rig = new Rig({ place: { workspace: "ws", station: id }, workspaces: ["ws"] });
     const station = { rig, up: true } as Station;
     station.threads = new FeishuThreads(join(rig.dir, "feishu-threads.json"));
     station.paused = new Set();
@@ -943,7 +943,7 @@ function multiWorkspace(loads: Record<string, () => Promise<Json> | Json>) {
   ];
   const stations = new Map<string, Station>();
   const make = (id: string): Station => {
-    const rig = new Rig({ place: { workspace: "ws", station: id } });
+    const rig = new Rig({ place: { workspace: "ws", station: id }, workspaces: ["ws"] });
     const station = { rig, up: true } as Station;
     const wire = () => {
       const bus = new PeerBus({ sleep: async () => {} });

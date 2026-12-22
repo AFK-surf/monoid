@@ -45,7 +45,7 @@ function makeCluster(specs: { id: string; name: string; profiles: Json[]; descri
   const roster = specs.map((s) => ({ id: s.id, name: s.name }));
 
   for (const spec of specs) {
-    const rig = new Rig({ place: { workspace: "ws1", station: spec.id } });
+    const rig = new Rig({ place: { workspace: "ws1", station: spec.id }, workspaces: ["ws1"] });
     rig.raw.profiles = spec.profiles;
     const node = {
       id: spec.id,
