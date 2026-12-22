@@ -95,6 +95,7 @@ export const COMMON_SHAPES: Record<string, Shape> = {
     ["screen", opt("String"), { doc: "For `screen`: the screen's id on the station (`/w/<workspace>/s/<station>/screen/<id>`)." }],
     ["terminal", opt("String"), { doc: "For `terminal`: the terminal's id on the station (`/w/<workspace>/s/<station>/terminal/<id>`)." }],
     ["login", opt("String"), { doc: "For `login`: the login's id on the station (`/w/<workspace>/s/<station>/login/<id>`), its card on the station's page." }],
+    ["path", opt("String"), { doc: "For a service named by an address of its own machine (`http://localhost:<port>/x` tapped in a chat): the path its page opens at." }],
   ], { doc: "What one of still.fail's links opens in the app (`link.parse`): `invite` (`token`), a chat's page (`chat`), or an\nitem (`item`: its `session`, and `service` its web service), each maybe with `history`, one of its agents' execution\nhistory (at `entry`); `history` alone (`?history=…`): that history in the chat the link is in; `service`, a station's web\nservice on its own (`/w/<workspace>/s/<station>/services/<job>`); `screen`, one of a station's screens\n; `login`, a login an agent started. The call answers\nnull for any other link." }),
   ListNote: struct([
     ["reading", "bool"],

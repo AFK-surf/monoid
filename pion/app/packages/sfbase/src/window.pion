@@ -457,11 +457,13 @@ fn windows_here_changed() -> Unit {
 
 ///|
 fn window_page_owner(p : Page) -> String {
-  // (a screen's and a chat's: their workspace's owner, by their station; a page of the open web's: the account it
+  // (a screen's, a chat's and a web service's: their workspace's owner, by their station; a page of the open web's: the account it
   // was opened for)
   let station = match p {
     Page::Screen(at) => at.station
     .Chat(r) => r.station
+    .Service(station, _) => station
+    .SideTab(f) if f.tab.starts_with("service:") => f.chat.station
     .WebPage(at) => return at.owner
     _ => return account_principal_now()
   }
@@ -487,9 +489,10 @@ fn windows_here_told(p : Page, wid : Int) -> Unit {
 }
 
 ///|
-/// Window `wid` of this run shows `p` no more: a chat's tab taken out of tab_windows.
-fn windows_here_untold(p : Page, wid : Int) -> Unit {
-  match (p, window_key(p)) {
+/// Window `wid` of this run, opened under `owner`, shows `p` no more: a chat's tab taken out of tab_windows, by the key it
+/// was told under (the account of now may be another as its own leaves).
+fn windows_here_untold(p : Page, wid : Int, owner : String) -> Unit {
+  match (p, window_key_for_owner(p, owner)) {
     (SideTab(_), Some(key)) if tab_windows.get(key) == Some(wid) => tab_windows.remove(key, loc="src/sfbase/window.pion@stillfail")
     _ => ()
   }
@@ -544,7 +547,7 @@ pub fn window_gives_back(wid : Int, told? : Bool) -> Unit {
   guard collections::ordered_map_get_mapkey(windows_here_show, wid) is Some(p) else { return }
   let owner = collections::opt_unwrap_or_else(collections::ordered_map_get_mapkey(windows_here_owner, wid), fn() { window_page_owner(p) })
   windows_here_remove(wid)
-  windows_here_untold(p, wid)
+  windows_here_untold(p, wid, owner)
   match window_key_for_owner(p, owner) {
     Some(key) if collections::ordered_map_get_mapkey(windows_open, key) is Some(.Here(w)) && w == wid => windows_open.remove(key)
     _ => ()
@@ -797,11 +800,11 @@ pub fn lone_page_replace(next : Page) -> Unit {
     lone_shown.v.set(Some(next))
     return
   }
+  let prev_owner = collections::ordered_map_get_mapkey(windows_here_owner, wid).unwrap_or("")
   match collections::ordered_map_get_mapkey(windows_here_show, wid) {
-    Some(p) => windows_here_untold(p, wid)
+    Some(p) => windows_here_untold(p, wid, prev_owner)
     Option::None => ()
   }
-  let prev_owner = collections::ordered_map_get_mapkey(windows_here_owner, wid).unwrap_or("")
   windows_here_set(wid, next, owner=window_page_owner(next))
   windows_here_told(next, wid)
   match collections::opt_bind(was, fn(w) { window_key_for_owner(w, prev_owner) }) {
@@ -899,7 +902,7 @@ fn window_here_gone(wid : Int) -> Unit {
   guard collections::ordered_map_get_mapkey(windows_here_show, wid) is Some(p) else { return }
   let owner = collections::opt_unwrap_or_else(collections::ordered_map_get_mapkey(windows_here_owner, wid), fn() { window_page_owner(p) })
   windows_here_remove(wid)
-  windows_here_untold(p, wid)
+  windows_here_untold(p, wid, owner)
   match window_key_for_owner(p, owner) {
     Some(key) if collections::ordered_map_get_mapkey(windows_open, key) is Some(.Here(w)) && w == wid => windows_open.remove(key)
     _ => ()
@@ -981,6 +984,28 @@ pub fn window_showing(p : Page) -> Option[Int] {
   match collections::ordered_map_get_mapkey(windows_open, key) {
     Some(.Here(wid)) if collections::ordered_map_contains_mapkey(windows_here_show, wid) => Some(wid)
     _ => Option::None
+  }
+}
+
+///|
+/// Each window of this run beside its first that shows a web service, alone or as its chat's tab, whose station `whose`
+/// says is no longer to be read here: closed, whether or not its page
+/// was made yet. Told by what each window shows, never looked for by its key, which names the account of now.
+pub fn service_windows_close(whose : (String) -> Bool) -> Unit {
+  let gone : Array[Int] = []
+  for wid in windows_here_show.keys() {
+    let station = match windows_here_show.get(wid) {
+      Some(.Service(station, _)) => station
+      Some(.SideTab(f)) if f.tab.starts_with("service:") => f.chat.station
+      _ => continue
+    }
+    if whose(station) {
+      gone.push(wid)
+    }
+  }
+  for wid in gone {
+    window_gives_back(wid)
+    ui::window_close_here(wid)
   }
 }
 

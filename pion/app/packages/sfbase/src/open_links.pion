@@ -44,6 +44,8 @@ pub struct LinkTarget {
   pub message : Option[Double]
   pub screen : String
   pub login : String
+  /// Where a service named by an address of its own machine opens (local_page_link).
+  pub path : String
 }
 
 ///|
@@ -76,6 +78,7 @@ pub fn link_target(v : codec::Json) -> LinkTarget {
       }
     },
     login: settings::text(j, "login"),
+    path: settings::text(j, "path"),
   }
 }
 
@@ -181,7 +184,8 @@ fn notice_wait_for(t : LinkTarget, at : Option[Double], claimed : Option[Bool]) 
 ///|
 /// Opens one of still.fail's links (AppState.openLink): what the core says it opens (`link.parse`), else `or_else`.
 /// `outside`: a link from outside the app; `notice`: one a notification opened; `at`: the message it is about.
-pub fn open_link_in(src : Source, url : String, outside? : Bool, at? : Option[Double], notice? : Bool, or_else? : () -> Unit, from_chat~ : Bool = false) -> Unit {
+pub fn open_link_in(src : Source, url : String, outside? : Bool, at? : Option[Double], notice? : Bool, or_else? : () -> Unit, from_chat~ : Bool = false, chat? : Option[ChatRef]) -> Unit {
+  let chat = chat.unwrap_or(None)
   let outside = match outside { Some(v) => v, None => false }
   let at = match at { Some(v) => v, None => Option::None }
   let notice = match notice { Some(v) => v, None => false }
@@ -190,7 +194,15 @@ pub fn open_link_in(src : Source, url : String, outside? : Bool, at? : Option[Do
   // Only the synchronous outside-notice callback can take responsibility for showing a window.
   let claimed = notice && outside && notice_windows_here() && hostapi::notice_claim()
   let parse = fn() {
-    let params = codec::Json::Object(collections::ordered_map_from_array([("url", codec::Json::String(url))]))
+    let asked : Array[(String, codec::Json)] = [("url", codec::Json::String(url))]
+    match chat {
+      Some(r) => {
+        asked.push(("station", codec::Json::String(r.station)))
+        asked.push(("session", codec::Json::String(r.session)))
+      }
+      None => ()
+    }
+    let params = codec::Json::Object(collections::ordered_map_from_array(asked))
     let parsed = fn(r : Result[codec::Json, codec::Json]) {
       match r {
         Ok(t) if (match t { .Object(_) => true, _ => false }) => {
@@ -233,6 +245,9 @@ pub fn open_target(src : Source, t : LinkTarget, outside : Bool, at : Option[Dou
   let notice = match notice { Some(x) => x, None => false }
 
   let at = match at { Some(_) => at; Option::None => t.message }
+  if t.service != "" && t.path != "" {
+    service_opens_at(t.workspace + "/" + t.station, t.service, t.path)
+  }
   // Opening a chat from a notification keeps it in the Notification Center when `inbox` is ON,
   // even if another device already marked it read before this click.
   let keep_params : Option[codec::Json] = if notice && t.workspace != "" && t.station != "" && t.service == "" && target_chat(t) is Some(r) &&
@@ -847,8 +862,10 @@ pub fn open_slack(app : String, web : String) -> Bool {
 /// A link tapped in a message (AppState.openLink): one of still.fail's opens here as the core
 /// says (open_link_in); any other a page of the open web in the app's browser, or the system's (its browser, or the
 /// app that takes it: open_web_link), said when nothing took it, any it refuses said so; one of a scheme that runs or
-/// reads something here (web_scheme_refused) never even asked of the core.
-pub fn open_link(href : String) -> Unit {
+/// reads something here (web_scheme_refused) never even asked of the core. An address of the machine itself
+/// (local_page_link) is that of the station of `chat`, the chat it is tapped in (else the one in view), where its agent
+/// runs: opened as that station's service; tapped in no chat, or in one that cannot be read, the system's.
+pub fn open_link(href : String, chat? : ChatRef) -> Unit {
   if web_scheme_refused(href) {
     toast_later(sf::t("web-pages.webPage.refused"))
     return
@@ -858,9 +875,35 @@ pub fn open_link(href : String) -> Unit {
   let tap = web_tap_now()
   let elsewhere = fn() { open_web_link(href, tap) }
   match link_src.v {
-    Some(src) => open_link_in(src, href, or_else=elsewhere, from_chat=chat_display())
+    Some(src) => open_link_in(src, href, or_else=elsewhere, from_chat=chat_display(), chat=if local_page_link(href) { if chat is Some(_) { chat } else { chat_in_view() } } else { None })
     Option::None => elsewhere()
   }
+}
+
+///|
+/// The chat in view: the one a window of its own shows, else the one on top.
+fn chat_in_view() -> Option[ChatRef] {
+  if chat_display() && window_here_page(display_in.v) is Some(.Chat(r)) {
+    return Some(r)
+  }
+  match app.nav.top() {
+    .Chat(r) => Some(r)
+    _ => None
+  }
+}
+
+///|
+/// Whether `href` is a plain-http address of the machine it is said on (`http://localhost:5173/x`): in a chat's words
+/// the machine its agent runs on, never the device it is read on. (Which port, and whose, is the core's to say:
+/// `link.parse`.)
+pub fn local_page_link(href : String) -> Bool {
+  let s = utf16::to_lower(href.trim())
+  // (one with a user in it none, as the core has it: its host is what is after the @)
+  if !s.starts_with("http://") || web_host(s).contains("@") {
+    return false
+  }
+  let host = web_host_name(s)
+  host == "localhost" || host == "127.0.0.1" || host == "0.0.0.0" || host == "[::1]"
 }
 
 ///|

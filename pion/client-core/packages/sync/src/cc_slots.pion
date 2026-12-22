@@ -50,7 +50,11 @@ pub fn ClientCore::leave_shared_auth(self : ClientCore) -> Unit {
 pub fn ClientCore::call_workspace(self : ClientCore, name : String, params : base_codec::Json) -> Option[String] {
   if name == "link.parse" {
     return match ca_str(params, "url") {
-      Some(url) => views::link_target_workspace(url, self.cloud_origin)
+      // (an address of the machine itself: the workspace of the chat it was tapped in, `cc_local_page.pion`)
+      Some(url) => match (views::link_target_workspace(url, self.cloud_origin), ca_str(params, "station")) {
+        (None, Some(st)) if local_page_of(url).is_some() => Some(ca_of_address(st))
+        (ws, _) => ws
+      }
       None => None
     }
   }

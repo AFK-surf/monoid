@@ -133,7 +133,7 @@ pub fn activity_open(src : Source, dest : Option[(String, String)]) -> Unit {
     if station == "" || session == "" { return toast_later(sf::t("web-main.island.gone")) }
     let target = LinkTarget::{
       opens: "chat", token: "", workspace: settings::workspace_of(station), station: settings::station_name(station),
-      chat: session, session: "", service: "", history: "", entry: None, message: None, screen: "", login: "",
+      chat: session, session: "", service: "", history: "", entry: None, message: None, screen: "", login: "", path: "",
     }
     if open_target(src, target, true, None, notice=true) {
       activity_send(settings::obj([("action", settings::str("opened")), ("id", settings::str(id))]).stringify())
