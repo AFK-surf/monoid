@@ -58,15 +58,56 @@ fn resolve_chat_opener(db : sql_db::Db, session : String, fallback_created_by : 
   }
 }
 
-fn create_chat(w : World, db : sql_db::Db, data : String, session : String, args : base_codec::Json, made~ : Array[String] = [], fixed_id~ : Option[String] = None, staged_attachments~ : Option[String] = None, told~ : Array[base_codec::Json] = []) -> Result[String,sql_db::SqlError] {
+fn pick_new_chat_profile(
+  w : World,
+  db : sql_db::Db,
+  owner : TurnOwner,
+  cfg : base_codec::Json,
+  ws : String,
+  home : String,
+  runtime : String,
+  model : Option[String],
+  speed : String,
+  now_ms : Int64,
+) -> Result[station_drivers::Profile,sql_db::SqlError] {
+  let sp = speed.trim()
+  let want_uf = sp == "ultrafast" && runtime == "codex"
+  // Leave non-codex ultrafast and unsupported speeds to `set_created_chat_options` so it reports the runtime-specific refusal.
+  let route_speed = if (runtime == "codex" && sp != "") || (runtime == "claude" && sp != "" && sp != "ultrafast") { sp } else { "" }
+  let ws_opt = optional(ws)
+  let home_opt = optional(home)
+  match select_profile_with_config(Some(w),db,owner,cfg,home_opt,now_ms,runtime,model,ws_opt,[],[],false,new_chat=true,require_ultrafast=want_uf,speed=route_speed,serving_first=true) {
+    Ok(p) => Ok(p)
+    Err(_) => match select_profile_with_config(Some(w),db,owner,cfg,home_opt,now_ms,runtime,model,ws_opt,[],[],false,allow_unhealthy_fallback=true,require_ultrafast=want_uf,speed=route_speed,serving_first=true) {
+      Ok(p) => Ok(p)
+      Err(_) => match select_profile_with_config(Some(w),db,owner,cfg,home_opt,now_ms,runtime,model,ws_opt,[],[],false,allow_unhealthy_fallback=true,require_ultrafast=want_uf,speed=route_speed,failed_too=true,serving_first=true) {
+        Ok(p) => Ok(p)
+        Err(e) => Err(reject(e))
+      }
+    }
+  }
+}
+
+fn create_chat(w : World, db : sql_db::Db, data : String, session : String, args : base_codec::Json, made~ : Array[String] = [], fixed_id~ : Option[String] = None, staged_attachments~ : Option[String] = None, told~ : Array[base_codec::Json] = [], owner~ : Option[TurnOwner] = None) -> Result[String,sql_db::SqlError] {
   let now = clock_now_ms(w)
   let lang = host_upkeep::config_lang(w,data)
   let cloud = disk_json(w,data+"/mesh/cloud.json").unwrap_or(base_codec::json_null())
-  let cfg = disk_json(w,data+"/config.json").unwrap_or(base_codec::json_null())
+  let cfg_res = failover_disk_json(Some(w),data+"/config.json")
+  match owner { Some(o) => o.borrow.drain_placed_statuses(w, db); None => () }
+  let cfg = cfg_res.unwrap_or(base_codec::json_null())
   let statuses = statuses_kept(db)
+  let speed = field(args,"speed")
   create_chat_in_db(db,data,session,args,now,lang,cloud,
     fn(name : String, ws : Option[String]) -> Option[base_codec::Json] { find_preset_by_name_or_id(w,data,name,ws=ws) },
-    fn(ws : String, home : String, rt : String, mod : Option[String]) -> Result[station_drivers::Profile,sql_db::SqlError] { peer_profile(w,db,data,ws,home,rt,mod,"") },
+    fn(ws : String, home : String, rt : String, mod : Option[String]) -> Result[station_drivers::Profile,sql_db::SqlError] {
+      match (owner, rt != "acp") {
+        (Some(o), true) => match cfg_res {
+          Ok(c) => pick_new_chat_profile(w,db,o,c,ws,home,rt,mod,speed,now)
+          Err(e) => Err(reject(e))
+        }
+        _ => peer_profile(w,db,data,ws,home,rt,mod,"")
+      }
+    },
     fn(wd : String) -> Bool { fs_mkdir_p(w,wd) },
     cfg=cfg,
     statuses=statuses,

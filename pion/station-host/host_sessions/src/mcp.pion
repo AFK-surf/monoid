@@ -678,7 +678,7 @@ fn mcp_dispatch_tool_call(w : World, workers : Scope, stop : host_runtime::Cance
               Ok(_) => {
                 let made : Array[String] = []
                 let told : Array[base_codec::Json] = []
-                let r = create_chat(w,db,owner.data,session,coerced,made~,told~)
+                let r = create_chat(w,db,owner.data,session,coerced,made~,told~,owner=Some(owner))
                 if r is Ok(_) {
                   told_rows(owner,told)
                   for k in made { chat_made(owner,k,clock_now_ms(w)) }
