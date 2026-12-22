@@ -101,10 +101,10 @@ pub fn is_run_attempt_key(key : String) -> Bool {
 pub fn kind_of(key : String) -> Option[String] {
   let parts = key.split("-")
   let n = parts.length()
-  if key.starts_with("pion-ui-cas-") {
-    // pion-ui-cas-<slot>-<os>-v<N>-<40/64-hex pion_sha>-<rolling suffix>:
-    // strip trailing lockfile/content hashes and date/run buckets after `v<N>-<pion_sha>` so lockfile
-    // changes supersede on the same ref and `family_of` can retire older `v<N>` / `pion_sha` variants.
+  if key.starts_with("pion-ui-cas-") || key.starts_with("pion-ui-reach-") {
+    // pion-ui-{cas,reach}-<slot>-<os>-v<N>-<40/64-hex pion_sha>-<rolling suffix>:
+    // strip trailing lockfile/content/pionc/commit hashes and date/run buckets after `v<N>-<pion_sha>` so rolling
+    // snapshots supersede on the same ref and `family_of` can retire older `v<N>` / `pion_sha` variants.
     let mut i = n - 3
     while i >= 3 {
       if is_version_tag(parts[i]) && is_long_hex(parts[i + 1]) {
@@ -490,7 +490,8 @@ pub fn is_monotonic_variant(kind : String) -> Bool {
   let parts = kind.split("-")
   let n = parts.length()
   (kind.starts_with("pion-cas-") && n >= 5 && is_version_tag(parts[2]) && is_long_hex(parts[n - 1])) ||
-  (kind.starts_with("pion-ui-cas-") && n >= 6 && is_long_hex(parts[n - 1]) && is_version_tag(parts[n - 2])) ||
+  ((kind.starts_with("pion-ui-cas-") || kind.starts_with("pion-ui-reach-")) && n >= 6 && is_long_hex(parts[n - 1]) &&
+    is_version_tag(parts[n - 2])) ||
   is_native_cargo(parts) ||
   is_native_cargo_reg(parts) ||
   is_native_zig_cache(parts)
@@ -522,7 +523,8 @@ pub fn family_of(key : String) -> Option[(String, Bool)] {
   if k.starts_with("pion-cas-") && n >= 5 && is_version_tag(parts[2]) && is_long_hex(parts[n - 1]) {
     return Some(("pion-cas-" + joined(parts, 3, n - 1), true))
   }
-  if k.starts_with("pion-ui-cas-") && n >= 6 && is_long_hex(parts[n - 1]) && is_version_tag(parts[n - 2]) {
+  if (k.starts_with("pion-ui-cas-") || k.starts_with("pion-ui-reach-")) && n >= 6 && is_long_hex(parts[n - 1]) &&
+  is_version_tag(parts[n - 2]) {
     return Some((joined(parts, 0, n - 2), true))
   }
   if (k.starts_with("pion-ui-toolchain-") || k.starts_with("pion-station-toolchain-")) && n >= 5 &&
