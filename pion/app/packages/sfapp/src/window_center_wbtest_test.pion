@@ -131,7 +131,7 @@ test "notification center: its last page says how many are left and leads there;
   if !cw_finds(t, wid, sf::t("web-main.attention.center.endLeft", args=[("n", "3")])) { panic("left said as " + cw_listed(cw_words(t, wid))) }
   let (t, _, wid) = wn_open()
   for _ in 0..<4 { wn_press(t, wid, sf::t("web-main.attention.snoozeNow.1h")) }
-  if !wn_ended(t, wid) || !cw_finds(t, wid, sf::t("web-main.attention.center.end")) || cw_finds(t, wid, sf::t("web-main.attention.center.goWaits")) || cw_rect_of(t, wid, wn_prev()) is Some(_) {
+  if !wn_ended(t, wid) || !cw_finds(t, wid, sf::t("web-main.attention.center.endLater")) || cw_finds(t, wid, sf::t("web-main.attention.center.goWaits")) || cw_rect_of(t, wid, wn_prev()) is Some(_) {
     panic("none left said as " + cw_listed(cw_words(t, wid)))
   }
 }
@@ -149,7 +149,7 @@ test "notification center: the inbox turned off with the window open leaves a ch
 }
 
 ///|
-test "notification center: an approval still open is answered over its last page, left open the next press goes on to the chats" {
+test "notification center: an approval still open is listed on its last page and answered over it" {
   let (t, _, wid) = wn_open(asks=true)
   let open = fn() {
     let on = signals::ref_new(false)
@@ -157,13 +157,29 @@ test "notification center: an approval still open is answered over its last page
     on.v
   }
   for _ in 0..<4 { wn_press(t, wid, wn_next()) }
-  wn_press(t, wid, sf::t("web-main.attention.center.goWaits"))
+  wn_press(t, wid, "lin 的 iPad 等你批准")
   if !open() || !wn_ended(t, wid) { panic("its sheet not over the page") }
   t.in_window(wid, fn() { t.key(ui::key_escape) |> ignore })
   t.run_for(ui::move_most_ms)
   if open() { panic("its sheet stays") }
   wn_press(t, wid, sf::t("web-main.attention.center.goWaits"))
   if wn_ended(t, wid) || wn_chat(wid) != "s-c1" { panic("then led to " + wn_chat(wid)) }
+}
+
+///|
+test "notification center: what waits is answered on its last page, the next taking its place, what came of it said there; put off there, undone in its row" {
+  let (t, _, wid) = wn_open()
+  for _ in 0..<4 { wn_press(t, wid, wn_next()) }
+  wn_press(t, wid, sf::t("web-main.attention.snoozeNow.1h"))
+  wn_press(t, wid, sf::t("web-main.attention.snoozeNow.1h"))
+  if !cw_finds(t, wid, sf::t("web-main.attention.center.endLeft", args=[("n", "1")])) { panic("two put off: " + cw_listed(cw_words(t, wid))) }
+  if cw_finds(t, wid, sf::t("web-main.attention.snoozedFor.1h")) { panic("said again beside its row") }
+  wn_press(t, wid, "先不合")
+  if !wn_ended(t, wid) || !cw_finds(t, wid, sf::t("web-main.attention.center.end")) || !cw_finds(t, wid, "先不合") || cw_finds(t, wid, "按方案 A") {
+    panic("answered said as " + cw_listed(cw_words(t, wid)))
+  }
+  wn_press(t, wid, sf::t("android-chat.archived.undo"))
+  if !wn_ended(t, wid) || !cw_finds(t, wid, sf::t("web-main.attention.center.endLeft", args=[("n", "1")])) { panic("undone said as " + cw_listed(cw_words(t, wid))) }
 }
 
 ///|

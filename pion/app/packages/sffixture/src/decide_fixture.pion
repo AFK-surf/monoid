@@ -931,6 +931,8 @@ pub fn fix_triage_phase2_marks(
     ])
     if session != "" { m.set("session", codec::Json::String(session)) }
     if seq > 0.0 { m.set("seq", n(seq)) }
+    // (its card's answers, as the core says a plain card's)
+    if session == "s-w1" { m.set("options", codec::Json::Array([codec::Json::String("按方案 A"), codec::Json::String("先不合")])) }
     codec::Json::Object(m)
   }
   let raw_ws1 : Array[codec::Json] = [

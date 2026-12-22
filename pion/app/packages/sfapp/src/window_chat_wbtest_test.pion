@@ -881,7 +881,7 @@ fn cw_rect_of(t : ui::Tester, wid : Int, label : String) -> Option[(Double, Doub
 }
 
 ///|
-test "大屏, 待处理 on: the notification center's bar [上一条 | 下一条] as high as its [取消置顶 | 更多] beside it, every key the bar's side and on one line, in Comma's look and still.fail's" {
+test "大屏, 待处理 on: the notification center's bar [上一条 | 下一条] at its start as high as its [更多] at its end, 取消置顶 in that alone, every key the bar's side and on one line, in Comma's look and still.fail's" {
   for comma in [true, false] {
     // (待处理 on, and Comma's look where said, as the prefs say them)
     new_run()
@@ -913,9 +913,9 @@ test "大屏, 待处理 on: the notification center's bar [上一条 | 下一条
     let keys = [
       ("prev", cw_rect_of(t, wid, sf::t("web-main.attention.prev"))),
       ("next", cw_rect_of(t, wid, sf::t("web-main.attention.next"))),
-      ("pin", cw_rect_of(t, wid, sf::t("web-pages.chatWindow.unpin"))),
       ("more", cw_rect_of(t, wid, sf::t("common.more"))),
     ]
+    if cw_rect_of(t, wid, sf::t("web-pages.chatWindow.unpin")) is Some(_) { panic("\{at}: a pin beside its few keys") }
     let side = if comma { 28.0 } else { 32.0 }
     let group_h = if comma { 32.0 } else { 36.0 }
     let tokens : signals::Ref[(Double, Double)] = signals::ref_new((0.0, 0.0))
@@ -934,14 +934,14 @@ test "大屏, 待处理 on: the notification center's bar [上一条 | 下一条
       if !(h == side) { panic("\{at}: \{keys[i].0} \{h} high, not \{side}") }
       if !((y + h / 2.0 - mid).abs() < 0.01) { panic("\{at}: \{keys[i].0}'s middle at \{y + h / 2.0}, not \{mid}") }
     }
-    // (each group's ground: from its first key's start (the first's: from where it says it stands), its keys' pad in, the
+    // (each group's ground: from its first key's start, its keys' pad in, the
     // bar's group high)
     let grounds : signals::Ref[Array[Array[Double]]] = signals::ref_new([])
     t.in_window(wid, fn() { grounds.v = t.drawn_instances() })
     for first in [rects[0], rects[2]] {
       let (fx, fy, _, _) = first
       let g = collections::arr_filter(grounds.v, fn(a) {
-        a.length() > 4 && (if first == rects[0] { a[0] < fx - 20.0 && a[0] + a[2] > fx + side } else { (a[0] - (fx - sf::bar_group_pad)).abs() < 0.5 }) && a[2] < 200.0 && (a[1] - (fy - sf::bar_group_pad)).abs() < 0.5 && (a[3] - group_h).abs() < 0.01
+        a.length() > 4 && (a[0] - (fx - sf::bar_group_pad)).abs() < 0.5 && a[2] < 200.0 && (a[1] - (fy - sf::bar_group_pad)).abs() < 0.5 && (a[3] - group_h).abs() < 0.01
       })
       if g.length() == 0 { panic("\{at}: no group \{group_h} high round the key at \{fx},\{fy}") }
     }

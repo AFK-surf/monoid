@@ -96,15 +96,22 @@ fn attention_snooze_words(span : String) -> String {
 }
 
 ///|
-/// Row `i` put off for `span` at once, the next press's too; the toast that says so has 撤销 (`undone` then done).
-fn attention_snooze_for(src : sfbase::Source, i : codec::Json, span : String, undone? : () -> Unit) -> Unit {
+/// When what is put off now for `span` is back.
+fn attention_snooze_until(src : sfbase::Source, span : String) -> Double {
+  attention_snooze_presets((src.now)())[collections::arr_search(attention_spans, span).unwrap_or(0)].1
+}
+
+///|
+/// Row `i` put off for `span` at once, the next press's too; the toast that says so has 撤销 (`undone` then done), none
+/// where its place says it (`told` false).
+fn attention_snooze_for(src : sfbase::Source, i : codec::Json, span : String, told? : Bool, undone? : () -> Unit) -> Unit {
   let ws = settings::text(Some(i), "workspace")
-  let at = collections::arr_search(attention_spans, span).unwrap_or(0)
-  let until = attention_snooze_presets((src.now)())[at].1
+  let until = attention_snooze_until(src, span)
   if span != signals::untracked(fn() { attention_snooze_span(src) }) {
     settings::set_pref_with(src.call, fn(words) { sfbase::toast_later(words) }, "snoozeFor", span)
   }
   attention_snooze_item(src, ws, i, until)
+  if !told.unwrap_or(true) { return }
   sfbase::toast_later(sf::t(match span {
     "3h" => "web-main.attention.snoozedFor.3h"
     "tomorrow" => "web-main.attention.snoozedFor.tomorrow"

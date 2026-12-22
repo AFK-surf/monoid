@@ -3781,9 +3781,13 @@ let words_keys : String =
 "web-main.attention.ago.now\u{1e}" +
 "web-main.attention.alertOne\u{1e}" +
 "web-main.attention.archive\u{1e}" +
+"web-main.attention.center.backAt\u{1e}" +
 "web-main.attention.center.end\u{1e}" +
+"web-main.attention.center.endLater\u{1e}" +
 "web-main.attention.center.endLeft\u{1e}" +
 "web-main.attention.center.goWaits\u{1e}" +
+"web-main.attention.center.handled\u{1e}" +
+"web-main.attention.center.later\u{1e}" +
 "web-main.attention.clear\u{1e}" +
 "web-main.attention.clearNote\u{1e}" +
 "web-main.attention.clearRead\u{1e}" +
@@ -9202,9 +9206,13 @@ let en_packed : String =
 "now\u{1e}" +
 "Went wrong\u{1e}" +
 "Archive\u{1e}" +
-"All caught up\u{1e}" +
-"That’s all of them. Still open: {n}\u{1e}" +
+"Back at {time}\u{1e}" +
+"All done\u{1e}" +
+"All snoozed\u{1e}" +
+"{n} waiting for you\u{1e}" +
 "Go through them\u{1e}" +
+"Done\u{1e}" +
+"Coming back later\u{1e}" +
 "All caught up\u{1e}" +
 "New items will show up here\u{1e}" +
 "Clear read\u{1e}" +
@@ -14611,9 +14619,13 @@ let ja_packed : String =
 "たった今\u{1e}" +
 "エラー\u{1e}" +
 "アーカイブ\u{1e}" +
-"すべて確認しました\u{1e}" +
-"最後まで見ました。未対応 {n} 件\u{1e}" +
+"{time} に戻る\u{1e}" +
+"すべて対応しました\u{1e}" +
+"すべて後回しにしました\u{1e}" +
+"{n} 件が対応待ちです\u{1e}" +
 "対応する\u{1e}" +
+"対応済み\u{1e}" +
+"あとで戻る\u{1e}" +
 "すべて対応済みです\u{1e}" +
 "新しい項目はここに表示されます\u{1e}" +
 "既読を消去\u{1e}" +
@@ -20020,9 +20032,13 @@ let ko_packed : String =
 "방금\u{1e}" +
 "오류 발생\u{1e}" +
 "보관\u{1e}" +
-"모두 확인했습니다\u{1e}" +
-"끝까지 확인했습니다. 남은 항목 {n}개\u{1e}" +
+"{time}에 다시 표시\u{1e}" +
+"모두 처리했습니다\u{1e}" +
+"모두 미뤘습니다\u{1e}" +
+"{n}건이 기다리고 있습니다\u{1e}" +
 "처리하러 가기\u{1e}" +
+"처리됨\u{1e}" +
+"나중에 다시 표시\u{1e}" +
 "모두 처리했습니다\u{1e}" +
 "새 항목이 여기에 표시됩니다\u{1e}" +
 "읽은 항목 지우기\u{1e}" +
@@ -25429,9 +25445,13 @@ let zh_packed : String =
 "刚刚\u{1e}" +
 "出错\u{1e}" +
 "归档\u{1e}" +
-"都看完了\u{1e}" +
-"看完了，还有 {n} 条没处理\u{1e}" +
+"{time} 回来\u{1e}" +
+"都处理完了\u{1e}" +
+"都延后了\u{1e}" +
+"还有 {n} 条等你\u{1e}" +
 "去处理\u{1e}" +
+"已处理\u{1e}" +
+"稍后回来\u{1e}" +
 "全部处理完毕\u{1e}" +
 "新的待处理会出现在这里\u{1e}" +
 "清除已读\u{1e}" +
@@ -30838,9 +30858,13 @@ let zh_tw_packed : String =
 "剛剛\u{1e}" +
 "發生錯誤\u{1e}" +
 "封存\u{1e}" +
-"都看完了\u{1e}" +
-"看完了，還有 {n} 則沒處理\u{1e}" +
+"{time} 回來\u{1e}" +
+"都處理完了\u{1e}" +
+"都延後了\u{1e}" +
+"還有 {n} 則等你\u{1e}" +
 "去處理\u{1e}" +
+"已處理\u{1e}" +
+"稍後回來\u{1e}" +
 "全部處理完畢\u{1e}" +
 "新的待處理會出現在這裡\u{1e}" +
 "清除已讀\u{1e}" +

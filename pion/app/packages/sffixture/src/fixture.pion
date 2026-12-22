@@ -3463,6 +3463,13 @@ pub fn fixture(mode : String) -> sfbase::Source {
           f.changed()
           done(Ok(codec::Json::Object(collections::ordered_map_new())))
         }
+        // (a card answered waits no more: its chat out of the inbox)
+        "decision.answer" if f.mode == "triage-phase2" => {
+          let session = match settings::number(Some(params), "thread").to_int() { 7 => "s-c1", 13 => "s-c5", 31 => "s-w1", _ => "" }
+          if session != "" { f_inbox_dismissed(f).set("chat:" + settings::text(Some(params), "station") + "/" + session, true) }
+          f.changed()
+          done(Ok(codec::Json::Object(collections::ordered_map_new())))
+        }
         "inbox.snooze" => {
           let key = settings::text(Some(params), "key")
           let until = settings::number(Some(params), "until")
