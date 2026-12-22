@@ -21,8 +21,10 @@ import "view"
 // - on a sheet it comes in that one's place: one sheet all along, where that one stood, on to its own height, the
 //   scrim as it was, never one sinking as the next rises across it (`in_place`);
 // - a menu, short pick, or confirm for a menu's item slides in place inside the same menu container (a level of the
-//   same glass popover on Medium/Large via `menu_push`/`menu_push_confirm`, or a page of the same sheet on Small via
-//   `panel_page`), with back taking it off to the menu;
+//   same glass popover on non-cascading Medium/Large via `menu_push`/`menu_push_confirm`, or a page of the same sheet
+//   on Small via `panel_page`), with back taking it off to the menu; in Comma wide pointer cascading mode (and whenever
+//   a popover confirm supplies `body` or `disabled`), menu-triggered confirms close the menu and open a centered modal
+//   `AsDialog` instead;
 // - a panel for what a panel held is a step further in from it on every screen (`under`): a back key before its
 //   title, back, Escape and the system's back back to the one before (back_under, panel_back), a press outside, its
 //   close button or the sheet dragged down closing all of it.
@@ -154,7 +156,7 @@ enum Shows {
   Menu(Array[Option[MenuItem]], String, view::Along, view::Side)
   Pick(String, Array[Choice], String, (String) -> Unit, view::Along, view::Side, Bool)
   Panel(PanelOf)
-  Confirm(String, String, String, String, Bool, () -> Unit, Array[(String, String)], Option[(view::View) -> Unit], () -> Bool)
+  Confirm(String, String, String, String, Bool, () -> Unit, Array[(String, String)], Option[(view::View) -> Unit], Option[() -> Bool])
   Ask(String, String, String, String, String, Bool, Bool, (String) -> Unit)
 }
 
@@ -619,15 +621,23 @@ fn present_in_window(shows : Shows, from : Anchor, line : String, gone : () -> U
       let next_n = old.steps_made + 1
       let a11y_desc = confirm_description(facts, words, warning)
       let page = sheet_nodes_panel(title, 0.0, fn(col, _close) {
-        sheet_confirm_node(col, words, warning, action, danger, fn() { dismissed_now(serial) }, fn() { confirm_menu_run(serial, next_n, run) }, facts=facts, body?=body, disabled=disabled, loc="src/controls/presenters.pion@ui")
+        sheet_confirm_node(col, words, warning, action, danger, fn() { dismissed_now(serial) }, fn() { confirm_menu_run(serial, next_n, run) }, facts=facts, body?=body, disabled?=disabled, loc="src/controls/presenters.pion@ui")
       })
       panel_page(old, page, from, gone, is_confirm=true, a11y_description=a11y_desc)
       return
     }
     _ => ()
   }
-  // (a menu, a short pick shown as one, or a confirm opened by choosing an item in an AsPopover menu: push as an
-  // in-container level of the same menu, as every level further in from a menu goes in and back)
+  // (a menu or short pick opened by choosing an item in an AsPopover menu pushes into the same menu container; a
+  // confirm does so only outside Comma wide pointer cascading mode and only when it carries no `body` or `disabled`,
+  // otherwise it closes the menu and opens as a centered modal AsDialog so it never renders as a side panel with `< Back`
+  // or drops custom fields)
+  let menu_cascades_now = fn() -> Bool {
+    match ui::window_tree_of(ui::current_window_id()) {
+      Some(tree) => menu_cascades_in(fn() { tree.root().window_w() })
+      Option::None => false
+    }
+  }
   let chosen_menu = collections::arr_iter(presented_now.v).filter(fn(q) { q.closed_now && q.chosen && q.taken_by == 0 }).last()
   match (chosen_menu, shows) {
     (Some(old), Shows::Menu(items, title, _, _)) if menu_can_push_popover(old) => {
@@ -638,7 +648,7 @@ fn present_in_window(shows : Shows, from : Anchor, line : String, gone : () -> U
       menu_push(old, pick_menu_items(choices, chosen, choose), title, gone, extras=pick_menu_extras(choices))
       return
     }
-    (Some(old), Confirm(title, words, warning, action, danger, run, facts, _, _)) if menu_can_push_popover(old) => {
+    (Some(old), Confirm(title, words, warning, action, danger, run, facts, body, disabled)) if menu_can_push_popover(old) && !menu_cascades_now() && body is Option::None && disabled is Option::None => {
       menu_push_confirm(old, title, words, warning, action, danger, run, gone, facts=facts)
       return
     }
@@ -1254,7 +1264,6 @@ pub fn confirm(title : String, words : String, action : String, run : () -> Unit
   let danger = match danger { Some(v) => v, None => false }
   let warning = match warning { Some(v) => v, None => "" }
   let facts = match facts { Some(v) => v, None => [] }
-  let disabled = match disabled { Some(v) => v, None => fn() { false } }
   let from = match from { Some(v) => v, None => .Unanchored }
 
   present(Shows::Confirm(title, words, warning, action, danger, run, facts, body, disabled), from)

@@ -69,6 +69,15 @@ pub fn menu_ticks_node(parent : view::View, open : () -> Bool, anchor : (view::V
 // moved to 00_init_order.pion: menu_confirm_w
 
 ///|
+/// Whether `AsPopover` menus cascade submenus side by side in a window whose width is `window_w` (Comma wide pointer mode).
+/// When true, menu-triggered confirmations close the menu and present as centered modal dialogs instead of
+/// non-modal inline confirm panels beside the parent menu. Reads `window_w` inside `signals::untracked` so callers
+/// creating menu nodes never leak a tracking read.
+fn menu_cascades_in(window_w : () -> Double) -> Bool {
+  comma_look_set.untracked() && signals::untracked(fn() { !more_held() && !(layout(window_w()) is Layout::Small) })
+}
+
+///|
 fn menu_node_by(parent : view::View, open : () -> Bool, anchor : (view::View) -> view::View, content : () -> Array[Option[MenuItem]], title : String, along : view::Along, offset : Double, by_key : Bool, keep_field : Bool, choose : (MenuItem) -> Unit, cancel : () -> Unit, shown? : () -> Unit, gone? : () -> Unit, extras? : (Int) -> MenuExtra, min_w? : Double, max_w? : Double, side? : view::Side, modal? : Bool, ticks : Bool, check_end? : Bool, sub_levels? : () -> Array[MenuLevel], level_back? : () -> Bool, panel_ref? : signals::Ref[Option[view::View]], host? : view::NodeId, cascade_levels? : Bool, presented? : Bool) -> Unit {
   let shown = match shown { Some(v2) => v2, None => fn() { } }
   let gone = match gone { Some(v2) => v2, None => fn() { } }
@@ -81,7 +90,7 @@ fn menu_node_by(parent : view::View, open : () -> Bool, anchor : (view::View) ->
   let sub_levels = match sub_levels { Some(v2) => v2, None => fn() { [] } }
   let level_back = match level_back { Some(v2) => v2, None => fn() { false } }
   let cascade_levels = match cascade_levels { Some(v2) => v2, None => true }
-  let cascade = cascade_levels && comma_look_set.untracked() && signals::untracked(fn() { !more_held() && !(layout(parent.window_w()) is Layout::Small) })
+  let cascade = cascade_levels && menu_cascades_in(fn() { parent.window_w() })
 
   // (no line at either end, none twice: menu_clean_items)
   let content = fn() { menu_clean_items(content()) }

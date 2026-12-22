@@ -242,7 +242,7 @@ pub fn presented_nodes(root : view::View, loc~ : String = "") -> Unit {
         })
       }
       Shows::Confirm(title, words, warning, action, danger, run, facts, body, disabled) =>
-      confirm_node(row, open, fn() { title }, fn() { words }, fn() { action }, danger, fn() { dismissed_now(serial) }, fn() { done(run) }, warning=warning, facts=facts, body?=body, disabled=disabled, shown=shown, gone=gone, dims=dims, covered=covered)
+      confirm_node(row, open, fn() { title }, fn() { words }, fn() { action }, danger, fn() { dismissed_now(serial) }, fn() { done(run) }, warning=warning, facts=facts, body?=body, disabled?=disabled, shown=shown, gone=gone, dims=dims, covered=covered)
       .Ask(title, value, placeholder, action, hint, secret, empty, run) =>
       ask_node(row, open, title, p.line, value, placeholder, action, hint, secret, empty, fn() { dismissed_now(serial) }, fn(line) { done(fn() { run(line) }) }, shown=shown, gone=gone, dims=dims, covered=covered)
       Shows::Menu(items, title, along, side) => {
