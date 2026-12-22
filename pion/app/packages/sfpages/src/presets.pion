@@ -1834,7 +1834,7 @@ fn preset_foot(v : view::View, src : sfbase::Source, w : sfbase::Workspace, addr
         let pick_v = signals::untracked(fn() {
           preset_pick_view(src, address, e, true)
         })
-        settings::field(pick_v, "value")
+        preset_picked(e, pick_v)
       }
       0 => e.initial_model.untracked()
       _ => Option::None
@@ -2468,6 +2468,33 @@ fn preset_pick_view(src : sfbase::Source, address : String, e : PresetEditing, p
 }
 
 ///|
+/// The model picked in the panel (`model_state` 2). One whose account is still on its way from another station is not
+/// there yet: the preset's own stands until it is.
+fn preset_picked(e : PresetEditing, view : Option[codec::Json]) -> Option[codec::Json] {
+  let value = settings::field(view, "value")
+  if settings::text(value, "model") == "" { e.initial_model.get() } else { value }
+}
+
+///|
+/// `src` as the model's panel calls it: the preset takes what is picked there once the core has saved it (or has asked
+/// for the account it runs on), so a panel opened and left changes nothing. Told by the answers, not by the panel's
+/// `on_commit`: a choice saved as it is made (`modelInstant`) can be answered after the panel has closed.
+fn preset_pick_source(src : sfbase::Source, e : PresetEditing) -> sfbase::Source {
+  sfbase::Source::{ ..src, call: fn(name, params, done) {
+    (src.call)(name, params, fn(res) {
+      match res {
+        Ok(said) => {
+          let took = (name == "pick.save" && settings::field(Some(said), "saved") != Some(codec::Json::False)) || name == "pick.borrow"
+          if took { e.model_state.set(2) }
+        }
+        Err(_) => ()
+      }
+      done(res)
+    })
+  } }
+}
+
+///|
 /// Station 与模型：一行双胶囊，支持不限（不选）或指定 Station（单选/多选自动分配）与模型。
 fn preset_capsules_node(col : view::View, src : sfbase::Source, address : String, stations : Array[codec::Json], e : PresetEditing) -> Unit {
   let has_station = fn() {
@@ -2507,7 +2534,7 @@ fn preset_capsules_node(col : view::View, src : sfbase::Source, address : String
   }
   let pick_val = fn() {
     match e.model_state.get() {
-      2 => settings::field(pick_v(), "value")
+      2 => preset_picked(e, pick_v())
       0 => e.initial_model.get()
       _ => Option::None
     }
@@ -2554,12 +2581,15 @@ fn preset_capsules_node(col : view::View, src : sfbase::Source, address : String
       if ctx != "" {
         parts.push(ctx)
       }
-      if e.model_state.get() == 2 {
+      // (an account is one station's: none is said of a preset left to automatic assignment)
+      if e.auto_station.get() {
+        ()
+      } else if e.model_state.get() == 2 {
         let acc = settings::text(settings::field(pick_v(), "account"), "text")
         if acc != "" {
           parts.push(acc)
         }
-      } else if !e.auto_station.get() {
+      } else {
         let p_list = settings::items(pick_val(), "profiles")
         let pid = if p_list.length() == 1 {
           match p_list[0] {
@@ -2629,6 +2659,13 @@ fn preset_capsules_node(col : view::View, src : sfbase::Source, address : String
         let of = signals::untracked(fn() { preset_pick_of(e) })
         let state_was = e.model_state.untracked()
         if state_was != 2 {
+          // The panel starts from the preset's own model, or from none: never from what the last dialog left picked,
+          // which would stay where the core cannot take this one's model (no station up lists it now).
+          (src.call)(
+            "pick.set",
+            codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(address)), ("of", codec::Json::String(of)), ("clear", codec::Json::True)])),
+            sfbase::answer_unread,
+          )
           match (state_was, e.initial_model.untracked()) {
             (0, Some(.Object(m))) if settings::text(Some(codec::Json::Object(m)), "model") != "" => {
               let save_p : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("station", codec::Json::String(address)), ("of", codec::Json::String(of)), ("model", codec::Json::String(settings::text(Some(codec::Json::Object(m)), "model")))])
@@ -2641,19 +2678,15 @@ fn preset_capsules_node(col : view::View, src : sfbase::Source, address : String
               }
               (src.call)("pick.save", codec::Json::Object(save_p), sfbase::answer_unread)
             }
-            _ =>
-            (src.call)(
-              "pick.set",
-              codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(address)), ("of", codec::Json::String(of)), ("clear", codec::Json::True)])),
-              sfbase::answer_unread,
-            )
+            _ => ()
           }
-          e.model_state.set(2)
         }
         let (x, y, w, h) = btn.placed_window_now()
+        let src = preset_pick_source(src, e)
         open_triple_panel(src, address, of, .At(x, y, w, h), asks=fn(borrow) { borrow_ask(src, address, of, borrow) })
       }, fn() { sf::t("web-main.preset.clearModel") }, fn() {
         e.model_state.set(1)
+        e.initial_model.set(Option::None)
         (src.call)(
           "pick.set",
           codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(address)), ("of", codec::Json::String(signals::untracked(fn() { preset_pick_of(e) }))), ("clear", codec::Json::True)])),

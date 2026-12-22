@@ -160,18 +160,13 @@ fn ClientCore::choose_auto_preset_options(self : ClientCore, ws : String, statio
   }
 }
 
-/// A preset's control as it is now. A model picked while the other control was shown can be one `options` lacks:
-/// it stays the value, for `resolve_choice` would put the first model listed in its place and the preset would be
-/// saved with that.
-fn choose_preset_now(options : Array[base_codec::Json], saved : Option[base_codec::Json], r : present::Resolved, lang : String) -> ChooseNow {
+/// A preset's control as it is now. What was picked stays as it was picked: `resolve_choice` puts the first model listed
+/// in the place of one gone, and another runtime, effort, context or speed in the place of one that the stations up now
+/// do not offer, and the preset would be saved with those. Only a new pick is held to what is offered now.
+fn choose_preset_now(options : Array[base_codec::Json], saved : Option[base_codec::Json], r : present::Resolved) -> ChooseNow {
   let value = match saved {
+    Some(s) => s
     None => present::cj_without(present::cj_with(present::picked_value(r), "model", base_codec::Json::Null), "tui")
-    Some(s) => {
-      let m = present::cj_text(s, "model")
-      let listed = m.is_none() || present::match_tiered(options, m, lang).is_some() ||
-      present::option_of(options, m, lang, runtime=present::cj_text(s, "runtime"), profile=present::cj_text(s, "profile")).is_some()
-      if listed { present::picked_value(r) } else { s }
-    }
   }
   ChooseNow::{ options, value, current: base_codec::Json::Null, fixed: false, quiet: true, runnable: 0 }
 }

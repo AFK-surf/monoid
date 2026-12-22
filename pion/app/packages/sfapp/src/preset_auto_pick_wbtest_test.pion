@@ -3,6 +3,7 @@ import "collections"
 import "settings"
 import "sfbase"
 import "sffixture"
+import "signals"
 import "ui"
 
 // A preset left to automatic assignment (`autoStation`) picks its model of what the whole pool runs: its dialog's model
@@ -31,6 +32,136 @@ fn pap_source(mode : String, calls : Array[Made], value : (String, collections::
 
 fn pap_of(params : collections::OrderedMap[String, codec::Json]) -> String {
   settings::text(Some(codec::Json::Object(params)), "of")
+}
+
+/// Whether `part` is among the words drawn now, seen.
+fn shows_part(t : ui::Tester, part : String) -> Bool {
+  collections::arr_iter(t.text_runs()).any(fn(r) { r.text.contains(part) }) || collections::arr_iter(t.words()).any(fn(w) { w.0.contains(part) && w.5 > 0.5 })
+}
+
+fn pap_json(text : String) -> codec::Json {
+  match codec::parse_json(text) { Ok(v) => v; Err(_) => panic("preset auto pick: json " + text) }
+}
+
+let PAP_GONE : String = "{\"model\":\"claude-opus-5-6\",\"runtime\":\"claude\",\"effort\":\"high\",\"speed\":\"ultrafast\",\"fast\":true,\"context\":500000,\"tui\":true}"
+
+/// An automatic preset of `PAP_GONE`, which no station up lists: as the core, its `pick.save` answers `saved: false` and
+/// leaves what the control holds, `held` (a model the last dialog left, or "") till cleared; the panel's own save (it
+/// names no model) goes to the fixture, `late` keeping its answer back.
+fn pap_gone_source(calls : Array[Made], held : signals::Ref[String], late : Option[Array[() -> Unit]] = Option::None) -> sfbase::Source {
+  let picked = signals::ref_new(false)
+  let base = pap_source("newchat-preset-edit", calls, fn(name, params, v) {
+    match v {
+      codec::Json::Object(m) if name == "preset" => {
+        let c = m.copy()
+        c.set("model", pap_json(PAP_GONE))
+        c.set("autoStation", codec::Json::True)
+        Some(codec::Json::Object(c))
+      }
+      codec::Json::Object(m) if name == "pick" && !picked.v => {
+        let c = m.copy()
+        c.set("value", if held.v == "" { pap_json("{\"model\":null}") } else { pap_json("{\"model\":\"" + held.v + "\",\"runtime\":\"codex\"}") })
+        c.set("valueOption", codec::Json::Null)
+        c.set("changed", codec::Json::True)
+        Some(codec::Json::Object(c))
+      }
+      _ => Some(v)
+    }
+  })
+  sfbase::Source::{ ..base, call: fn(name, params, done) {
+    if name == "pick.set" && settings::flag(Some(params), "clear") { held.v = "" }
+    if name == "pick.save" {
+      if settings::text(Some(params), "model") != "" {
+        calls.push(Made::{ name: name, params: params, bytes: Option::None, done: done })
+        done(Ok(pap_json("{\"saved\":false}")))
+        return
+      }
+      (base.call)(name, params, fn(_) {
+        let answer = fn() {
+          picked.v = true
+          done(Ok(pap_json("{\"saved\":true}")))
+        }
+        match late { Some(kept) => kept.push(answer); Option::None => answer() }
+      })
+      return
+    }
+    (base.call)(name, params, done)
+  } }
+}
+
+fn pap_put_model(calls : Array[Made]) -> codec::Json {
+  let puts = named(calls, "preset.put")
+  pap_must(puts.length() == 1, "one preset.put")
+  settings::field(Some(puts[0].params), "model").unwrap_or(codec::Json::Null)
+}
+
+test "the model panel opened and left keeps the preset's own model, whatever the control held" {
+  for left in ["", "gpt-6-astra"] {
+    new_run()
+    let calls : Array[Made] = []
+    let src = pap_gone_source(calls, signals::ref_new(left))
+    let t = match preset_mode("newchat-preset-edit", wide=true, src=src) { Ok(x) => x; Err(e) => panic((e).to_string()) }
+    let words = "claude-opus-5-6 · High · Ultrafast · 500K"
+    pap_must(shows(t, words), "its own model: " + runs(t))
+    pap_press(t, words)
+    pap_must(shows(t, "思考深度"), "the panel open: " + runs(t))
+    t.key(ui::key_escape)
+    t.run_for(ui::move_most_ms)
+    pap_must(shows(t, words), "still its own, " + left + " left before: " + runs(t))
+    pap_press(t, "保存")
+    let kept = pap_put_model(calls)
+    let want = pap_json(PAP_GONE)
+    for k in ["model", "runtime", "effort", "speed", "fast", "tui"] {
+      pap_must(settings::field(Some(kept), k) == settings::field(Some(want), k), k + " kept, " + left + " left before")
+    }
+    pap_must(settings::field(Some(kept), "context") == Some(codec::Json::Number(500000.0, Option::None)), "context kept")
+  }
+}
+
+test "a model confirmed in the panel takes the place of the preset's own, and cleared there is none" {
+  new_run()
+  let calls : Array[Made] = []
+  let src = pap_gone_source(calls, signals::ref_new("gpt-6-astra"))
+  let t = match preset_mode("newchat-preset-edit", wide=true, src=src) { Ok(x) => x; Err(e) => panic((e).to_string()) }
+  pap_press(t, "claude-opus-5-6 · High · Ultrafast · 500K")
+  pap_press(t, "Opus 5.5")
+  t.click(.Button, label="确认")
+  t.run_for(ui::move_most_ms)
+  pap_must(shows_start(t, "Opus 5.5 · "), "the model picked: " + runs(t))
+  pap_press(t, "保存")
+  pap_must(settings::text(Some(pap_put_model(calls)), "model") == "claude-opus-5-5", "saved with it")
+  new_run()
+  calls.clear()
+  let t2 = match preset_mode("newchat-preset-edit", wide=true, src=pap_gone_source(calls, signals::ref_new("gpt-6-astra"))) { Ok(x) => x; Err(e) => panic((e).to_string()) }
+  pap_press(t2, "清除模型")
+  pap_press(t2, "不限模型")
+  t2.key(ui::key_escape)
+  t2.run_for(ui::move_most_ms)
+  pap_must(shows(t2, "不限模型"), "cleared stays cleared: " + runs(t2))
+  pap_press(t2, "保存")
+  pap_must(pap_put_model(calls) is codec::Json::Null, "saved with none")
+}
+
+test "a model saved as it is picked counts though the core answers after the panel has closed" {
+  new_run()
+  let calls : Array[Made] = []
+  let late : Array[() -> Unit] = []
+  let src = pap_gone_source(calls, signals::ref_new(""), late=Some(late))
+  let t = match preset_mode("newchat-preset-edit", wide=true, src=src) { Ok(x) => x; Err(e) => panic((e).to_string()) }
+  (src.call)("prefs.set", pap_json("{\"classic\":{\"modelInstant\":true}}"), fn(_) { })
+  t.run_for(ui::move_most_ms)
+  pap_press(t, "claude-opus-5-6 · High · Ultrafast · 500K")
+  // (not the model the panel opens on: pressed, that one sends nothing here)
+  pap_press(t, "GPT-6")
+  t.key(ui::key_escape)
+  t.run_for(ui::move_most_ms)
+  pap_must(late.length() == 1, "saved at once, not answered")
+  pap_must(shows(t, "claude-opus-5-6 · High · Ultrafast · 500K"), "its own till the answer: " + runs(t))
+  for answer in late { answer() }
+  t.run_for(ui::move_most_ms)
+  pap_must(shows_start(t, "GPT-6 · "), "the model picked: " + runs(t))
+  pap_press(t, "保存")
+  pap_must(settings::text(Some(pap_put_model(calls)), "model") == "gpt-6", "saved with it")
 }
 
 test "an automatic preset's model is found and picked among the pool's, its account left out" {
@@ -88,7 +219,17 @@ test "a model picked stays as 自动分配 is turned on, before the pool's contr
   new_run()
   let calls : Array[Made] = []
   let src = pap_source("newchat-preset-new", calls, fn(name, params, v) {
-    if name == "pick" && pap_of(params) == "connect-new:preset-auto" { Option::None } else { Some(v) }
+    if name != "pick" { return Some(v) }
+    if pap_of(params) == "connect-new:preset-auto" { return Option::None }
+    // (one station's control names the account it runs on)
+    match v {
+      codec::Json::Object(m) => {
+        let c = m.copy()
+        c.set("account", codec::Json::Object(collections::ordered_map_from_array([("text", codec::Json::String("lin@example.com"))])))
+        Some(codec::Json::Object(c))
+      }
+      _ => Some(v)
+    }
   })
   let t = match preset_mode("newchat-preset-new", wide=true, src=src) { Ok(x) => x; Err(e) => panic((e).to_string()) }
   t.tap_text("比如：still.fail 开发")
@@ -98,11 +239,13 @@ test "a model picked stays as 自动分配 is turned on, before the pool's contr
   pap_press(t, "Opus 5.5")
   t.click(.Button, label="确认")
   t.run_for(ui::move_most_ms)
+  pap_must(shows_part(t, "lin@example.com"), "one station's account named: " + runs(t))
   pap_press(t, "不限 Station")
   pap_press(t, "自动分配")
   t.key(ui::key_escape)
   t.run_for(ui::move_most_ms)
   pap_must(shows_start(t, "Opus 5.5 · "), "the model still named: " + runs(t))
+  pap_must(!shows_part(t, "lin@example.com"), "no account of one station: " + runs(t))
   pap_press(t, "创建")
   let made = Some(named(calls, "preset.add")[0].params)
   let model = settings::field(made, "model")

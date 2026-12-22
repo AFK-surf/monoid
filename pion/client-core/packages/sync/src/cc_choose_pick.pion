@@ -174,7 +174,7 @@ fn ClientCore::choose_now_of(self : ClientCore, station : String, o : present::C
       let agg = if auto_checked { auto_options } else { self.choose_auto_of(station, o) }
       if agg is Some(a) {
         if a.sources.length() == 0 { return Ok(None) }
-        return Ok(Some(choose_preset_now(a.options, saved, a.resolve_choice(lang), lang)))
+        return Ok(Some(choose_preset_now(a.options, saved, a.resolve_choice(lang))))
       }
       let ov = match self.choose_model_overview(station) {
         Some(x) => x
@@ -182,8 +182,7 @@ fn ClientCore::choose_now_of(self : ClientCore, station : String, o : present::C
       }
       if choose_is_preset(o) {
         let (options, base) = self.choose_on_station(station)
-        let r = match saved { Some(s) => present::resolve_choice(options, s, lang, subsets=true); None => base }
-        return Ok(Some(choose_preset_now(options, saved, r, lang)))
+        return Ok(Some(choose_preset_now(options, saved, base)))
       }
       let options = self.choose_models_of(station, ov, choose_scope_of(station), None)
       let asked = saved.unwrap_or(base_codec::json_obj([]))
