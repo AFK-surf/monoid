@@ -38,6 +38,16 @@ fn hs_index_val(k : String) -> Int64 {
 /// An object's fields as `JSON.parse` leaves them: one of a key said twice where it was first said with the last
 /// value, its array-index keys first in order.
 pub fn js_fields(fields : Array[(String, base_codec::Json)]) -> Array[(String, base_codec::Json)] {
+  let n = fields.length()
+  let mut fast_ok = true
+  for i in 0..<n {
+    if hs_index_key(fields[i].0) { fast_ok = false; break }
+    for j in 0..<i {
+      if fields[j].0 == fields[i].0 { fast_ok = false; break }
+    }
+    if !fast_ok { break }
+  }
+  if fast_ok { return fields }
   let once : Array[(String, base_codec::Json)] = []
   for f in fields {
     let mut at = -1
@@ -207,21 +217,37 @@ fn hs_hint(text : String, pair : (String, Option[base_codec::Json])) -> String {
     }
   }
   let kind = kind_of(unwrapped_tool, Some(a))
-  let keys = if kind == "search" { HS_SEARCH_KEYS } else { HS_KEYS }
+  let is_search = kind == "search"
   let mut active : Option[String] = None
-  for k in keys {
-    match hs_arg(a, k) {
-      None | Some(base_codec::Json::Null) => ()
-      Some(base_codec::Json::Str(v)) =>
-      if v.length() > 0 && !(hs_id_hint_key(k) && is_opaque_id(v)) {
-        active = Some(k)
-        break
-      }
-      Some(_) => {
-        active = Some(k)
-        break
+  let mut active_val : Option[base_codec::Json] = None
+  match a {
+    base_codec::Json::Obj(fs) => {
+      let mut seen = 0L
+      let mut best_rank = 64
+      let mut idx = fs.length() - 1
+      while idx >= 0 {
+        let (k, v) = fs[idx]
+        let rank = hf_hint_key_rank(k, is_search)
+        if rank >= 0 {
+          let bit = 1L << rank
+          if (seen & bit) == 0L {
+            seen = seen | bit
+            let ok = match v {
+              base_codec::Json::Null => false
+              base_codec::Json::Str(s) => s.length() > 0 && !(hs_id_hint_key(k) && is_opaque_id(s))
+              _ => true
+            }
+            if ok && rank < best_rank {
+              best_rank = rank
+              active = Some(k)
+              active_val = Some(v)
+            }
+          }
+        }
+        idx -= 1
       }
     }
+    _ => ()
   }
   if active.is_none() {
     match a {
@@ -231,6 +257,7 @@ fn hs_hint(text : String, pair : (String, Option[base_codec::Json])) -> String {
             base_codec::Json::Str(v) =>
             if f.0 != "toolSummary" && !f.0.starts_with("_") && js_trim(v).length() > 0 && !is_opaque_id(v) {
               active = Some(f.0)
+              active_val = Some(f.1)
               break
             }
             _ => ()
@@ -240,20 +267,16 @@ fn hs_hint(text : String, pair : (String, Option[base_codec::Json])) -> String {
       _ => ()
     }
   }
-  let raw = match active {
-    Some(k) =>
-    match hs_arg(a, k) {
-      Some(base_codec::Json::Str(v)) => v
-      Some(base_codec::Json::Arr(xs)) => {
-        let parts : Array[String] = []
-        for p in xs {
-          parts.push(match p { base_codec::Json::Str(s) => s; _ => "" })
-        }
-        hw_join(parts, " ")
+  let raw = match active_val {
+    Some(base_codec::Json::Str(v)) => v
+    Some(base_codec::Json::Arr(xs)) => {
+      let parts : Array[String] = []
+      for p in xs {
+        parts.push(match p { base_codec::Json::Str(s) => s; _ => "" })
       }
-      _ => ""
+      hw_join(parts, " ")
     }
-    None => ""
+    _ => ""
   }
   let ak = active.unwrap_or("")
   let cleaned = if ak == "command" || ak == "cmd" || ak == "CommandLine" {
@@ -601,7 +624,11 @@ let g_hs_path_sep : regex::Regex = ts_re("[/\\\\]")
 /// Whether a step failed (`history.ts` `failedOf`).
 pub fn hist_failed(timeline : Array[base_codec::Json], st : HistStep) -> Bool {
   match st.result {
-    Some(r) => hw_is(timeline[r], "ok", false) || g_hs_failed_call.is_match(hw_s(timeline[r], "text"))
+    Some(r) => {
+      if hw_is(timeline[r], "ok", false) { return true }
+      let t = hw_s(timeline[r], "text")
+      t.starts_with("Failed to call ") && g_hs_failed_call.is_match(t)
+    }
     None => false
   }
 }
@@ -666,16 +693,18 @@ fn hs_took(timeline : Array[base_codec::Json], st : HistStep) -> Option[Double] 
     Some(r) =>
     match hw_str(r, "text") {
       Some(t) =>
-      match g_hs_times.captures(t) {
-        Some(c) => {
-          let t0 = epoch_ms(match c.get(1) { Some(m) => m.as_str(); None => "" })
-          let t1 = epoch_ms(match c.get(2) { Some(m) => m.as_str(); None => "" })
-          match (t0, t1) {
-            (Some(x), Some(y)) => if y - x >= 50.0 { return Some(y - x) }
-            _ => ()
+      if t.starts_with("Created At:") {
+        match g_hs_times.captures(t) {
+          Some(c) => {
+            let t0 = epoch_ms(match c.get(1) { Some(m) => m.as_str(); None => "" })
+            let t1 = epoch_ms(match c.get(2) { Some(m) => m.as_str(); None => "" })
+            match (t0, t1) {
+              (Some(x), Some(y)) => if y - x >= 50.0 { return Some(y - x) }
+              _ => ()
+            }
           }
+          None => ()
         }
-        None => ()
       }
       None => ()
     }
@@ -840,8 +869,9 @@ fn group_read(
     let (md, first) = md_of(cleaned)
     (cleaned, md, first)
   }
+  let first_thought : Option[(String, base_codec::Json, String)] = if members.length() == 0 && thinking.length() > 0 { Some(thought(thinking[0])) } else { None }
   let summary = if members.length() == 0 {
-    i18n::tr(lang, "core-logic.history.thinking", args=[("text", if thinking.length() > 0 { cp_head(thought(thinking[0]).2, 80) } else { "" })])
+    i18n::tr(lang, "core-logic.history.thinking", args=[("text", match first_thought { Some(ft) => cp_head(ft.2, 80); None => "" })])
   } else if pending == 0 && members.length() > 1 && known_counts.length() > 0 {
     i18n::tr(lang, "core-logic.history.steps", args=[("doing", format_summary(known_counts)), ("n", members.length().to_string())])
   } else {
@@ -1132,7 +1162,10 @@ fn group_read(
   while idx < rows.length() {
     match rows[idx] {
       HistRow::Thought(t) => {
-        let (cleaned, md, first) = thought(t)
+        let (cleaned, md, first) = match first_thought {
+          Some(ft) if members.length() == 0 && thinking.length() > 0 && t == thinking[0] => ft
+          _ => thought(t)
+        }
         out_rows.push(
           base_codec::json_obj([
             ("kind", base_codec::json_str("thought")),
