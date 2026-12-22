@@ -29,6 +29,7 @@ struct ViewRefresh {
   /// What the round's steps spent, the waits between them aside (`core.flush`).
   mut spent : ViewRoundSpent
   idle_profiles : Map[String, effect::Fiber[Unit]]
+  idle_profile_rows : Map[String, effect::Fiber[Unit]]
   reports : ViewFlushReports
 }
 
@@ -203,6 +204,7 @@ fn ViewRefresh::new() -> ViewRefresh {
     round: 0,
     spent: ViewRoundSpent::new(fn() -> Int64 { 0L }),
     idle_profiles: Map::new(),
+    idle_profile_rows: Map::new(),
     reports: ViewFlushReports::{ sent_at: None, rounds: 0, elapsed: 0L, worst: None },
   }
 }
@@ -211,6 +213,7 @@ fn ViewRefresh::clear(self : ViewRefresh) -> Unit {
   for ws in self.idle_profiles.keys() {
     self.cancel_profiles_eviction(ws)
   }
+  self.cancel_all_profile_rows_evictions()
   self.pending.clear()
   self.order = []
   let wake = self.wake
@@ -240,6 +243,46 @@ fn ViewRefresh::cancel_profiles_eviction(self : ViewRefresh, ws : String) -> Uni
   }
 }
 
+fn ViewRefresh::cancel_profile_rows_eviction(self : ViewRefresh, ws : String) -> Unit {
+  match self.idle_profile_rows.get(ws) {
+    Some(fiber) => {
+      self.idle_profile_rows.remove(ws)
+      fiber.interrupt()
+    }
+    None => ()
+  }
+}
+
+fn ViewRefresh::cancel_all_profile_rows_evictions(self : ViewRefresh) -> Unit {
+  for ws in self.idle_profile_rows.keys() {
+    self.cancel_profile_rows_eviction(ws)
+  }
+}
+
+fn ClientCore::profile_rows_shown(self : ClientCore, ws : String) -> Bool {
+  for shown in self.all_active_topics() {
+    if shown.name == "profiles" && self.profiles_scope(shown) == ws { return true }
+  }
+  false
+}
+
+fn ClientCore::profile_rows_hidden(self : ClientCore, topic : protocol::Topic) -> Unit {
+  let ws = self.profiles_scope(topic)
+  let refresh = self.view_refresh
+  if self.profile_rows_shown(ws) || refresh.idle_profile_rows.contains(ws) { return }
+  let fiber = self.rt.fork_quiet_named("profiles rows eviction", fn(done : (effect::Exit[Unit]) -> Unit) -> Unit {
+    // timer: all windows of the workspace share the same list until its last viewer has left for a minute.
+    effect::sleep_later_k(VIEW_IDLE_MS, true, fn(ex : effect::Exit[Unit]) -> Unit {
+      if ex is effect::Exit::Succeeded(_) {
+        refresh.idle_profile_rows.remove(ws)
+        if !self.profile_rows_shown(ws) { self.profile_rows_memo.remove(ws) }
+      }
+      done(ex)
+    })
+  })
+  refresh.idle_profile_rows.set(ws, fiber)
+}
+
 fn ClientCore::profiles_overview_scope(self : ClientCore, topic : protocol::Topic) -> String {
   protocol::topic_workspace(topic).unwrap_or(self.workspace)
 }
@@ -267,9 +310,12 @@ fn ClientCore::profiles_overview_hidden(self : ClientCore, topic : protocol::Top
 
 /// Stage a background change only if a displayed, router-owned projection observes it. Opening messages still
 /// evaluate on the caller's turn; a pending refresh updates each displayed key once when the burst ends, a key a step.
-pub fn ClientCore::queue_view_refresh(self : ClientCore, include : (protocol::Topic) -> Bool) -> Unit {
+pub fn ClientCore::queue_view_refresh(
+  self : ClientCore, include : (protocol::Topic) -> Bool,
+  name : Option[String] = None, topic_key : Option[String] = None,
+) -> Unit {
   let queue = self.view_refresh
-  self.router.stage_lazy_where(include, fn(t : protocol::Topic, key : String) -> Unit {
+  let staged = fn(t : protocol::Topic, key : String) -> Unit {
     let gens = (self.auth.auth_gen_of(t).to_int64(), self.auth.vault_gen_of(t).to_int64())
     // (a key a round waits to make is made as it stands at its turn: once, under the generations now)
     if queue.waits.contains(key) {
@@ -278,7 +324,12 @@ pub fn ClientCore::queue_view_refresh(self : ClientCore, include : (protocol::To
     }
     if !queue.pending.contains(key) { queue.order.push(key) }
     queue.pending.set(key, gens)
-  })
+  }
+  match (topic_key, name) {
+    (Some(key), _) => self.router.stage_lazy_key(key, include, staged)
+    (_, Some(n)) => self.router.stage_lazy_named(n, include, staged)
+    _ => self.router.stage_lazy_where(include, staged)
+  }
   if queue.pending.length() == 0 || queue.wake.is_some() { return }
   queue.wake = Some(self.rt.fork_quiet_named("heavy views", fn(done : (effect::Exit[Unit]) -> Unit) -> Unit {
     // timer: coalesce a burst of heavy view invalidations behind opening frames.
@@ -409,11 +460,9 @@ fn ClientCore::view_make_key(self : ClientCore, key : String, gens : (Int64, Int
   }, timing=Some(spent.timing))
   for entry in made {
     let (topic, event) = entry
-    let before_shape = self.rt.now()
-    let (json, bytes) = self.encode_sub_event(topic, event)
+    // (shaped and sent in one: a frame handed on as a value is never written, `emit_sub_out`)
     let before_send = self.rt.now()
-    spent.shape += before_send - before_shape
-    self.emit_wire_out(json, bytes=bytes)
+    self.emit_sub_out(topic, event)
     spent.send += self.rt.now() - before_send
   }
   // (staged again as it was made: what making it marked fresh is stale, made again once its burst settles)

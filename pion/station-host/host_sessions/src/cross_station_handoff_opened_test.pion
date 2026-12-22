@@ -1,0 +1,470 @@
+// A native chat handed to another station keeps the agents' chats it is one of (`opened_chats`), who began it
+// (`session_creators`) and its viewers' showings (`shown_chats`), and its opener hears of it there wherever the opener is:
+// on the station it left (L == A), the one it came to (L == B), a third (L -> A -> B) or after more hops (L -> A -> B -> C).
+import "base_codec"
+import "sql_db"
+import "station_sys"
+
+let CSO_ORIGIN : String = "https://still.fail"
+
+fn cso_cloud(station : String) -> base_codec::Json {
+  base_codec::json_obj([
+    ("station", base_codec::json_str(station)), ("origin", base_codec::json_str(CSO_ORIGIN)),
+    ("workspace", base_codec::json_str("ws-1")),
+  ])
+}
+
+fn cso_link(station : String, key : String) -> String {
+  handoff_session_link(cso_cloud(station), "ws-1", station, key)
+}
+
+fn cso_opened(db : sql_db::Db, child_station : String, child : String, parent_station : String, parent : String, link : String, led : Int) -> Unit {
+  debug_assert(
+    db.run(
+      "INSERT INTO opened_chats(child_station,child,parent_station,parent,key,title,link,created_at,opener_title,led) VALUES(?1,?2,?3,?4,?2,'Led chat',?5,500,'Opener',?6)",
+      [
+        base_codec::json_str(child_station), base_codec::json_str(child), base_codec::json_str(parent_station),
+        base_codec::json_str(parent), base_codec::json_str(link), base_codec::json_int(led),
+      ],
+    ).is_ok(),
+    "insert opened_chats row",
+  )
+}
+
+/// The row `(child_station, child)`: its parent's station, its link and led ("" for none).
+fn cso_row(db : sql_db::Db, child_station : String, child : String) -> Option[(String, String, Int64)] {
+  match db.first(
+    "SELECT parent_station, link, led FROM opened_chats WHERE child_station=?1 AND child=?2",
+    [base_codec::json_str(child_station), base_codec::json_str(child)],
+  ) {
+    Ok(Some(r)) => Some((text_column(r, "parent_station"), text_column(r, "link"), int_column(r, "led")))
+    _ => None
+  }
+}
+
+fn cso_describe(opened : Bool) -> base_codec::Json {
+  base_codec::json_obj([
+    ("sessionHandoff", base_codec::json_bool(true)),
+    ("sessionChatHandoff", base_codec::json_bool(true)),
+    (HANDOFF_CHAT_OPENED_FLAG, base_codec::json_bool(opened)),
+    ("threadMentions", base_codec::json_bool(true)),
+    ("scheduling", base_codec::json_obj([("accountSummary", base_codec::json_arr([
+      base_codec::json_obj([("runtime", base_codec::json_str("claude")), ("usable", base_codec::json_bool(true)), ("maxSessions", base_codec::json_int(4)), ("activeSessions", base_codec::json_int(0))]),
+    ]))])),
+  ])
+}
+
+/// Stages chat `key` from `from` (its store `db_a` at `dir_a`) on `to` (`db_b` at `dir_b`), as a target that says
+/// `opened` or not; the outcome, with the target's staged thread.
+fn cso_stage(
+  w : World,
+  from : String,
+  db_a : sql_db::Db,
+  dir_a : String,
+  to : String,
+  db_b : sql_db::Db,
+  dir_b : String,
+  key : String,
+  tid_a : Int64,
+  now : Int64,
+  opened~ : Bool = true,
+) -> NativeChatHandoffOutcome {
+  let owner_b = csh_chat_owner(dir_b)
+  let base = csh_chat_make_job(dir_a, db_a, key, tid_a, [(to, to)], now)
+  let job = NativeChatHandoffJob::{
+    ..base, here: from, here_name: from, origin_link: cso_link(from, key),
+    agent_led: match db_a.first("SELECT 1 FROM opened_chats WHERE child_station='' AND child=?1 AND (led IS NULL OR led!=0)", [base_codec::json_str(key)]) {
+      Ok(Some(_)) => true
+      _ => false
+    },
+  }
+  execute_native_chat_handoff_with(job, fn(dest : String, req : base_codec::Json) -> Result[base_codec::Json, String] {
+    debug_assert(dest == to, "asked the target")
+    let m = field(req, "method")
+    if m == CONNECT_DESCRIBE_METHOD { return Ok(cso_describe(opened)) }
+    if m == HANDOFF_CHAT_PREPARE {
+      return handoff_handle_chat_prepare(Some(w), db_b, owner_b, dir_b, cso_cloud(to), to, to, from, "ws-1", req, now)
+    }
+    if m == HANDOFF_CHAT_ROWS { return handoff_handle_chat_rows(db_b, owner_b, dir_b, from, "ws-1", req, now) }
+    if m == HANDOFF_ABORT { return Ok(base_codec::json_obj([("ok", base_codec::json_bool(true))])) }
+    Err("unexpected method " + m)
+  })
+}
+
+/// Stages, commits on `from` and activates on `to`: the chat is `to`'s.
+fn cso_hand(
+  w : World,
+  from : String,
+  db_a : sql_db::Db,
+  dir_a : String,
+  to : String,
+  db_b : sql_db::Db,
+  dir_b : String,
+  key : String,
+  tid_a : Int64,
+  now : Int64,
+) -> NativeChatHandoffOutcome {
+  let outcome = cso_stage(w, from, db_a, dir_a, to, db_b, dir_b, key, tid_a, now)
+  debug_assert(outcome.ok, "staging ok: " + outcome.error)
+  let (de, dd) = match handoff_chat_commit_source_db(db_a, dir_a, outcome.handoff_id, key, to, tid_a, outcome.thread_b, outcome.exported_max_n, now + 1L) {
+    Ok(pair) => pair
+    Err(e) => panic("commit failed: " + e)
+  }
+  let act = base_codec::json_obj([
+    ("method", base_codec::json_str(HANDOFF_CHAT_ACTIVATE)), ("workspace", base_codec::json_str("ws-1")),
+    ("handoffId", base_codec::json_str(outcome.handoff_id)), ("session", base_codec::json_str(key)),
+    ("deltaEntries", base_codec::json_arr(de)), ("deltaDeliveries", base_codec::json_arr(dd)),
+  ])
+  debug_assert(handoff_handle_chat_activate(Some(w), db_b, csh_chat_owner(dir_b), dir_b, from, "ws-1", act).is_ok(), "activate ok")
+  debug_assert(handoff_chat_finalize_source_db(db_a, key, "ws-1", now + 2L).is_ok(), "finalize ok")
+  outcome
+}
+
+fn cso_station(tag : String) -> (String, sql_db::Db) {
+  let dir = csh_chat_dir("opened-" + tag)
+  csh_write_config(dir, true)
+  let db = csh_chat_db(dir)
+  csh_chat_seed_profile_ok(db)
+  (dir, db)
+}
+
+fn cso_notice(child : String, parent : String, came_from : Array[String], link : String) -> base_codec::Json {
+  let came : Array[base_codec::Json] = []
+  for st in came_from { came.push(base_codec::json_str(st)) }
+  base_codec::json_obj([
+    ("method", base_codec::json_str("session.notice")), ("session", base_codec::json_str(child)),
+    ("to", base_codec::json_str(parent)), ("state", base_codec::json_str("need_human")),
+    ("cameFrom", base_codec::json_arr(came)), ("link", base_codec::json_str(link)),
+  ])
+}
+
+test "a led chat's compaction that failed on another station is told its leader, the chat's state here as it was" (w : World) {
+  station_sys::set_world(w)
+  let (dir, db) = cso_station("compact")
+  let parent = "chat:c-leader"
+  let key = "chat:c-led"
+  let _ = csh_chat_seed_native(db, dir, parent, "ws-1", 1)
+  cso_opened(db, "station-b", key, "", parent, cso_link("station-b", key), 1)
+  let told : Array[String] = []
+  let mut changed = 0
+  let tell = fn(ended : String) -> Unit {
+    let fields = [
+      ("session", base_codec::json_str(key)), ("to", base_codec::json_str(parent)), ("state", base_codec::json_str(ended)),
+      ("words", base_codec::json_str("too short")),
+    ]
+    let said = peer_notice_at(db, cso_cloud("station-a"), "ws-1", "station-b", base_codec::json_obj(fields), fn(_ : String) -> Unit { changed += 1 }, fn(to : String, text : String) -> Unit { told.push(to + " " + text) })
+    debug_assert(said is Ok(_), "taken")
+  }
+  let state = fn() -> String {
+    match db.first("SELECT state FROM opened_chats WHERE child=?1", [base_codec::json_str(key)]) { Ok(Some(r)) => text_column(r, "state"); _ => panic("no row") }
+  }
+  debug_assert(db.run("UPDATE opened_chats SET state='all_done'", []).is_ok(), "done before")
+  tell(OPENER_COMPACT_FAILED)
+  debug_assert(told.length() == 1 && told[0].starts_with(parent + " ") && told[0].contains("its context could not be compacted: too short"), "told: " + told.join("|"))
+  debug_assert(state() == "all_done" && changed == 0, "its state as it was: " + state())
+  debug_assert(db.run("UPDATE opened_chats SET led=NULL", []).is_ok(), "led unknown")
+  tell(OPENER_COMPACT_FAILED)
+  debug_assert(told.length() == 1 && state() == "all_done" && changed == 0, "one no agent is known to lead: nobody woken")
+  debug_assert(db.run("UPDATE opened_chats SET led=1", []).is_ok(), "led again")
+  tell("failed")
+  debug_assert(told.length() == 2 && told[1].contains("stopped with an error: too short") && state() == "failed" && changed == 1, "a turn that failed is still kept as failed")
+  db.close()
+}
+
+test "handoff opened: L == A, a led chat keeps its opener on B and its opener takes B's notice and link" (w : World) {
+  station_sys::set_world(w)
+  let (dir_a, db_a) = cso_station("la-a")
+  let (dir_b, db_b) = cso_station("la-b")
+  let parent = "chat:c-leader"
+  let key = "chat:c-led"
+  let _ = csh_chat_seed_native(db_a, dir_a, parent, "ws-1", 1)
+  let tid_a = csh_chat_seed_native(db_a, dir_a, key, "ws-1", 3)
+  cso_opened(db_a, "", key, "", parent, cso_link("station-a", key), 1)
+  debug_assert(db_a.run("INSERT INTO session_creators(session_key,email_lower,sub,initial_folder) VALUES(?1,'lin@example.com','sub-lin','work')", [base_codec::json_str(key)]).is_ok(), "creator")
+  debug_assert(db_a.run("INSERT INTO shown_chats(viewer,thread) VALUES('lin@example.com',?1)", [sql_db::int64_to_json(tid_a)]).is_ok(), "shown")
+  let out = cso_hand(w, "station-a", db_a, dir_a, "station-b", db_b, dir_b, key, tid_a, 10000L)
+  // On B: its opener is A's, at B's link, still led.
+  match cso_row(db_b, "", key) {
+    Some((ps, link, led)) => {
+      debug_assert(ps == "station-a", "B names its opener's station A (got " + ps + ")")
+      debug_assert(link == cso_link("station-b", key), "B's row has B's link (got " + link + ")")
+      debug_assert(led == 1L, "still led")
+    }
+    None => panic("B lost the opener's row")
+  }
+  guard db_b.first("SELECT sub, initial_folder FROM session_creators WHERE session_key=?1", [base_codec::json_str(key)]) is Ok(Some(c)) && text_column(c, "sub") == "sub-lin" && text_column(c, "initial_folder") == "work" else {
+    panic("B lost session_creators")
+  }
+  guard db_b.first("SELECT 1 FROM shown_chats WHERE viewer='lin@example.com' AND thread=?1", [sql_db::int64_to_json(out.thread_b)]) is Ok(Some(_)) else {
+    panic("B lost shown_chats on its own thread")
+  }
+  // B tells A (L == A): the row A kept names '' with `handed_over` -> B; it now names B at B's link.
+  let link_b = cso_link("station-b", key)
+  match opened_notice_record(db_a, cso_cloud("station-a"), "ws-1", "station-b", cso_notice(key, parent, ["station-a"], link_b)) {
+    Ok(Some(r)) => debug_assert(text_column(r, "link") == link_b, "told with B's link")
+    _ => panic("A refused B's notice")
+  }
+  match cso_row(db_a, "", key) {
+    Some((ps, link, _)) => {
+      debug_assert(ps == "", "A's parent stays A's own")
+      debug_assert(link == link_b, "A's row has B's link")
+    }
+    None => panic("A's row of its chat handed to B is gone")
+  }
+  // B -> C: C says it came from A and B; A's row, naming '' handed to B, is made C's.
+  let (dir_c, db_c) = cso_station("la-c")
+  let tid_b = match db_b.first("SELECT id FROM threads WHERE home=?1", [base_codec::json_str(key)]) { Ok(Some(r)) => int_column(r, "id"); _ => panic("no thread on B") }
+  let _ = cso_hand(w, "station-b", db_b, dir_b, "station-c", db_c, dir_c, key, tid_b, 11000L)
+  match cso_row(db_c, "", key) {
+    Some((ps, link, led)) => debug_assert(ps == "station-a" && link == cso_link("station-c", key) && led == 1L, "C keeps A as its leader")
+    None => panic("C lost the opener's row")
+  }
+  let came_c = opener_came_from(db_c, dir_c, "station-c", key)
+  debug_assert(opened_notice_record(db_a, cso_cloud("station-a"), "ws-1", "station-c", cso_notice(key, parent, [], "")) is Ok(None), "C without cameFrom refused")
+  debug_assert(opened_notice_record(db_a, cso_cloud("station-a"), "ws-1", "station-c", cso_notice(key, parent, came_c, cso_link("station-c", key))) is Ok(Some(_)), "C taken by cameFrom")
+  debug_assert(cso_row(db_a, "", key).is_none() && cso_row(db_a, "station-c", key) is Some(_), "A's row names C")
+  db_c.close()
+  db_a.close()
+  db_b.close()
+}
+
+test "handoff opened: L -> A -> B and L -> A -> B -> C, the opener's station heals its row by cameFrom alone" (w : World) {
+  station_sys::set_world(w)
+  let (dir_l, db_l) = cso_station("tri-l")
+  let (dir_a, db_a) = cso_station("tri-a")
+  let (dir_b, db_b) = cso_station("tri-b")
+  let (dir_c, db_c) = cso_station("tri-c")
+  let parent = "chat:c-tri-leader"
+  let key = "chat:c-tri-led"
+  let _ = csh_chat_seed_native(db_l, dir_l, parent, "ws-1", 1)
+  cso_opened(db_l, "station-a", key, "", parent, cso_link("station-a", key), 1)
+  let tid_a = csh_chat_seed_native(db_a, dir_a, key, "ws-1", 2)
+  cso_opened(db_a, "", key, "station-l", parent, cso_link("station-a", key), 1)
+  let out_b = cso_hand(w, "station-a", db_a, dir_a, "station-b", db_b, dir_b, key, tid_a, 20000L)
+  match cso_row(db_b, "", key) {
+    Some((ps, link, led)) => debug_assert(ps == "station-l" && link == cso_link("station-b", key) && led == 1L, "B keeps L as its leader")
+    None => panic("B lost the opener's row")
+  }
+  // The chat's stations as B says them to L.
+  debug_assert(opener_came_from(db_b, dir_b, "station-b", key) == ["station-a"], "B came from A")
+  // B -> C before telling L anything: L's row still names A.
+  let _ = cso_hand(w, "station-b", db_b, dir_b, "station-c", db_c, dir_c, key, out_b.thread_b, 21000L)
+  let came_c = opener_came_from(db_c, dir_c, "station-c", key)
+  debug_assert(came_c.contains("station-a") && came_c.contains("station-b"), "C came from A and B")
+  match cso_row(db_c, "", key) {
+    Some((ps, link, _)) => debug_assert(ps == "station-l" && link == cso_link("station-c", key), "C keeps L as its leader at C's link")
+    None => panic("C lost the opener's row")
+  }
+  // With no chain kept (its file gone, or a move's), C still says A (began on) and B (came from).
+  let _ = station_sys::unlink(handoff_in_path(dir_c, key))
+  debug_assert(opener_came_from(db_c, dir_c, "station-c", key) == ["station-a", "station-b"], "C began on A and came from B")
+  let cloud_l = cso_cloud("station-l")
+  // Another row of the same chat (one handed elsewhere before) does not hide the one naming A.
+  debug_assert(db_l.run("UPDATE opened_chats SET created_at=600 WHERE child_station='station-a' AND child=?1", [base_codec::json_str(key)]).is_ok(), "older first")
+  cso_opened(db_l, "", key, "", parent, cso_link("station-l", key), 1)
+  debug_assert(db_l.run("INSERT INTO handed_over(session,station,ws,thread,there,at) VALUES(?1,'station-x','ws-1',1,1,100)", [base_codec::json_str(key)]).is_ok(), "handed to X")
+  // Not by a station the chat does not say it came from.
+  debug_assert(opened_notice_record(db_l, cloud_l, "ws-1", "station-c", cso_notice(key, parent, ["station-b"], "")) is Ok(None), "refused without A in cameFrom")
+  debug_assert(opened_notice_record(db_l, cloud_l, "ws-1", "station-c", cso_notice(key, parent, [], "")) is Ok(None), "refused without cameFrom")
+  // A link naming another station is not taken: L makes C's own.
+  let forged = CSO_ORIGIN + "/o/ws-1/station-x/" + key
+  match opened_notice_record(db_l, cloud_l, "ws-1", "station-c", cso_notice(key, parent, opener_came_from(db_c, dir_c, "station-c", key), forged)) {
+    Ok(Some(r)) => debug_assert(text_column(r, "link") == cso_link("station-c", key), "forged link replaced by C's")
+    _ => panic("L refused C's notice")
+  }
+  debug_assert(cso_row(db_l, "station-a", key).is_none(), "L's row no longer names A")
+  debug_assert(cso_row(db_l, "", key).is_some(), "the other row stays as it was")
+  match cso_row(db_l, "station-c", key) {
+    Some((ps, link, led)) => debug_assert(ps == "" && link == cso_link("station-c", key) && led == 1L, "L's row names C")
+    None => panic("L's row was not moved to C")
+  }
+  // Told again by C, the row stays as it is.
+  debug_assert(opened_notice_record(db_l, cloud_l, "ws-1", "station-c", cso_notice(key, parent, [], cso_link("station-c", key))) is Ok(Some(_)), "C's next notice taken")
+  db_l.close()
+  db_a.close()
+  db_b.close()
+  db_c.close()
+}
+
+test "handoff opened: L == B, the chat comes to its opener's station and its opener is told on it" (w : World) {
+  station_sys::set_world(w)
+  let (dir_a, db_a) = cso_station("lb-a")
+  let (dir_b, db_b) = cso_station("lb-b")
+  let parent = "chat:c-lb-leader"
+  let key = "chat:c-lb-led"
+  let _ = csh_chat_seed_native(db_b, dir_b, parent, "ws-1", 1)
+  cso_opened(db_b, "station-a", key, "", parent, cso_link("station-a", key), 1)
+  let tid_a = csh_chat_seed_native(db_a, dir_a, key, "ws-1", 2)
+  cso_opened(db_a, "", key, "station-b", parent, cso_link("station-a", key), 1)
+  let staged = cso_stage(w, "station-a", db_a, dir_a, "station-b", db_b, dir_b, key, tid_a, 30000L)
+  debug_assert(staged.ok, "staged: " + staged.error)
+  // Staged, not yet B's: its row naming A stays, so A's notices are still taken.
+  debug_assert(cso_row(db_b, "station-a", key).is_some(), "B keeps its row naming A while staged")
+  // A staging given up leaves B as it was.
+  match handoff_read_json(handoff_in_path(dir_b, key)) {
+    Some(meta) => handoff_chat_cleanup_prepared(db_b, csh_chat_owner(dir_b), dir_b, key, meta)
+    None => panic("no staging meta")
+  }
+  debug_assert(cso_row(db_b, "", key).is_none(), "abort takes the staged row out")
+  debug_assert(cso_row(db_b, "station-a", key).is_some(), "abort keeps B's row naming A")
+  let _ = station_sys::unlink(handoff_out_path(dir_a, key))
+  let _ = cso_hand(w, "station-a", db_a, dir_a, "station-b", db_b, dir_b, key, tid_a, 31000L)
+  debug_assert(cso_row(db_b, "station-a", key).is_none(), "the row naming A gave way")
+  match cso_row(db_b, "", key) {
+    Some((ps, link, led)) => debug_assert(ps == "" && link == cso_link("station-b", key) && led == 1L, "B's own, its opener here")
+    None => panic("B lost the opener's row")
+  }
+  // The station's own flow finds its opener here.
+  let local : Array[String] = []
+  tell_opener_flow(
+    db_b, "ws-1", "station-b", cso_link("station-b", key), key, "need_human", "",
+    fn(n : OpenerNotice, _h : String) -> Unit { local.push(n.parent) },
+    fn(_n : OpenerNotice, st : String, _hops : Int) -> Unit { panic("told another station " + st) },
+    fn(err : String) -> Unit { panic("not told: " + err) },
+  )
+  debug_assert(local == [parent], "the opener here is told")
+  db_a.close()
+  db_b.close()
+}
+
+test "handoff opened: a chat that opened others names where each is, and B's own children name it B's" (w : World) {
+  station_sys::set_world(w)
+  let (dir_a, db_a) = cso_station("cp-a")
+  let (dir_b, db_b) = cso_station("cp-b")
+  let key = "chat:c-cp-parent"
+  let tid_a = csh_chat_seed_native(db_a, dir_a, key, "ws-1", 2)
+  cso_opened(db_a, "", "chat:c-on-a", "", key, cso_link("station-a", "chat:c-on-a"), 1)
+  cso_opened(db_a, "station-b", "chat:c-on-b", "", key, cso_link("station-b", "chat:c-on-b"), 0)
+  cso_opened(db_a, "station-x", "chat:c-on-x", "", key, cso_link("station-x", "chat:c-on-x"), 1)
+  cso_opened(db_b, "", "chat:c-on-b", "station-a", key, cso_link("station-b", "chat:c-on-b"), 0)
+  let _ = cso_hand(w, "station-a", db_a, dir_a, "station-b", db_b, dir_b, key, tid_a, 40000L)
+  match cso_row(db_b, "station-a", "chat:c-on-a") {
+    Some((ps, _, led)) => debug_assert(ps == "" && led == 1L, "the chat on A is A's, opened by B's own")
+    None => panic("lost the chat opened on A")
+  }
+  debug_assert(cso_row(db_b, "station-x", "chat:c-on-x") is Some(("", _, 1L)), "the chat on X stays X's")
+  debug_assert(cso_row(db_b, "", "chat:c-on-b") is Some(("", _, 0L)), "B's own child names its opener B's own")
+  db_a.close()
+  db_b.close()
+}
+
+test "handoff opened: a target from before is passed over for a led chat and sent no opened rows for others" (w : World) {
+  station_sys::set_world(w)
+  let (dir_a, db_a) = cso_station("old-a")
+  let (dir_b, db_b) = cso_station("old-b")
+  let led = "chat:c-old-led"
+  let tid_led = csh_chat_seed_native(db_a, dir_a, led, "ws-1", 1)
+  cso_opened(db_a, "", led, "station-l", "chat:c-l", cso_link("station-a", led), 1)
+  let refused = cso_stage(w, "station-a", db_a, dir_a, "station-b", db_b, dir_b, led, tid_led, 50000L, opened=false)
+  debug_assert(!refused.ok, "a led chat is not handed to a target that would drop its leader")
+  let mine = "chat:c-old-mine"
+  let tid_mine = csh_chat_seed_native(db_a, dir_a, mine, "ws-1", 1)
+  cso_opened(db_a, "", mine, "station-l", "chat:c-l", cso_link("station-a", mine), 0)
+  debug_assert(db_a.run("INSERT INTO session_creators(session_key,email_lower,sub) VALUES(?1,'lin@example.com','sub-lin')", [base_codec::json_str(mine)]).is_ok(), "creator")
+  let ok = cso_stage(w, "station-a", db_a, dir_a, "station-b", db_b, dir_b, mine, tid_mine, 50001L, opened=false)
+  debug_assert(ok.ok, "a chat no agent leads still goes: " + ok.error)
+  debug_assert(cso_row(db_b, "", mine).is_none(), "no opened rows sent to a target from before")
+  debug_assert(db_b.first("SELECT 1 FROM session_creators WHERE session_key=?1", [base_codec::json_str(mine)]) is Ok(None), "no creators sent")
+  db_a.close()
+  db_b.close()
+}
+
+test "handoff opened: every table whose rows go as pages is one the target puts in, and every page names one" (w : World) {
+  station_sys::set_world(w)
+  let (dir_a, db_a) = cso_station("tables-a")
+  let key = "chat:c-tables"
+  let tid = csh_chat_seed_native(db_a, dir_a, key, "ws-1", 2)
+  cso_opened(db_a, "", key, "station-l", "chat:c-l", cso_link("station-a", key), 1)
+  cso_opened(db_a, "", "chat:c-kid", "", key, cso_link("station-a", "chat:c-kid"), 1)
+  debug_assert(db_a.run("INSERT INTO session_creators(session_key,email_lower,sub) VALUES(?1,'lin@example.com','sub-lin')", [base_codec::json_str(key)]).is_ok(), "creator")
+  debug_assert(db_a.run("INSERT INTO shown_chats(viewer,thread) VALUES('lin@example.com',?1)", [sql_db::int64_to_json(tid)]).is_ok(), "shown")
+  let (pages, _) = match handoff_chat_export_pages_ro(dir_a, key, tid) { Ok(p) => p; Err(e) => panic(e) }
+  let seen : Array[String] = []
+  for p in pages {
+    let t = field(p, "table")
+    debug_assert(HANDOFF_CHAT_ROW_TABLES.contains(t), "exported table " + t + " is not in HANDOFF_CHAT_ROW_TABLES")
+    if !seen.contains(t) { seen.push(t) }
+  }
+  for t in ["opened_chats", "session_creators", "shown_chats", "entries", "reads", "pins"] {
+    debug_assert(seen.contains(t), "exported " + t)
+  }
+  let (_dir_b, db_b) = cso_station("tables-b")
+  for t in HANDOFF_CHAT_ROW_TABLES {
+    match db_b.tx_err(fn(tx : sql_db::Db) -> Result[Unit, String] {
+      handoff_chat_insert_row_in_tx(tx, t, 1L, key, base_codec::json_obj([]), from="station-a", here="station-b")
+    }, fn(e : sql_db::SqlError) -> String { e.message }) {
+      Err(e) if e.contains("unsupported handoff table") => panic("the target does not put in " + t)
+      _ => ()
+    }
+  }
+  db_a.close()
+  db_b.close()
+}
+
+/// A `session.handoff.chat.prepare` of chat `key` from station-a, saying `sessionChatHandoffOpened` as `opened` (None: an
+/// origin from before, which says nothing of it).
+fn cso_prep(key : String, hid : String, opened : Option[Bool]) -> base_codec::Json {
+  let req = base_codec::json_obj([
+    ("method", base_codec::json_str(HANDOFF_CHAT_PREPARE)), ("workspace", base_codec::json_str("ws-1")),
+    ("handoffId", base_codec::json_str(hid)),
+    ("origin", base_codec::json_obj([("station", base_codec::json_str("station-a")), ("stationName", base_codec::json_str("A")), ("session", base_codec::json_str(key)), ("link", base_codec::json_str(cso_link("station-a", key)))])),
+    ("session", base_codec::json_obj([("key", base_codec::json_str(key)), ("runtime", base_codec::json_str("claude")), ("model", base_codec::json_str("claude-sonnet-4-6")), ("title", base_codec::json_str("Led chat"))])),
+    ("thread", base_codec::json_obj([("surface", base_codec::json_str("chat")), ("channel", base_codec::json_str("CHAT")), ("thread_ts", base_codec::json_str("t-" + key)), ("created_at", sql_db::int64_to_json(1000L))])),
+    ("reason", base_codec::json_str("manual")),
+  ])
+  match opened { Some(b) => with_key(req, HANDOFF_CHAT_OPENED_FLAG, base_codec::json_bool(b)); None => req }
+}
+
+fn cso_count(db : sql_db::Db, sql : String) -> Int64 {
+  match db.first(sql, []) { Ok(Some(r)) => int_column(r, "c"); _ => -1L }
+}
+
+/// The target's sessions, threads and opened_chats rows, and whether it kept a staging of `key` or `hid` on disk.
+fn cso_target_state(db : sql_db::Db, dir : String, key : String, hid : String) -> (Int64, Int64, Int64, Bool) {
+  (
+    cso_count(db, "SELECT COUNT(*) AS c FROM sessions"), cso_count(db, "SELECT COUNT(*) AS c FROM threads"),
+    cso_count(db, "SELECT COUNT(*) AS c FROM opened_chats"),
+    handoff_read_json(handoff_in_path(dir, key)) is Some(_) || handoff_read_json(handoff_id_path(dir, hid)) is Some(_),
+  )
+}
+
+test "handoff opened: a target refuses a prepare from an origin from before, which would drop a led chat's leader" (w : World) {
+  station_sys::set_world(w)
+  let (dir_b, db_b) = cso_station("old-origin-b")
+  let owner_b = csh_chat_owner(dir_b)
+  let key = "chat:c-old-origin"
+  let before = cso_target_state(db_b, dir_b, key, "hid-old")
+  debug_assert(!before.3, "nothing staged yet")
+  // An origin from before says nothing of the flag; one saying false is refused alike.
+  for opened in [None, Some(false)] {
+    match handoff_handle_chat_prepare(Some(w), db_b, owner_b, dir_b, cso_cloud("station-b"), "station-b", "B", "station-a", "ws-1", cso_prep(key, "hid-old", opened), 10000L) {
+      Ok(_) => panic("a prepare from an origin from before must be refused")
+      Err(e) => {
+        debug_assert(e.contains("refused") && e.contains(HANDOFF_CHAT_OPENED_FLAG), "refused naming the flag: " + e)
+        debug_assert(!may_have_run_handoff_error(e), "a refusal before any write is no uncertain handoff: " + e)
+      }
+    }
+    debug_assert(cso_target_state(db_b, dir_b, key, "hid-old") == before, "a refused prepare writes no row and no file")
+  }
+  // B handed the chat away before (`handed:ws-1`): a bounce-back from an origin from before is refused, the row kept.
+  let key_bb = "chat:c-old-bounce"
+  let _ = csh_chat_seed_native(db_b, dir_b, key_bb, "ws-1", 2)
+  debug_assert(db_b.run("UPDATE sessions SET ws='handed:ws-1', title='Kept' WHERE key=?1", [base_codec::json_str(key_bb)]).is_ok(), "mark handed")
+  let before_bb = cso_target_state(db_b, dir_b, key_bb, "hid-old-bb")
+  match handoff_handle_chat_prepare(Some(w), db_b, owner_b, dir_b, cso_cloud("station-b"), "station-b", "B", "station-a", "ws-1", cso_prep(key_bb, "hid-old-bb", None), 10000L) {
+    Ok(_) => panic("a bounce-back from an origin from before must be refused")
+    Err(e) => debug_assert(e.contains("refused") && !may_have_run_handoff_error(e), "bounce-back refused: " + e)
+  }
+  debug_assert(cso_target_state(db_b, dir_b, key_bb, "hid-old-bb") == before_bb, "a refused bounce-back writes no row and no file")
+  match db_b.first("SELECT ws, title FROM sessions WHERE key=?1", [base_codec::json_str(key_bb)]) {
+    Ok(Some(r)) => debug_assert(text_column(r, "ws") == "handed:ws-1" && text_column(r, "title") == "Kept", "the handed row stays as it was")
+    _ => panic("the handed row is gone")
+  }
+  // The same prepare saying the flag is taken.
+  match handoff_handle_chat_prepare(Some(w), db_b, owner_b, dir_b, cso_cloud("station-b"), "station-b", "B", "station-a", "ws-1", cso_prep(key, "hid-old", Some(true)), 10000L) {
+    Ok(_) => ()
+    Err(e) => panic("a prepare saying the flag must be taken: " + e)
+  }
+  debug_assert(cso_target_state(db_b, dir_b, key, "hid-old").3, "taken: staged")
+  db_b.close()
+}

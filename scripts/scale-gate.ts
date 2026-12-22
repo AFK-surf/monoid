@@ -1,7 +1,7 @@
 // The scale gate's judging, one for every rig that measures it (the client cores' `topic-work`, `pc-scale-gate`, the
 // station's reads and what a change sets going there): what each journey ran, by its statements' fingerprints as the
-// statement kernel counts them (client/shell/src/sql_meter.rs, client/core-ts/src/hosts/sql-meter.ts,
-// pion/station/packages/sql_db/src/meter.pion), at a size and at a larger one, held to what it gave out.
+// statement kernel counts them (pion/station/packages/sqlite_ffi/src/meter.pion, web/src/core/sql-meter.ts),
+// at a size and at a larger one, held to what it gave out.
 //
 // A journey whose output does not grow with the data (`g`, its output's ratio, at most `G_EDGE`) runs no statement more
 // often, none taking more steps a run than `SLACK` more and `STEP_FREE`, nor at its most, and none it did not run at the

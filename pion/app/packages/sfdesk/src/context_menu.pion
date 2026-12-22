@@ -1,6 +1,5 @@
 import "collections"
 import "hostapi"
-import "pixels"
 import "sf"
 import "sfbase"
 import "sfpages"
@@ -37,7 +36,7 @@ pub struct ContextMenu {
   mut share_link : String
   mut share_words : String
   mut share_key : String
-  mut share_excerpt : Option[(Array[String], Option[(() -> Unit, () -> Unit)])]
+  mut share_excerpt : Option[(Array[String], Option[(() -> Unit, Option[() -> Unit])])]
 }
 
 ///|
@@ -100,7 +99,11 @@ fn context_open_at(x : Double, y : Double) -> Unit {
     if !again {
       context_count.v += 1
       let n = context_count.v
+      context_menu_stacks.set(n, sf::claim_layer_stack())
       // (those gone their way out let go of as another opens: never as one goes, what it is let go in)
+      for gone_id in context_menus_gone.keys() {
+        context_menu_stacks.remove(gone_id)
+      }
       let left = collections::arr_filter(context_menus.v.untracked(), fn(m) { !collections::ordered_map_contains_mapkey(context_menus_gone, m) })
       context_menus_gone.clear()
       context_menus.v.set(collections::arr_concat(left, [n]))
@@ -202,8 +205,9 @@ fn context_reset() -> Unit {
   context.share_excerpt = Option::None
   context_menus.v.set([])
   context_menus_gone.clear()
+  context_menu_stacks.clear()
   context_count.v = 0
-  context_copying.set("")
+  context_copying.v.set("")
 }
 
 ///|
@@ -231,7 +235,7 @@ pub fn context_node(v : view::View) -> Unit {
 /// to it as it is offered. 复制图片's image read, its pixels put on the clipboard as a picture (Electron's copyImage:
 /// the picture decoded, as PNG).
 pub fn context_menu_node(v : view::View) -> Unit {
-  let wid = ui::current_window_id()
+  let wid = ui::reactive_window_id()
   // (a field of this window right clicked, tree or old view: its editing menu at once, in every shell and modal)
   ui::on_field_menu(v, fn(id, x, y, can) { context_field_at(id, x, y, can) })
   // (told as it is offered, another at another place too, the one before not let go)
@@ -249,7 +253,7 @@ pub fn context_menu_node(v : view::View) -> Unit {
   })
   // (its slots made only once a menu opens or an image is copied in this window: zero nodes at rest on every screen)
   let mounted = signals::ref_new(false)
-  v.reacts(fn() { (!context_menus.v.get().is_empty() || context_copying.get() != "") && context.window == wid }, fn(active) {
+  v.reacts(fn() { (!context_menus.v.get().is_empty() || context_copying.v.get() != "") && context.window == wid }, fn(active) {
     if active && !mounted.v {
       mounted.v = true
       context_menu_slots(v, wid)
@@ -261,9 +265,10 @@ pub fn context_menu_node(v : view::View) -> Unit {
 /// The context menu's each-slot and image-copy slot in `v` for window `wid`, mounted on first use (context_menu_node).
 fn context_menu_slots(v : view::View, wid : Int) -> Unit {
   v.each(fn() { if context.window == wid { context_menus.v.get() } else { [] } }, fn(n) { n }, fn(cell, k) {
-    // (over the window, as what it holds is)
-    cell.over(.Is(true), loc="src/sfdesk/context_menu.pion@stillfail") |> ignore
     let n = k.untracked()
+    let stack = collections::ordered_map_get_mapkey(context_menu_stacks, n).unwrap_or(0)
+    // (over the window, at its claimed stack order so it rises above open sheets/dialogs/viewers)
+    cell.over(.Is(true), loc="src/sfdesk/context_menu.pion@stillfail").stacked(.Is(stack), loc="src/sfdesk/context_menu.pion@stillfail") |> ignore
     let (x, y) = (context.x, context.y)
     let open = fn() { context_now.v.get() == n && context.window == wid }
     let kept : signals::Ref[Option[Array[Option[sf::MenuItem]]]] = signals::ref_new(Option::None)
@@ -299,8 +304,9 @@ fn context_menu_slots(v : view::View, wid : Int) -> Unit {
     }, gone=fn() { context_menus_gone.set(n, true) }, min_w=context_menu_w)
   }, loc="src/sfdesk/context_menu.pion@stillfail")
   // (复制图片: the image's pixels read, then onto the clipboard as a picture)
-  v.show(at_once=true, fn() { context_copying.get() != "" && context.window == wid }, fn(p) {
-    let image = context_copying.untracked()
+  v.show(at_once=true, fn() { context_copying.v.get() != "" && context.window == wid }, fn(p) {
+    let image = context_copying.v.untracked()
+    ui::log("copy-image: start source=context-menu key=\{image}")
     let pixels = ui::tree_image_pixels(p, image, sfpages::image_copy_px)
     let state = fn() {
       match pixels() {
@@ -313,11 +319,9 @@ fn context_menu_slots(v : view::View, wid : Int) -> Unit {
       if s == 0 {
         return
       }
-      match signals::untracked(pixels) {
-        Some(ui::ImagePixels::PixelsRead(w, h, rgba)) => ui::clipboard_set_png(pixels::png(w, h, sfpages::unpremultiplied(rgba)))
-        _ => ()
-      }
-      context_copying.set("")
+      let res = signals::untracked(pixels)
+      context_copying.v.set("")
+      sfpages::finish_copy_image_pixels("context-menu", image, res)
     })
   }, loc="src/sfdesk/context_menu.pion@stillfail")
 }
@@ -369,7 +373,7 @@ fn context_items() -> Array[Option[sf::MenuItem]] {
   if context.image != "" {
     group()
     let image = context.image
-    item("desktop.contextMenu.copyImage", "copy", fn() { context_copying.set(image) }, false)
+    item("desktop.contextMenu.copyImage", "copy", fn() { context_copying.v.set(image) }, false)
   }
   let has_selection = context_is_selection()
   if context.field != 0 {
@@ -393,7 +397,11 @@ fn context_items() -> Array[Option[sf::MenuItem]] {
       Some((_, Some((go_quote, go_excerpt)))) => {
         item("web-main.chat.quote", "quote", go_quote, false)
         item("desktop.contextMenu.copy", "copy", fn() { sfbase::copy_out(words) }, false)
-        item("web-main.chat.shareExcerpt", "share", go_excerpt, false)
+        // (none where the chat's workspace's org hid sharing from the person)
+        match go_excerpt {
+          Some(go) => item("web-main.chat.shareExcerpt", "share", go, false)
+          Option::None => ()
+        }
       }
       _ => item("desktop.contextMenu.copy", "copy", fn() { sfbase::copy_out(words) }, false)
     }
@@ -409,7 +417,10 @@ fn context_items() -> Array[Option[sf::MenuItem]] {
         if link != "" {
           item("web-main.chat.copyMessageLink", "link", fn() { sfbase::copy_out(link, said=sf::t("common.link.copied")) }, false)
         }
-        item("web-main.chat.selectMessages", "check-circle", go, false)
+        // (多选 none where its turn is offered no picture: sfbase's message_pick_none)
+        if !physical_equal(go, sfbase::message_pick_none) {
+          item("web-main.chat.selectMessages", "check-circle", go, false)
+        }
       }
       Option::None => ()
     }

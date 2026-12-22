@@ -10,9 +10,11 @@ import "station_store"
 // An entry is kept as a JSON object whose members stay in the order Node's object would have them (a member set again
 // keeps its place, a new one goes last, one deleted is gone), since what it answers is that object as JSON.
 
-let PROJECT_NOTE_MOST : Int = 2000
+let PROJECT_NOTE_MOST : Int = 4000
 let PROJECT_REFS_MOST : Int = 32
 let PROJECT_REF_MOST : Int = 512
+// A folder's icon (`MAX_PROJECT_ICON`): room for a ZWJ emoji, never an image.
+let PROJECT_ICON_MOST : Int = 64
 let APPLIED_OP_IDS_MOST : Int = 64
 let PROPOSAL_OP_ID_PREFIX : String = "proposal:"
 // The size PROJECTS.jsonl may be (`FILE_MOST`, as share/memory.ts's).
@@ -217,6 +219,54 @@ fn normalize_refs(raw : base_codec::Json, strict : Bool) -> Result[Option[Array[
   Ok(if out.length() > 0 { Some(out) } else { None })
 }
 
+let PROJECT_ICON_GLYPH : String = "icon glyph must be glyph:<name> or glyph:<name>:<colour>"
+
+// A folder's icon as kept (`normalizeProjectIcon`): trimmed, none when empty (a clear). `glyph:<name>` or
+// `glyph:<name>:<colour>` (name ASCII letters, digits and `-`; colour ASCII lower-case letters), else any short text
+// such as an emoji; never a control character, a link or `data:`. One that is not refused when `strict`, else none.
+fn normalize_icon(raw : base_codec::Json, strict : Bool) -> Result[Option[String],String] {
+  let refuse = fn(msg : String) -> Result[Option[String],String] { if strict { Err(msg) } else { Ok(None) } }
+  let s = match raw { Null => return Ok(None); Str(s) => js_json::trim_js(s); _ => return refuse("icon must be a string") }
+  if s == "" { return Ok(None) }
+  let u = js_json::utf16_units(s)
+  if u.length() > PROJECT_ICON_MOST { return refuse("icon must be at most " + PROJECT_ICON_MOST.to_string() + " characters") }
+  for c in u { if c < 32 || (c >= 127 && c <= 159) { return refuse("icon must not contain control characters") } }
+  // (the first units, ASCII letters lowered, against a prefix: `/^(data|https?):/i`)
+  let starts = fn(p : String, fold : Bool) -> Bool {
+    let pu = js_json::utf16_units(p)
+    if u.length() < pu.length() { return false }
+    for i in 0..<pu.length() {
+      let c = if fold && u[i] >= 65 && u[i] <= 90 { u[i] + 32 } else { u[i] }
+      if c != pu[i] { return false }
+    }
+    true
+  }
+  if starts("data:",true) || starts("http:",true) || starts("https:",true) { return refuse("icon must be a glyph or an emoji, not a link or data") }
+  if starts("glyph:",false) {
+    let mut i = 6
+    let mut name_n = 0
+    while i < u.length() && u[i] != 58 {
+      let c = u[i]
+      if !((c >= 65 && c <= 90) || (c >= 97 && c <= 122) || (c >= 48 && c <= 57) || c == 45) { return refuse(PROJECT_ICON_GLYPH) }
+      name_n = name_n + 1
+      i = i + 1
+    }
+    if name_n == 0 { return refuse(PROJECT_ICON_GLYPH) }
+    if i < u.length() {
+      i = i + 1
+      let mut colour_n = 0
+      while i < u.length() {
+        let c = u[i]
+        if !(c >= 97 && c <= 122) { return refuse(PROJECT_ICON_GLYPH) }
+        colour_n = colour_n + 1
+        i = i + 1
+      }
+      if colour_n == 0 { return refuse(PROJECT_ICON_GLYPH) }
+    }
+  }
+  Ok(Some(s))
+}
+
 // Refs by their times, the latest first, then by name (`sortRefsByAt`).
 fn sort_refs_by_at(ats : Array[(String,Double)]) -> Array[String] {
   let order : Array[(String,Double)] = []
@@ -256,7 +306,7 @@ fn ats_json(order : Array[String], ats : Array[(String,Double)]) -> base_codec::
 fn max_entry_at(e : Option[PEntry]) -> Double {
   let x = match e { Some(x) => x; None => return NEG_INF }
   let mut m = NEG_INF
-  for k in ["updatedAt","noteAt","refsAt","noteClearedAt","refsClearedAt"] { match x.num(k) { Some(d) if d > m => m = d; _ => () } }
+  for k in ["updatedAt","noteAt","refsAt","noteClearedAt","refsClearedAt","iconAt","iconClearedAt"] { match x.num(k) { Some(d) if d > m => m = d; _ => () } }
   match x.get("refAts") { Some(Obj(fs)) => { for f in fs { match f.1 { Num(d,_) if finite(d) && d > m => m = d; _ => () } } }; _ => () }
   m
 }
@@ -305,6 +355,22 @@ fn merge_entries(a : PEntry, b : PEntry) -> PEntry {
       if finite(most) && most >= 0.0 { out.set("refsAt",pnum(most)) }
     }
   }
+  // (the icon of the later `iconAt`, as the note)
+  let a_icon = match a.text("icon") { Some(n) if n != "" => Some(n); _ => None }
+  let b_icon = match b.text("icon") { Some(n) if n != "" => Some(n); _ => None }
+  let icon_at = fn(e : PEntry) -> Option[Double] { match e.num("iconAt") { Some(d) => Some(d); None => e.num("updatedAt") } }
+  match (a_icon,b_icon) {
+    (Some(ai),Some(bi)) => {
+      let aa = icon_at(a).unwrap_or(-1.0)
+      let ba = icon_at(b).unwrap_or(-1.0)
+      let b_wins = if ba != aa { ba > aa } else { js_json::js_less(ai,bi) }
+      out.set("icon",base_codec::json_str(if b_wins { bi } else { ai }))
+      match if b_wins { icon_at(b) } else { icon_at(a) } { Some(d) => out.set("iconAt",pnum(d)); None => () }
+    }
+    (None,Some(bi)) => { out.set("icon",base_codec::json_str(bi)); match icon_at(b) { Some(d) => out.set("iconAt",pnum(d)); None => () } }
+    (Some(ai),None) => { out.set("icon",base_codec::json_str(ai)); match icon_at(a) { Some(d) => out.set("iconAt",pnum(d)); None => () } }
+    (None,None) => ()
+  }
   let aa = a.num("updatedAt").unwrap_or(-1.0)
   let ba = b.num("updatedAt").unwrap_or(-1.0)
   let most = if aa > ba { aa } else { ba }
@@ -313,9 +379,9 @@ fn merge_entries(a : PEntry, b : PEntry) -> PEntry {
   out
 }
 
-// Whether two entries say the same note and refs (`sameEntry`).
+// Whether two entries say the same note, refs and icon (`sameEntry`).
 fn same_entry(a : PEntry, b : PEntry) -> Bool {
-  a.text("note").unwrap_or("") == b.text("note").unwrap_or("") && a.refs() == b.refs()
+  a.text("note").unwrap_or("") == b.text("note").unwrap_or("") && a.refs() == b.refs() && a.text("icon").unwrap_or("") == b.text("icon").unwrap_or("")
 }
 
 fn num_field(fs : Array[(String,base_codec::Json)], k : String) -> Option[Double] {
@@ -379,9 +445,17 @@ fn parse_projects(text : String, strict : Bool) -> Result[PFile,String] {
       }
       _ => ()
     }
+    match normalize_icon(base_codec::json_obj_get(fs,"icon").unwrap_or(base_codec::json_null()),false) {
+      Ok(Some(ic)) => {
+        e.set("icon",base_codec::json_str(ic))
+        match num_field(fs,"iconAt") { Some(d) => e.set("iconAt",pnum(d)); None => match updated { Some(d) => e.set("iconAt",pnum(d)); None => () } }
+      }
+      _ => ()
+    }
     match updated { Some(d) => e.set("updatedAt",pnum(d)); None => () }
     match num_field(fs,"noteClearedAt") { Some(d) => e.set("noteClearedAt",pnum(d)); None => () }
     match num_field(fs,"refsClearedAt") { Some(d) => e.set("refsClearedAt",pnum(d)); None => () }
+    match num_field(fs,"iconClearedAt") { Some(d) => e.set("iconClearedAt",pnum(d)); None => () }
     match ops { Some(o) => e.set("appliedOpIds",strs(o)); None => () }
     live.push((name,e))
   }
@@ -389,6 +463,7 @@ fn parse_projects(text : String, strict : Bool) -> Result[PFile,String] {
   let surviving : Array[(String,PEntry)] = []
   let note_cleared : Map[String,Double] = Map::new()
   let refs_cleared : Map[String,Double] = Map::new()
+  let icon_cleared : Map[String,Double] = Map::new()
   for item in live {
     let (name,e) = item
     match tombstones.get(name) {
@@ -401,6 +476,7 @@ fn parse_projects(text : String, strict : Bool) -> Result[PFile,String] {
     surviving.push(item)
     match e.num("noteClearedAt") { Some(d) => match note_cleared.get(name) { Some(p) if d <= p => (); _ => note_cleared.set(name,d) }; None => () }
     match e.num("refsClearedAt") { Some(d) => match refs_cleared.get(name) { Some(p) if d <= p => (); _ => refs_cleared.set(name,d) }; None => () }
+    match e.num("iconClearedAt") { Some(d) => match icon_cleared.get(name) { Some(p) if d <= p => (); _ => icon_cleared.set(name,d) }; None => () }
   }
   let cut = fn(a : Option[Double], b : Option[Double]) -> Option[Double] {
     match (a,b) { (Some(x),Some(y)) => Some(if x > y { x } else { y }); (Some(x),None) => Some(x); (None,y) => y }
@@ -410,6 +486,7 @@ fn parse_projects(text : String, strict : Bool) -> Result[PFile,String] {
     let del = tombstones.get(name)
     let note_cut = cut(note_cleared.get(name),del)
     let refs_cut = cut(refs_cleared.get(name),del)
+    let icon_cut = cut(icon_cleared.get(name),del)
     let filtered = PEntry::empty()
     let eff_note = match e.num("noteAt") { Some(d) => d; None => e.num("updatedAt").unwrap_or(-1.0) }
     match e.text("note") {
@@ -441,6 +518,14 @@ fn parse_projects(text : String, strict : Bool) -> Result[PFile,String] {
         }
       }
     }
+    let eff_icon = match e.num("iconAt") { Some(d) => d; None => e.num("updatedAt").unwrap_or(-1.0) }
+    match e.text("icon") {
+      Some(ic) if (match icon_cut { Some(c) => eff_icon > c; None => true }) => {
+        filtered.set("icon",base_codec::json_str(ic))
+        match e.num("iconAt") { Some(d) => filtered.set("iconAt",pnum(d)); None => match e.num("updatedAt") { Some(d) => filtered.set("iconAt",pnum(d)); None => () } }
+      }
+      _ => ()
+    }
     match e.num("updatedAt") { Some(d) => filtered.set("updatedAt",pnum(d)); None => () }
     match e.get("appliedOpIds") { Some(v) => filtered.set("appliedOpIds",v); None => () }
     match doc.get(name) {
@@ -452,6 +537,7 @@ fn parse_projects(text : String, strict : Bool) -> Result[PFile,String] {
     let e = doc.entries[name]
     match note_cleared.get(name) { Some(d) => e.set("noteClearedAt",pnum(d)); None => () }
     match refs_cleared.get(name) { Some(d) => e.set("refsClearedAt",pnum(d)); None => () }
+    match icon_cleared.get(name) { Some(d) => e.set("iconClearedAt",pnum(d)); None => () }
     match tomb_ops.get(name) {
       Some(t) => {
         match merge_ops_lossless([e.ops(),Some(t)]) { Some(m) => e.set("appliedOpIds",strs(m)); None => () }
@@ -514,10 +600,18 @@ fn serialize_projects(doc : PDoc, raw : Array[String], tombstones : Map[String,D
             rec.push(("refAts",ats_json(sorted,ats)))
           }
         }
+        match e.text("icon") {
+          Some(ic) if ic != "" => {
+            rec.push(("icon",base_codec::json_str(ic)))
+            match (match e.num("iconAt") { Some(d) => Some(d); None => e.num("updatedAt") }) { Some(d) if finite(d) => rec.push(("iconAt",pnum(d))); _ => () }
+          }
+          _ => ()
+        }
         match e.num("updatedAt") { Some(d) if finite(d) => rec.push(("updatedAt",pnum(d))); _ => () }
         match tombstones.get(name) { Some(d) if finite(d) => rec.push(("deletedAt",pnum(d))); _ => () }
         match e.num("noteClearedAt") { Some(d) if finite(d) => rec.push(("noteClearedAt",pnum(d))); _ => () }
         match e.num("refsClearedAt") { Some(d) if finite(d) => rec.push(("refsClearedAt",pnum(d))); _ => () }
+        match e.num("iconClearedAt") { Some(d) if finite(d) => rec.push(("iconClearedAt",pnum(d))); _ => () }
         match merge_ops([e.ops(),tomb_ops.get(name)],keep) { Some(o) if o.length() > 0 => rec.push(("appliedOpIds",strs(o))); _ => () }
         lines.push(js_stringify(base_codec::json_obj(rec)))
       }

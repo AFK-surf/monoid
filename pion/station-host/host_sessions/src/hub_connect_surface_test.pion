@@ -26,7 +26,16 @@ test "parity(hub-connector): hub_connect_begin_and_route sends positional begin 
     [],
     base_codec::json_null(),
   )
-  debug_assert(res == Ok("100.2"), "begin returns thread ts")
+  match res {
+    Ok(out) => {
+      debug_assert(out.ts == "100.2", "begin returns thread ts")
+      match out.begun {
+        Some(b) => debug_assert(b.channel == "C1" && b.thread_ts == "100.2" && b.joined, "begun thread fields")
+        None => panic("expected begun thread metadata")
+      }
+    }
+    Err(e) => panic("expected Ok, got: " + e)
+  }
   debug_assert(seen.length() == 2, "expected connect.call then connect.route")
   debug_assert(seen[0].0 == "connect.call" && field(seen[0].1, "method") == "begin", "first ask is connect.call begin")
   debug_assert(base_codec::json_stringify(prop(seen[0].1, "params")) == "[\"C1\",\"Hello\",\"\",[],null]", "positional begin params")

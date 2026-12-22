@@ -1770,7 +1770,8 @@ async fn a_profile_without_a_client_certificate_is_not_said_to_have_a_refused_ke
     // `certificate_required`. That is the host's configuration, which
     // pairing cannot cure.
     let (addr, device) = spawn_adb_device(KeyPolicy::Accept);
-    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    // stillfail: aws-lc-rs, matching libadb's rustls provider.
+    let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
     let config = rustls::ClientConfig::builder_with_provider(Arc::clone(&provider))
         .with_protocol_versions(&[&rustls::version::TLS13])
         .unwrap()

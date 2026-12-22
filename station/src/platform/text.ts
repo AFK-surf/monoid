@@ -14,12 +14,19 @@ export const parseU64 = (s: string): number | null => (/^\+?[0-9]+$/.test(s) ? N
 /// str::parse::<f64> for what these commands write (no inf or nan here).
 export const parseF64 = (s: string): number | null => (/^[+-]?([0-9]+\.?[0-9]*|\.[0-9]+)([eE][+-]?[0-9]+)?$/.test(s) ? Number(s) : null);
 
-/// What a system's memory left says of its pressure (where it has no level of its own): under a tenth available is high,
-/// under 4% critical.
+/// Absolute byte caps for available-memory pressure thresholds so large-memory machines (e.g. 256 GiB+) do not
+/// falsely trigger pressure with tens of GiB free.
+export const HIGH_AVAILABLE_CAP_BYTES = 4 * 1024 ** 3;
+export const CRITICAL_AVAILABLE_CAP_BYTES = 2 * 1024 ** 3;
+
+/// What a system's memory left says of its pressure (where it has no level of its own): under a tenth (capped at
+/// 4 GiB) available is high, under 4% (capped at 2 GiB) critical. Callers pass bytes.
 export function pressureOfAvailable(available: number | null, total: number | null): "normal" | "high" | "critical" | null {
   if (available === null || total === null || !(total > 0) || !(available >= 0) || available > total) return null;
   const share = available / total;
-  return share < 0.04 ? "critical" : share < 0.1 ? "high" : "normal";
+  if (share < 0.04 && available < CRITICAL_AVAILABLE_CAP_BYTES) return "critical";
+  if (share < 0.1 && available < HIGH_AVAILABLE_CAP_BYTES) return "high";
+  return "normal";
 }
 
 /// macOS's kern.memorystatus_vm_pressure_level: 1 normal, 2 warn, 4 critical. Warn is high only while the memory left
@@ -68,8 +75,10 @@ export function psiAvg10(text: string | null, which: "some" | "full"): number | 
 /// station while `MemAvailable` stayed in `high`). When `available/total` is below `PSI_TIGHT_SHARE` (or unknown),
 /// `full avg10` >= 10% is high and >= 20% is critical, and so is `some avg10` >= 30% and >= 60%: on a many-core
 /// machine the station's own thread can sit in direct reclaim while other threads still run, so `full` stays low
-/// (2026-12-01: the station froze in `D` state with `full avg10` under 20%). >= 50% `full avg10` is critical
-/// unconditionally.
+/// (2026-12-01: the station froze in `D` state with `full avg10` under 20%). >= 50% `full avg10` is critical while
+/// memory is tight and high otherwise: with a quarter or more available, such a stall is reclaim or writeback of file
+/// cache (a big unpack filling it), which stopping a job does not ease (2026-12-02: a 1.8 GiB Lean job was stopped with
+/// 24 of 28 GiB available), so new tasks wait and running ones go on.
 export const PSI_FULL_HIGH = 10;
 export const PSI_FULL_CRITICAL = 20;
 export const PSI_FULL_SEVERE = 50;
@@ -80,10 +89,10 @@ export function pressureOfMemoryPsi(text: string | null, available: number | nul
   const full = psiAvg10(text, "full");
   const some = psiAvg10(text, "some");
   if (full === null && some === null) return null;
-  if (full !== null && full >= PSI_FULL_SEVERE) return "critical";
   const tight = available === null || total === null || !(total > 0) || !(available >= 0) || available > total
     ? true
     : available / total < PSI_TIGHT_SHARE;
+  if (full !== null && full >= PSI_FULL_SEVERE) return tight ? "critical" : "high";
   if (!tight) return "normal";
   const ofFull = full === null ? null : full >= PSI_FULL_CRITICAL ? "critical" : full >= PSI_FULL_HIGH ? "high" : "normal";
   const ofSome = some === null ? null : some >= PSI_SOME_CRITICAL ? "critical" : some >= PSI_SOME_HIGH ? "high" : "normal";

@@ -48,7 +48,7 @@ fn card_over_field(t : ui::Tester, first : String) -> Unit {
   t.run_for(ui::move_most_ms)
   t.type_text(first)
   t.run_for(ui::move_most_ms)
-  let agent = collections::arr_filter(t.semantics(), fn(s) { s.role is view::Role::Button && s.label.contains(" · ") })[0]
+  let agent = collections::arr_filter(t.semantics(), fn(s) { s.role is view::Role::Button && s.label == "Claude" })[0]
   let (x, y, w, h) = agent.rect
   t.tap(x + w / 2.0, y + h / 2.0)
   sheet_rested(t, "sf-present")
@@ -128,7 +128,7 @@ test "小屏 keyboard and mouse: with nothing focused, the agent's card opens an
   let t = sheet_focus_chat(0)
   t.ctx().blur()
   t.run_for(ui::move_most_ms)
-  let agent = collections::arr_filter(t.semantics(), fn(s) { s.role is view::Role::Button && s.label.contains(" · ") })[0]
+  let agent = collections::arr_filter(t.semantics(), fn(s) { s.role is view::Role::Button && s.label == "Claude" })[0]
   let (x, y, w, h) = agent.rect
   t.tap(x + w / 2.0, y + h / 2.0)
   sheet_rested(t, "sf-present")
@@ -169,23 +169,23 @@ test "小屏 touch: 新对话's 模型 sheet over the focused composer rises at 
     prev_y = y
   }
   sheet_rested(t, "sf-present")
-  if !(t.find("常用搭配") is Some(_)) { panic("assertion failed at sheet_focus_wbtest.mbt:161: 常用搭配 stays in view at top of 模型 sheet") }
+  if !(t.find("常用") is Some(_)) { panic("assertion failed at sheet_focus_wbtest.mbt:161: 常用搭配 stays in view at top of 模型 sheet") }
   if t.ime().0 { panic("assertion failed at sheet_focus_wbtest.mbt:162: expected false") }
   // backdrop tap: 模型 sheet holds the composer's keyboard off until it has sunk completely away
   t.tap(195.0, 20.0)
   // (a sheet of the window's tree since the model's panel is made of nodes: what it holds still drawn as it sinks)
-  if !(t.find("常用搭配") is Some(_)) { panic("assertion failed at sheet_focus_wbtest.mbt:166: 模型 sheet sinking") }
+  if !(t.find("常用") is Some(_)) { panic("assertion failed at sheet_focus_wbtest.mbt:166: 模型 sheet sinking") }
   if t.ime().0 { panic("assertion failed at sheet_focus_wbtest.mbt:167: composer's keyboard held off as 模型 starts to sink") }
   let early_ime = signals::ref_new(0)
   t.each_frame(Some(fn() {
-    if t.find("常用搭配") is Some(_) && t.ime().0 {
+    if t.find("常用") is Some(_) && t.ime().0 {
       early_ime.v += 1
     }
   }))
   sheet_rested(t, "sf-present")
   t.each_frame(Option::None)
   if !(early_ime.v == 0) { panic("assert_eq failed at sheet_focus_wbtest.mbt:176") }
-  if !(t.find("常用搭配") is Option::None) { panic("assertion failed at sheet_focus_wbtest.mbt:177: expected true") }
+  if !(t.find("常用") is Option::None) { panic("assertion failed at sheet_focus_wbtest.mbt:177: expected true") }
   if !(t.ime().0) { panic("assertion failed at sheet_focus_wbtest.mbt:178: composer's keyboard given back once 模型 has sunk off") }
   // 搜索模型 inside the open sheet raises the keyboard and keeps the sheet above it
   t.set_ime_inset(300.0)
@@ -194,6 +194,8 @@ test "小屏 touch: 新对话's 模型 sheet over the focused composer rises at 
   t.set_ime_inset(0.0)
   t.resize_next(390.0, 844.0)
   sheet_rested(t, "sf-present")
+  t.click(.Button, label="全部模型")
+  sheet_rested(t, "sf-present")
   t.tap_text("搜索模型")
   t.draw()
   if !(t.ime().0) { panic("assertion failed at sheet_focus_wbtest.mbt:188: 搜索模型 asks for the keyboard") }
@@ -201,25 +203,27 @@ test "小屏 touch: 新对话's 模型 sheet over the focused composer rises at 
   t.resize(390.0, 544.0)
   sheet_rested(t, "sf-present")
   let (_, y_search, _, h_search) = t.get(view::Role::Dialog).rect
-  // (where its search's words are as it rests: what its top's way down is read by as it sinks)
-  let words_y = fn() { collections::opt_map(t.find("搜索模型"), fn(p) { p.1 }) }
-  let search_at = collections::opt_unwrap(words_y())
   if !(y_search + h_search <= 544.5) { panic("assertion failed at sheet_focus_wbtest.mbt:196: 模型 sheet \{dmath::format_double_shortest(y_search)}+\{dmath::format_double_shortest(h_search)} rides above keyboard") }
-  // tapping a row inside the sheet while 搜索模型 has the keyboard up keeps the rows still under the finger and picks it
-  let (bx, by, bw, bh) = t.get(view::Role::Button, label="Sonnet 5").rect
+  // tapping a row inside the sheet while 搜索模型 has the keyboard up keeps the rows still under the finger and takes it
+  let (bx, by, bw, bh) = t.get(view::Role::Button, label="Anthropic").rect
   t.press_at(bx + bw / 2.0, by + bh / 2.0)
   let (_, y_down, _, h_down) = t.get(view::Role::Dialog).rect
   if !((y_down - y_search).abs() < 1.0 && (h_down - h_search).abs() < 1.0) { panic("assertion failed at sheet_focus_wbtest.mbt:201: pointer-down keeps sheet at \{dmath::format_double_shortest(y_search)}+\{dmath::format_double_shortest(h_search)}, got \{dmath::format_double_shortest(y_down)}+\{dmath::format_double_shortest(h_down)}") }
   t.release(bx + bw / 2.0, by + bh / 2.0)
-  let y_leave = y_search + collections::opt_unwrap(words_y()) - search_at
-  if !(y_leave >= y_search - 1.0 && y_leave < y_search + 90.0) { panic("assertion failed at sheet_focus_wbtest.mbt:204: smooth sink from \{dmath::format_double_shortest(y_search)}, got \{dmath::format_double_shortest(y_leave)}") }
-  if !(sffixture::new_fix.model == "claude-sonnet-5") { panic("assert_eq failed at sheet_focus_wbtest.mbt:205") }
-  if t.ime().0 { panic("assertion failed at sheet_focus_wbtest.mbt:206: expected false") }
+  sheet_rested(t, "sf-present")
+  // (a model there taken, then confirmed: the sheet sinks whole, the composer's keyboard given back once it has gone)
+  t.click(.Button, label="Sonnet 5")
+  t.draw()
+  if !(sffixture::new_fix.d_model == "claude-sonnet-5" && t.query(view::Role::Dialog) is Some(_)) { panic("the model is not drafted in the sheet still open") }
   t.set_ime_inset(0.0)
   t.resize_next(390.0, 844.0)
   sheet_rested(t, "sf-present")
-  if !(t.find("常用搭配") is Option::None) { panic("assertion failed at sheet_focus_wbtest.mbt:210: expected true") }
-  if !(t.ime().0) { panic("assertion failed at sheet_focus_wbtest.mbt:211: expected true") }
+  t.click(.Button, label="确认")
+  if !(sffixture::new_fix.model == "claude-sonnet-5") { panic("the model is not confirmed") }
+  if t.ime().0 { panic("the keyboard is up before the sheet has gone") }
+  sheet_rested(t, "sf-present")
+  if t.query(view::Role::Dialog) is Some(_) { panic("the sheet is still there") }
+  if !(t.ime().0) { panic("the composer's keyboard is not given back") }
 }
 
 ///|

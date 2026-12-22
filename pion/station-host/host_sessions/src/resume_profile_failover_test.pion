@@ -1,0 +1,153 @@
+// Regression tests for profile failover before `resume_turn` (including `profile_retire` ->
+// `switched_go_on`) and non-refill `waiting_timers` wakeups when a session's profile (e.g. a
+// reclaimed pool-borrowed copy) was removed from `config.json`.
+
+import "base_codec"
+import "host_http"
+import "host_runtime"
+import "sql_db"
+import "station_drivers"
+import "station_store"
+import "station_sys"
+
+fn rpf_station(name : String, cfg_json : String) -> (String, SessionEngine, sql_db::Db) {
+  let dir = scratch("resume-profile-failover-" + name)
+  debug_assert(station_sys::write_file_atomic(dir + "/config.json", cfg_json.to_bytes()), "config.json")
+  debug_assert(station_sys::mkdir_p(dir + "/mesh") && station_sys::write_file_atomic(dir + "/mesh/cloud.json", "{\"station\":\"station-rpf\",\"workspace\":\"W1\"}".to_bytes(), 384), "cloud.json")
+  match station_store::Store::open(dir + "/stillfail.db") { Ok(st) => st.close(); Err(e) => panic(e.message) }
+  let admin_res : Result[host_runtime::Mailbox[host_http::Publication], String] = host_runtime::Mailbox::new(8)
+  let admin = match admin_res { Ok(m) => m; Err(e) => panic(e) }
+  let engine = match attach(dir, admin) { Ok(e) => e; Err(e) => panic(e) }
+  let db = match engine.app.gen().resources.db { Some(d) => d; None => panic("db") }
+  let _ = sched_policy_ensure(db)
+  (dir, engine, db)
+}
+
+fn rpf_insert_session(db : sql_db::Db, dir : String, key : String, tid : Int64, profile : String, pinned : Int) -> Unit {
+  let workdir = dir + "/sessions/" + key
+  debug_assert(station_sys::mkdir_p(workdir), "workdir")
+  let k = base_codec::json_str(key)
+  let tid_j = sql_db::int64_to_json(tid)
+  debug_assert(db.run(
+    "INSERT INTO sessions(key,connect,scope,runtime,profile,profile_pinned,model,workspace,token,created_at,last_active_at,ws) VALUES(?1,'ember',?1,'claude',?2,?3,'claude-opus-5-5',?4,?5,1,1,'W1')",
+    [k, base_codec::json_str(profile), base_codec::json_int(pinned), base_codec::json_str(workdir), base_codec::json_str("tok-" + key)],
+  ).is_ok(), "insert session")
+  debug_assert(db.run("INSERT INTO threads(id,surface,channel,thread_ts,home,created_at) VALUES(?1,'chat','CHAT',?2,?3,1)", [tid_j, base_codec::json_str(key + ".1"), k]).is_ok(), "insert thread")
+  debug_assert(db.run("INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(?1,?2,'ember',1)", [tid_j, k]).is_ok(), "insert thread_sessions")
+  debug_assert(db.run("INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) VALUES(?1,1,'message','1.1','person','lin@example.com','hi',1)", [tid_j]).is_ok(), "insert entry")
+}
+
+fn rpf_cfg_with_fallback(dir : String) -> String {
+  let home_ok = dir + "/homes/cc-ok"
+  debug_assert(station_sys::mkdir_p(home_ok), "home_ok")
+  "{\"language\":\"en\",\"profiles\":[{\"id\":\"cc-ok\",\"name\":\"Claude OK\",\"runtime\":\"claude\",\"runtimes\":[\"claude\"],\"home\":\"" + home_ok + "\",\"enabled\":true,\"models\":[\"claude-opus-5-5\"],\"access\":{\"kind\":\"subscription\"}}]}"
+}
+
+test "switched_go_on and resume_turn fail over off a withdrawn pool profile instead of posting unknown session profile" (w : World) {
+  station_sys::set_world(w)
+  let base_dir = scratch("resume-profile-failover-sw-pre")
+  let cfg_after = rpf_cfg_with_fallback(base_dir)
+  let (dir, engine, db) = rpf_station("switched", cfg_after)
+  rpf_insert_session(db, dir, "s-pool", 1L, "pool-sh-gone", 0)
+  rpf_insert_session(db, dir, "s-pinned", 2L, "pool-sh-gone", 1)
+
+  let launches : Channel[ActorRunnerRequest] = Channel::new(8)
+  let launched : Channel[String] = Channel::new(8)
+  let base = wt_test_owner(dir)
+  let owner = TurnOwner::{ ..base, port: 39999, hooks: Some(ActorHooks::{ clock: None, runner_launches: Some(launches), suppress_host_daemons: false }) }
+
+  scope(w, fn(s : Scope) -> Unit {
+    bpr_launcher(s, launches, launched)
+
+    // 1) Active turn on withdrawn pool profile is retired via stop_for_switch_now, then resumed by switched_go_on.
+    let active_run = r2_make_run("pool-sh-gone", "t-old", ["pool-sh-gone"])
+    owner.active.set("s-pool", active_run)
+    retire_withdrawn_profiles_from_disk(w, db, owner)
+    debug_assert(owner.switching.get("s-pool") == Some("t-old"), "retired active turn marked switching")
+    // Simulate the aborted turn finishing and clearing active/switching, then calling switched_go_on.
+    let _ = owner.active.remove("s-pool")
+    let _ = owner.switching.remove("s-pool")
+    let _ = owner.stopping.remove("s-pool")
+    switched_go_on(w, s, engine, db, owner, "s-pool", 1L)
+
+    let row1 = match db.first("SELECT profile, profile_pinned FROM sessions WHERE key='s-pool'", []) {
+      Ok(Some(r)) => r
+      _ => panic("missing s-pool")
+    }
+    debug_assert(text_column(row1, "profile") == "cc-ok", "switched_go_on must fail over s-pool to cc-ok, got " + text_column(row1, "profile"))
+    let got1 = bpr_launched(launched)
+    debug_assert(got1.length() == 1 && got1[0].starts_with("s-pool:claude:false:"), "expected s-pool resumed launch, got " + got1.length().to_string())
+    let notices1 = bpr_said(db, 1L)
+    for msg in notices1 {
+      debug_assert(!msg.contains("unknown session profile"), "must not post unknown session profile: " + msg)
+    }
+
+    // 2) Direct resume_turn on a pinned session whose profile disappeared clears pin and fails over to cc-ok.
+    let srow2 = match db.first("SELECT * FROM sessions WHERE key='s-pinned'", []) {
+      Ok(Some(r)) => r
+      _ => panic("missing s-pinned")
+    }
+    let frames = capture_session_changes(engine)
+    match resume_turn(w, s, engine, db, owner, srow2, "s-pinned", 2L, station_drivers::GO_ON_AFTER_SWITCH) {
+      Ok(_) => ()
+      Err((_, err)) => panic("resume_turn failed: " + err)
+    }
+    engine.tr.drain()
+    debug_assert(frames == ["[{\"type\":\"session\",\"key\":\"s-pinned\"}]"],frames.join(","))
+    let row2 = match db.first("SELECT profile, profile_pinned FROM sessions WHERE key='s-pinned'", []) {
+      Ok(Some(r)) => r
+      _ => panic("missing s-pinned after")
+    }
+    let pinned2 = match sql_db::row_val(row2, "profile_pinned") { Num(n, _) => n != 0.0; _ => false }
+    debug_assert(text_column(row2, "profile") == "cc-ok" && !pinned2, "pinned withdrawn session must fail over to cc-ok and clear pin")
+    let got2 = bpr_launched(launched)
+    debug_assert(got2.length() == 1 && got2[0].starts_with("s-pinned:claude:false:"), "expected s-pinned resumed launch")
+    for msg in bpr_said(db, 2L) {
+      debug_assert(!msg.contains("unknown session profile"), "must not post unknown session profile on pinned: " + msg)
+    }
+
+    launches.close()
+  })
+  engine.close()
+}
+
+test "waiting_timers non-refill wakeup fails over off a withdrawn profile before starting nudge turn" (w : World) {
+  station_sys::set_world(w)
+  let base_dir = scratch("resume-profile-failover-wt-pre")
+  let cfg_after = rpf_cfg_with_fallback(base_dir)
+  let (dir, engine, db) = rpf_station("waiting", cfg_after)
+  rpf_insert_session(db, dir, "s-wait", 1L, "pool-sh-gone", 0)
+  debug_assert(db.run(
+    "INSERT INTO turns(id,session_key,kind,started_at,ended_at,outcome,declared,wait_seconds,thread,profile) VALUES('t-w1','s-wait','message',10,20,'completed','waiting',30,1,'pool-sh-gone')",
+    [],
+  ).is_ok(), "insert waiting turn")
+
+  let launches : Channel[ActorRunnerRequest] = Channel::new(4)
+  let launched : Channel[String] = Channel::new(4)
+  let base = wt_test_owner(dir)
+  let owner = TurnOwner::{ ..base, port: 39999, hooks: Some(ActorHooks::{ clock: None, runner_launches: Some(launches), suppress_host_daemons: false }) }
+  owner.waiting.set("s-wait", WaitingTimer::{ due_mono_ms: 100L, seconds: 30L })
+
+  scope(w, fn(s : Scope) -> Unit {
+    bpr_launcher(s, launches, launched)
+
+    let frames = capture_session_changes(engine)
+    fire_due_waiting(w, s, engine, db, owner, 200L)
+    engine.tr.drain()
+    debug_assert(frames == ["[{\"type\":\"session\",\"key\":\"s-wait\"}]"],frames.join(","))
+
+    let row = match db.first("SELECT profile FROM sessions WHERE key='s-wait'", []) {
+      Ok(Some(r)) => r
+      _ => panic("missing s-wait")
+    }
+    debug_assert(text_column(row, "profile") == "cc-ok", "fire_due_waiting must fail over s-wait to cc-ok, got " + text_column(row, "profile"))
+    let got = bpr_launched(launched)
+    debug_assert(got.length() == 1 && got[0].starts_with("s-wait:claude:false:"), "expected waiting nudge launch on cc-ok")
+    for msg in bpr_said(db, 1L) {
+      debug_assert(!msg.contains("unknown session profile"), "waiting wakeup must not post unknown session profile: " + msg)
+    }
+
+    launches.close()
+  })
+  engine.close()
+}

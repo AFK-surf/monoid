@@ -309,7 +309,16 @@ fn ComposerManager::remove_state_key(self : ComposerManager, key : String) -> Un
 /// `composer.ts` `#keys(key)`: `[<station>:<original>, <station>:<made_session>]` when `key` names either
 /// side of a made pending chat on `station`, else `[key]`.
 pub fn ComposerManager::alias_keys(self : ComposerManager, raw_key : String) -> Array[String] {
-  let key = self.canonical_key(raw_key)
+  self.alias_keys_resolved(raw_key).0
+}
+
+fn ComposerManager::alias_keys_resolved(self : ComposerManager, raw_key : String) -> (Array[String], Option[String]) {
+  let (route, ok) = self.draft_route(raw_key)
+  let key = match route { Some((st, ch)) => draft_key_for(st, ch); None => raw_key }
+  (self.alias_keys_at(key), if ok { Some(key) } else { None })
+}
+
+fn ComposerManager::alias_keys_at(self : ComposerManager, key : String) -> Array[String] {
   let at = match draft_at_key(key) {
     Some(p) => p
     None => return [key]
@@ -334,8 +343,10 @@ enum DraftRead {
   ReadErr
 }
 
-fn ComposerManager::kept_draft_read(self : ComposerManager, key : String) -> DraftRead {
-  match self.resolve_at(key) {
+fn ComposerManager::kept_draft_read(self : ComposerManager, key : String, resolved : Option[String] = None) -> DraftRead {
+  // Either side may be the original request. The other has its own move history.
+  let at = if resolved == Some(key) { draft_at_key(key) } else { self.resolve_at(key) }
+  match at {
     Some((st, ch)) => match store::get_draft(self.db, st, ch) {
       sql::SqlResult::Ok(Some(row)) => match base_codec::json_parse(row.json) {
         base_codec::JsonParseResult::Ok(base_codec::Json::Obj(fs)) => DraftRead::Found(base_codec::Json::Obj(fs))
@@ -345,13 +356,6 @@ fn ComposerManager::kept_draft_read(self : ComposerManager, key : String) -> Dra
       sql::SqlResult::Err(_) => DraftRead::ReadErr
     }
     None => DraftRead::Missing
-  }
-}
-
-fn ComposerManager::kept_draft_json(self : ComposerManager, key : String) -> Option[base_codec::Json] {
-  match self.kept_draft_read(key) {
-    DraftRead::Found(j) => Some(j)
-    DraftRead::Missing | DraftRead::ReadErr => None
   }
 }
 
@@ -397,8 +401,8 @@ fn ComposerManager::before_draft_json(self : ComposerManager, key : String) -> (
   }
 }
 
-fn ComposerManager::read_state_checked(self : ComposerManager, key : String, allow_uncommitted : Bool = false) -> (Option[ComposerState], Bool) {
-  match self.kept_draft_read(key) {
+fn ComposerManager::read_state_checked(self : ComposerManager, key : String, allow_uncommitted : Bool = false, resolved : Option[String] = None) -> (Option[ComposerState], Bool) {
+  match self.kept_draft_read(key, resolved=resolved) {
     DraftRead::Found(j) => (Some(self.state_from_draft(j)), true)
     DraftRead::ReadErr => (None, false)
     DraftRead::Missing => match self.before_draft_json(key) {
@@ -407,13 +411,6 @@ fn ComposerManager::read_state_checked(self : ComposerManager, key : String, all
       (None, true) => (Some(self.state_from_draft(base_codec::json_null())), true)
       (None, false) => (None, false)
     }
-  }
-}
-
-fn ComposerManager::read_state(self : ComposerManager, key : String) -> ComposerState {
-  match self.read_state_checked(key, allow_uncommitted=true).0 {
-    Some(s) => s
-    None => self.state_from_draft(base_codec::json_null())
   }
 }
 
@@ -430,7 +427,11 @@ fn ComposerManager::forget_key(self : ComposerManager, key : String) -> Unit {
 /// (`edited`), falling back to persisted canonical `alias` draft on reload, and consolidating atomically in SQLite.
 /// Returns `None` if SQLite fails while loading either key so callers never mutate or overwrite an unreadable draft.
 fn ComposerManager::try_state_for(self : ComposerManager, raw_key : String, allow_uncommitted : Bool = false) -> Option[ComposerState] {
-  let keys = self.alias_keys(raw_key)
+  let (keys, resolved) = self.alias_keys_resolved(raw_key)
+  self.try_state_for_keys(keys, resolved, allow_uncommitted=allow_uncommitted)
+}
+
+fn ComposerManager::try_state_for_keys(self : ComposerManager, keys : Array[String], resolved : Option[String], allow_uncommitted : Bool = false) -> Option[ComposerState] {
   let key = keys[0]
   let before = self.states.get(key)
   if keys.length() < 2 {
@@ -439,7 +440,7 @@ fn ComposerManager::try_state_for(self : ComposerManager, raw_key : String, allo
         self.touch_state_lru(key)
         return Some(existing)
       }
-      None => match self.read_state_checked(key, allow_uncommitted=allow_uncommitted) {
+      None => match self.read_state_checked(key, allow_uncommitted=allow_uncommitted, resolved=resolved) {
         (Some(s), cache_ok) => {
           if cache_ok {
             self.states.set(key, s)
@@ -460,7 +461,7 @@ fn ComposerManager::try_state_for(self : ComposerManager, raw_key : String, allo
     }
     _ => ()
   }
-  let saved_alias = self.kept_draft_read(alias)
+  let saved_alias = self.kept_draft_read(alias, resolved=resolved)
   if saved_alias is DraftRead::ReadErr {
     if !allow_uncommitted {
       return None
@@ -483,7 +484,7 @@ fn ComposerManager::try_state_for(self : ComposerManager, raw_key : String, allo
         }
         _ => match before {
           Some(b) => b
-          None => match self.read_state_checked(key, allow_uncommitted=allow_uncommitted).0 {
+          None => match self.read_state_checked(key, allow_uncommitted=allow_uncommitted, resolved=resolved).0 {
             Some(st_read) => st_read
             None => return None
           }

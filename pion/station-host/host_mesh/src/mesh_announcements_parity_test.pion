@@ -1,3 +1,4 @@
+import "station_sys"
 // Incremental parity tests for `station/test/mesh-announcements.test.ts`:
 // 1. Canonical workspace scope equivalence (`app.monoid.build` == `app.still.fail`, trailing slashes, negative controls).
 // 2. Global bootstrap relay validation, off-filtering, duplicate/conflict rejection, and separation from workspace announcements.
@@ -17,7 +18,8 @@ test "parity(mesh-announcements): app.monoid.build and app.still.fail share cano
   debug_assert(workspace_scope("https://app.monoid.build", "other") != still, "different workspace produces different scope")
 }
 
-test "parity(mesh-announcements): global bootstrap records validate, filter, reject conflicts, and stay out of announcements" {
+test "parity(mesh-announcements): global bootstrap records validate, filter, reject conflicts, and stay out of announcements" (w : World) {
+  station_sys::set_world(w)
   let g_node = mpe_hex_rep("cd")
   let g_rec = base_codec::json_obj([
     ("node", base_codec::json_str(g_node)),
@@ -91,7 +93,8 @@ test "parity(mesh-announcements): global bootstrap records validate, filter, rej
   mep_cleanup_md_db("global-sep")
 }
 
-test "parity(mesh-announcements): paged meshScopes.exchange enforces want<=16, membership, and scope removal" {
+test "parity(mesh-announcements): paged meshScopes.exchange enforces want<=16, membership, and scope removal" (w : World) {
+  station_sys::set_world(w)
   let a = md_station(52, "paged-a")
   let peer_id = md_id(md_seed(53))
   let sid = workspace_scope(MD_ORIGIN, MD_WS)
@@ -196,7 +199,8 @@ test "parity(mesh-announcements): cross-language announcement.json fixture, tamp
   debug_assert(announcement_of(rec, sid, too_many, 0L).is_err(), ">256 allowed nodes rejected")
 }
 
-test "parity(mesh-announcements): multi-hop transit sync A<-B<-C and partial-roster selective sync" {
+test "parity(mesh-announcements): multi-hop transit sync A<-B<-C and partial-roster selective sync" (w : World) {
+  station_sys::set_world(w)
   // Case 1: Partial roster — A admits {A, B}; B and C admit {A, B, C}.
   let a = md_station(61, "hop-a")
   let b = md_station(62, "hop-b")
@@ -244,7 +248,8 @@ test "parity(mesh-announcements): multi-hop transit sync A<-B<-C and partial-ros
   mep_cleanup_md_db("hop-c2")
 }
 
-test "parity(mesh-announcements): in-flight meshConfigure vs scope removal, unack removal, inherited stale scope, and hydration race" {
+test "parity(mesh-announcements): in-flight meshConfigure vs scope removal, unack removal, inherited stale scope, and hydration race" (w : World) {
+  station_sys::set_world(w)
   let st = md_station(71, "inflight")
   let sid = workspace_scope(MD_ORIGIN, MD_WS)
   let inherited = mpe_hex_rep("cd")
@@ -265,7 +270,7 @@ test "parity(mesh-announcements): in-flight meshConfigure vs scope removal, unac
   let _ = st.dir.asks.remove(cfg_token)
   // Late Configure completes: must NOT publish or mark applied, and must issue meshRemove!
   let desc = md_descriptor(st.seed, sid, 1234L)
-  st.dir.heard(cfg_ask, PeerReply::{ token: cfg_token, result: Ok(PeerAnswer::of(desc, None)), unreached: false, stopped: false, stopping: false, no_bytes: false }, 100L)
+  st.dir.heard(cfg_ask, PeerReply::{ token: cfg_token, result: Ok(PeerAnswer::of(desc, None)), refused: false, unreached: false, stopped: false, stopping: false, no_bytes: false }, 100L)
   debug_assert(!st.dir.applied.contains(sid), "late completion must not mark removed scope applied")
   debug_assert(st.dir.records(sid).length() == 0, "late completion must not publish removed scope")
   let mut saw_remove = false
@@ -293,7 +298,7 @@ test "parity(mesh-announcements): in-flight meshConfigure vs scope removal, unac
   debug_assert(st.dir.take_announcements(sid, [new_rec]).is_ok(), "MeshDir::take_announcements rev=2")
   let live : Map[String, Array[String]] = Map::new()
   live.set(sid, [st.dir.id])
-  st.dir.cache.hydrate(sid, [old_rec], live)
+  debug_assert(!st.dir.cache.hydrate(sid, [old_rec], live), "older hydration takes nothing")
   match st.dir.cache.entries.get(cache_key(sid, st.dir.id)) {
     Some((rev, _, _)) => debug_assert(rev == 2L, "hydration must not overwrite newer live rev=2 with rev=1")
     None => panic("expected cached rev=2")
@@ -303,7 +308,7 @@ test "parity(mesh-announcements): in-flight meshConfigure vs scope removal, unac
   debug_assert(st.dir.apply_rosters().is_ok(), "remove scope via apply_rosters")
   debug_assert(st.dir.cache.entries.length() == 0, "apply_rosters retain_scopes must evict removed scope from MeshDir.cache")
   let empty_live : Map[String, Array[String]] = Map::new()
-  st.dir.cache.hydrate(sid, [new_rec], empty_live)
+  debug_assert(!st.dir.cache.hydrate(sid, [new_rec], empty_live), "removed scope hydration takes nothing")
   debug_assert(st.dir.cache.entries.length() == 0, "late hydration cannot repopulate removed scope")
 
   st.dir.db.close()
@@ -312,7 +317,8 @@ test "parity(mesh-announcements): in-flight meshConfigure vs scope removal, unac
   mep_cleanup_md_db("stale")
 }
 
-test "parity(mesh-announcements): old front one-shot without retry, peer backoff 5s..10m vs 1s..60s, and hub-only exchange" {
+test "parity(mesh-announcements): old front one-shot without retry, peer backoff 5s..10m vs 1s..60s, and hub-only exchange" (w : World) {
+  station_sys::set_world(w)
   let st = md_station(73, "backoff")
   let sid = workspace_scope(MD_ORIGIN, MD_WS)
   let peer = mpe_hex_rep("05")
@@ -326,8 +332,8 @@ test "parity(mesh-announcements): old front one-shot without retry, peer backoff
   debug_assert(st.dir.said.length() == 1, "second old-front refusal does not log again")
 
   // 2) Old peer from before directory exchange: no retry timer, marked done, no warning.
-  for refusal in ["session and task key are required (at most 256 / 128 bytes)", "unsupported peer method meshRelays.exchange"] {
-    let j = DirJob::{ key: "old:" + refusal, workspace: MD_WS, sid, peer, word: "w", done: None, running: true, run: 1, phase: 0, stage: 0, theirs: base_codec::json_null(), pages: [], asked: [], gives: [], due: 0L, wait: 0L, hub_gen: 0, run_hub_gen: 0 }
+  for refusal in ["session and task key are required (at most 256 / 128 bytes)", "unsupported peer method meshRelays.exchange", "meshRelays.exchange is not open to other workspaces: only reading and writing in the chats shared with them"] {
+    let j = DirJob::{ key: "old:" + refusal, workspace: MD_WS, sid, peer, word: "w", done: None, running: true, run: 1, phase: 0, stage: 0, theirs: base_codec::json_null(), pages: station_common::FifoQueue::new(), asked: [], gives: station_common::FifoQueue::new(), due: 0L, wait: 0L, hub_gen: 0, run_hub_gen: 0, busy_streak: 0 }
     st.dir.active = 1
     let before_said = st.dir.said.length()
     st.dir.exchange_failed(j, refusal, true, 1000L)
@@ -335,9 +341,15 @@ test "parity(mesh-announcements): old front one-shot without retry, peer backoff
     debug_assert(st.dir.said.length() == before_said, "old peer logs no warning")
   }
 
+  // 2b) A missing blob or record is no station from before: tried again with the backoff.
+  let jn = DirJob::{ key: "notfound", workspace: MD_WS, sid, peer, word: "w", done: None, running: true, run: 1, phase: 0, stage: 0, theirs: base_codec::json_null(), pages: station_common::FifoQueue::new(), asked: [], gives: station_common::FifoQueue::new(), due: 0L, wait: 0L, hub_gen: 0, run_hub_gen: 0, busy_streak: 0 }
+  st.dir.active = 1
+  st.dir.exchange_failed(jn, "blob not found", true, 1000L)
+  debug_assert(jn.done.is_none() && jn.wait == 5000L, "not found tried again")
+
   // 3) Unreachable peer: INFO message, backoff 5s -> 10s -> 20s -> 40s -> 80s -> 160s -> 320s -> 600s -> 600s.
   let expected_peer : Array[Int64] = [5000L, 10000L, 20000L, 40000L, 80000L, 160000L, 320000L, 600000L, 600000L]
-  let jp = DirJob::{ key: "peer", workspace: MD_WS, sid, peer, word: "w", done: None, running: true, run: 1, phase: 0, stage: 0, theirs: base_codec::json_null(), pages: [], asked: [], gives: [], due: 0L, wait: 0L, hub_gen: 0, run_hub_gen: 0 }
+  let jp = DirJob::{ key: "peer", workspace: MD_WS, sid, peer, word: "w", done: None, running: true, run: 1, phase: 0, stage: 0, theirs: base_codec::json_null(), pages: station_common::FifoQueue::new(), asked: [], gives: station_common::FifoQueue::new(), due: 0L, wait: 0L, hub_gen: 0, run_hub_gen: 0, busy_streak: 0 }
   for w in expected_peer {
     jp.running = true
     st.dir.active = 1
@@ -348,7 +360,7 @@ test "parity(mesh-announcements): old front one-shot without retry, peer backoff
 
   // 4) Own directory failure: WARN phrasing, backoff 1s -> 2s -> 4s -> 8s -> 16s -> 32s -> 60s -> 60s.
   let expected_own : Array[Int64] = [1000L, 2000L, 4000L, 8000L, 16000L, 32000L, 60000L, 60000L]
-  let jo = DirJob::{ key: "own", workspace: MD_WS, sid, peer, word: "w", done: None, running: true, run: 1, phase: 0, stage: 0, theirs: base_codec::json_null(), pages: [], asked: [], gives: [], due: 0L, wait: 0L, hub_gen: 0, run_hub_gen: 0 }
+  let jo = DirJob::{ key: "own", workspace: MD_WS, sid, peer, word: "w", done: None, running: true, run: 1, phase: 0, stage: 0, theirs: base_codec::json_null(), pages: station_common::FifoQueue::new(), asked: [], gives: station_common::FifoQueue::new(), due: 0L, wait: 0L, hub_gen: 0, run_hub_gen: 0, busy_streak: 0 }
   for w in expected_own {
     jo.running = true
     st.dir.active = 1
@@ -393,7 +405,8 @@ test "parity(mesh-announcements): old front one-shot without retry, peer backoff
   mep_cleanup_md_db("hubdir")
 }
 
-test "parity(mesh-announcements): >8 underlay address bounding and AnnouncementCache short-circuit under BEGIN IMMEDIATE" {
+test "parity(mesh-announcements): >8 underlay address bounding and AnnouncementCache short-circuit under BEGIN IMMEDIATE" (w : World) {
+  station_sys::set_world(w)
   let st = md_station(75, "bound")
   let sid = workspace_scope(MD_ORIGIN, MD_WS)
   st.dir.last_rosters = md_rosters([st.dir.id])
@@ -472,7 +485,7 @@ test "parity(mesh-announcements): >8 underlay address bounding and AnnouncementC
 
   // Pre-seed rev2 in DB, then construct a fresh MeshDir and call apply_rosters() so hydrate populates dir.cache!
   debug_assert(announcement_take(blocker, rev2, sid, [st.dir.id], 0L) == Ok(true), "pre-seed rev2 in DB")
-  let ldir = MeshDir::{ ..st.dir, db: target, cache: AnnouncementCache::new(), said: [], scopes: Map::new(), by_ws: Map::new(), applied: Map::new(), known: [], jobs: Map::new(), asks: Map::new(), watchers: Map::new() }
+  let ldir = MeshDir::{ ..st.dir, db: target, cache: AnnouncementCache::new(), records_cache: Map::new(), said: [], scopes: Map::new(), by_ws: Map::new(), applied: Map::new(), known: [], jobs: Map::new(), asks: Map::new(), watchers: Map::new() }
   ldir.last_rosters = md_rosters([ldir.id])
   debug_assert(ldir.apply_rosters().is_ok(), "apply_rosters hydrates cache from DB")
   debug_assert(ldir.cache.entries.contains(cache_key(sid, ldir.id)), "apply_rosters hydrated rev2 into ldir.cache")
@@ -509,7 +522,8 @@ test "parity(mesh-announcements): >8 underlay address bounding and AnnouncementC
   mep_cleanup_md_db("bound")
 }
 
-test "parity(mesh-announcements): late persisted hydration cannot overwrite newer live announcement or repopulate removed scope" {
+test "parity(mesh-announcements): late persisted hydration cannot overwrite newer live announcement or repopulate removed scope" (w : World) {
+  station_sys::set_world(w)
   // Mirrors station/test/mesh-announcements.test.ts:217-248.
   let st = md_station(61, "hydr")
   let sid = workspace_scope(MD_ORIGIN, MD_WS)
@@ -524,7 +538,7 @@ test "parity(mesh-announcements): late persisted hydration cannot overwrite newe
   // 1) Newer live announcement (rev2) taken before stale persisted read (rev1) finishes hydrating.
   let cache1 = AnnouncementCache::new()
   debug_assert(announcement_take_cached(cache1, st.dir.db, rev2, sid, allowed, 0L) == Ok(true), "take live rev2")
-  cache1.hydrate(sid, [rev1], live)
+  debug_assert(!cache1.hydrate(sid, [rev1], live), "rev1 hydration under live rev2 takes nothing")
   match cache1.entries.get(cache_key(sid, node)) {
     Some((rev, rec, _)) => debug_assert(rev == 2L && rec.body == rev2.body, "rev1 hydration must not overwrite live rev2")
     None => panic("expected rev2 in cache")
@@ -536,14 +550,15 @@ test "parity(mesh-announcements): late persisted hydration cannot overwrite newe
   // 2) Scope removed before late persisted read finishes hydrating -> cannot repopulate.
   let cache2 = AnnouncementCache::new()
   cache2.retain_scopes(Map::new())
-  cache2.hydrate(sid, [rev1], Map::new())
+  debug_assert(!cache2.hydrate(sid, [rev1], Map::new()), "late hydration of removed scope takes nothing")
   debug_assert(cache2.entries.length() == 0, "late hydration must not repopulate removed scope")
 
   st.dir.db.close()
   mep_cleanup_md_db("hydr")
 }
 
-test "parity(mesh-announcements): live MeshDir::apply_rosters async suspended disk-read hydration race (:217, :237)" {
+test "parity(mesh-announcements): live MeshDir::apply_rosters async suspended disk-read hydration race (:217, :237)" (w : World) {
+  station_sys::set_world(w)
   let st = md_station(62, "hydr-live")
   let sid = workspace_scope(MD_ORIGIN, MD_WS)
   let node = st.dir.id
@@ -587,7 +602,8 @@ test "parity(mesh-announcements): live MeshDir::apply_rosters async suspended di
   mep_cleanup_md_db("hydr-live")
 }
 
-test "parity(mesh-announcements): cold-cache read-only short-circuit under SQLite write lock and batched take_announcements" {
+test "parity(mesh-announcements): cold-cache read-only short-circuit under SQLite write lock and batched take_announcements" (w : World) {
+  station_sys::set_world(w)
   let st = md_station(63, "d158")
   let sid = workspace_scope(MD_ORIGIN, MD_WS)
   let node = st.dir.id
@@ -614,7 +630,7 @@ test "parity(mesh-announcements): cold-cache read-only short-circuit under SQLit
   let p2_r1 = match sign_announcement(sid, p2, 1L, md_descriptor(st2.seed, sid, 2234L), st2.seed) { Ok(r) => r; Err(e) => panic(e) }
   let p2_r2 = match sign_announcement(sid, p2, 2L, md_descriptor(st2.seed, sid, 2235L), st2.seed) { Ok(r) => r; Err(e) => panic(e) }
   let rev3 = match sign_announcement(sid, node, 3L, md_descriptor(st.seed, sid, 1236L), st.seed) { Ok(r) => r; Err(e) => panic(e) }
-  let ldir = MeshDir::{ ..st.dir, db: target, cache: AnnouncementCache::new(), said: [], scopes: Map::new(), by_ws: Map::new(), applied: Map::new(), known: [], jobs: Map::new(), asks: Map::new(), watchers: Map::new() }
+  let ldir = MeshDir::{ ..st.dir, db: target, cache: AnnouncementCache::new(), records_cache: Map::new(), said: [], scopes: Map::new(), by_ws: Map::new(), applied: Map::new(), known: [], jobs: Map::new(), asks: Map::new(), watchers: Map::new() }
   ldir.last_rosters = md_rosters([node, p2])
   debug_assert(ldir.apply_rosters().is_ok(), "apply_rosters")
 

@@ -1,0 +1,22 @@
+test "shell completion preserves the payload on an empty plane" {
+  let inbox = PlaneInbox::new()
+  inbox.complete_shell(-7L, "", "{\"ok\":true}", Some("raw"))
+  let next = inbox.recv_next(100L)
+  inbox.stop(0L)
+  debug_assert(match next { Ok(Some(Completion(id, "", "{\"ok\":true}", Some("raw")))) => id == -7L; _ => false }, "shell completion")
+}
+
+test "shell completion takes priority when the plane input is full" {
+  let inbox = PlaneInbox::new()
+  for _ in 0..<256 { debug_assert(inbox.input.try_send(PlaneMessage::ReachShrunk), "fill input") }
+  inbox.complete_shell(-9L, "err", "", None)
+  let next = inbox.recv_next(100L)
+  inbox.stop(0L)
+  debug_assert(match next { Ok(Some(Completion(id, "err", "", None))) => id == -9L; _ => false }, "completion before ReachShrunk")
+}
+
+test "a stopped plane lets go of late shell completions" {
+  let inbox = PlaneInbox::new()
+  inbox.stop(10L)
+  inbox.complete_shell(-11L, "", "", None)
+}

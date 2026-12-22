@@ -16,7 +16,8 @@ fn text_of(path : String) -> String { kept_text(path).unwrap_or("") }
 
 fn last_said(j : base_codec::Json, k : String) -> String { base_codec::json_stringify(base_codec::json_get(j,k).unwrap_or(base_codec::json_str("<none>"))) }
 
-test "a turn begun and ended is kept in Node's files: under way in turn.json, then each workspace's last in last.json" {
+test "a turn begun and ended is kept in Node's files: under way in turn.json, then each workspace's last in last.json" (w : World) {
+  station_sys::set_world(w)
   let data = last_scratch("turn")
   debug_assert(turn_begun(data,"w1","move","st-b","lin@example.com","chat:c-1").is_ok(), "begun")
   debug_assert(text_of(data + "/move/turn.json").contains("\"asked\":{\"module\":\"chats\",\"id\":\"chat:c-1\"}"), text_of(data + "/move/turn.json"))
@@ -38,7 +39,8 @@ test "a turn begun and ended is kept in Node's files: under way in turn.json, th
   }
 }
 
-test "a turn under way as the station stopped is kept as cut; an earlier host's ended turn in turn.json is kept as it ended" {
+test "a turn under way as the station stopped is kept as cut; an earlier host's ended turn in turn.json is kept as it ended" (w : World) {
+  station_sys::set_world(w)
   let data = last_scratch("cut")
   put(data + "/move/turn.json","{\"ws\":\"w1\",\"how\":\"move\",\"station\":\"st-b\",\"by\":\"lin@example.com\",\"asked\":{\"module\":\"chats\",\"id\":\"chat:c-1\"}}")
   let cut = turns_at_start(data,7L,"restarted during the move")
@@ -56,7 +58,8 @@ test "a turn under way as the station stopped is kept as cut; an earlier host's 
   debug_assert(text_of(data2 + "/move/last.json").contains("\"done\":[{\"module\":\"chats\",\"id\":\"chat:c-1\"}]"), text_of(data2 + "/move/last.json"))
 }
 
-test "a turn's end that cannot be kept leaves turn.json to be read again" {
+test "a turn's end that cannot be kept leaves turn.json to be read again" (w : World) {
+  station_sys::set_world(w)
   let data = last_scratch("unkept")
   debug_assert(turn_begun(data,"w1","move","st-b","lin@example.com","chat:c-1").is_ok(), "begun")
   // (last.json cannot be written: a directory stands where it goes)

@@ -89,7 +89,8 @@ fn svc_make_zst_remover(archive_dir : String) -> (Int64) -> Unit {
   }
 }
 
-test "parity(card-outcomes-no-history): v12 compressed zstd archive restore preserves triggers, marks incomplete, and aggregates new card outcomes without turns" {
+test "parity(card-outcomes-no-history): v12 compressed zstd archive restore preserves triggers, marks incomplete, and aggregates new card outcomes without turns" (w : World) {
+  station_sys::set_world(w)
   let dir = svc_temp_dir("svc-card-outcomes")
   let path = dir + "/stillfail.db"
   let arch_dir = dir + "/archive"
@@ -146,7 +147,8 @@ test "parity(card-outcomes-no-history): v12 compressed zstd archive restore pres
   svc_rm_tree(dir, path, zst_path)
 }
 
-test "parity(store-compat): v12 DB + zstd archive upgrade preserves messages, turns, reads, and delivery dedup" {
+test "parity(store-compat): v12 DB + zstd archive upgrade preserves messages, turns, reads, and delivery dedup" (w : World) {
+  station_sys::set_world(w)
   let dir = svc_temp_dir("svc-store-compat")
   let path = dir + "/stillfail.db"
   let arch_dir = dir + "/archive"

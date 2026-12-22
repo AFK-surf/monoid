@@ -410,6 +410,17 @@ fn ClientCore::vault_took_station(
   for v in list {
     self.vault.refused.remove(ws + "/" + vj_text(v, "id"))
   }
+  let items_by_vault : Map[String, Array[base_codec::Json]] = Map::new()
+  for i in all {
+    match vj_field(i, "vault") {
+      Some(vid) =>
+      match items_by_vault.get(vid) {
+        Some(xs) => xs.push(i)
+        None => items_by_vault.set(vid, [i])
+      }
+      None => ()
+    }
+  }
   let missing : Array[String] = []
   let settled = self.vault.settled
   let recorded = self.vault_change(ws, fn(h : VaultHeldEdit) -> Unit {
@@ -447,11 +458,9 @@ fn ClientCore::vault_took_station(
     }
     for v in list {
       let id = vj_text(v, "id")
-      let mine : Array[base_codec::Json] = []
-      for i in all {
-        if vj_field(i, "vault") == Some(id) {
-          mine.push(i)
-        }
+      let mine = match items_by_vault.get(id) {
+        Some(xs) => xs
+        None => []
       }
       vault_holds(h, v, station, Some(mine), fit)
     }
@@ -480,24 +489,67 @@ fn ClientCore::vault_took_station(
   }
   // Each item as the latest version any station holds.
   let mut items_saved = true
+  let mut held_after : Option[VaultHeldEdit] = match self.vault_held(ws) {
+    Ok(x) => Some(VaultHeldEdit::of(x))
+    Err(_) => None
+  }
+  let fit_after = self.vault_fits(ws)
   for v in list {
     if !ok() { return }
     let id = vj_text(v, "id")
-    if self.vault_deleted_here(ws, id) {
+    let h_cur = match held_after {
+      Some(x) => Some(x)
+      None =>
+      match self.vault_held(ws) {
+        Ok(x) => {
+          let e = VaultHeldEdit::of(x)
+          held_after = Some(e)
+          Some(e)
+        }
+        Err(_) => None
+      }
+    }
+    let deleted_here = match h_cur {
+      Some(he) =>
+      match he.get_in("vaults", id) {
+        Some(hv) => vj_true(hv, "deleted")
+        None => false
+      }
+      None => false
+    }
+    if deleted_here {
       let forgotten = self.vault_forget_items(ws, id)
       if !ok() { return }
       let asks_cleared = self.vault_change(ws, fn(h : VaultHeldEdit) -> Unit {
         if h.get_in("asks", id).is_some() { h.set_in("asks", id, None) }
         if h.get_in("extraAsks", id).is_some() { h.set_in("extraAsks", id, None) }
       })
+      held_after = None
       if !forgotten || !asks_cleared {
         items_saved = false
       }
     } else {
-      let saved = self.vault_take_items(ws, id, all)
-      if !ok() { return }
-      if !saved || !self.vault_settle_before(ws, id) {
-        items_saved = false
+      match h_cur {
+        None => items_saved = false
+        Some(he) => {
+          let mine = match items_by_vault.get(id) {
+            Some(xs) => xs
+            None => []
+          }
+          let kept = self.vault_take_items_for(ws, id, mine, fit_after, he)
+          if !ok() { return }
+          match kept {
+            None => items_saved = false
+            Some(items_kept) =>
+            if vj_fields(he.get_in("before", id)).length() > 0 {
+              if !self.vault_settle_before_with(ws, id, items_kept) {
+                items_saved = false
+              } else {
+                held_after = None
+              }
+            }
+          }
+        }
       }
     }
   }
@@ -576,29 +628,81 @@ fn ClientCore::vault_took_station(
 
 /// The requests a station keeps put in place of those it was said to keep (`asked`), none answered here meanwhile.
 fn vault_requests_in(h : VaultHeldEdit, station : String, requests : Array[base_codec::Json], settled : Array[String]) -> Unit {
+  let incoming : Array[(String, base_codec::Json)] = []
+  let incoming_ids : Map[String, Bool] = Map::new()
+  for r in requests {
+    match vj_field(r, "id") {
+      Some(id) => if vj_field(r, "status") == Some("pending") && !settled.contains(id) {
+        incoming.push((id, r))
+        incoming_ids.set(id, true)
+      }
+      None => ()
+    }
+  }
   for f in h.map("asked") {
     match f.1 {
-      base_codec::Json::Str(s) => if s == station {
+      base_codec::Json::Str(s) => if s == station && !incoming_ids.contains(f.0) {
         h.set_in("requests", f.0, None)
         h.set_in("asked", f.0, None)
       }
       _ => ()
     }
   }
-  for r in requests {
-    match vj_field(r, "id") {
-      Some(id) => if vj_field(r, "status") == Some("pending") && !settled.contains(id) {
-        h.set_in("requests", id, Some(r))
-        h.set_in("asked", id, Some(base_codec::json_str(station)))
-      }
-      None => ()
-    }
+  for entry in incoming {
+    h.set_in("requests", entry.0, Some(entry.1))
+    h.set_in("asked", entry.0, Some(base_codec::json_str(station)))
   }
 }
 
 fn ClientCore::vault_take_requests(self : ClientCore, ws : String, station : String, requests : Array[base_codec::Json]) -> Unit {
   let settled = self.vault.settled
   let _ = self.vault_change(ws, fn(h : VaultHeldEdit) -> Unit { vault_requests_in(h, station, requests, settled) })
+}
+
+/// Merge pre-grouped items `mine` for vault `id` using already-loaded `fit` and `h`, returning the resulting held items
+/// on success (`None` on read/write error). Uses an index map over `held` so merging is O(I) rather than O(I^2).
+fn ClientCore::vault_take_items_for(
+  self : ClientCore,
+  ws : String,
+  id : String,
+  mine : Array[base_codec::Json],
+  fit : VaultFits,
+  h : VaultHeldEdit,
+) -> Option[Array[(String, base_codec::Json)]] {
+  self.vault_change_items_out(ws, id, fn(held : Array[(String, base_codec::Json)]) -> Bool {
+    if mine.length() == 0 {
+      return false
+    }
+    let idx : Map[String, Int] = Map::new()
+    for pos in 0..<held.length() {
+      idx.set(held[pos].0, pos)
+    }
+    let mut changed = false
+    for i in mine {
+      if vj_field(i, "vault") != Some(id) {
+        continue
+      }
+      let iid = vj_text(i, "id")
+      if iid.length() == 0 {
+        continue
+      }
+      let (pos_opt, had) = match idx.get(iid) {
+        Some(pos) => (Some(pos), Some(held[pos].1))
+        None => (None, None)
+      }
+      if vault_item_newer(h, fit, i, had) {
+        match pos_opt {
+          Some(pos) => held[pos] = (iid, i)
+          None => {
+            idx.set(iid, held.length())
+            held.push((iid, i))
+          }
+        }
+        changed = true
+      }
+    }
+    changed
+  })
 }
 
 /// A vault's items as the latest version any station holds (a copy behind its host's says nothing newer): false
@@ -609,31 +713,12 @@ fn ClientCore::vault_take_items(self : ClientCore, ws : String, id : String, all
     Ok(x) => VaultHeldEdit::of(x)
     Err(_) => return false
   }
-  self.vault_change_items(ws, id, fn(held : Array[(String, base_codec::Json)]) -> Bool {
-    let mut changed = false
-    for i in all {
-      if vj_field(i, "vault") != Some(id) {
-        continue
-      }
-      let iid = vj_text(i, "id")
-      if iid.length() > 0 && vault_item_newer(h, fit, i, base_codec::json_obj_get(held, iid)) {
-        base_codec::json_obj_set(held, iid, i)
-        changed = true
-      }
-    }
-    changed
-  })
+  self.vault_take_items_for(ws, id, all, fit, h).is_some()
 }
 
-/// After a whole list is saved, forget earlier envelopes unused by any held item (`settleBefore`).
-/// A copy receipt covers a single item. A different device's earlier item may still be on its way.
-fn ClientCore::vault_settle_before(self : ClientCore, ws : String, id : String) -> Bool {
+/// Forget earlier envelopes in `before[id]` unused by any item in `all` (`settleBefore` reusing already-read items).
+fn ClientCore::vault_settle_before_with(self : ClientCore, ws : String, id : String, all : Array[(String, base_codec::Json)]) -> Bool {
   let under : Array[String] = []
-  // (items that cannot be read say nothing of what sits under which key: nothing let go of)
-  let all = match self.vault_items(ws, id) {
-    Ok(xs) => xs
-    Err(_) => return false
-  }
   for it in all {
     if !vj_true(it.1, "deleted") {
       under.push(vj_num(it.1, "epoch").to_string())
@@ -650,6 +735,17 @@ fn ClientCore::vault_settle_before(self : ClientCore, ws : String, id : String) 
       out
     })
   })
+}
+
+/// After a whole list is saved, forget earlier envelopes unused by any held item (`settleBefore`).
+/// A copy receipt covers a single item. A different device's earlier item may still be on its way.
+fn ClientCore::vault_settle_before(self : ClientCore, ws : String, id : String) -> Bool {
+  // (items that cannot be read say nothing of what sits under which key: nothing let go of)
+  let all = match self.vault_items(ws, id) {
+    Ok(xs) => xs
+    Err(_) => return false
+  }
+  self.vault_settle_before_with(ws, id, all)
 }
 
 /// A vault's items read again of a station (`readItems`).
@@ -855,19 +951,15 @@ fn ClientCore::vault_spread_k(self : ClientCore, address : String, only : Option
 fn ClientCore::vault_spread_queued(self : ClientCore, address : String, spread : QueuedVaultSpread) -> Unit {
   match self.vault.spreads.get(address) {
     Some(q) => {
-      if spread.background {
-        for w in q {
-          if w.background && w.only == spread.only {
-            return
-          }
-        }
+      if spread.background && q.any(fn(w) { w.background && w.only == spread.only }) {
+        return
       }
       q.push(spread)
       return
     }
     None => ()
   }
-  self.vault.spreads.set(address, [])
+  self.vault.spreads.set(address, TurnQueue::new())
   self.vault_spread_next(address, spread)
 }
 
@@ -877,16 +969,9 @@ fn ClientCore::vault_spread_next(self : ClientCore, address : String, spread : Q
     (spread.done)()
     match self.vault.spreads.get(address) {
       Some(q) =>
-      if q.length() == 0 {
-        self.vault.spreads.remove(address)
-      } else {
-        let next = q[0]
-        let rest : Array[QueuedVaultSpread] = []
-        for i in 1..<q.length() {
-          rest.push(q[i])
-        }
-        self.vault.spreads.set(address, rest)
-        self.vault_spread_next(address, next)
+      match q.pop() {
+        Some(next) => self.vault_spread_next(address, next)
+        None => self.vault.spreads.remove(address)
       }
       None => ()
     }

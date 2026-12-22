@@ -1,0 +1,316 @@
+import "base_codec"
+import "host_runtime"
+import "host_shim"
+import "station_cloud"
+import "station_common"
+
+let RPH_PERSON : String = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+let RPH_RIG_1 : String = "1111111111111111111111111111111111111111111111111111111111111111"
+let RPH_RIG_2 : String = "2222222222222222222222222222222222222222222222222222222222222222"
+let RPH_RIG_B : String = "3333333333333333333333333333333333333333333333333333333333333333"
+let RPH_ORG_NODE : String = "4444444444444444444444444444444444444444444444444444444444444444"
+
+fn rph_plane(station_id : String, cloud_json : String) -> (Plane, Array[(String, String)], DuplexQueue[MemberDuplexOpen]) {
+  let p = wr_plane(cloud_json, key=Some(station_cloud::StationKey::{ seed: Bytes::new(32), id: station_id }))
+  p.net.endpoint = 1L
+  p.client.store.reached = true
+  let writes : Array[(String, String)] = []
+  p.gate.shell_tap = Some(fn(op : String, _args : String, bytes : Option[Bytes]) -> Unit {
+    if op == "tcp.write" || op == "istream.write" {
+      match bytes { Some(b) => writes.push((op, b.to_string())); None => () }
+    }
+  })
+  let q : DuplexQueue[MemberDuplexOpen] = DuplexQueue::new(8, 8)
+  p.members.duplex_sink = Some(q)
+  (p, writes, q)
+}
+
+fn rph_full_cloud(rigs_a : String, joined : String) -> String {
+  "{\"origin\":\"https://app.still.fail\",\"station\":\"st-full\",\"workspace\":\"ws-a\",\"workspace_name\":\"WS A\",\"name\":\"alpha\"," +
+  "\"relay_url\":\"" + WR_R1 + "\",\"relay_urls\":[\"" + WR_R1 + "\"],\"stillfail_relays\":[\"" + WR_R1 + "\"]," +
+  "\"grant_keys\":{\"keys\":[]},\"peers\":[{\"id\":\"st-b\",\"name\":\"beta\",\"ips\":[]},{\"id\":\"st-both\",\"name\":\"both\",\"ips\":[]}],\"revocations\":[]," +
+  "\"rigs\":" + rigs_a + ",\"joined\":" + joined + "}"
+}
+
+fn rph_rig_cloud(self_id : String, peers_a : String, rigs_a : String) -> String {
+  "{\"origin\":\"https://app.still.fail\",\"station\":\"" + self_id + "\",\"workspace\":\"ws-a\",\"workspace_name\":\"WS A\",\"name\":\"rig-one\"," +
+  "\"relay_url\":\"" + WR_R1 + "\",\"relay_urls\":[\"" + WR_R1 + "\"],\"stillfail_relays\":[\"" + WR_R1 + "\"]," +
+  "\"grant_keys\":{\"keys\":[]},\"peers\":" + peers_a + ",\"revocations\":[]," +
+  "\"rig\":{\"owner\":\"u1\",\"person\":\"" + RPH_PERSON + "\"},\"rigs\":" + rigs_a + "}"
+}
+
+fn rph_gate_send(p : Plane, call_id : Int64, tcp_id : Int64, payload : String) -> Unit {
+  p.gate.calls.set(call_id, GateCall::GateRead(GateConn::{ tcp: tcp_id, buf: StringBuilder::new() }))
+  debug_assert(p.gate_completed(host_shim::ShellDone::{ id: call_id, error: "", json: "{}", bytes: Some(payload.to_bytes()) }, 1000L, WR_SECS), "gate_completed handled")
+}
+
+fn rph_find_tunnel(p : Plane, peer : String, ws : String) -> Bool {
+  pdf_flush_relays(p, peer)
+  for cid in p.forwards.calls.keys() {
+    match p.forwards.calls[cid] {
+      Tunneling(t) if t.peer == peer && t.workspace == ws => return true
+      _ => ()
+    }
+  }
+  false
+}
+
+test "rig peer-http: full station and admitted tasks-only rig allow bidirectional TCP, HTTP/WS, and recheck_forwards" {
+  // 1. Full station side with admitted normal rig RPH_RIG_1 in ws-a.
+  let rig_json = "[{\"id\":\"" + RPH_RIG_1 + "\",\"name\":\"rig-one\",\"owner\":\"u1\",\"owner_email\":\"u1@example.com\",\"owner_name\":\"U1\"}]"
+  let (full_p, full_writes, full_q) = rph_plane("st-full", rph_full_cloud(rig_json, "[]"))
+  let fs = full_p.client.store
+  debug_assert(forward_allowed(fs, "ws-a", RPH_RIG_1, WR_SECS, false), "full -> rig outbound allowed")
+  debug_assert(forward_allowed(fs, "ws-a", RPH_RIG_1, WR_SECS, true), "rig -> full inbound TCP allowed")
+  debug_assert(eligible_peer_http(fs, "ws-a", RPH_RIG_1, WR_SECS).is_some(), "full accepts rig on stillfail/http/1")
+
+  // Inbound HTTP (!tcp) from rig on full station goes to PeerHttp dispatcher, not 403.
+  phs_serve(full_p, 700L, RPH_RIG_1, 701L, "{\"workspace\":\"ws-a\",\"port\":8080,\"method\":\"GET\",\"path\":\"/health\"}\n")
+  let full_open = match full_q.recv() { Some(o) => o; None => panic("expected PeerHttp open from rig on full station, writes=" + full_writes.length().to_string()) }
+  debug_assert(full_open.kind is PeerHttp && full_open.viewer.device == RPH_RIG_1 && full_open.viewer.workspace == "ws-a", "rig PeerHttp open on full")
+  full_p.peer_duplex_check(WR_SECS)
+  debug_assert(full_p.members.duplex.contains(full_open.token) && full_p.forwards.conns.contains(700L), "rig PeerHttp survives peer_duplex_check")
+
+  // Active pump survives recheck_forwards while rig is admitted, and is cut when rig leaves.
+  let full_pump = Pump::{ workspace: "ws-a", peer: RPH_RIG_1, tcp: 11L, stream: 12L, conn: 13L, local: 0, served: true, up: false, down: false, failed: "" }
+  full_p.forwards.calls.set(8001L, ForwardCall::UpRead(full_pump))
+  full_p.recheck_forwards(WR_SECS)
+  debug_assert(full_pump.failed == "", "full pump kept while rig admitted")
+
+  // Remove rig from roster -> recheck_forwards and peer_duplex_check cut immediately.
+  let _ = (fs.fs.write_private_text)("/d/mesh/cloud.json", rph_full_cloud("[]", "[]"))
+  let _ = fs.reload()
+  fs.peers_current = true
+  fs.reached = true
+  full_p.recheck_forwards(WR_SECS + 1L)
+  full_p.peer_duplex_check(WR_SECS + 1L)
+  debug_assert(full_pump.failed != "" && !full_p.members.duplex.contains(full_open.token) && !full_p.forwards.conns.contains(700L), "removed rig cut on full")
+  full_q.done_worker()
+  full_q.close()
+
+  // 2. Tasks-only rig side (RPH_RIG_1) with full station st-full and sibling rig RPH_RIG_2 in ws-a.
+  let peers_a = "[{\"id\":\"st-full\",\"name\":\"alpha\",\"ips\":[]}]"
+  let rigs_a = "[{\"id\":\"" + RPH_RIG_2 + "\",\"name\":\"rig-two\",\"owner\":\"u1\",\"owner_email\":\"u1@example.com\",\"owner_name\":\"U1\"}]"
+  let (rig_p, rig_writes, rig_q) = rph_plane(RPH_RIG_1, rph_rig_cloud(RPH_RIG_1, peers_a, rigs_a))
+  let rs = rig_p.client.store
+  debug_assert(rs.full_memberships(WR_SECS.to_double()).length() == 0, "rig has no full memberships")
+  debug_assert(forward_allowed(rs, "ws-a", "st-full", WR_SECS, false), "rig -> full outbound allowed")
+  debug_assert(forward_allowed(rs, "ws-a", "st-full", WR_SECS, true), "full -> rig inbound TCP allowed")
+  debug_assert(forward_allowed(rs, "ws-a", RPH_RIG_2, WR_SECS, false), "rig -> rig outbound allowed")
+  debug_assert(forward_allowed(rs, "ws-a", RPH_RIG_2, WR_SECS, true), "rig -> rig inbound TCP allowed")
+
+  // Inbound HTTP (!tcp) and TCP (tcp: true) from full station on a non-oneway rig workspace both
+  // route to PeerRigForward so host_main enforces devices.check_rig_station(ws, peer).
+  phs_serve(rig_p, 710L, "st-full", 711L, "{\"workspace\":\"ws-a\",\"port\":9000,\"method\":\"GET\",\"path\":\"/api\"}\n")
+  let rig_open = match rig_q.recv() { Some(o) => o; None => panic("expected PeerRigForward HTTP open from full on rig, writes=" + rig_writes.length().to_string()) }
+  debug_assert(rig_open.kind is PeerRigForward && rig_open.viewer.device == "st-full" && rig_open.viewer.workspace == "ws-a" && rig_open.path == "/api", "full PeerRigForward HTTP open on rig")
+  phs_serve(rig_p, 710L, "st-full", 712L, "{\"workspace\":\"ws-a\",\"port\":9000,\"tcp\":true,\"probe\":true}\n")
+  let rig_tcp_open = match rig_q.recv() { Some(o) => o; None => panic("expected PeerRigForward TCP open from full on rig, writes=" + rig_writes.length().to_string()) }
+  debug_assert(rig_tcp_open.kind is PeerRigForward && rig_tcp_open.viewer.device == "st-full" && rig_tcp_open.viewer.workspace == "ws-a", "full PeerRigForward TCP open on rig")
+  rig_p.peer_duplex_check(WR_SECS)
+  debug_assert(rig_p.members.duplex.contains(rig_open.token) && rig_p.members.duplex.contains(rig_tcp_open.token) && rig_p.forwards.conns.contains(710L), "full PeerRigForward survives peer_duplex_check on rig")
+
+  // Active pump on rig survives recheck_forwards, cut when st-full leaves.
+  let rig_pump = Pump::{ workspace: "ws-a", peer: "st-full", tcp: 21L, stream: 22L, conn: 23L, local: 0, served: false, up: false, down: false, failed: "" }
+  rig_p.forwards.calls.set(8002L, ForwardCall::UpRead(rig_pump))
+  rig_p.recheck_forwards(WR_SECS)
+  debug_assert(rig_pump.failed == "", "rig pump kept while full station in ws-a")
+
+  let _ = (rs.fs.write_private_text)("/d/mesh/cloud.json", rph_rig_cloud(RPH_RIG_1, "[]", "[]"))
+  let _ = rs.reload()
+  rs.peers_current = true
+  rs.reached = true
+  rig_p.recheck_forwards(WR_SECS + 1L)
+  rig_p.peer_duplex_check(WR_SECS + 1L)
+  debug_assert(rig_pump.failed != "" && !rig_p.members.duplex.contains(rig_open.token) && !rig_p.members.duplex.contains(rig_tcp_open.token) && !rig_p.forwards.conns.contains(710L), "removed full station cut on rig")
+  rig_q.done_worker()
+  rig_q.done_worker()
+  rig_q.close()
+}
+
+test "rig peer-http: multi-workspace full station resolves joined workspace stations and rigs via peer_door GateRead" {
+  let rigs_a = "[{\"id\":\"" + RPH_RIG_1 + "\",\"name\":\"rig-a\",\"owner\":\"u1\",\"owner_email\":\"u1@example.com\",\"owner_name\":\"U1\"}]"
+  let joined = "[{\"workspace\":\"ws-b\",\"workspace_name\":\"WS B\",\"name\":\"alpha\",\"grant_keys\":{\"keys\":[]}," +
+  "\"peers\":[{\"id\":\"st-c\",\"name\":\"gamma\",\"ips\":[]},{\"id\":\"st-both\",\"name\":\"both\",\"ips\":[]},{\"id\":\"st-dup2\",\"name\":\"dup\",\"ips\":[]}]," +
+  "\"rigs\":[{\"id\":\"" + RPH_RIG_B + "\",\"name\":\"rig-b\",\"owner\":\"u1\",\"owner_email\":\"u1@example.com\",\"owner_name\":\"U1\"}],\"revocations\":[]}]"
+  let cloud = "{\"origin\":\"https://app.still.fail\",\"station\":\"st-full\",\"workspace\":\"ws-a\",\"workspace_name\":\"WS A\",\"name\":\"alpha\"," +
+  "\"relay_url\":\"" + WR_R1 + "\",\"relay_urls\":[\"" + WR_R1 + "\"],\"stillfail_relays\":[\"" + WR_R1 + "\"]," +
+  "\"grant_keys\":{\"keys\":[]},\"peers\":[{\"id\":\"st-b\",\"name\":\"beta\",\"ips\":[]},{\"id\":\"st-both\",\"name\":\"both\",\"ips\":[]},{\"id\":\"st-dup1\",\"name\":\"dup\",\"ips\":[]}]," +
+  "\"rigs\":" + rigs_a + ",\"revocations\":[],\"joined\":" + joined + "}"
+  let (p, writes, q) = rph_plane("st-full", cloud)
+
+  // Joined workspace full station by name (case-insensitive).
+  rph_gate_send(p, 910L, 60L, "{\"station\":\"GAMMA\",\"port\":8080}\n")
+  debug_assert(rph_find_tunnel(p, "st-c", "ws-b"), "joined full station st-c dialed in ws-b")
+
+  // Joined workspace tasks-only rig by name.
+  rph_gate_send(p, 911L, 61L, "{\"station\":\"rig-b\",\"port\":9090}\n")
+  debug_assert(rph_find_tunnel(p, RPH_RIG_B, "ws-b"), "joined rig RPH_RIG_B dialed in ws-b")
+
+  // Home workspace tasks-only rig by id.
+  rph_gate_send(p, 912L, 62L, "{\"station\":\"" + RPH_RIG_1 + "\",\"port\":9091}\n")
+  debug_assert(rph_find_tunnel(p, RPH_RIG_1, "ws-a"), "home rig RPH_RIG_1 dialed in ws-a")
+
+  // Same station present in both ws-a and ws-b is NOT ambiguous and prefers home ws-a.
+  rph_gate_send(p, 913L, 63L, "{\"station\":\"both\",\"port\":8080}\n")
+  debug_assert(rph_find_tunnel(p, "st-both", "ws-a"), "shared station prefers home ws-a")
+
+  // Ambiguous name across two distinct station IDs is refused clearly.
+  let before_dup = writes.length()
+  rph_gate_send(p, 914L, 64L, "{\"station\":\"dup\",\"port\":8080}\n")
+  debug_assert(writes.length() > before_dup && writes[writes.length() - 1].1.contains("2 stations"), "ambiguous name refused: " + writes[writes.length() - 1].1)
+
+  // Self by name is refused.
+  let before_self = writes.length()
+  rph_gate_send(p, 915L, 65L, "{\"station\":\"alpha\",\"port\":8080}\n")
+  debug_assert(writes.length() > before_self && writes[writes.length() - 1].1.contains("this station"), "self refused: " + writes[writes.length() - 1].1)
+  q.close()
+}
+
+test "rig peer-http: tasks-only rig resolves full station and sibling rig via peer_door GateRead" {
+  let peers_a = "[{\"id\":\"st-full\",\"name\":\"alpha\",\"ips\":[]}]"
+  let rigs_a = "[{\"id\":\"" + RPH_RIG_2 + "\",\"name\":\"rig-two\",\"owner\":\"u1\",\"owner_email\":\"u1@example.com\",\"owner_name\":\"U1\"}]"
+  let (p, writes, q) = rph_plane(RPH_RIG_1, rph_rig_cloud(RPH_RIG_1, peers_a, rigs_a))
+
+  rph_gate_send(p, 920L, 70L, "{\"station\":\"Alpha\",\"port\":8080}\n")
+  debug_assert(rph_find_tunnel(p, "st-full", "ws-a"), "rig resolves full station alpha in ws-a")
+
+  rph_gate_send(p, 921L, 71L, "{\"station\":\"rig-two\",\"port\":8081}\n")
+  debug_assert(rph_find_tunnel(p, RPH_RIG_2, "ws-a"), "rig resolves sibling rig-two in ws-a")
+
+  let before_self = writes.length()
+  rph_gate_send(p, 922L, 72L, "{\"station\":\"rig-one\",\"port\":8080}\n")
+  debug_assert(writes.length() > before_self && writes[writes.length() - 1].1.contains("this station"), "rig self refused: " + writes[writes.length() - 1].1)
+  q.close()
+}
+
+test "rig peer-http: security invariants reject waiting rigs, org oneway reverse/HTTP, lock pending, and non-shared peers" (w : World) {
+  station_sys::set_world(w)
+  // 1a. Lock pending (lock-pending.json present) must reject both peers and rigs.
+  let pending_cloud = "{\"origin\":\"https://app.still.fail\",\"station\":\"st-full\",\"workspace\":\"ws-a\",\"workspace_name\":\"WS A\",\"name\":\"alpha\"," +
+  "\"relay_url\":\"" + WR_R1 + "\",\"relay_urls\":[\"" + WR_R1 + "\"],\"stillfail_relays\":[\"" + WR_R1 + "\"]," +
+  "\"grant_keys\":{\"keys\":[]},\"peers\":[{\"id\":\"st-b\",\"name\":\"beta\",\"ips\":[]}],\"revocations\":[]," +
+  "\"rigs\":[{\"id\":\"" + RPH_RIG_1 + "\",\"name\":\"wait-rig\",\"owner\":\"u1\",\"owner_email\":\"u1@example.com\",\"owner_name\":\"U1\"}]}"
+  let (pp, pwrites, pq) = rph_plane("st-full", pending_cloud)
+  let ps = pp.client.store
+  let _ = (ps.fs.write_private_text)(station_cloud::pending_lock_path(ps.data), "{\"hash\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"}")
+  debug_assert(!forward_allowed(ps, "ws-a", "st-b", WR_SECS, false) && !forward_allowed(ps, "ws-a", "st-b", WR_SECS, true), "lock pending rejects peer")
+  debug_assert(!forward_allowed(ps, "ws-a", RPH_RIG_1, WR_SECS, false) && !forward_allowed(ps, "ws-a", RPH_RIG_1, WR_SECS, true), "lock pending rejects rig")
+  rph_gate_send(pp, 930L, 80L, "{\"station\":\"beta\",\"port\":8080}\n")
+  debug_assert(pwrites.length() > 0 && pwrites[pwrites.length() - 1].1.contains("lock pending"), "lock pending gate refusal: " + pwrites[pwrites.length() - 1].1)
+  pq.close()
+
+  // 1b. Locked workspace with pinned lock chain and unverified waiting rig must reject waiting rig everywhere.
+  let st_lock = lp_pub_hex(lp_seed(88))
+  let locked_cloud = "{\"origin\":\"https://app.still.fail\",\"station\":\"" + st_lock + "\",\"workspace\":\"ws-a\",\"workspace_name\":\"WS A\",\"name\":\"alpha\"," +
+  "\"relay_url\":\"" + WR_R1 + "\",\"relay_urls\":[\"" + WR_R1 + "\"],\"stillfail_relays\":[\"" + WR_R1 + "\"]," +
+  "\"grant_keys\":{\"keys\":[]},\"peers\":[],\"revocations\":[]," +
+  "\"rigs\":[{\"id\":\"" + RPH_RIG_1 + "\",\"name\":\"wait-rig\",\"owner\":\"u1\",\"owner_email\":\"u1@example.com\",\"owner_name\":\"U1\"}]}"
+  let (lp, lwrites, lq) = rph_plane(st_lock, locked_cloud)
+  let ls = lp.client.store
+  let gen = match make_signed_genesis("ws-a", "alice", "alice@example.com", [st_lock], lp_seed(89)) { Ok(g) => g; Err(e) => panic(e) }
+  let gen_f = match form::parse_json(gen.raw_json) { Ok(j) => j; Err(_) => form::Json::Null }
+  let _ = ls.keep_lock([gen_f], Some(WR_SECS.to_double()), ws=None, fork=false)
+  debug_assert(!forward_allowed(ls, "ws-a", RPH_RIG_1, WR_SECS, false) && !forward_allowed(ls, "ws-a", RPH_RIG_1, WR_SECS, true), "waiting rig rejected both ways")
+  debug_assert(eligible_peer_http(ls, "ws-a", RPH_RIG_1, WR_SECS).is_none(), "waiting rig rejected on stillfail/http/1")
+  rph_gate_send(lp, 932L, 82L, "{\"station\":\"wait-rig\",\"port\":8080}\n")
+  debug_assert(lwrites.length() > 0 && lwrites[lwrites.length() - 1].1.contains("security code"), "waiting rig gate refusal gives security code hint: " + lwrites[lwrites.length() - 1].1)
+  lq.close()
+
+  // 2. Org compute node on full station: outbound TCP allowed, inbound from org compute node rejected.
+  let org_rig_json = "[{\"id\":\"" + RPH_ORG_NODE + "\",\"name\":\"org-node\",\"owner\":\"org:team\",\"owner_email\":\"\",\"owner_name\":\"team\",\"managed\":\"org\",\"pool_id\":\"p1\",\"pool_name\":\"GPU\",\"isolation_mode\":\"shared_os\",\"vault_allow\":false}]"
+  let (op, _owrites, oq) = rph_plane("st-full", rph_full_cloud(org_rig_json, "[]"))
+  let os = op.client.store
+  debug_assert(forward_allowed(os, "ws-a", RPH_ORG_NODE, WR_SECS, false), "full -> org compute outbound TCP allowed")
+  debug_assert(!forward_allowed(os, "ws-a", RPH_ORG_NODE, WR_SECS, true), "org compute -> full inbound rejected")
+  debug_assert(eligible_peer_http(os, "ws-a", RPH_ORG_NODE, WR_SECS).is_none(), "org compute rejected on full stillfail/http/1")
+  oq.close()
+
+  // 3. Org oneway compute node itself: inbound TCP allowed, outbound and inbound HTTP rejected.
+  let peer_full = times("b", 64)
+  let oneway_cloud = "{\"origin\":\"https://app.still.fail\",\"station\":\"st-compute\",\"workspace\":\"w1\",\"workspace_name\":\"W1\",\"name\":\"compute\"," +
+  "\"relay_url\":\"" + WR_R1 + "\",\"relay_urls\":[\"" + WR_R1 + "\"],\"stillfail_relays\":[\"" + WR_R1 + "\"]," +
+  "\"grant_keys\":{\"keys\":[]},\"peers\":[{\"id\":\"" + peer_full + "\",\"name\":\"alpha\",\"ips\":[]}],\"revocations\":[]}"
+  let (oneway_p, oneway_writes_pairs, oneway_q) = rph_plane("st-compute", oneway_cloud)
+  let oneway_s = oneway_p.client.store
+  let st = match oneway_s.state { Some(x) => x; None => panic("state") }
+  st.org = Some(station_cloud::OrgPolicy::{ id: "org", name: "Team", managed: true, mode: "compute", allow_external_xshare: false, workspaces: ["w1"] })
+  st.access = "oneway"
+  oneway_s.reached = true
+  debug_assert(forward_allowed(oneway_s, "w1", peer_full, WR_SECS, true) && !forward_allowed(oneway_s, "w1", peer_full, WR_SECS, false), "org oneway inbound TCP only")
+  phs_serve(oneway_p, 730L, peer_full, 731L, "{\"workspace\":\"w1\",\"port\":8080,\"method\":\"GET\",\"path\":\"/\"}\n")
+  debug_assert(oneway_writes_pairs.length() > 0 && oneway_writes_pairs[oneway_writes_pairs.length() - 1].1.contains("403") && oneway_writes_pairs[oneway_writes_pairs.length() - 1].1.contains("not admitted to this workspace"), "org oneway HTTP refused 403")
+  let before_ow_gate = oneway_writes_pairs.length()
+  rph_gate_send(oneway_p, 931L, 81L, "{\"station\":\"" + peer_full + "\",\"port\":8080}\n")
+  debug_assert(oneway_writes_pairs.length() > before_ow_gate && oneway_writes_pairs[oneway_writes_pairs.length() - 1].1.starts_with("no "), "org oneway gate outbound refused")
+  oneway_q.close()
+
+  // 4. Non-shared workspace peer rejected.
+  let joined_only = "[{\"workspace\":\"ws-b\",\"workspace_name\":\"WS B\",\"name\":\"alpha\",\"grant_keys\":{\"keys\":[]},\"peers\":[{\"id\":\"st-c\",\"name\":\"gamma\",\"ips\":[]}],\"revocations\":[]}]"
+  let (np, nwrites, nq) = rph_plane("st-full", rph_full_cloud("[]", joined_only))
+  debug_assert(!forward_allowed(np.client.store, "ws-a", "st-c", WR_SECS, false) && !forward_allowed(np.client.store, "ws-a", "st-c", WR_SECS, true), "non-shared peer rejected in ws-a")
+  phs_serve(np, 740L, "st-c", 741L, "{\"workspace\":\"ws-a\",\"port\":8080,\"method\":\"GET\",\"path\":\"/\"}\n")
+  debug_assert(nwrites.length() > 0 && nwrites[nwrites.length() - 1].1.contains("403"), "non-shared peer HTTP refused 403")
+  nq.close()
+}
+
+test "rig peer-http: ways_roster includes admitted sibling rigs for custom ways dial_addr" {
+  let peers_a = "[{\"id\":\"st-full\",\"name\":\"alpha\",\"ips\":[]}]"
+  let rigs_a = "[{\"id\":\"" + RPH_RIG_2 + "\",\"name\":\"rig-two\",\"owner\":\"u1\",\"owner_email\":\"u1@example.com\",\"owner_name\":\"U1\"}]"
+  let (p, _writes, q) = rph_plane(RPH_RIG_1, rph_rig_cloud(RPH_RIG_1, peers_a, rigs_a))
+  match p.ways.set_relays("ws-a", [WR_OWN], Some("Ada"), 1000L) { Ok(_) => (); Err(e) => panic(e) }
+  match p.ways.set_way("ws-a", WR_R1, false, 2000L) { Ok(_) => (); Err(e) => panic(e) }
+  let roster = p.ways_roster(WR_SECS)
+  let mut found_sibling = false
+  for m in roster.memberships {
+    if m.workspace == "ws-a" {
+      for r in m.rigs { if r.id == RPH_RIG_2 { found_sibling = true } }
+    }
+  }
+  debug_assert(found_sibling, "ways_roster must include admitted sibling rig RPH_RIG_2")
+  // Both explicit-workspace dial_addr and workspace=None station_addr must resolve custom ways for sibling rig.
+  let addr_ws = p.dial_addr("ws-a", RPH_RIG_2, WR_SECS)
+  debug_assert(addr_ws.relays == [WR_OWN] && addr_ws.disabled_relays == [WR_R1], "dial_addr for sibling rig uses custom ways")
+  let addr_any = station_mesh::station_addr(roster, p.effective_ways(WR_SECS), RPH_RIG_2, workspace=None)
+  debug_assert(addr_any.relays == [WR_OWN] && addr_any.disabled_relays == [WR_R1], "station_addr without workspace finds sibling rig in ways_roster")
+  q.close()
+}
+
+test "rig peer-http: same station unadmitted in home ws-a but admitted in joined ws-b upgrades to Ok by id and by name" {
+  let st_lock = lp_pub_hex(lp_seed(91))
+  let st_shared = lp_pub_hex(lp_seed(93))
+  let joined = "[{\"workspace\":\"ws-b\",\"workspace_name\":\"WS B\",\"name\":\"alpha\",\"grant_keys\":{\"keys\":[]}," +
+  "\"peers\":[{\"id\":\"" + st_shared + "\",\"name\":\"shared-peer\",\"ips\":[]}],\"revocations\":[]}]"
+  let cloud = "{\"origin\":\"https://app.still.fail\",\"station\":\"" + st_lock + "\",\"workspace\":\"ws-a\",\"workspace_name\":\"WS A\",\"name\":\"alpha\"," +
+  "\"relay_url\":\"" + WR_R1 + "\",\"relay_urls\":[\"" + WR_R1 + "\"],\"stillfail_relays\":[\"" + WR_R1 + "\"]," +
+  "\"grant_keys\":{\"keys\":[]},\"peers\":[{\"id\":\"" + st_shared + "\",\"name\":\"shared-peer\",\"ips\":[]}],\"revocations\":[]," +
+  "\"joined\":" + joined + "}"
+  let (p, _writes, q) = rph_plane(st_lock, cloud)
+  let store = p.client.store
+  // Lock both workspaces: st_shared is NOT in ws-a's lock (unprotected -> Err in home ws-a),
+  // while st_shared IS in ws-b's lock (admitted -> Ok in joined ws-b).
+  store.commit_home_roster(Some("ws-a"), Some([base_codec::json_obj([("id", base_codec::json_str(st_shared)), ("name", base_codec::json_str("shared-peer"))])]), Some([]), WR_SECS.to_double())
+  let gen_a = match make_signed_genesis("ws-a", "alice", "alice@example.com", [st_lock], lp_seed(92)) { Ok(g) => g; Err(e) => panic(e) }
+  let gen_a_f = match form::parse_json(gen_a.raw_json) { Ok(j) => j; Err(_) => form::Json::Null }
+  let _ = store.keep_lock([gen_a_f], Some(WR_SECS.to_double()), ws=None, fork=false)
+  let gen_b = match make_signed_genesis("ws-b", "alice", "alice@example.com", [st_lock, st_shared], lp_seed(94)) { Ok(g) => g; Err(e) => panic(e) }
+  let gen_b_f = match form::parse_json(gen_b.raw_json) { Ok(j) => j; Err(_) => form::Json::Null }
+  let _ = store.keep_lock([gen_b_f], Some(WR_SECS.to_double()), ws=Some("ws-b"), fork=false)
+  debug_assert(store.unprotected(WR_SECS.to_double(), ws=Some("ws-a")).length() == 1, "st_shared is unprotected in home ws-a")
+  debug_assert(forward_allowed(store, "ws-b", st_shared, WR_SECS, false), "st_shared is admitted in joined ws-b")
+
+  // Resolve by ID -> must upgrade from home Err to joined Ok(("ws-b", st_shared)).
+  match resolve_peer_http_target(store, st_lock, st_shared, WR_SECS) {
+    Ok((ws, id)) => debug_assert(ws == "ws-b" && id == st_shared, "by id routed to ws-b: " + ws)
+    Err(e) => panic("expected Ok by id in ws-b, got Err: " + e)
+  }
+  // Resolve by name -> must upgrade from home Err to joined Ok(("ws-b", st_shared)).
+  match resolve_peer_http_target(store, st_lock, "shared-peer", WR_SECS) {
+    Ok((ws, id)) => debug_assert(ws == "ws-b" && id == st_shared, "by name routed to ws-b: " + ws)
+    Err(e) => panic("expected Ok by name in ws-b, got Err: " + e)
+  }
+  // And GateRead dials st_shared in ws-b.
+  rph_gate_send(p, 940L, 90L, "{\"station\":\"shared-peer\",\"port\":8080}\n")
+  debug_assert(rph_find_tunnel(p, st_shared, "ws-b"), "GateRead routes unadmitted-in-home/admitted-in-joined station to ws-b")
+  q.close()
+}

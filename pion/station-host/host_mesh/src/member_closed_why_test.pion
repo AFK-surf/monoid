@@ -1,3 +1,4 @@
+import "station_sys"
 // A device's connection ended is said with why the device closed it (station/test/mesh-lines.test.ts `why`), as the
 // endpoint's `conn.closed` tells it, through the production accept and close path (`member_completed`).
 
@@ -5,6 +6,7 @@ import "base_codec"
 import "host_shim"
 import "mesh_door"
 import "station_cloud"
+import "station_common"
 
 fn mcw_admitted(tag : String, conn : Int64, dev : String) -> Plane {
   let sk = seed_of(37)
@@ -12,7 +14,7 @@ fn mcw_admitted(tag : String, conn : Int64, dev : String) -> Plane {
   let p = stream_test_plane("/mesh-closed-why-" + tag, "", false)
   let st = match p.client.store.state { Some(s) => s; None => panic("no state") }
   p.client.store.state = Some(station_cloud::CloudState::{ ..st, workspace: ws, grant_keys: base_codec::json_obj([("keys", base_codec::json_arr([ml_jwk(sk, "k1")]))]), revocations: [] })
-  let door = Door::{ conn: conn, device: dev, state: mesh_door::DoorConn::new(conn), control: 1L, writing: false, queue: [], viewer: None, lock_id: None, named: "", exp: 0L, iat: 0L, sid: "" }
+  let door = Door::{ conn: conn, device: dev, state: mesh_door::DoorConn::new(conn), control: 1L, writing: false, queue: station_common::FifoQueue::new(), viewer: None, lock_id: None, named: "", exp: 0L, iat: 0L, sid: "" }
   p.members.doors.set(conn, door)
   let now = 1700000000L
   let jwt = credential_by(sk, "k1", [
@@ -42,7 +44,8 @@ fn mcw_ended(p : Plane) -> Array[String] {
   out
 }
 
-test "a device's connection ended says the reason the device closed it with, asked of the endpoint as the accept ends" {
+test "a device's connection ended says the reason the device closed it with, asked of the endpoint as the accept ends" (w : World) {
+  station_sys::set_world(w)
   let dev = "1234560123456789abcdef0123456789abcdef0123456789abcdef0123456789"
   let p = mcw_admitted("app", 91L, dev)
   p.member_issue(91L, NextAsk, mesh_door::direct_conn_accept_bi(91L))
@@ -57,7 +60,8 @@ test "a device's connection ended says the reason the device closed it with, ask
   debug_assert(!p.members.doors.contains(91L) && p.members.closing_why.length() == 0, "the door and its wait let go")
 }
 
-test "a connection that timed out says the endpoint's words, and one whose why never comes is said at its deadline" {
+test "a connection that timed out says the endpoint's words, and one whose why never comes is said at its deadline" (w : World) {
+  station_sys::set_world(w)
   let p = mcw_admitted("timeout", 92L, "2234560123456789abcdef0123456789abcdef0123456789abcdef0123456789")
   p.member_issue(92L, NextAsk, mesh_door::direct_conn_accept_bi(92L))
   let _ = p.member_completed(None, host_shim::ShellDone::{ id: mcw_call(p, false), error: "", json: "{\"end\":true}", bytes: None }, 1000L, 1L)

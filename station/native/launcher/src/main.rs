@@ -5,7 +5,8 @@
 //! run/station.json names, and runs the station's process under it (run.rs), starting a new one beside it on
 //! SIGUSR2 and letting the old one go once the new one is ready. Every other command is the station's: exec'd with the
 //! same arguments. `station_of(app, data, invocation)` unifies engine selection across `run` and CLI commands
-//! (`STILLFAIL_STATION_ENGINE` > `config.json` `"engine"` > default `"node"`), gating `"pion"` behind a cached,
+//! (`STILLFAIL_STATION_ENGINE` > `config.json` `"engine"` > "pion" on all platforms).
+//! The launcher checks Pion with a cached,
 //! bounded `stillfail-station-pion --version` capability probe (`roles:` for `run`, `commands:` per CLI command),
 //! with `STILLFAIL_STATION_PION` binary override and `STILLFAIL_STATION_ENGINE_STRICT=1` fail-loud mode.
 //! `handoff-version` says 4: a Rust station asked to hand over to this binary does not exec it (it does only
@@ -18,6 +19,7 @@ mod diagnose;
 #[cfg(unix)]
 mod front;
 mod lifecycle;
+mod line_buffer;
 mod log;
 mod ports;
 /// The entrances Windows' launcher keeps for Node (built and tested everywhere; run where Node cannot be handed sockets).
@@ -62,8 +64,9 @@ const STATION_ENGINE_VAR: &str = "STILLFAIL_STATION_ENGINE";
 const STATION_PION_VAR: &str = "STILLFAIL_STATION_PION";
 /// Strict engine mode (`1` | `true`): fail loudly instead of silently falling back to Node.
 const STATION_ENGINE_STRICT_VAR: &str = "STILLFAIL_STATION_ENGINE_STRICT";
-/// Bounded timeout for `stillfail-station-pion --version` capability probe.
-const PROBE_VERSION_WITHIN: Within = Within::Wall(Duration::from_secs(3));
+/// Bounded timeout for `stillfail-station-pion --version` capability probe: a new release's first run on a loaded Mac
+/// pages in its whole image and waits on code-signing checks, which took over 3 s. As long as the front's (front.rs).
+const PROBE_VERSION_WITHIN: Within = Within::Wall(Duration::from_secs(10));
 /// Cooldown after a `--version` probe timeout for the same binary stamp (mirrors `front.rs`).
 const PROBE_TIMEOUT_COOLDOWN: Duration = Duration::from_secs(30);
 /// Cap on bytes read from `stillfail-station-pion --version`.
@@ -402,7 +405,10 @@ pub fn main_js(app: &Path) -> PathBuf {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum StationEngine {
     Node,
+    /// The release's Pion station.
     Pion,
+    /// The last known good Pion (`<run>/pion-last-good/`): never kept as the last known good itself.
+    PionPrev,
 }
 
 /// What runs the station of the release at `app`: its program, engine kind, and (for Node) the script it is given first.
@@ -427,13 +433,24 @@ impl Station {
     pub fn engine_label(&self) -> &'static str {
         match self.engine {
             StationEngine::Node => "Node",
-            StationEngine::Pion => "Pion",
+            StationEngine::Pion | StationEngine::PionPrev => "Pion",
         }
+    }
+
+    /// Whether it is the last known good Pion rather than the release's.
+    pub fn is_pion_prev(&self) -> bool {
+        self.engine == StationEngine::PionPrev
     }
 }
 
+/// All platforms use Pion unless the environment or config.json names an engine.
+/// Keep this in sync with `pion/launcher` `default_engine`.
+fn default_engine() -> &'static str {
+    "pion"
+}
+
 /// Unified station engine, role, and per-command resolver for `run` and CLI subcommands.
-/// Priority: `STILLFAIL_STATION_ENGINE` > `config.json` `"engine"` > default `"node"`.
+/// Priority: `STILLFAIL_STATION_ENGINE` > `config.json` `"engine"` > `default_engine()`.
 pub fn station_of(app: &Path, data: &Path, invocation: Invocation<'_>) -> Result<Station, String> {
     let env_engine = std::env::var_os(STATION_ENGINE_VAR);
     let env_pion = std::env::var_os(STATION_PION_VAR);
@@ -486,7 +503,7 @@ fn pion_status_with_now(
     } else {
         match data::read_engine(data) {
             Ok(Some(engine)) => engine,
-            Ok(None) => return data::PionStatus::ConfiguredNonPion,
+            Ok(None) => default_engine().to_string(),
             Err(_) => return data::PionStatus::Unavailable,
         }
     };
@@ -498,12 +515,35 @@ fn pion_status_with_now(
         .map(PathBuf::from)
         .unwrap_or_else(|| app.join(PION_STATION_IN_APP));
     match probe_station_pion_caps_at(&pion_path, probe_within, timeout_cooldown, now) {
+        // One that does not advertise this station's role does not run it (`station_of` runs the last known good Pion
+        // or Node instead): never what runs, so neither kept as the last known good nor a reason to reset the breaker.
+        Ok((caps, _)) if !caps.roles.iter().any(|r| r == station_role(data)) => data::PionStatus::Unavailable,
         Ok((caps, stamp_key)) => data::PionStatus::Pion(data::PionIdentity {
             version: caps.version,
             stamp: Some(stamp_key),
         }),
         Err(_) => data::PionStatus::Unavailable,
     }
+}
+
+/// The station's role: `rig` for a task-only station, else `whole`.
+fn station_role(data: &Path) -> &'static str {
+    if data::is_rig(data) { "rig" } else { "whole" }
+}
+
+/// Return the requested engine and whether an explicit non-Pion choice clears the persisted breaker.
+/// The environment takes precedence over config.json. The Pion default keeps the breaker.
+fn requested_engine(data: &Path, env_engine: Option<&OsStr>) -> Result<(String, bool), String> {
+    let env_choice = env_engine
+        .and_then(OsStr::to_str)
+        .map(|s| s.trim().to_ascii_lowercase())
+        .filter(|s| !s.is_empty());
+    let engine = match env_choice {
+        Some(engine) => engine,
+        None => data::read_engine(data)?.unwrap_or_else(|| default_engine().to_string()),
+    };
+    let non_pion = engine != "pion";
+    Ok((engine, non_pion))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -518,28 +558,14 @@ fn station_of_with_now(
     timeout_cooldown: Duration,
     now: Instant,
 ) -> Result<Station, String> {
-    let env_choice = env_engine
-        .and_then(OsStr::to_str)
-        .map(|s| s.trim().to_ascii_lowercase())
-        .filter(|s| !s.is_empty());
-
-    let (requested, explicit_non_pion) = if let Some(engine) = env_choice {
-        let is_non_pion = engine != "pion";
-        (engine, is_non_pion)
-    } else {
-        match data::read_engine(data) {
-            Ok(Some(engine)) => {
-                let is_non_pion = engine != "pion";
-                (engine, is_non_pion)
+    let (requested, explicit_non_pion) = match requested_engine(data, env_engine) {
+        Ok(requested) => requested,
+        Err(err) => {
+            if strict {
+                return Err(format!("could not read engine from config.json: {err}"));
             }
-            Ok(None) => ("node".to_string(), true),
-            Err(err) => {
-                if strict {
-                    return Err(format!("could not read engine from config.json: {err}"));
-                }
-                log::warn(&format!("could not read engine from config.json ({err}); falling back to Node"));
-                ("node".to_string(), false)
-            }
+            log::warn(&format!("could not read engine from config.json ({err}); falling back to Node"));
+            ("node".to_string(), false)
         }
     };
 
@@ -570,13 +596,18 @@ fn station_of_with_now(
                     if strict {
                         return Err(reason);
                     }
+                    if let Invocation::Run = invocation
+                        && let Some(kept) = last_good_instead(data, &reason, probe_within, timeout_cooldown, now)
+                    {
+                        return Ok(kept);
+                    }
                     log::warn(&format!("{reason}; falling back to Node"));
                     return Ok(station(app));
                 }
             };
             match invocation {
                 Invocation::Run => {
-                    let role = if data::is_rig(data) { "rig" } else { "whole" };
+                    let role = station_role(data);
                     if caps.roles.iter().any(|r| r == role) {
                         let run = data.join("run");
                         if let Some(record) = data::read_engine_circuit_breaker(&run) {
@@ -584,6 +615,24 @@ fn station_of_with_now(
                                 version: caps.version.clone(),
                                 stamp: Some(stamp_key),
                             };
+                            if record.matches_pion(&current) && record.falls_back_to_pion_prev() {
+                                return Ok(match pion_last_good_at(data, Some(&current), record.fallback_pion().as_ref(), probe_within, timeout_cooldown, now) {
+                                    Ok((program, prev)) => {
+                                        log::warn(&format!(
+                                            "G6 pion circuit breaker is open for stillfail-station-pion {} (trippedAtMs={}: {}); running the last known good stillfail-station-pion {} until upgraded or reset",
+                                            caps.version, record.tripped_at_ms, record.reason, prev.version
+                                        ));
+                                        Station { program, script: None, engine: StationEngine::PionPrev }
+                                    }
+                                    Err(why) => {
+                                        log::warn(&format!(
+                                            "G6 pion circuit breaker is open for stillfail-station-pion {} and falls back to the last known good one, which is not usable ({why}); starting Node",
+                                            caps.version
+                                        ));
+                                        station(app)
+                                    }
+                                });
+                            }
                             if record.matches_pion(&current) {
                                 log::warn(&format!(
                                     "G6 pion circuit breaker is open for stillfail-station-pion {} (trippedAtMs={}: {}); staying on Node until upgraded or reset",
@@ -606,6 +655,8 @@ fn station_of_with_now(
                         );
                         if strict {
                             Err(reason)
+                        } else if let Some(kept) = last_good_instead(data, &reason, probe_within, timeout_cooldown, now) {
+                            Ok(kept)
                         } else {
                             log::warn(&format!("{reason}; falling back to Node"));
                             Ok(station(app))
@@ -643,13 +694,215 @@ fn station_of_with_now(
     }
 }
 
+/// The release's Pion station (`$STILLFAIL_STATION_PION` where set).
+fn pion_program(app: &Path) -> PathBuf {
+    std::env::var_os(STATION_PION_VAR).filter(|v| !v.is_empty()).map(PathBuf::from).unwrap_or_else(|| app.join(PION_STATION_IN_APP))
+}
+
+/// Best-effort identity of the release's installed `stillfail-station-pion` from its release `BUILD` and file metadata
+/// stamp, used when `pion_status()` is `Unavailable` (probe failed/timed out or role mismatch).
+pub fn installed_pion_identity(app: &Path) -> Option<data::PionIdentity> {
+    let pion_path = pion_program(app);
+    let version = data::release_version(&pion_path).unwrap_or_default();
+    let stamp = ProbeStamp::of(&pion_path).map(|s| s.key());
+    if version.is_empty() && stamp.is_none() {
+        return None;
+    }
+    Some(data::PionIdentity { version, stamp })
+}
+
+/// The last known good Pion (`<data>/run/pion-last-good/`, data.rs) where it is usable: kept whole (meta.json and the
+/// binary), its `--version` probe passing with the version it was kept as and this station's role (`whole`, `rig`),
+/// not `failing` and, given `want` (what the breaker fell back to), that one. Its path and identity, else why not.
+fn pion_last_good_at(
+    data: &Path,
+    failing: Option<&data::PionIdentity>,
+    want: Option<&data::PionIdentity>,
+    probe_within: Within,
+    timeout_cooldown: Duration,
+    now: Instant,
+) -> Result<(PathBuf, data::PionIdentity), String> {
+    let run = data.join("run");
+    let check = |dir: &Path| -> Result<_, String> {
+        let kept = data::read_kept(dir).ok_or("none is kept")?;
+        let id = kept.identity();
+        if failing.is_some_and(|failing| id.same_as(failing)) {
+            return Err(format!("the one kept is the failing {} itself", id.version));
+        }
+        if let Some(want) = want
+            && (id.version != want.version || (want.stamp.is_some() && id.stamp != want.stamp))
+        {
+            return Err(format!("the one kept is {}, not {} fallen back to", id.version, want.version));
+        }
+        let program = data::kept_binary(dir);
+        let (caps, _) = probe_station_pion_caps_at(&program, probe_within, timeout_cooldown, now)?;
+        if caps.version != id.version {
+            return Err(format!("it says {}, kept as {}", caps.version, id.version));
+        }
+        let role = station_role(data);
+        if !caps.roles.iter().any(|r| r == role) {
+            return Err(format!("it does not advertise role '{role}' (roles: {})", caps.roles.join(",")));
+        }
+        Ok((program, id))
+    };
+    let mut reasons = Vec::new();
+    for name in [data::PION_LAST_GOOD_DIR, data::PION_LAST_GOOD_PREV_DIR] {
+        match check(&run.join(name)) {
+            Ok(found) => return Ok(found),
+            Err(reason) => reasons.push(format!("{name}: {reason}")),
+        }
+    }
+    Err(reasons.join("; "))
+}
+
+/// The release's Pion cannot run this station (its probe fails, its role is not there): the last known good Pion
+/// instead, where it is usable, so a broken release needs no Node either. Not where the breaker has gone to Node: the
+/// kept one crash-looped too there.
+fn last_good_instead(data: &Path, reason: &str, probe_within: Within, timeout_cooldown: Duration, now: Instant) -> Option<Station> {
+    if data::read_engine_circuit_breaker(&data.join("run")).is_some_and(|r| r.fallback_engine == data::FALLBACK_NODE) {
+        return None;
+    }
+    match pion_last_good_at(data, None, None, probe_within, timeout_cooldown, now) {
+        Ok((program, kept)) => {
+            log::warn(&format!("{reason}; running the last known good stillfail-station-pion {} instead", kept.version));
+            Some(Station { program, script: None, engine: StationEngine::PionPrev })
+        }
+        Err(_) => None,
+    }
+}
+
+/// For G6's trip (lifecycle.rs `Os::pion_last_good`): the last known good Pion's identity where it is usable and not
+/// `failing`.
+pub fn pion_last_good(data: &Path, failing: &data::PionIdentity) -> Option<data::PionIdentity> {
+    match pion_last_good_at(data, Some(failing), None, PROBE_VERSION_WITHIN, PROBE_TIMEOUT_COOLDOWN, Instant::now()) {
+        Ok((_, id)) => Some(id),
+        Err(why) => {
+            log::warn(&format!("no last known good stillfail-station-pion to fall back to: {why}"));
+            None
+        }
+    }
+}
+
+/// What runs while the breaker `record` falls back to the last known good Pion: that one, or Node where it is not
+/// usable (gone, broken, of another role).
+pub fn pion_prev_station(app: &Path, data: &Path, record: &data::EngineCircuitBreakerRecord) -> Station {
+    let failing = data::PionIdentity { version: record.pion_version.clone(), stamp: record.pion_stamp.clone() };
+    match pion_last_good_at(data, Some(&failing), record.fallback_pion().as_ref(), PROBE_VERSION_WITHIN, PROBE_TIMEOUT_COOLDOWN, Instant::now()) {
+        Ok((program, _)) => Station { program, script: None, engine: StationEngine::PionPrev },
+        Err(why) => {
+            log::warn(&format!("the last known good stillfail-station-pion is not usable ({why}); starting Node"));
+            station(app)
+        }
+    }
+}
+
+/// Keeps the release's Pion as the last known good one (lifecycle.rs `Os::record_pion_known_good`), where it is still
+/// `id`: one put in its place since that Pion started is not what served. Failures are only said: the station runs on.
+pub fn save_pion_known_good(app: &Path, data: &Path, id: &data::PionIdentity) {
+    match pion_status(app, data) {
+        data::PionStatus::Pion(now) if now == *id => {}
+        _ => {
+            log::info(&format!("stillfail-station-pion {} not kept as the last known good: the release's is another now", id.version));
+            return;
+        }
+    }
+    let run = data.join("run");
+    let src = pion_program(app);
+    match data::save_pion_last_good(&run, &src, id) {
+        Ok(data::PionLastGoodSaved::Unchanged) => {}
+        Ok(how) => {
+            // Replaced while it was taken: what is kept may be the new one.
+            if ProbeStamp::of(&src).map(|s| s.key()) != id.stamp {
+                data::forget_pion_last_good(&run);
+                log::warn("stillfail-station-pion changed while it was kept as the last known good; not kept");
+            } else {
+                log::info(&format!("stillfail-station-pion {} kept as the last known good ({how:?})", id.version));
+            }
+        }
+        Err(error) => log::warn(&format!("stillfail-station-pion {} not kept as the last known good: {error}", id.version)),
+    }
+}
+
+/// What `run` starts (run.rs, run_windows.rs `spawn`) with the G6 breaker latched at `fallback`.
+pub fn station_while(app: &Path, data: &Path, fallback: &lifecycle::BreakerFallback) -> Result<Station, String> {
+    let env_engine = std::env::var_os(STATION_ENGINE_VAR);
+    let env_pion = std::env::var_os(STATION_PION_VAR);
+    let env_strict = std::env::var_os(STATION_ENGINE_STRICT_VAR);
+    station_while_with_now(
+        app,
+        data,
+        fallback,
+        env_engine.as_deref(),
+        env_pion.as_deref(),
+        is_strict_value(env_strict.as_deref()),
+        PROBE_VERSION_WITHIN,
+        PROBE_TIMEOUT_COOLDOWN,
+        Instant::now(),
+    )
+}
+
+/// As `pion/launcher` `select_station`: config.json and strict are looked at first, the latched breaker applies only to
+/// a station that asks for Pion. A config.json that cannot be read runs Node (strict: refused), never the last known
+/// good Pion; a named non-Pion engine runs what `station_of` says; under strict the release's Pion must run this
+/// station's role, or the start is refused (a handover keeps the old station serving).
+#[allow(clippy::too_many_arguments)]
+fn station_while_with_now(
+    app: &Path,
+    data: &Path,
+    fallback: &lifecycle::BreakerFallback,
+    env_engine: Option<&OsStr>,
+    env_pion: Option<&OsStr>,
+    strict: bool,
+    probe_within: Within,
+    timeout_cooldown: Duration,
+    now: Instant,
+) -> Result<Station, String> {
+    let record = match fallback {
+        lifecycle::BreakerFallback::None => {
+            return station_of_with_now(app, data, Invocation::Run, env_engine, env_pion, strict, probe_within, timeout_cooldown, now);
+        }
+        lifecycle::BreakerFallback::PionPrev(record) => Some(record),
+        lifecycle::BreakerFallback::Node => None,
+    };
+    let requested = match requested_engine(data, env_engine) {
+        Ok((requested, _)) => requested,
+        Err(err) => {
+            if strict {
+                return Err(format!("could not read engine from config.json: {err}"));
+            }
+            log::warn(&format!("could not read engine from config.json ({err}); falling back to Node"));
+            return Ok(station(app));
+        }
+    };
+    if requested != "pion" {
+        return station_of_with_now(app, data, Invocation::Run, env_engine, env_pion, strict, probe_within, timeout_cooldown, now);
+    }
+    if strict {
+        let pion_path = env_pion.filter(|v| !v.is_empty()).map(PathBuf::from).unwrap_or_else(|| app.join(PION_STATION_IN_APP));
+        let (caps, _) = probe_station_pion_caps_at(&pion_path, probe_within, timeout_cooldown, now)
+            .map_err(|err| format!("stillfail-station-pion ({}) is not usable: {err}", pion_path.display()))?;
+        let role = station_role(data);
+        if !caps.roles.iter().any(|r| r == role) {
+            return Err(format!(
+                "stillfail-station-pion ({}) does not advertise required role '{role}' (roles: {})",
+                pion_path.display(),
+                caps.roles.join(",")
+            ));
+        }
+    }
+    Ok(match record {
+        Some(record) => pion_prev_station(app, data, record),
+        None => station(app),
+    })
+}
+
 /// Node and the station's script in the release.
 pub fn station(app: &Path) -> Station {
     Station { program: node(app), script: Some(main_js(app)), engine: StationEngine::Node }
 }
 
 fn usage() -> ! {
-    eprintln!("usage:\n  stillfail-station run --app DIR [--port N] [--data DIR] [--with-parent]\n  stillfail-station enroll <cloud-origin> <token> [--data DIR]\n  stillfail-station status [--data DIR]\n  stillfail-station id [--data DIR]\n  stillfail-station lock status|reset [--data DIR]\n  stillfail-station channel [stable|beta] [--app DIR] [--data DIR]\n  stillfail-station update [--beta|--stable] [--app DIR] [--data DIR]\n  stillfail-station heap [--data DIR]\n  stillfail-station cpu-profile [seconds] [--data DIR]\n  stillfail-station handoff-version\n\n--data: default ~/.stillfail ($STILLFAIL_DATA).\nrun: --app is the release; --port the loopback port's (default 4760, a free one when it is taken); --with-parent: end when the parent does.\n${NODE_VAR}: the Node to run instead of <app>/{NODE_IN_APP}, for a release with {MAIN_IN_APP}.");
+    eprintln!("usage:\n  stillfail-station run --app DIR [--port N] [--data DIR] [--with-parent]\n  stillfail-station enroll <cloud-origin> <token> [--data DIR]\n  stillfail-station status [--data DIR]\n  stillfail-station id [--data DIR]\n  stillfail-station lock status|reset [--data DIR]\n  stillfail-station channel [stable|beta] [--app DIR] [--data DIR]\n  stillfail-station update [--beta|--stable] [--app DIR] [--data DIR]\n  stillfail-station heap [--data DIR]\n  stillfail-station cpu-profile [seconds] [--data DIR]\n  stillfail-station handoff-version\n\n--data: default ~/.stillfail ($STILLFAIL_DATA).\nrun: --app is the release; --port the loopback port's (default 4760, a free one when it is taken); --with-parent: end when the parent does, once no turn runs.\n${NODE_VAR}: the Node to run instead of <app>/{NODE_IN_APP}, for a release with {MAIN_IN_APP}.");
     std::process::exit(2);
 }
 
@@ -891,8 +1144,40 @@ pub(crate) mod tests {
         let pion = dir.join(PION_STATION_IN_APP);
         write_fake_pion(&pion, "stillfail-station-pion 0.1.0 roles:whole commands:channel");
 
-        // Default is Node even when pion binary exists.
+        // With no config.json, the launcher defaults to Pion when its binary advertises the command.
         let st = station_of_with(&dir, &data, Invocation::Command("channel"), None, None, true, HELD, PROBE_TIMEOUT_COOLDOWN).unwrap();
+        assert_eq!((st.program.clone(), st.script.clone()), (pion.clone(), None));
+        assert_eq!(st.engine_label(), "Pion");
+        assert_eq!(
+            pion_status_with_now(&dir, &data, None, None, HELD, PROBE_TIMEOUT_COOLDOWN, Instant::now()),
+            data::PionStatus::Pion(pion_id_of(&dir, &data))
+        );
+
+        // A config.json that omits "engine" defaults the same way.
+        std::fs::write(data.join("config.json"), r#"{"other":1}"#).unwrap();
+        let st = station_of_with(&dir, &data, Invocation::Command("channel"), None, None, true, HELD, PROBE_TIMEOUT_COOLDOWN).unwrap();
+        assert_eq!(st.engine_label(), "Pion");
+
+        // config.json "engine": "node" overrides the default even when the Pion binary is there.
+        std::fs::write(data.join("config.json"), r#"{"engine":"node"}"#).unwrap();
+        let st = station_of_with(&dir, &data, Invocation::Command("channel"), None, None, true, HELD, PROBE_TIMEOUT_COOLDOWN).unwrap();
+        assert_eq!(st.script, Some(dir.join("station/main.js")));
+        assert_eq!(st.engine_label(), "Node");
+        assert_eq!(
+            pion_status_with_now(&dir, &data, None, None, HELD, PROBE_TIMEOUT_COOLDOWN, Instant::now()),
+            data::PionStatus::ConfiguredNonPion
+        );
+
+        // STILLFAIL_STATION_ENGINE=node overrides the default too.
+        std::fs::remove_file(data.join("config.json")).unwrap();
+        let st = station_of_with(&dir, &data, Invocation::Command("channel"), Some(OsStr::new("node")), None, true, HELD, PROBE_TIMEOUT_COOLDOWN).unwrap();
+        assert_eq!(st.engine_label(), "Node");
+
+        // Without a usable Pion binary the default falls back to Node, or fails loud when strict.
+        let missing = dir.join("no-such-pion");
+        let err = station_of_with(&dir, &data, Invocation::Command("channel"), None, Some(missing.as_os_str()), true, HELD, PROBE_TIMEOUT_COOLDOWN).unwrap_err();
+        assert!(err.contains("stillfail-station-pion"), "unexpected err: {err}");
+        let st = station_of_with(&dir, &data, Invocation::Command("channel"), None, Some(missing.as_os_str()), false, HELD, PROBE_TIMEOUT_COOLDOWN).unwrap();
         assert_eq!(st.script, Some(dir.join("station/main.js")));
         assert_eq!(st.engine_label(), "Node");
 
@@ -911,6 +1196,88 @@ pub(crate) mod tests {
         let st = station_of_with(&dir, &data, Invocation::Command("channel"), Some(OsStr::new("pion")), None, true, HELD, PROBE_TIMEOUT_COOLDOWN).unwrap();
         assert_eq!((st.program, st.script), (pion, None));
 
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn unix_default_keeps_a_persisted_breaker_that_a_named_node_clears() {
+        let dir = temp_dir("default-breaker");
+        let data = dir.join("data");
+        let run = data.join("run");
+        std::fs::create_dir_all(&run).unwrap();
+        std::fs::write(dir.join("station/main.js"), "").unwrap();
+        let pion = dir.join(PION_STATION_IN_APP);
+        write_fake_pion(&pion, "stillfail-station-pion 0.1.0 roles:whole commands:status");
+        let id = pion_id_of(&dir, &data);
+        let record = data::EngineCircuitBreakerRecord {
+            tripped_at_ms: 1_795_977_600_000,
+            reason: "stillfail-station-pion crashed 3 times within 900s (last: exited with 70)".into(),
+            crashes: vec![
+                data::BreakerCrash { at_ms: 1_795_977_500_000, how: "exited with 1".into(), pid: 101 },
+                data::BreakerCrash { at_ms: 1_795_977_540_000, how: "exited with 70".into(), pid: 102 },
+                data::BreakerCrash { at_ms: 1_795_977_600_000, how: "exited with 70".into(), pid: 103 },
+            ],
+            fallback_engine: "node".into(),
+            pion_version: id.version,
+            pion_stamp: id.stamp,
+            fallback_pion_version: None,
+            fallback_pion_stamp: None,
+        };
+        data::write_engine_circuit_breaker(&run, &record).unwrap();
+
+        // No "engine" anywhere: the default is Pion, so the tripped breaker holds and the station runs Node.
+        for config in [None, Some("{}")] {
+            match config {
+                Some(text) => std::fs::write(data.join("config.json"), text).unwrap(),
+                None => {
+                    let _ = std::fs::remove_file(data.join("config.json"));
+                }
+            }
+            let st = station_of_with(&dir, &data, Invocation::Run, None, None, false, HELD, PROBE_TIMEOUT_COOLDOWN).unwrap();
+            assert_eq!(st.engine_label(), "Node");
+            assert!(data::read_engine_circuit_breaker(&run).is_some(), "the default engine must not clear the breaker");
+        }
+
+        // A named "node" clears it.
+        std::fs::write(data.join("config.json"), r#"{"engine":"node"}"#).unwrap();
+        let st = station_of_with(&dir, &data, Invocation::Run, None, None, false, HELD, PROBE_TIMEOUT_COOLDOWN).unwrap();
+        assert_eq!(st.engine_label(), "Node");
+        assert_eq!(data::read_engine_circuit_breaker(&run), None, "a named node clears the breaker");
+
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn default_engine_is_pion_on_all_platforms() {
+        assert_eq!(default_engine(), "pion");
+    }
+
+    #[cfg(not(unix))]
+    #[test]
+    fn windows_default_uses_pion_and_respects_node_override() {
+        let dir = temp_dir("default-windows");
+        let data = dir.join("data");
+        std::fs::write(dir.join("station/main.js"), "").unwrap();
+        std::fs::write(dir.join(PION_STATION_IN_APP), "").unwrap();
+        let resolve = |engine, strict| {
+            station_of_with(&dir, &data, Invocation::Command("channel"), engine, None, strict, HELD, PROBE_TIMEOUT_COOLDOWN)
+        };
+        let status = |engine| pion_status_with_now(&dir, &data, engine, None, HELD, PROBE_TIMEOUT_COOLDOWN, Instant::now());
+
+        // An empty executable fails the probe. Falling back to Node must keep the breaker.
+        assert!(resolve(None, true).is_err());
+        assert_eq!(resolve(None, false).unwrap().engine_label(), "Node");
+        assert_eq!(status(None), data::PionStatus::Unavailable);
+
+        let node = Some(OsStr::new("node"));
+        assert_eq!(resolve(node, true).unwrap().engine_label(), "Node");
+        assert_eq!(status(node), data::PionStatus::ConfiguredNonPion);
+
+        std::fs::create_dir_all(&data).unwrap();
+        std::fs::write(data.join("config.json"), r#"{"engine":"node"}"#).unwrap();
+        assert_eq!(resolve(None, true).unwrap().engine_label(), "Node");
+        assert_eq!(status(None), data::PionStatus::ConfiguredNonPion);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -1122,7 +1489,7 @@ pub(crate) mod tests {
         // Write a tripped breaker record matching the current binary.
         let record = data::EngineCircuitBreakerRecord {
             tripped_at_ms: 1_795_977_600_000,
-            reason: "stillfail-station-pion crashed 3 times within 300s (last: exited with 70)".into(),
+            reason: "stillfail-station-pion crashed 3 times within 900s (last: exited with 70)".into(),
             crashes: vec![
                 data::BreakerCrash { at_ms: 1_795_977_500_000, how: "exited with 1".into(), pid: 101 },
                 data::BreakerCrash { at_ms: 1_795_977_540_000, how: "exited with 70".into(), pid: 102 },
@@ -1131,6 +1498,8 @@ pub(crate) mod tests {
             fallback_engine: "node".into(),
             pion_version: id.version.clone(),
             pion_stamp: id.stamp.clone(),
+            fallback_pion_version: None,
+            fallback_pion_stamp: None,
         };
         data::write_engine_circuit_breaker(&run, &record).unwrap();
 
@@ -1170,6 +1539,240 @@ pub(crate) mod tests {
         assert_eq!(st.engine_label(), "Node");
         assert_eq!(data::read_engine_circuit_breaker(&run), None, "reconfiguring away from pion clears persisted breaker");
 
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+    #[cfg(unix)]
+    fn pion_id_of(dir: &Path, data: &Path) -> data::PionIdentity {
+        match pion_status_with_now(dir, data, None, None, HELD, PROBE_TIMEOUT_COOLDOWN, Instant::now()) {
+            data::PionStatus::Pion(id) => id,
+            other => panic!("expected PionStatus::Pion, got {other:?}"),
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_pion_prev_breaker_runs_the_last_known_good_pion_only_where_it_is_usable() {
+        let dir = temp_dir("breaker-prev");
+        let data = dir.join("data");
+        let run = data.join("run");
+        std::fs::create_dir_all(&run).unwrap();
+        std::fs::write(dir.join("station/main.js"), "").unwrap();
+        std::fs::write(data.join("config.json"), r#"{"engine":"pion"}"#).unwrap();
+        let pion = dir.join(PION_STATION_IN_APP);
+
+        // v1 served `stable`: kept (a hard link, the same stamp as the release's file had).
+        write_fake_pion(&pion, "stillfail-station-pion 0.1.0 roles:whole commands:status");
+        let v1 = pion_id_of(&dir, &data);
+        save_pion_known_good(&dir, &data, &v1);
+        let kept = data::read_pion_last_good(&run).expect("v1 kept");
+        assert_eq!(kept.identity(), v1);
+        let prev_bin = data::pion_last_good_binary(&run);
+
+        // The release updates to v2, which trips to pion-prev.
+        write_fake_pion(&pion, "stillfail-station-pion 0.2.0 roles:whole commands:status");
+        let v2 = pion_id_of(&dir, &data);
+        assert_eq!(pion_last_good(&data, &v2), Some(v1.clone()));
+        assert_eq!(pion_last_good(&data, &v1), None, "never the failing one itself");
+        // v2 is not kept: the release's file is v2 but v2 is asked as v1 (a Pion started before the update).
+        save_pion_known_good(&dir, &data, &v1);
+        assert_eq!(data::read_pion_last_good(&run).unwrap().identity(), v1);
+        let record = data::EngineCircuitBreakerRecord {
+            tripped_at_ms: 1,
+            reason: "r".into(),
+            crashes: vec![],
+            fallback_engine: data::FALLBACK_PION_PREV.into(),
+            pion_version: v2.version.clone(),
+            pion_stamp: v2.stamp.clone(),
+            fallback_pion_version: Some(v1.version.clone()),
+            fallback_pion_stamp: v1.stamp.clone(),
+        };
+        data::write_engine_circuit_breaker(&run, &record).unwrap();
+        let prev_station = Station { program: prev_bin.clone(), script: None, engine: StationEngine::PionPrev };
+        let run_station = || station_of_with(&dir, &data, Invocation::Run, None, None, false, HELD, PROBE_TIMEOUT_COOLDOWN).unwrap();
+        assert_eq!(run_station(), prev_station);
+        assert_eq!(pion_prev_station(&dir, &data, &record), prev_station);
+        assert_eq!(station_while(&dir, &data, &lifecycle::BreakerFallback::PionPrev(record.clone())).unwrap(), prev_station);
+        assert_eq!(station_while(&dir, &data, &lifecycle::BreakerFallback::Node).unwrap(), station(&dir));
+        // Commands are still the release's.
+        let st = station_of_with(&dir, &data, Invocation::Command("status"), None, None, false, HELD, PROBE_TIMEOUT_COOLDOWN).unwrap();
+        assert_eq!(st.program, pion);
+
+        // Not the one fallen back to (kept another since): Node.
+        let mut other = record.clone();
+        other.fallback_pion_version = Some("0.0.9".into());
+        assert_eq!(pion_prev_station(&dir, &data, &other), station(&dir));
+        // A rig: the one kept advertises only `whole`: Node.
+        std::fs::create_dir_all(data.join("mesh")).unwrap();
+        std::fs::write(data.join("mesh/cloud.json"), format!(r#"{{"workspace":"ws-1","rig":{{"owner":"u1","person":"{HEX32}"}}}}"#)).unwrap();
+        assert_eq!(pion_prev_station(&dir, &data, &record), station(&dir));
+        std::fs::remove_file(data.join("mesh/cloud.json")).unwrap();
+        assert_eq!(run_station(), prev_station);
+        // Its file replaced by one that says another version: Node.
+        write_fake_pion(&prev_bin, "stillfail-station-pion 0.1.1 roles:whole commands:status");
+        assert_eq!(run_station(), station(&dir));
+        assert!(data::read_engine_circuit_breaker(&run).is_some(), "an unusable one kept never clears the breaker");
+        // One that fails its probe: Node.
+        write_test_executable(&prev_bin, "#!/bin/sh\nexit 3\n", true);
+        assert_eq!(run_station(), station(&dir));
+        // Kept half (no meta.json): Node.
+        write_fake_pion(&prev_bin, "stillfail-station-pion 0.1.0 roles:whole commands:status");
+        assert_eq!(pion_last_good(&data, &v2).map(|p| p.version), Some("0.1.0".into()));
+        data::forget_pion_last_good(&run);
+        assert_eq!(run_station(), station(&dir));
+        assert_eq!(pion_last_good(&data, &v2), None);
+
+        // A `node` breaker stays Node; an upgrade clears either.
+        let mut node = record.clone();
+        node.fallback_engine = data::FALLBACK_NODE.into();
+        data::write_engine_circuit_breaker(&run, &node).unwrap();
+        assert_eq!(run_station(), station(&dir));
+        write_fake_pion(&pion, "stillfail-station-pion 0.3.0 roles:whole commands:status");
+        assert_eq!(run_station(), Station { program: pion.clone(), script: None, engine: StationEngine::Pion });
+        assert_eq!(data::read_engine_circuit_breaker(&run), None);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+    #[cfg(unix)]
+    #[test]
+    fn a_release_whose_pion_cannot_run_starts_the_last_known_good_pion_unless_the_breaker_went_to_node() {
+        let dir = temp_dir("broken-release");
+        let data = dir.join("data");
+        let run = data.join("run");
+        std::fs::create_dir_all(&run).unwrap();
+        std::fs::write(dir.join("station/main.js"), "").unwrap();
+        std::fs::write(data.join("config.json"), r#"{"engine":"pion"}"#).unwrap();
+        let pion = dir.join(PION_STATION_IN_APP);
+        write_fake_pion(&pion, "stillfail-station-pion 0.1.0 roles:whole commands:status");
+        let v1 = pion_id_of(&dir, &data);
+        save_pion_known_good(&dir, &data, &v1);
+        let kept = Station { program: data::pion_last_good_binary(&run), script: None, engine: StationEngine::PionPrev };
+        let run_station = |strict: bool| station_of_with(&dir, &data, Invocation::Run, None, None, strict, HELD, PROBE_TIMEOUT_COOLDOWN);
+
+        // The release's Pion is broken (its --version exits 3): the kept v1 runs, not Node.
+        write_test_executable(&pion, "#!/bin/sh\nexit 3\n", true);
+        assert_eq!(run_station(false).unwrap(), kept);
+        // Strict still refuses; commands are still the release's (Node here).
+        assert!(run_station(true).is_err());
+        assert_eq!(station_of_with(&dir, &data, Invocation::Command("status"), None, None, false, HELD, PROBE_TIMEOUT_COOLDOWN).unwrap(), station(&dir));
+        // One without this station's role: the kept one too.
+        write_fake_pion(&pion, "stillfail-station-pion 0.2.0 roles:rig commands:status");
+        assert_eq!(run_station(false).unwrap(), kept);
+
+        // The breaker went to Node (the kept one crash-looped too): Node, never the kept one again.
+        let record = data::EngineCircuitBreakerRecord {
+            tripped_at_ms: 1,
+            reason: "r".into(),
+            crashes: vec![],
+            fallback_engine: data::FALLBACK_NODE.into(),
+            pion_version: "0.2.0".into(),
+            pion_stamp: None,
+            fallback_pion_version: Some("0.1.0".into()),
+            fallback_pion_stamp: v1.stamp.clone(),
+        };
+        data::write_engine_circuit_breaker(&run, &record).unwrap();
+        assert_eq!(run_station(false).unwrap(), station(&dir));
+        write_test_executable(&pion, "#!/bin/sh\nexit 3\n", true);
+        assert_eq!(run_station(false).unwrap(), station(&dir));
+        assert!(data::read_engine_circuit_breaker(&run).is_some());
+        // At pion-prev (not Node), the kept one still runs.
+        let mut prev = record.clone();
+        prev.fallback_engine = data::FALLBACK_PION_PREV.into();
+        data::write_engine_circuit_breaker(&run, &prev).unwrap();
+        assert_eq!(run_station(false).unwrap(), kept);
+        // Nothing kept: Node as before.
+        data::forget_pion_last_good(&run);
+        assert_eq!(run_station(false).unwrap(), station(&dir));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_release_pion_without_this_stations_role_is_not_what_g6_keeps() {
+        let dir = temp_dir("status-role");
+        let data = dir.join("data");
+        std::fs::create_dir_all(data.join("run")).unwrap();
+        std::fs::write(dir.join("station/main.js"), "").unwrap();
+        let pion = dir.join(PION_STATION_IN_APP);
+        let status = || pion_status_with_now(&dir, &data, None, None, HELD, PROBE_TIMEOUT_COOLDOWN, Instant::now());
+        // A whole station (no config.json: the default) and a release Pion of only the rig role: unavailable, so
+        // what serves in its stead (the last known good Pion, or Node) is never kept as it.
+        write_fake_pion(&pion, "stillfail-station-pion 0.2.0 roles:rig commands:status");
+        assert_eq!(status(), data::PionStatus::Unavailable);
+        write_fake_pion(&pion, "stillfail-station-pion 0.2.0 roles:whole,rig commands:status");
+        assert!(matches!(status(), data::PionStatus::Pion(ref id) if id.version == "0.2.0"));
+        // A rig: the rig role is its own.
+        std::fs::create_dir_all(data.join("mesh")).unwrap();
+        std::fs::write(data.join("mesh/cloud.json"), format!(r#"{{"workspace":"ws-1","rig":{{"owner":"u1","person":"{HEX32}"}}}}"#)).unwrap();
+        write_fake_pion(&pion, "stillfail-station-pion 0.2.0 roles:rig commands:status");
+        assert!(matches!(status(), data::PionStatus::Pion(_)));
+        write_fake_pion(&pion, "stillfail-station-pion 0.2.0 roles:whole commands:status");
+        assert_eq!(status(), data::PionStatus::Unavailable);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_latched_breaker_still_reads_config_and_strict_first() {
+        let dir = temp_dir("while-latched");
+        let data = dir.join("data");
+        let run = data.join("run");
+        std::fs::create_dir_all(&run).unwrap();
+        std::fs::write(dir.join("station/main.js"), "").unwrap();
+        let pion = dir.join(PION_STATION_IN_APP);
+        write_fake_pion(&pion, "stillfail-station-pion 0.1.0 roles:whole commands:status");
+        let v1 = pion_id_of(&dir, &data);
+        save_pion_known_good(&dir, &data, &v1);
+        write_fake_pion(&pion, "stillfail-station-pion 0.2.0 roles:whole commands:status");
+        let v2 = pion_id_of(&dir, &data);
+        let record = data::EngineCircuitBreakerRecord {
+            tripped_at_ms: 1,
+            reason: "r".into(),
+            crashes: vec![],
+            fallback_engine: data::FALLBACK_PION_PREV.into(),
+            pion_version: v2.version.clone(),
+            pion_stamp: v2.stamp.clone(),
+            fallback_pion_version: Some(v1.version.clone()),
+            fallback_pion_stamp: v1.stamp.clone(),
+        };
+        let kept = Station { program: data::pion_last_good_binary(&run), script: None, engine: StationEngine::PionPrev };
+        let node = station(&dir);
+        let prev = lifecycle::BreakerFallback::PionPrev(record);
+        let to_node = lifecycle::BreakerFallback::Node;
+        let at = |fallback: &lifecycle::BreakerFallback, env_engine: Option<&str>, strict: bool| {
+            station_while_with_now(&dir, &data, fallback, env_engine.map(OsStr::new), None, strict, HELD, PROBE_TIMEOUT_COOLDOWN, Instant::now())
+        };
+
+        // Asking for Pion (the default, or named) with a release Pion that runs: the latch applies.
+        assert_eq!(at(&prev, None, false).unwrap(), kept);
+        assert_eq!(at(&prev, None, true).unwrap(), kept);
+        assert_eq!(at(&to_node, None, true).unwrap(), node);
+        std::fs::write(data.join("config.json"), r#"{"engine":"pion"}"#).unwrap();
+        assert_eq!(at(&prev, None, false).unwrap(), kept);
+
+        // A named non-Pion engine: what it names, the latch aside.
+        assert_eq!(at(&prev, Some("node"), false).unwrap(), node);
+        std::fs::write(data.join("config.json"), r#"{"engine":"node"}"#).unwrap();
+        assert_eq!(at(&prev, None, true).unwrap(), node);
+
+        // A config.json that cannot be read: Node, never the kept Pion; strict refuses.
+        std::fs::write(data.join("config.json"), "{not json").unwrap();
+        assert_eq!(at(&prev, None, false).unwrap(), node);
+        assert_eq!(at(&to_node, None, false).unwrap(), node);
+        assert!(at(&prev, None, true).is_err());
+        assert!(at(&to_node, None, true).is_err());
+
+        // Strict, asking for Pion, with no release Pion that runs this station: refused, whatever the latch says.
+        std::fs::remove_file(data.join("config.json")).unwrap();
+        write_test_executable(&pion, "#!/bin/sh\nexit 3\n", true);
+        assert!(at(&prev, None, true).is_err());
+        assert!(at(&to_node, None, true).is_err());
+        assert_eq!(at(&prev, None, false).unwrap(), kept);
+        assert_eq!(at(&to_node, None, false).unwrap(), node);
+        write_fake_pion(&pion, "stillfail-station-pion 0.2.0 roles:rig commands:status");
+        assert!(at(&prev, None, true).unwrap_err().contains("role 'whole'"));
+        assert!(at(&to_node, None, true).is_err());
+        std::fs::remove_file(&pion).unwrap();
+        assert!(at(&to_node, None, true).is_err());
+        assert_eq!(at(&to_node, None, false).unwrap(), node);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

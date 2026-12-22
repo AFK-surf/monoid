@@ -1,0 +1,240 @@
+// `MeshDir::records` keeps each announcement verified with its cached rows: a hit verifies nothing, a relay's
+// generation floor is applied to the verified rows as it moves, and every store or roster change is verified again
+// once, its output the same bytes as reading and verifying the store afresh.
+
+import "base_codec"
+import "sql_db"
+import "station_sys"
+
+fn mvc_peer(fill : Int) -> (Bytes, String) {
+  let seed = md_seed(fill)
+  (seed, md_id(seed))
+}
+
+// What `records` gives with no cache: the store read and every row verified now.
+fn mvc_direct(dir : MeshDir, sid : String) -> String {
+  let s = dir.scopes[sid]
+  let raw = match announcements(dir.db, sid, s.nodes) { Ok(xs) => xs; Err(e) => panic(e) }
+  let out : Array[SignedRecord] = []
+  for a in raw {
+    match announcement_of(a, sid, s.nodes) {
+      Ok(v) if v.generation >= s.generations.get(v.node).unwrap_or(0L) => out.push(a)
+      _ => ()
+    }
+  }
+  encode_signed_records(out)
+}
+
+fn mvc_bytes(dir : MeshDir, sid : String) -> String { encode_signed_records(dir.records(sid)) }
+
+fn mvc_bad(rec : SignedRecord) -> SignedRecord {
+  let sig = rec.signature
+  let last = if sig.ends_with("0") { "1" } else { "0" }
+  SignedRecord::{ body: rec.body, signature: sig.slice(0, sig.length() - 1) + last }
+}
+
+fn mvc_has(dir : MeshDir, sid : String, node : String) -> Bool {
+  for r in dir.records(sid) { if r.node() == node { return true } }
+  false
+}
+
+test "mesh records verified cache: hot reads verify nothing and match a fresh read byte for byte" (w : World) {
+  station_sys::set_world(w)
+  let st = md_station(101, "records-verified-hot")
+  let sid = workspace_scope(MD_ORIGIN, MD_WS)
+  let me = st.dir.id
+  let peers : Array[(Bytes, String)] = []
+  for f in 102..<109 { peers.push(mvc_peer(f)) }
+  let ids : Array[String] = [me]
+  for p in peers { ids.push(p.1) }
+  st.dir.last_rosters = md_rosters(ids)
+  debug_assert(st.dir.apply_rosters().is_ok(), "apply roster of 8")
+  let own = md_descriptor(st.seed, sid, 50L)
+  st.dir.publish(sid, own)
+  let given : Array[SignedRecord] = []
+  for i in 0..<peers.length() { given.push(nrc_sign(peers[i].0, sid, peers[i].1, 1L, 60L + i.to_int64())) }
+  let c = nrc_observe(st.dir.db)
+  // (the take is the last store change: from it on, each of the 8 announcements is verified once)
+  let base = st.dir.records_verifies
+  debug_assert(st.dir.take_announcements(sid, given).is_ok(), "take 7 peers")
+  debug_assert(st.dir.records(sid).length() == 8, "8 announcements")
+  debug_assert(st.dir.records_verifies - base == 8, "8 verified once, got " + (st.dir.records_verifies - base).to_string())
+  let lists = c.lists
+  let hot = mvc_bytes(st.dir, sid)
+  for _ in 0..<20 {
+    debug_assert(mvc_bytes(st.dir, sid) == hot, "same records")
+    let _ = st.dir.word(sid)
+    debug_assert(st.dir.take_announcements(sid, given).is_ok(), "take nothing newer")
+    st.dir.publish(sid, own)
+  }
+  debug_assert(st.dir.records_verifies - base == 8, "no verification again, got " + (st.dir.records_verifies - base).to_string())
+  debug_assert(c.lists == lists, "no list read on hot reads")
+  debug_assert(hot == mvc_direct(st.dir, sid), "cached records equal a fresh read")
+  st.dir.db.set_query_observer(None)
+  st.dir.db.close()
+  mep_cleanup_md_db("records-verified-hot")
+}
+
+test "mesh records verified cache: a generation floor hides and shows cached rows with no verification" (w : World) {
+  station_sys::set_world(w)
+  let st = md_station(111, "records-verified-floor")
+  let sid = workspace_scope(MD_ORIGIN, MD_WS)
+  let me = st.dir.id
+  let (s1, p1) = mvc_peer(112)
+  let (s2, p2) = mvc_peer(113)
+  st.dir.last_rosters = md_rosters([me, p1, p2])
+  debug_assert(st.dir.apply_rosters().is_ok(), "apply roster")
+  debug_assert(st.dir.take_announcements(sid, [nrc_sign(s1, sid, p1, 1L, 30L), nrc_sign(s2, sid, p2, 1L, 40L)]).is_ok(), "take")
+  debug_assert(st.dir.records(sid).length() == 2, "both seen")
+  let base = st.dir.records_verifies
+  let s = st.dir.scopes[sid]
+  s.generations.set(p1, 31L)
+  debug_assert(!mvc_has(st.dir, sid, p1) && mvc_has(st.dir, sid, p2), "p1 under the floor hidden")
+  debug_assert(mvc_bytes(st.dir, sid) == mvc_direct(st.dir, sid), "raised floor equals a fresh read")
+  s.generations.set(p1, 30L)
+  debug_assert(mvc_has(st.dir, sid, p1) && mvc_has(st.dir, sid, p2), "floor at its generation shows it again")
+  s.generations.set(p2, 41L)
+  debug_assert(mvc_has(st.dir, sid, p1) && !mvc_has(st.dir, sid, p2), "p2 under the floor hidden")
+  s.generations.set(p2, 0L)
+  debug_assert(st.dir.records(sid).length() == 2 && mvc_bytes(st.dir, sid) == mvc_direct(st.dir, sid), "floor lowered")
+  debug_assert(st.dir.records_verifies == base, "floor moves verify nothing")
+  st.dir.db.close()
+  mep_cleanup_md_db("records-verified-floor")
+}
+
+test "mesh records verified cache: bad rows are left out, a row spoiled later is verified again and dropped" (w : World) {
+  station_sys::set_world(w)
+  let name = "records-verified-bad"
+  let st = md_station(121, name)
+  let sid = workspace_scope(MD_ORIGIN, MD_WS)
+  let me = st.dir.id
+  let ps : Array[(Bytes, String)] = [mvc_peer(122), mvc_peer(123), mvc_peer(124), mvc_peer(125)]
+  st.dir.last_rosters = md_rosters([me, ps[0].1, ps[1].1, ps[2].1, ps[3].1])
+  debug_assert(st.dir.apply_rosters().is_ok(), "apply roster")
+  let other = match sql_db::Db::attach(mrc_path(name)) { Ok(d) => d; Err(e) => panic(e.message) }
+  let put = fn(rec : SignedRecord) -> Unit {
+    let n = match other.run(
+      "INSERT INTO mesh_announcements(scope, node, revision, body, signature) VALUES (?1, ?2, ?3, ?4, ?5) " +
+      "ON CONFLICT(scope, node) DO UPDATE SET revision=excluded.revision, body=excluded.body, signature=excluded.signature",
+      [base_codec::json_str(sid), base_codec::json_str(rec.node()), base_codec::json_int64(rec.number("revision")), base_codec::json_str(rec.body), base_codec::json_str(rec.signature)],
+    ) { Ok(n) => n; Err(e) => panic(e.message) }
+    debug_assert(n == 1, "row written")
+  }
+  let good : Array[SignedRecord] = []
+  for i in 0..<3 { good.push(nrc_sign(ps[i].0, sid, ps[i].1, 1L, 10L + i.to_int64())) }
+  for r in good { put(r) }
+  put(mvc_bad(nrc_sign(ps[3].0, sid, ps[3].1, 1L, 13L)))
+  let base = st.dir.records_verifies
+  debug_assert(st.dir.records(sid).length() == 3 && !mvc_has(st.dir, sid, ps[3].1), "bad signature left out")
+  debug_assert(st.dir.records_verifies - base == 4, "4 rows verified, got " + (st.dir.records_verifies - base).to_string())
+  for _ in 0..<5 { debug_assert(st.dir.records(sid).length() == 3, "still 3") }
+  debug_assert(st.dir.records_verifies - base == 4, "hot reads verify nothing")
+  // (another connection spoils a good row: its commit moves the shared generation, verified again at once)
+  put(mvc_bad(good[0]))
+  debug_assert(st.dir.records(sid).length() == 2 && !mvc_has(st.dir, sid, ps[0].1), "spoiled row dropped at once")
+  debug_assert(st.dir.records_verifies - base == 8, "4 rows verified again, got " + (st.dir.records_verifies - base).to_string())
+  debug_assert(mvc_bytes(st.dir, sid) == mvc_direct(st.dir, sid), "equals a fresh read")
+  other.close()
+  // (another process spoils one more: caught by the file check once the cache's time is up)
+  let raw = match sqlite_ffi::Db::open(mrc_path(name), sqlite_ffi::OPEN_READWRITE, busy_timeout_ms=1000) { Ok(d) => d; Err(_) => panic("raw open") }
+  let bad1 = mvc_bad(good[1])
+  debug_assert(raw.exec("UPDATE mesh_announcements SET signature=" + nrc_q(bad1.signature) + " WHERE node=" + nrc_q(ps[1].1)).is_ok(), "outside spoil")
+  let _ = raw.close()
+  let e = st.dir.records_cache[sid]
+  st.dir.records_cache.set(sid, KeptAnnouncements::{ ..e, at_ms: e.at_ms - MESH_ANNOUNCEMENTS_NON_LOCAL_TTL_MS })
+  debug_assert(st.dir.records(sid).length() == 1 && mvc_has(st.dir, sid, ps[2].1), "outside spoil dropped at expiry")
+  debug_assert(st.dir.records_verifies - base == 12, "verified again once, got " + (st.dir.records_verifies - base).to_string())
+  debug_assert(mvc_bytes(st.dir, sid) == mvc_direct(st.dir, sid), "equals a fresh read after expiry")
+  st.dir.db.close()
+  mep_cleanup_md_db(name)
+}
+
+test "mesh records verified cache: a roster change verifies again, a transaction reads past the cache" (w : World) {
+  station_sys::set_world(w)
+  let st = md_station(131, "records-verified-roster")
+  let sid = workspace_scope(MD_ORIGIN, MD_WS)
+  let me = st.dir.id
+  let ps : Array[(Bytes, String)] = [mvc_peer(132), mvc_peer(133), mvc_peer(134)]
+  st.dir.last_rosters = md_rosters([me, ps[0].1, ps[1].1, ps[2].1])
+  debug_assert(st.dir.apply_rosters().is_ok(), "apply roster of 4")
+  let given : Array[SignedRecord] = []
+  for i in 0..<3 { given.push(nrc_sign(ps[i].0, sid, ps[i].1, 1L, 20L + i.to_int64())) }
+  debug_assert(st.dir.take_announcements(sid, given).is_ok(), "take 3")
+  debug_assert(st.dir.records(sid).length() == 3, "3 seen")
+  let mut base = st.dir.records_verifies
+  st.dir.last_rosters = md_rosters([me, ps[0].1, ps[1].1])
+  debug_assert(st.dir.apply_rosters().is_ok(), "roster without p3")
+  debug_assert(st.dir.records(sid).length() == 2 && !mvc_has(st.dir, sid, ps[2].1), "p3 gone with its roster")
+  debug_assert(st.dir.records_verifies - base == 2, "roster's 2 verified again, got " + (st.dir.records_verifies - base).to_string())
+  base = st.dir.records_verifies
+  st.dir.last_rosters = md_rosters([me, ps[0].1, ps[1].1, ps[2].1])
+  debug_assert(st.dir.apply_rosters().is_ok(), "roster with p3 again")
+  debug_assert(st.dir.records(sid).length() == 3 && mvc_has(st.dir, sid, ps[2].1), "p3 back with its roster")
+  debug_assert(st.dir.records_verifies - base == 3, "roster's 3 verified again, got " + (st.dir.records_verifies - base).to_string())
+  debug_assert(mvc_bytes(st.dir, sid) == mvc_direct(st.dir, sid), "equals a fresh read")
+
+  // (inside a transaction: read and verified each time, the cache neither used nor written)
+  let hot = mvc_bytes(st.dir, sid)
+  let kept = st.dir.records_cache[sid]
+  base = st.dir.records_verifies
+  debug_assert(st.dir.db.exec("BEGIN").is_ok(), "begin")
+  debug_assert(!st.dir.db.autocommit(), "in a transaction")
+  let spoiled = mvc_bad(given[0])
+  let n = match st.dir.db.run("UPDATE mesh_announcements SET signature=?1 WHERE scope=?2 AND node=?3", [
+    base_codec::json_str(spoiled.signature), base_codec::json_str(sid), base_codec::json_str(ps[0].1),
+  ]) { Ok(n) => n; Err(e) => panic(e.message) }
+  debug_assert(n == 1, "uncommitted spoil")
+  debug_assert(st.dir.records(sid).length() == 2, "the transaction's own write seen")
+  debug_assert(st.dir.records(sid).length() == 2, "read again")
+  debug_assert(st.dir.records_verifies - base == 6, "each read verified, got " + (st.dir.records_verifies - base).to_string())
+  let during = st.dir.records_cache[sid]
+  debug_assert(during.at_ms == kept.at_ms && during.kept.length() == 3 && during.nodes_key == kept.nodes_key, "cache untouched")
+  debug_assert(st.dir.db.exec("ROLLBACK").is_ok(), "rollback")
+  debug_assert(mvc_bytes(st.dir, sid) == hot, "rolled back: the 3 again")
+  base = st.dir.records_verifies
+  debug_assert(mvc_bytes(st.dir, sid) == hot && st.dir.records_verifies == base, "hot again after the transaction")
+  st.dir.db.close()
+  mep_cleanup_md_db("records-verified-roster")
+}
+
+test "mesh records verified cache: a moved generation is verified again, never a stale entry" (w : World) {
+  station_sys::set_world(w)
+  let name = "records-verified-gen"
+  let st = md_station(141, name)
+  let sid = workspace_scope(MD_ORIGIN, MD_WS)
+  let me = st.dir.id
+  let (s1, p1) = mvc_peer(142)
+  let (s2, p2) = mvc_peer(143)
+  st.dir.last_rosters = md_rosters([me, p1, p2])
+  debug_assert(st.dir.apply_rosters().is_ok(), "apply roster")
+  debug_assert(st.dir.take_announcements(sid, [nrc_sign(s1, sid, p1, 1L, 5L), nrc_sign(s2, sid, p2, 1L, 6L)]).is_ok(), "take")
+  debug_assert(st.dir.records(sid).length() == 2, "2 seen")
+  let rev_of = fn(node : String) -> Int64 {
+    for r in st.dir.records(sid) { if r.node() == node { return r.number("revision") } }
+    -1L
+  }
+  // (records_gen: this station's own take of a newer revision)
+  let mut base = st.dir.records_verifies
+  debug_assert(st.dir.take_announcements(sid, [nrc_sign(s1, sid, p1, 2L, 7L)]).is_ok(), "take p1@2")
+  debug_assert(rev_of(p1) == 2L, "p1@2 seen at once")
+  debug_assert(st.dir.records_verifies - base == 2, "verified again once, got " + (st.dir.records_verifies - base).to_string())
+  debug_assert(mvc_bytes(st.dir, sid) == mvc_direct(st.dir, sid), "equals a fresh read after a take")
+  // (shared generation: another connection's commit)
+  let other = match sql_db::Db::attach(mrc_path(name)) { Ok(d) => d; Err(e) => panic(e.message) }
+  base = st.dir.records_verifies
+  debug_assert(announcement_take(other, nrc_sign(s2, sid, p2, 2L, 8L), sid, [me, p1, p2], 0L) == Ok(true), "other keeps p2@2")
+  debug_assert(rev_of(p2) == 2L, "p2@2 seen at once")
+  debug_assert(st.dir.records_verifies - base == 2, "verified again once, got " + (st.dir.records_verifies - base).to_string())
+  debug_assert(mvc_bytes(st.dir, sid) == mvc_direct(st.dir, sid), "equals a fresh read after another's commit")
+  other.close()
+  // (an entry kept under a generation since moved is never given: as if verified while a write landed)
+  let e = st.dir.records_cache[sid]
+  st.dir.records_cache.set(sid, KeptAnnouncements::{ ..e, shared_gen: e.shared_gen - 1, kept: [] })
+  debug_assert(st.dir.records(sid).length() == 2, "stale shared generation read again")
+  let e2 = st.dir.records_cache[sid]
+  st.dir.records_cache.set(sid, KeptAnnouncements::{ ..e2, records_gen: e2.records_gen - 1L, kept: [] })
+  debug_assert(st.dir.records(sid).length() == 2, "stale records generation read again")
+  debug_assert(mvc_bytes(st.dir, sid) == mvc_direct(st.dir, sid), "equals a fresh read")
+  st.dir.db.close()
+  mep_cleanup_md_db(name)
+}

@@ -345,49 +345,88 @@ test "parse_btw_command: recognizes /btw with optional question case-insensitive
 }
 
 ///|
-test "/btw in chat composer opens the side NewChat with current chat @ref and optional question without calling chat.send" {
+test "bare /btw in chat composer opens the side NewChat with current chat @ref without sending" {
+  for scene in [("大屏", 1280.0, 800.0, 0), ("小屏", 390.0, 844.0, 2)] {
+    let (name, w, h, platform) = scene
+    let calls : Array[Made] = []
+    let (t, src) = btw_app_tester(calls, w, h, platform)
+    if !(sfbase::app.nav.top() is .Chat(_)) { panic("assertion failed at chat_ref_told_wbtest.mbt:335: \{name}: starts on chat") }
+    desk_field_tap(t)
+    t.type_text("/btw")
+    t.draw()
+    tap_send(t)
+    t.run_for(ui::move_most_ms)
+    if !(sfbase::app.nav.top() is .Chat(_) && btw_side_open(t, src, w)) { panic("assertion failed at chat_ref_told_wbtest.mbt:341: \{name} /btw: side NewChat opened beside the chat") }
+    if !(named(calls, "chat.send").length() == 0 && named(calls, "newChat.create").length() == 0) { panic("assert_eq failed at chat_ref_told_wbtest.mbt:342: \{name} /btw: nothing sent") }
+    if !(named(calls, "chat.ref").length() == 0) { panic("assert_eq failed at chat_ref_told_wbtest.mbt:343: \{name} /btw: 0 chat.ref calls") }
+    if !(sfbase::writing(src, "ws1/st1:s-c1").field.text() == "") { panic("assert_eq failed at chat_ref_told_wbtest.mbt:344: \{name} /btw: chat draft cleared") }
+    let side_w = sfbase::writing(src, sfpages::side_draft_key(btw_parent()))
+    if !(side_w.field.text() == "@整理发布清单 ") { panic("assert_eq failed at chat_ref_told_wbtest.mbt:345: \{name} /btw: got " + side_w.field.text()) }
+    if !(side_w.field.spans().length() == 1) { panic("expected 1 atomic mention span in /btw side draft") }
+  }
+}
+
+///|
+test "/btw with question opens the side chat and sends it immediately with current chat @ref" {
   for scene in [("大屏", 1280.0, 800.0, 0), ("小屏", 390.0, 844.0, 2)] {
     let (name, w, h, platform) = scene
     for case_ in [
-      ("/btw", "@整理发布清单 "),
-      ("/btw 帮我查一下这个报错", "@整理发布清单 帮我查一下这个报错"),
-      ("/BTW 大小写也生效", "@整理发布清单 大小写也生效"),
+      ("/btw 帮我查一下这个报错", "帮我查一下这个报错", true),
+      ("/BTW 大小写也生效", "大小写也生效", false),
     ] {
-      let (typed, expected) = case_
+      let (typed, question, via_enter) = case_
       let calls : Array[Made] = []
       let (t, src) = btw_app_tester(calls, w, h, platform)
-      if !(sfbase::app.nav.top() is .Chat(_)) { panic("assertion failed at chat_ref_told_wbtest.mbt:335: \{name}: starts on chat") }
+      if !(sfbase::app.nav.top() is .Chat(_)) { panic("\{name}: starts on chat") }
       desk_field_tap(t)
       t.type_text(typed)
       t.draw()
-      tap_send(t)
+      if via_enter && platform == 0 {
+        t.key(ui::key_code_enter)
+      } else {
+        tap_send(t)
+      }
       t.run_for(ui::move_most_ms)
-      if !(sfbase::app.nav.top() is .Chat(_) && btw_side_open(t, src, w)) { panic("assertion failed at chat_ref_told_wbtest.mbt:341: \{name} \{typed}: side NewChat opened beside the chat") }
-      if !(named(calls, "chat.send").length() == 0) { panic("assert_eq failed at chat_ref_told_wbtest.mbt:342: \{name} \{typed}: chat.send not called") }
-      if !(named(calls, "chat.ref").length() == 0) { panic("assert_eq failed at chat_ref_told_wbtest.mbt:343: \{name} \{typed}: 0 chat.ref calls") }
-      if !(sfbase::writing(src, "ws1/st1:s-c1").field.text() == "") { panic("assert_eq failed at chat_ref_told_wbtest.mbt:344: \{name} \{typed}: chat draft cleared") }
-      let side_w = sfbase::writing(src, sfpages::side_draft_key(btw_parent()))
-      if !(side_w.field.text() == expected) { panic("assert_eq failed at chat_ref_told_wbtest.mbt:345: \{name} \{typed}: got " + side_w.field.text()) }
-      if !(side_w.field.spans().length() == 1) { panic("expected 1 atomic mention span in /btw side draft") }
+      t.run_for(ui::move_most_ms)
+      if !(sfbase::app.nav.top() is .Chat(_)) { panic("\{name} \{typed}: stayed on main chat") }
+      if !(named(calls, "chat.ref").length() == 0) { panic("\{name} \{typed}: 0 chat.ref calls") }
+      if !(sfbase::writing(src, "ws1/st1:s-c1").field.text() == "") { panic("\{name} \{typed}: main chat draft cleared") }
+      let made = named(calls, "newChat.create")
+      if !(made.length() == 1) { panic("\{name} \{typed}: newChat.create called \{made.length()} times") }
+      let key = settings::text(Some(made[0].params), "key")
+      let station = settings::text(Some(made[0].params), "station")
+      let sent_all = named(calls, "chat.send")
+      let sent_side = collections::arr_filter(sent_all, fn(m) { m.params.stringify().contains(key) })
+      if !(sent_all.length() == 1 && sent_side.length() == 1) { panic("\{name} \{typed}: expected 1 side chat.send, got \{sent_all.length()} total / \{sent_side.length()} side") }
+      let payload = sent_side[0].params.stringify()
+      if !(payload.contains("/w/ws1/s/st1/chats/s-c1") && payload.contains(question)) { panic("\{name} \{typed}: unexpected side send payload: " + payload) }
+      if sf::layout(w) is sf::Layout::Small {
+        if !(t.find("侧边对话") is Some(_)) { panic("\{name} \{typed}: side sheet open") }
+      } else {
+        let tab = sfpages::side_tab_of(sfbase::ChatRef::{ station, session: key, title: "", station_name: "" })
+        if !(sfdesk::side_now(src, btw_parent()) == ([tab], tab)) { panic("\{name} \{typed}: side panel switched to created side chat") }
+      }
     }
   }
 }
 
 ///|
-test "/btw preserves an existing side chat draft on a following line" {
+test "bare /btw preserves an existing side chat draft on a following line" {
   let calls : Array[Made] = []
   let (t, src) = btw_app_tester(calls, 1280.0, 800.0, 0)
   let new_draft = sfbase::writing(src, sfpages::side_draft_key(btw_parent()))
   sfbase::refs_put(new_draft.key, new_draft.field, "已有草稿")
   sfbase::writing_text(src, new_draft, "已有草稿")
   desk_field_tap(t)
-  t.type_text("/btw 顺便看下")
+  t.type_text("/btw")
   t.draw()
   tap_send(t)
   t.run_for(ui::move_most_ms)
   if !(sfbase::app.nav.top() is .Chat(_) && btw_side_open(t, src, 1280.0)) { panic("assertion failed at chat_ref_told_wbtest.mbt:366: side NewChat opened beside the chat") }
-  if !(named(calls, "chat.send").length() == 0) { panic("assert_eq failed at chat_ref_told_wbtest.mbt:367") }
-  if !(sfbase::writing(src, sfpages::side_draft_key(btw_parent())).field.text() == "@整理发布清单 顺便看下\n已有草稿") { panic("assert_eq failed at chat_ref_told_wbtest.mbt:368") }
+  if !(named(calls, "chat.send").length() == 0 && named(calls, "newChat.create").length() == 0) { panic("assert_eq failed at chat_ref_told_wbtest.mbt:367") }
+  let side_w = sfbase::writing(src, sfpages::side_draft_key(btw_parent()))
+  if !(side_w.field.text() == "@整理发布清单 \n已有草稿") { panic("assert_eq failed at chat_ref_told_wbtest.mbt:368: " + side_w.field.text()) }
+  if !(sfbase::refs_serialized(side_w.key, side_w.field).contains("/w/ws1/s/st1/chats/s-c1")) { panic("expected serialized chat link in /btw draft") }
 }
 
 ///|
@@ -407,7 +446,7 @@ test "/btwx does not trigger /btw and sends normally through chat.send" {
 }
 
 ///|
-test "/btw constructs mention locally without calling chat.ref and preserves existing side draft" {
+test "/btw with question sends only the question in a side chat without touching an existing side draft" {
   let calls : Array[Made] = []
   let (t, src) = btw_app_tester(calls, 1280.0, 800.0, 0)
   let new_draft = sfbase::writing(src, sfpages::side_draft_key(btw_parent()))
@@ -416,12 +455,20 @@ test "/btw constructs mention locally without calling chat.ref and preserves exi
   desk_field_tap(t)
   t.type_text("/btw 顺便看下")
   t.draw()
-  tap_send(t)
+  t.key(ui::key_code_enter)
   t.run_for(ui::move_most_ms)
-  if !(sfbase::app.nav.top() is .Chat(_) && btw_side_open(t, src, 1280.0)) { panic("assertion failed at chat_ref_told_wbtest.mbt:402: side NewChat opened beside the chat") }
+  t.run_for(ui::move_most_ms)
+  if !(sfbase::app.nav.top() is .Chat(_)) { panic("stayed on main chat") }
   if !(named(calls, "chat.ref").length() == 0) { panic("expected 0 chat.ref calls") }
-  if !(named(calls, "chat.send").length() == 0) { panic("assert_eq failed at chat_ref_told_wbtest.mbt:403") }
-  let side_w = sfbase::writing(src, sfpages::side_draft_key(btw_parent()))
-  if !(side_w.field.text() == "@整理发布清单 顺便看下\n已有草稿") { panic("assert_eq failed at chat_ref_told_wbtest.mbt:404: " + side_w.field.text()) }
-  if !(sfbase::refs_serialized(side_w.key, side_w.field).contains("/w/ws1/s/st1/chats/s-c1")) { panic("expected serialized chat link in /btw draft") }
+  let made = named(calls, "newChat.create")
+  if !(made.length() == 1) { panic("expected 1 newChat.create, got \{made.length()}") }
+  let key = settings::text(Some(made[0].params), "key")
+  let sent = collections::arr_filter(named(calls, "chat.send"), fn(m) { m.params.stringify().contains(key) })
+  if !(sent.length() == 1) { panic("expected 1 side chat.send, got \{sent.length()}") }
+  let payload = sent[0].params.stringify()
+  if !(payload.contains("/w/ws1/s/st1/chats/s-c1") && payload.contains("顺便看下") && !payload.contains("已有草稿")) {
+    panic("side send should contain question + link and exclude existing draft: " + payload)
+  }
+  let kept = sfbase::writing(src, sfpages::side_draft_key(btw_parent()))
+  if !(kept.field.text() == "已有草稿") { panic("existing side draft was modified: " + kept.field.text()) }
 }

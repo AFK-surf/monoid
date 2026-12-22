@@ -5,7 +5,7 @@ rename to still.fail, as do their Durable Objects, bucket and secrets: renaming 
   relay     stillfail-relay     the relay and its container (wrangler.relay.jsonc)
   web       stillfail-web       the web app, static (wrangler.web.jsonc): app.still.fail, the stable one
   web-beta  stillfail-web-beta  the same build on app.youdid.wtf, the test channel (wrangler.web-beta.jsonc)
-  admin     stillfail-admin     the admin's console, static (wrangler.admin.jsonc)
+  admin     stillfail-admin     the admin's console: its files and src/admin-web.ts (wrangler.admin.jsonc)
   preview   stillfail-preview   the preview host, static (wrangler.preview.jsonc)
   status    still-fail-status   still.fail/status, static (wrangler.status.jsonc)
 Each is deployed on its own: deploying the API drops no relay connection and serves no page. (And the official
@@ -33,8 +33,6 @@ else ~/stillfail-deploy:
   keys      <deploy>/keys.json, created on first run: session signing key, admin token and
             the Ed25519 key that signs station grants. Keep it; losing it logs everyone out and makes
             stations distrust new grants until they re-enroll.
-  posthog   <deploy>/posthog.json, {host, key}: PostHog's project key, built into the web app
-. Without it the web app is built without analytics.
   telemetry <deploy>/gcp-telemetry.json: the Google Cloud service account (its JSON key, with
             roles/telemetry.writer) that writes traces to Cloud Trace and logs to Cloud Logging in its project.
             Without it the cloud takes no traces.
@@ -43,6 +41,7 @@ else ~/stillfail-deploy:
   apple     <deploy>/apple.json, {"services_id", "team_id", "key_id", "private_key"}: Sign in with Apple
             (cloud/src/apple.ts). The Services ID's return URL is <origin>/v1/auth/apple/callback; private_key
             is the PEM of the team's Sign in with Apple key (.p8). Without it, no Apple sign-in.
+  afk       <deploy>/afk-oidc.json, {"issuer", "client_id", "client_secret", optional "name"} for AFK sign-in.
   l4es      <deploy>/l4es-oauth.json, {"client_id", "client_secret"}: the cloud's confidential OAuth client at L4ES
             (workspaces connecting their compute, src/l4es.ts); without it, connecting L4ES says it is not set up.
   feedback  <deploy>/feedback-token: the token that reads the console's bug reports and marks their status, and
@@ -90,7 +89,6 @@ def deploy_dir() -> Path:
 
 DEPLOY = deploy_dir()
 KEYS = DEPLOY / "keys.json"
-POSTHOG = DEPLOY / "posthog.json"
 TELEMETRY = DEPLOY / "gcp-telemetry.json"
 # Push notifications: the VAPID key ({public, private, subject}), Firebase's service account
 # and the APNs key ({keyId, teamId, key, topic?}).
@@ -101,6 +99,7 @@ APNS = DEPLOY / "apns.json"
 FCM_MORE = DEPLOY / "fcm-service-account-more.json"
 APNS_MORE = DEPLOY / "apns-more.json"
 REVIEW = DEPLOY / "review-accounts.json"
+AFK_OIDC = DEPLOY / "afk-oidc.json"
 APPLE = DEPLOY / "apple.json"
 L4ES_OAUTH = DEPLOY / "l4es-oauth.json"
 FEEDBACK = DEPLOY / "feedback-token"
@@ -179,11 +178,20 @@ CLOUDS = {
         # admin.monoid.build letting in the AFK-surf GitHub organization's members.
         # Its bucket holds its own apps' builds alone: the station's releases, the same code's, read from still.fail's
         # (src/install.ts sharedRelease).
+        "api_routes": [{"pattern": "org.monoid.build/v1/*", "zone_name": "monoid.build"}],
         "api_vars": {
+            "ORG_ORIGIN": "https://org.monoid.build",
             "ACCESS_TEAM_DOMAIN": "https://afksurf.cloudflareaccess.com",
             "ACCESS_AUD": "53ffdc9eaf8c6827ad4081e898f4019d440e0de828643b995759a222c35f86e5",
             "OAUTH_EXTRA_ORIGINS": "https://pool.monoid.build",
             "RELEASES_UPSTREAM": "https://app.still.fail/releases",
+            # (its guests' too: still.fail's commands are made here)
+            "SHORT_ORIGINS": {
+                "https://app.monoid.build": "https://monoid.build",
+                "https://app.monoid.zone": "https://monoid.zone",
+                "https://app.still.fail": "https://still.fail",
+                "https://app.youdid.wtf": "https://youdid.wtf",
+            },
         },
         # Answered as still.fail too once still.fail's accounts moved in (src/guests.ts, src/move.ts; the user,
         # 2026-11-12): still.fail's hosts stay in its account, its API Worker forwarding here.
@@ -206,14 +214,37 @@ def rehost(text: str, cloud: str = CLOUD) -> str:
 STILLFAIL_NAME = re.compile(r"(?<![\w./@-])still\.fail(?![\w-]|\.\w)")
 
 
-def rebrand_static(cloud: str = CLOUD) -> None:
+STATIC_SITES = ("cloud-web", "cloud-admin", "cloud-preview")
+
+
+def static_build_commands(parts) -> list[tuple[str, list[str]]]:
+    """What builds the static sites `parts` take, each a site of dist/ and the command that builds it, in order: the
+    web app (the browser's iroh, vite's cloud build, its boot files packed), the operator's console (vite's
+    cloud-admin build) and the preview host, each only for its own part. An admin or preview deploy builds no web app,
+    so it needs neither the app's page nor the browser's iroh (package.json's build:cloud is all three, for selfhost)."""
+    commands: list[tuple[str, list[str]]] = []
+    if {"web", "web-beta"} & set(parts):
+        commands += [
+            ("cloud-web", ["node", "scripts/native.ts", "iroh-pkg"]),
+            ("cloud-web", ["pnpm", "exec", "vp", "build", "--config", "web/vite.config.ts", "--mode", "cloud"]),
+            ("cloud-web", ["node", "cloud/build-static.ts", "--pack-web"]),
+        ]
+    if "admin" in parts:
+        commands.append(("cloud-admin", ["pnpm", "exec", "vp", "build", "--config", "web/vite.config.ts", "--mode", "cloud-admin"]))
+    if "preview" in parts:
+        commands.append(("cloud-preview", ["node", "cloud/build-static.ts", "--preview"]))
+    return commands
+
+
+def rebrand_static(cloud: str = CLOUD, sites=STATIC_SITES) -> None:
     """The static sites' pages and manifests built in dist/ as `cloud` has them: its hosts, and its name for still.fail's
     (the title, the description, the link previews'). Their scripts are left as they are: the app says its cloud's name
-    itself (its core's, client/i18n/brand.ts). The status page too (status_site)."""
+    itself (its core's, client/i18n/brand.ts). The status page too (status_site). Only `sites`, those just built: one
+    left in dist/ from before is not this deploy's."""
     if not cloud:
         return
     status_site(cloud)
-    for site in ("cloud-web", "cloud-admin", "cloud-preview"):
+    for site in sites:
         for path in (REPO / "dist" / site).rglob("*"):
             if path.suffix in (".html", ".webmanifest") and path.is_file():
                 text = path.read_text()
@@ -241,6 +272,8 @@ def status_site(cloud: str = CLOUD) -> Path:
     for path in (ROOT / "status").glob("*.html"):
         text = path.read_text().replace("still<i>.</i>fail", CLOUDS[cloud]["name"])
         (out / path.name).write_text(rehost(STILLFAIL_NAME.sub(CLOUDS[cloud]["name"], text), cloud))
+    # (its _headers as it is: it names no host)
+    (out / "_headers").write_text((ROOT / "status" / "_headers").read_text())
     return out
 
 
@@ -272,6 +305,10 @@ def for_cloud(config: dict, cloud: str = CLOUD) -> dict:
         config["vars"] = kept
     if "ADMIN_ORIGIN" in kept:
         config["vars"] |= CLOUDS[cloud].get("api_vars", {})
+        if "routes" in config:
+            for route in CLOUDS[cloud].get("api_routes", []):
+                if route not in config["routes"]:
+                    config["routes"].append(dict(route))
     return config
 
 
@@ -289,7 +326,11 @@ CLOUDFLARE_FAILED = re.compile(r"\[code: (?:5\d\d|10013|10500)\]|(?:internal|aut
 
 
 def wrangler(*args, env=None, capture=False, input=None):
-    command = ["pnpm", "exec", "wrangler", *args]
+    wrangler_bin = ROOT / "node_modules" / ".bin" / "wrangler"
+    if os.name != "nt" and wrangler_bin.is_file() and os.access(wrangler_bin, os.X_OK):
+        command = [str(wrangler_bin), *args]
+    else:
+        command = ["pnpm", "exec", "wrangler", *args]
     if capture:
         # Kept apart (deploys run side by side), and shown when it fails.
         for tries in range(3):
@@ -307,7 +348,7 @@ def wrangler(*args, env=None, capture=False, input=None):
 
 # The API's secrets that are there only while something is (src/move.ts MOVING, src/guests.ts the rest): `secret bulk`
 # only adds and changes, so one this deploy does not give is taken away, else a cloud once MOVING stays so.
-SWITCHED = ("MOVING", "FORWARD_TO", "FORWARD_SECRET", "GUESTS", "CI_NATIVE_R2_SIGNER", "L4ES_CLIENT_ID", "L4ES_CLIENT_SECRET")
+SWITCHED = ("AFK_OIDC_ISSUER", "AFK_OIDC_CLIENT_ID", "AFK_OIDC_CLIENT_SECRET", "AFK_OIDC_NAME", "MOVING", "FORWARD_TO", "FORWARD_SECRET", "GUESTS", "CI_NATIVE_R2_SIGNER", "L4ES_CLIENT_ID", "L4ES_CLIENT_SECRET")
 
 
 def drop_unset(given: dict, local: Path, env) -> None:
@@ -319,9 +360,59 @@ def drop_unset(given: dict, local: Path, env) -> None:
             print(f"note: secret {name} taken away", flush=True)
 
 
+def _cf_api_token(env=None) -> str:
+    return (os.environ if env is None else env).get("CLOUDFLARE_API_TOKEN", "").strip()
+
+
+def _cf_request(token: str, path: str, data: bytes | None = None):
+    """GET a list or PUT a release marker. Keep credentials and response bodies out of errors."""
+    headers = {"user-agent": "stillfail-deploy", "authorization": f"Bearer {token}"}
+    method = "GET" if data is None else "PUT"
+    if data is not None:
+        headers["content-type"] = "application/json"
+    request = urllib.request.Request("https://api.cloudflare.com/client/v4" + path, data, headers, method=method)
+    for tries in range(3):
+        try:
+            try:
+                response = urllib.request.urlopen(request, timeout=30)
+            except urllib.error.HTTPError as error:
+                response = error
+            with response:
+                status = response.status
+                body = response.read()
+        except (OSError, http.client.HTTPException):
+            reason = "network error"
+        except ValueError:
+            raise ValueError("Invalid Cloudflare request") from None
+        else:
+            try:
+                value = json.loads(body)
+            except ValueError:
+                value = None
+            if 200 <= status < 300:
+                if data is not None:
+                    if not isinstance(value, dict) or value.get("success", True) is True:
+                        return
+                elif isinstance(value, dict) and value.get("success") is True and isinstance(value.get("result"), list):
+                    return value["result"]
+            reason = f"HTTP {status}"
+            # REST errors have numeric codes where Wrangler prints [code: ...].
+            errors = value.get("errors") if isinstance(value, dict) else None
+            codes = [e.get("code") for e in errors if isinstance(e, dict)] if isinstance(errors, list) else []
+            if not (500 <= status < 600 or CLOUDFLARE_FAILED.search(body.decode(errors="replace"))
+                    or any(CLOUDFLARE_FAILED.search(f"[code: {code}]") for code in codes)):
+                break
+        if tries < 2:
+            time.sleep(5 * (tries + 1))
+    raise ValueError(f"Cloudflare {method} {path} failed ({reason})")
+
+
 def account_id() -> str:
-    out = wrangler("whoami", "--json", capture=True)
-    accounts = json.loads(out).get("accounts") or []
+    if token := _cf_api_token():
+        accounts = _cf_request(token, "/accounts")
+    else:
+        out = wrangler("whoami", "--json", capture=True)
+        accounts = json.loads(out).get("accounts") or []
     if len(accounts) != 1:
         sys.exit(f"expected one Cloudflare account, got {len(accounts)}")
     return accounts[0]["id"]
@@ -468,6 +559,22 @@ def apple() -> dict:
     }
 
 
+def afk() -> dict:
+    if not AFK_OIDC.exists():
+        print(f"note: {AFK_OIDC} is missing; no AFK sign-in")
+        return {}
+    try:
+        data = json.loads(AFK_OIDC.read_text())
+    except json.JSONDecodeError:
+        sys.exit(f"{AFK_OIDC}: expected a JSON object")
+    fields = ["issuer", "client_id", "client_secret"]
+    if isinstance(data, dict) and "name" in data:
+        fields.append("name")
+    if not isinstance(data, dict) or any(not isinstance(data.get(k), str) or not data[k].strip() for k in fields):
+        sys.exit(f"{AFK_OIDC}: expected non-empty issuer, client_id, client_secret and optional name")
+    return {"AFK_OIDC_" + k.upper(): data[k].strip() for k in fields}
+
+
 def l4es() -> dict:
     if not L4ES_OAUTH.exists():
         print(f"note: {L4ES_OAUTH} is missing; workspaces cannot connect L4ES")
@@ -522,6 +629,33 @@ def beta_zone() -> str:
     return ".".join(host.split(".")[-2:])
 
 
+def _wrangler_zones(path: str) -> list:
+    auth = json.loads(wrangler("auth", "token", "--json", capture=True))
+    headers = {"user-agent": "stillfail-deploy"}
+    if auth.get("type") == "api_key":
+        headers |= {"x-auth-key": auth["key"], "x-auth-email": auth["email"]}
+    else:
+        headers["authorization"] = f"Bearer {auth['token']}"
+    url = "https://api.cloudflare.com/client/v4" + path
+    # (a connection broken off asked again: the CI Mac's to the API ended mid-handshake, SSL's UNEXPECTED_EOF, and
+    # stopped main's deploy, 441b768f, 2026-10-30)
+    for tries in range(3):
+        try:
+            with urllib.request.urlopen(urllib.request.Request(url, headers=headers), timeout=30) as response:
+                lookup = json.loads(response.read())
+            break
+        except urllib.error.HTTPError:
+            raise
+        except OSError:
+            if tries == 2:
+                raise
+            print("zone lookup failed, asked again", file=sys.stderr, flush=True)
+            time.sleep(5 * (tries + 1))
+    if not isinstance(lookup, dict) or lookup.get("success") is not True or not isinstance(lookup.get("result"), list):
+        raise ValueError("Cloudflare did not return a successful zone lookup")
+    return lookup["result"]
+
+
 def beta_ready(account: str) -> bool:
     """Whether the test channel's zone is an active zone of the account. STILLFAIL_BETA=on|off says so instead."""
     said = (env_var("BETA") or "").lower()
@@ -531,30 +665,11 @@ def beta_ready(account: str) -> bool:
     if not zone:
         return False
     try:
-        auth = json.loads(wrangler("auth", "token", "--json", capture=True))
-        headers = {"user-agent": "stillfail-deploy"}
-        if auth.get("type") == "api_key":
-            headers |= {"x-auth-key": auth["key"], "x-auth-email": auth["email"]}
+        path = f"/zones?name={zone}&account.id={account}"
+        if token := _cf_api_token():
+            zones = _cf_request(token, path)
         else:
-            headers["authorization"] = f"Bearer {auth['token']}"
-        url = f"https://api.cloudflare.com/client/v4/zones?name={zone}&account.id={account}"
-        # (a connection broken off asked again: the CI Mac's to the API ended mid-handshake, SSL's UNEXPECTED_EOF, and
-        # stopped main's deploy, 441b768f, 2026-10-30)
-        for tries in range(3):
-            try:
-                with urllib.request.urlopen(urllib.request.Request(url, headers=headers), timeout=30) as response:
-                    lookup = json.loads(response.read())
-                break
-            except urllib.error.HTTPError:
-                raise
-            except OSError as error:
-                if tries == 2:
-                    raise
-                print(f"zone lookup: {error}, asked again", file=sys.stderr, flush=True)
-                time.sleep(5 * (tries + 1))
-        if not isinstance(lookup, dict) or lookup.get("success") is not True or not isinstance(lookup.get("result"), list):
-            raise ValueError("Cloudflare did not return a successful zone lookup")
-        zones = lookup["result"]
+            zones = _wrangler_zones(path)
         return any(z.get("status") == "active" for z in zones)
     except (OSError, ValueError, KeyError, subprocess.CalledProcessError) as error:
         # Unknown is not absent: skipping the test channel here would report a successful release without it.
@@ -630,7 +745,11 @@ def say_web_build(build: Path, beta: bool, account: str, env=None) -> None:
         return
     name = "web-beta.json" if beta else "web.json"
     put_env = {**(os.environ if env is None else env), "CLOUDFLARE_ACCOUNT_ID": account}
-    wrangler("r2", "object", "put", f"stillfail-releases/{name}", "--file", str(said), "--content-type", "application/json", "--remote", env=put_env, capture=True)
+    token = _cf_api_token(put_env)
+    if token and re.fullmatch(r"[a-f0-9]{32}", account):
+        _cf_request(token, f"/accounts/{account}/r2/buckets/stillfail-releases/objects/{name}", said.read_bytes())
+    else:
+        wrangler("r2", "object", "put", f"stillfail-releases/{name}", "--file", str(said), "--content-type", "application/json", "--remote", env=put_env, capture=True)
     print(f"put {name} ({json.loads(said.read_text()).get('version')})", flush=True)
 
 
@@ -665,16 +784,17 @@ def main() -> None:
         if callback not in web.get("redirect_uris", []):
             print(f"note: {args.google} does not list {callback}; make sure it is registered in Google Cloud Console")
     if args.check:
-        print("account", account_id())
+        account = account_id()
+        print("account", account)
         print("keys", "present" if KEYS.exists() else "will be created")
-        print("posthog", "present" if POSTHOG.exists() else "missing: the web app will have no analytics")
         print("telemetry", "present" if TELEMETRY.exists() else f"missing: no traces without {TELEMETRY}")
         print("vapid", "present" if VAPID.exists() else f"missing: no Web Push without {VAPID}")
         print("fcm", "present" if FCM.exists() else f"missing: no pushes to Android without {FCM}")
         print("apns", "present" if APNS.exists() else f"missing: no pushes to iOS without {APNS}")
+        print("afk", "present" if AFK_OIDC.exists() else f"missing: no AFK sign-in without {AFK_OIDC}")
         print("apple", "present" if APPLE.exists() else f"missing: no Sign in with Apple without {APPLE}")
         print("l4es", "present" if L4ES_OAUTH.exists() else f"missing: no L4ES connections without {L4ES_OAUTH}")
-        print("beta zone", beta_zone(), "active" if beta_ready(account_id()) else "not active: web-beta and site-beta will be skipped")
+        print("beta zone", beta_zone(), "active" if beta_ready(account) else "not active: web-beta and site-beta will be skipped")
         return
 
     # A dry run asks Cloudflare nothing: any account, and the test channel taken as there (STILLFAIL_BETA=off says not).
@@ -691,29 +811,33 @@ def main() -> None:
             parts.insert(parts.index("admin"), "web")
             print("note: deploying web (app.still.fail) instead of web-beta", flush=True)
     if not args.skip_build and {"web", "web-beta", "admin", "preview"} & set(parts):
-        # web/vite.config.ts reads the key from the file STILLFAIL_POSTHOG names.
-        if not POSTHOG.exists():
-            print(f"note: no {POSTHOG}; building the web app without analytics")
-        env = {**os.environ, "STILLFAIL_POSTHOG": str(POSTHOG)} if POSTHOG.exists() else dict(os.environ)
+        env = dict(os.environ)
         if CLOUD:
             # What the builds read of still.fail's hosts themselves: the preview host the web app opens services on
             # (web/vite.config.ts).
             env |= {"STILLFAIL_PREVIEW_ORIGIN": rehost("https://preview.still.fail")}
         # still.fail's app for the browser (pion/app/scripts/web-app.sh into web/public/mbui), the page of every one of
-        # the web app's pages (web/vite.config.ts): as it is when it is there (CI's static job has it from mbui-web), else
-        # built where pionc is (PIONC, or on PATH). Without it the web app would be a page with nothing to draw.
-        if (REPO / "web" / "public" / "mbui" / "app.js").exists():
+        # the web app's pages (web/vite.config.ts): as it is when it is there (CI's static job has it from app-web), else
+        # built where pionc is (PIONC, or on PATH). Without it the web app would be a page with nothing to draw. Only
+        # for the web app: the console and the preview host carry no app.
+        if not {"web", "web-beta"} & set(parts):
+            pass
+        elif (REPO / "web" / "public" / "mbui" / "app.js").exists():
             print("note: the app's page as web/public/mbui has it", flush=True)
         elif os.environ.get("PIONC") or shutil.which("pionc"):
             subprocess.run(["bash", "pion/app/scripts/web-app.sh"], cwd=REPO, check=True)
-        elif {"web", "web-beta"} & set(parts) and not args.dry_run:
+        elif not args.dry_run:
             sys.exit("no pionc and no web/public/mbui/app.js: the web app's pages are the app's, built by "
                      "pion/app/scripts/web-app.sh where pionc is (PIONC)")
         else:
             # (a dry run's bundle, without the app: pion-ui.yml's pion-app-web-build builds it on every push)
             print("note: no pionc; building without the app (no web app deployed)", flush=True)
-        subprocess.run(["pnpm", "run", "build:cloud"], cwd=REPO, env=env, check=True)
-        rebrand_static()
+        commands = static_build_commands(parts)
+        for _, command in commands:
+            subprocess.run(command, cwd=REPO, env=env, check=True)
+        sites = list(dict.fromkeys(site for site, _ in commands))
+        if sites:
+            rebrand_static(sites=tuple(sites))
     # The official sites (website/build.mjs SITES): this cloud's (still.fail, monoid.build) into dist/site, its test
     # channel's (youdid.wtf, monoid.zone) into dist/site-beta.
     for part, site in (("site", rehost("still.fail")), ("site-beta", beta_zone())):
@@ -726,7 +850,7 @@ def main() -> None:
     if ci_native_r2 and "api" in parts and not args.dry_run:
         ci_native_signer = ci_r2_signer(account, os.getenv("CLOUDFLARE_API_TOKEN", ""))
     secrets_of = {
-        "api": lambda: {**keys(), "GOOGLE_CLIENT_SECRET": web["client_secret"], **apple(), **l4es(), **telemetry(), **push(), **review(), **feedback(), **guests(),
+        "api": lambda: {**keys(), "GOOGLE_CLIENT_SECRET": web["client_secret"], **apple(), **afk(), **l4es(), **telemetry(), **push(), **review(), **feedback(), **guests(),
                         **({CI_NATIVE_SECRET: ci_native_signer} if ci_native_signer else {})},
         # RELAY_TOKEN_KEYS: the grant key's public half, which relay tokens are signed with (grants.ts signRelayToken).
         "relay": lambda: {"ADMIN_TOKEN": keys()["ADMIN_TOKEN"], "RELAY_TOKEN_KEYS": json.loads(keys()["GRANT_SIGNING_JWK"])["x"]},

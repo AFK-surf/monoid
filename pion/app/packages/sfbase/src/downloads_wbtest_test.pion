@@ -1,0 +1,19 @@
+test "download cleanup distinguishes two intents with the same sequence number" {
+  downloads_reset()
+  let old = dl_intent("install")
+  old.seq = 1
+  let fresh = dl_intent("share")
+  fresh.seq = 1
+  downloads.saving.set("id", Saving::{ stamp: ("id", 1.0), intent_key: "file", intent: Some(old), intent_seq: 1, live: true, partial_keep: None, partial_install: None, partial_share: None })
+  downloads.intents.set("file", fresh)
+  let src = made_source()
+  take_ready(src, [])
+  guard downloads.intents.get("file") is Some(current) && physical_equal(current, fresh) else { panic("new share lost") }
+  fresh.pending = 1
+  take_ready(src, [])
+  if downloads.intents.get("file") is None { panic("start in flight lost") }
+  fresh.pending = 0
+  take_ready(src, [])
+  if downloads.intents.get("file") is Some(_) { panic("stale share retained") }
+  downloads_reset()
+}

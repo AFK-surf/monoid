@@ -11,6 +11,7 @@
 
 #include "carry_fs.h"
 
+#include <stdatomic.h>
 #include <stddef.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -526,8 +527,66 @@ int32_t sfc_file_fnv64(const char *path, uint64_t *out_hash) {
     return 0;
 }
 
-int32_t sfc_lstat(const char *path, double *out) {
+int32_t sfc_dir_stamp(const char *path, int64_t *out) {
 #ifdef _WIN32
+    (void)path;
+    (void)out;
+    return 0;
+#else
+    if (path == NULL || out == NULL) return 0;
+    struct stat st;
+    struct timespec now;
+    if (lstat(path, &st) != 0 || !S_ISDIR(st.st_mode) || clock_gettime(CLOCK_REALTIME, &now) != 0)
+        return 0;
+#ifdef __APPLE__
+    struct timespec m = st.st_mtimespec, c = st.st_ctimespec;
+#else
+    struct timespec m = st.st_mtim, c = st.st_ctim;
+#endif
+    out[0] = (int64_t)st.st_dev;
+    out[1] = (int64_t)st.st_ino;
+    out[2] = (int64_t)(uint32_t)st.st_mode;
+    out[3] = m.tv_sec;
+    out[4] = m.tv_nsec;
+    out[5] = c.tv_sec;
+    out[6] = c.tv_nsec;
+    out[7] = now.tv_sec;
+    return 1;
+#endif
+}
+
+#ifndef _WIN32
+// As in std/fs, saturate before conversion. Whole milliseconds through 2^53 are exact.
+static double sfc_mtime_floor_ms(int64_t sec, long nsec) {
+    int64_t part = nsec / 1000000L;
+    if (sec > INT64_MAX / 1000) return (double)INT64_MAX;
+    if (sec < INT64_MIN / 1000) {
+        // The positive fraction can bring the preceding second back into range.
+        if (sec < INT64_MIN / 1000 - 1 || part < 1000 + INT64_MIN % 1000) return (double)INT64_MIN;
+        return (double)((sec + 1) * 1000 + (part - 1000));
+    }
+    int64_t base = sec * 1000;
+    return base > INT64_MAX - part ? (double)INT64_MAX : (double)(base + part);
+}
+
+static void sfc_said(const struct stat *st, double *out, int whole) {
+#ifdef __APPLE__
+    int64_t m_sec = (int64_t)st->st_mtimespec.tv_sec;
+    long m_nsec = st->st_mtimespec.tv_nsec;
+#else
+    int64_t m_sec = (int64_t)st->st_mtim.tv_sec;
+    long m_nsec = st->st_mtim.tv_nsec;
+#endif
+    out[0] = (double)st->st_size;
+    out[1] = (double)(uint32_t)st->st_mode;
+    out[2] = whole ? sfc_mtime_floor_ms(m_sec, m_nsec) : (double)m_sec * 1e3 + (double)m_nsec / 1e6;
+}
+
+#endif
+
+static int32_t sfc_lstat_impl(const char *path, double *out, int whole) {
+#ifdef _WIN32
+    (void)whole;
     (void)path;
     (void)out;
     return -2;
@@ -535,21 +594,20 @@ int32_t sfc_lstat(const char *path, double *out) {
     if (path == NULL || out == NULL) return 0;
     struct stat st;
     if (lstat(path, &st) != 0) return (errno == ENOENT || errno == ENOTDIR) ? 0 : -1;
-#ifdef __APPLE__
-    int64_t m_sec = (int64_t)st.st_mtimespec.tv_sec;
-    long m_nsec = st.st_mtimespec.tv_nsec;
-#else
-    int64_t m_sec = (int64_t)st.st_mtim.tv_sec;
-    long m_nsec = st.st_mtim.tv_nsec;
-#endif
-    out[0] = (double)st.st_size;
-    out[1] = (double)(uint32_t)st.st_mode;
-    out[2] = (double)m_sec * 1e3 + (double)m_nsec / 1e6;
+    sfc_said(&st, out, whole);
     if (S_ISLNK(st.st_mode)) return 3;
     if (S_ISREG(st.st_mode)) return 1;
     if (S_ISDIR(st.st_mode)) return 2;
     return 4;
 #endif
+}
+
+int32_t sfc_lstat(const char *path, double *out) {
+    return sfc_lstat_impl(path, out, 0);
+}
+
+int32_t sfc_lstat_floor(const char *path, double *out) {
+    return sfc_lstat_impl(path, out, 1);
 }
 
 void sfc_free(void *p) {
@@ -655,5 +713,426 @@ uint8_t *sfc_listing(const char *path, int64_t *out_len) {
     closedir(d);
     *out_len = (int64_t)len;
     return buf;
+#endif
+}
+
+#ifndef _WIN32
+// The records `sfc_listing_stat` answers, grown as entries are found.
+typedef struct {
+    uint8_t *buf;
+    size_t len;
+    size_t cap;
+} sfc_recs_t;
+
+// One entry put: its kind, whether its size, mode and mtime follow (`st`, as `sfc_lstat_floor` says them), its name's length
+// (u32 little-endian) and name. 0, or -2 past INT32_MAX bytes in all or out of memory (the caller lists another way).
+static int sfc_recs_put(sfc_recs_t *r, char kind, const double *st, const char *name, size_t nlen) {
+    size_t rec = 2 + (st != NULL ? 24 : 0) + 4 + nlen;
+    if (nlen > (size_t)INT32_MAX || rec > (size_t)INT32_MAX || r->len > (size_t)INT32_MAX - rec) return -2;
+    if (r->len + rec > r->cap) {
+        size_t cap = r->cap == 0 ? 4096 : r->cap;
+        while (cap < r->len + rec) cap *= 2;
+        uint8_t *next = (uint8_t *)realloc(r->buf, cap);
+        if (next == NULL) return -2;
+        r->buf = next;
+        r->cap = cap;
+    }
+    uint8_t *p = r->buf + r->len;
+    *p++ = (uint8_t)kind;
+    *p++ = st != NULL ? 1 : 0;
+    if (st != NULL) {
+        memcpy(p, st, 24);
+        p += 24;
+    }
+    for (int i = 0; i < 4; i++) *p++ = (uint8_t)(((uint32_t)nlen >> (8 * i)) & 0xFFU);
+    memcpy(p, name, nlen);
+    r->len += rec;
+    return 0;
+}
+
+static int sfc_dot(const char *name, size_t nlen) {
+    return (nlen == 1 && name[0] == '.') || (nlen == 2 && name[0] == '.' && name[1] == '.');
+}
+
+// An entry of `dfd` found by name: a regular file with its stat (fstatat, links not followed), else its kind alone (as
+// `kind` says it where fstatat cannot: the caller's lstat then tells why).
+static int sfc_put_looked(sfc_recs_t *r, int dfd, char kind, const char *name, size_t nlen) {
+    struct stat st;
+    if (fstatat(dfd, name, &st, AT_SYMLINK_NOFOLLOW) == 0) {
+        if (S_ISREG(st.st_mode)) {
+            double said[3];
+            sfc_said(&st, said, 1);
+            return sfc_recs_put(r, 'f', said, name, nlen);
+        }
+        kind = S_ISLNK(st.st_mode) ? 'l' : S_ISDIR(st.st_mode) ? 'd' : 'o';
+    }
+    return sfc_recs_put(r, kind, NULL, name, nlen);
+}
+
+// `fd` listed by readdir (taking it over), each regular file (or one of no type said) stat'ed by name. 0, -1 when it
+// cannot be read, -2 for a name not UTF-8 or a listing past INT32_MAX bytes.
+static int sfc_list_readdir(int fd, sfc_recs_t *r) {
+    DIR *d = fdopendir(fd);
+    if (d == NULL) {
+        close(fd);
+        return -1;
+    }
+    int rc = 0;
+    for (;;) {
+        errno = 0;
+        struct dirent *e = readdir(d);
+        if (e == NULL) {
+            if (errno != 0) rc = -1;
+            break;
+        }
+        const char *name = e->d_name;
+        size_t nlen = strlen(name);
+        if (sfc_dot(name, nlen)) continue;
+        if (!sfc_utf8((const uint8_t *)name, nlen)) {
+            rc = -2;
+            break;
+        }
+        char kind = 'o';
+        int look = 1;
+#ifdef DT_UNKNOWN
+        look = e->d_type == DT_REG || e->d_type == DT_UNKNOWN;
+        if (e->d_type == DT_LNK) kind = 'l';
+        else if (e->d_type == DT_DIR) kind = 'd';
+        else if (e->d_type == DT_REG) kind = 'f';
+#endif
+        rc = look ? sfc_put_looked(r, dirfd(d), kind, name, nlen) : sfc_recs_put(r, kind, NULL, name, nlen);
+        if (rc != 0) break;
+    }
+    closedir(d);
+    return rc;
+}
+#endif
+
+#ifdef __APPLE__
+#include <sys/attr.h>
+#include <sys/vnode.h>
+
+#define SFC_BULK_BUF 65536
+
+// `fd` listed by getattrlistbulk: each regular file's size, access mask and mtime from it, fstatat'ed by name where one
+// is not said or the file is compressed. 0, 1 where it will not list it as readdir + lstat would (a file system without
+// it: ENOTSUP, EOPNOTSUPP, EINVAL; a directory readable but not searchable: EACCES, EPERM; at any batch), -1 when it
+// cannot be read, -2 as `sfc_list_readdir`.
+static int sfc_list_bulk(int fd, sfc_recs_t *r) {
+    struct attrlist al;
+    memset(&al, 0, sizeof(al));
+    al.bitmapcount = ATTR_BIT_MAP_COUNT;
+    al.commonattr = ATTR_CMN_RETURNED_ATTRS | ATTR_CMN_NAME | ATTR_CMN_OBJTYPE | ATTR_CMN_MODTIME |
+                    ATTR_CMN_ACCESSMASK | ATTR_CMN_FLAGS;
+    al.fileattr = ATTR_FILE_DATALENGTH;
+    const attrgroup_t cmn_need = ATTR_CMN_MODTIME | ATTR_CMN_ACCESSMASK | ATTR_CMN_FLAGS;
+    unsigned char *kbuf = (unsigned char *)malloc(SFC_BULK_BUF);
+    if (kbuf == NULL) return -2;
+    int rc = 0;
+    for (;;) {
+        int n = getattrlistbulk(fd, &al, kbuf, SFC_BULK_BUF, 0);
+        if (n < 0) {
+            if (errno == EINTR) continue;
+            rc = (errno == EACCES || errno == EPERM || errno == ENOTSUP || errno == EOPNOTSUPP || errno == EINVAL) ? 1 : -1;
+            break;
+        }
+        if (n == 0) break;
+        size_t off = 0;
+        for (int k = 0; k < n && rc == 0; k++) {
+            if (off + sizeof(uint32_t) > SFC_BULK_BUF) {
+                rc = -1;
+                break;
+            }
+            const unsigned char *rec = kbuf + off;
+            uint32_t rlen;
+            memcpy(&rlen, rec, sizeof(rlen));
+            if (rlen < sizeof(uint32_t) + sizeof(attribute_set_t) || rlen > SFC_BULK_BUF - off) {
+                rc = -1;
+                break;
+            }
+            off += rlen;
+            const unsigned char *end = rec + rlen;
+            const unsigned char *p = rec + sizeof(uint32_t);
+            attribute_set_t got;
+            memcpy(&got, p, sizeof(got));
+            p += sizeof(got);
+            if ((got.commonattr & ATTR_CMN_NAME) == 0 || (size_t)(end - p) < sizeof(attrreference_t)) {
+                rc = -1;
+                break;
+            }
+            attrreference_t ref;
+            memcpy(&ref, p, sizeof(ref));
+            size_t avail = (size_t)(end - p);
+            if (ref.attr_dataoffset < 0 || ref.attr_length == 0 || (size_t)ref.attr_dataoffset > avail ||
+                ref.attr_length > avail - (size_t)ref.attr_dataoffset) {
+                rc = -1;
+                break;
+            }
+            const char *name = (const char *)p + ref.attr_dataoffset;
+            size_t nlen = strnlen(name, ref.attr_length);
+            p += sizeof(ref);
+            // (a name with no NUL within its length, or none at all: readdir lists it instead)
+            if (nlen == 0 || nlen >= ref.attr_length) {
+                rc = 1;
+                break;
+            }
+            if (sfc_dot(name, nlen)) continue;
+            if (!sfc_utf8((const uint8_t *)name, nlen)) {
+                rc = -2;
+                break;
+            }
+            // Fixed-size attributes follow in <sys/attr.h> bit order; read only what was returned.
+            int ok = 1;
+            fsobj_type_t otype = VNON;
+            struct timespec mtime = {0, 0};
+            uint32_t access = 0, flags = 0;
+            off_t size = 0;
+            if (got.commonattr & ATTR_CMN_OBJTYPE) {
+                if ((size_t)(end - p) < sizeof(otype)) { ok = 0; } else { memcpy(&otype, p, sizeof(otype)); p += sizeof(otype); }
+            }
+            if (ok && (got.commonattr & ATTR_CMN_MODTIME)) {
+                if ((size_t)(end - p) < sizeof(mtime)) { ok = 0; } else { memcpy(&mtime, p, sizeof(mtime)); p += sizeof(mtime); }
+            }
+            if (ok && (got.commonattr & ATTR_CMN_ACCESSMASK)) {
+                if ((size_t)(end - p) < sizeof(access)) { ok = 0; } else { memcpy(&access, p, sizeof(access)); p += sizeof(access); }
+            }
+            if (ok && (got.commonattr & ATTR_CMN_FLAGS)) {
+                if ((size_t)(end - p) < sizeof(flags)) { ok = 0; } else { memcpy(&flags, p, sizeof(flags)); p += sizeof(flags); }
+            }
+            if (ok && (got.fileattr & ATTR_FILE_DATALENGTH)) {
+                if ((size_t)(end - p) < sizeof(size)) { ok = 0; } else { memcpy(&size, p, sizeof(size)); p += sizeof(size); }
+            }
+            int typed = ok && (got.commonattr & ATTR_CMN_OBJTYPE) != 0;
+            if (typed && otype == VREG) {
+                if ((got.commonattr & cmn_need) == cmn_need && (got.fileattr & ATTR_FILE_DATALENGTH) != 0 &&
+                    (flags & UF_COMPRESSED) == 0 && size >= 0) {
+                    double said[3];
+                    said[0] = (double)size;
+                    said[1] = (double)(uint32_t)(S_IFREG | (access & 07777));
+                    said[2] = sfc_mtime_floor_ms((int64_t)mtime.tv_sec, mtime.tv_nsec);
+                    rc = sfc_recs_put(r, 'f', said, name, nlen);
+                } else {
+                    rc = sfc_put_looked(r, fd, 'f', name, nlen);
+                }
+            } else if (typed) {
+                rc = sfc_recs_put(r, otype == VDIR ? 'd' : otype == VLNK ? 'l' : 'o', NULL, name, nlen);
+            } else {
+                rc = sfc_put_looked(r, fd, 'o', name, nlen);
+            }
+        }
+        if (rc != 0) break;
+    }
+    free(kbuf);
+    return rc;
+}
+#endif
+
+uint8_t *sfc_listing_stat(const char *path, int64_t *out_len) {
+    if (out_len == NULL) return NULL;
+    *out_len = -2;
+#ifdef _WIN32
+    (void)path;
+    return NULL;
+#else
+    *out_len = -1;
+    if (path == NULL) return NULL;
+    int fd;
+    do {
+        fd = open(path, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    } while (fd < 0 && errno == EINTR);
+    if (fd < 0) return NULL;
+    sfc_recs_t r = {NULL, 0, 0};
+    int rc;
+#ifdef __APPLE__
+    rc = sfc_list_bulk(fd, &r);
+    if (rc == 1) {
+        // (what the bulk listing gave is dropped: readdir lists it whole again from the start)
+        r.len = 0;
+        if (lseek(fd, 0, SEEK_SET) != 0) {
+            close(fd);
+            rc = -2;
+        } else {
+            rc = sfc_list_readdir(fd, &r);
+        }
+    } else {
+        close(fd);
+    }
+#else
+    rc = sfc_list_readdir(fd, &r);
+#endif
+    if (rc != 0) {
+        free(r.buf);
+        *out_len = rc == -1 ? -1 : -2;
+        return NULL;
+    }
+    if (r.buf == NULL) {
+        r.buf = (uint8_t *)malloc(1);
+        if (r.buf == NULL) {
+            *out_len = -2;
+            return NULL;
+        }
+    }
+    *out_len = (int64_t)r.len;
+    return r.buf;
+#endif
+}
+
+int32_t sfc_open_read_reg(const char *path, double *out) {
+#ifdef _WIN32
+    (void)path;
+    (void)out;
+    return -2;
+#else
+    if (path == NULL || out == NULL) return -1;
+    int fd;
+    do {
+        fd = open(path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
+    } while (fd < 0 && errno == EINTR);
+    if (fd < 0) return -1;
+    struct stat st;
+    if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode)) {
+        close(fd);
+        return -1;
+    }
+    sfc_said(&st, out, 1);
+    return (int32_t)fd;
+#endif
+}
+
+int64_t sfc_pread(int32_t fd, uint8_t *buf, int64_t len, int64_t offset) {
+#ifdef _WIN32
+    (void)fd;
+    (void)buf;
+    (void)len;
+    (void)offset;
+    return -1;
+#else
+    if (fd < 0 || buf == NULL || len < 0 || offset < 0) return -1;
+    int64_t done = 0;
+    while (done < len) {
+        ssize_t n = pread((int)fd, buf + done, (size_t)(len - done), (off_t)(offset + done));
+        if (n < 0 && errno == EINTR) continue;
+        if (n < 0) return -1;
+        if (n == 0) break;
+        done += (int64_t)n;
+    }
+    return done;
+#endif
+}
+
+#ifndef _WIN32
+// Tells the temporary files `sfc_write_atomic_fsync` makes in one process apart (threads too).
+static atomic_uint_fast64_t sfc_tmp_seq;
+#endif
+
+int32_t sfc_write_atomic_fsync(const char *path, const uint8_t *data, int64_t byte_len, int32_t mode) {
+#ifdef _WIN32
+    (void)path;
+    (void)data;
+    (void)byte_len;
+    (void)mode;
+    return -2;
+#else
+    if (path == NULL || byte_len < 0 || (byte_len > 0 && data == NULL)) return -1;
+    size_t plen = strlen(path);
+    if (plen == 0) return -1;
+    size_t cap = plen + 64;
+    char *tmp = (char *)malloc(cap);
+    if (tmp == NULL) return -1;
+    int fd = -1;
+    for (int attempt = 0; attempt < 16 && fd < 0; attempt++) {
+        uint64_t seq = (uint64_t)atomic_fetch_add(&sfc_tmp_seq, 1);
+        struct timespec ts;
+        uint64_t nanos = 0;
+        if (clock_gettime(CLOCK_REALTIME, &ts) == 0) nanos = (uint64_t)ts.tv_sec * 1000000000ULL + (uint64_t)ts.tv_nsec;
+        snprintf(tmp, cap, "%s.%ld.%llu.%llx.tmp", path, (long)getpid(), (unsigned long long)seq,
+                 (unsigned long long)(nanos & 0xffffffffffULL));
+        fd = open(tmp, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, (mode_t)(mode & 0777));
+        if (fd < 0 && errno != EEXIST && errno != EINTR) break;
+    }
+    if (fd < 0) {
+        free(tmp);
+        return -1;
+    }
+    size_t len = (size_t)byte_len;
+    size_t done = 0;
+    // (the mode as given, not less the umask: as the shell's `fs.put` makes it)
+    int ok = fchmod(fd, (mode_t)(mode & 0777)) == 0;
+    while (ok && done < len) {
+        ssize_t n = write(fd, (const char *)data + done, len - done);
+        if (n < 0 && errno == EINTR) continue;
+        if (n <= 0) {
+            ok = 0;
+            break;
+        }
+        done += (size_t)n;
+    }
+    if (ok) {
+        int rc;
+        do {
+            rc = fsync(fd);
+        } while (rc != 0 && errno == EINTR);
+        if (rc != 0) ok = 0;
+    }
+    if (close(fd) != 0) ok = 0;
+    if (ok && rename(tmp, path) != 0) ok = 0;
+    if (!ok) unlink(tmp);
+    free(tmp);
+    return ok ? 0 : -1;
+#endif
+}
+
+#ifndef _WIN32
+// A directory `fsync` refused as the shell's `sync_parent_dir` lets go: a file system with no directory sync, or
+// read-only. Never an error opening it (one not allowed is not synced) nor a storage error (EIO, ENOSPC).
+static int sfc_sync_unsupported(int e) {
+    switch (e) {
+    case EINVAL:
+    case EROFS:
+    case EBADF:
+    case ENOTSUP:
+#if defined(EOPNOTSUPP) && EOPNOTSUPP != ENOTSUP
+    case EOPNOTSUPP:
+#endif
+    case ENOSYS:
+        return 1;
+    default:
+        return 0;
+    }
+}
+#endif
+
+int32_t sfc_sync_dir(const char *dir) {
+#ifdef _WIN32
+    (void)dir;
+    return -2;
+#else
+    if (dir == NULL) return -1;
+#ifdef O_DIRECTORY
+    int fd = open(dir, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+#else
+    int fd = open(dir, O_RDONLY | O_CLOEXEC);
+#endif
+    if (fd < 0) return -1;
+    int rc;
+#ifdef __APPLE__
+    do {
+        rc = fcntl(fd, F_FULLFSYNC);
+    } while (rc != 0 && errno == EINTR);
+    // (only where the file system has no F_FULLFSYNC is a plain fsync enough; a storage error fails)
+    if (rc != 0 && errno != ENOTSUP && errno != EOPNOTSUPP && errno != EINVAL && errno != ENOTTY && errno != ENOSYS) {
+        close(fd);
+        return -1;
+    }
+    if (rc != 0)
+#endif
+    {
+        do {
+            rc = fsync(fd);
+        } while (rc != 0 && errno == EINTR);
+        if (rc != 0 && sfc_sync_unsupported(errno)) rc = 0;
+    }
+    close(fd);
+    return rc == 0 ? 0 : -1;
 #endif
 }

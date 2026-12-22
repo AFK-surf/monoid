@@ -1,0 +1,65 @@
+// Even a rename of a missing request can wait for a filesystem commit on run/.
+// The supervisor only signals this worker. One scan covers all pending notifications.
+
+import "host_runtime"
+
+val struct RequestPending {
+  has : Bool
+  stopped : Bool
+}
+
+struct RequestWorker {
+  pending : Mutex[RequestPending]
+  wake : host_runtime::BoundedChan[Int]
+}
+
+fn RequestWorker::new() -> RequestWorker {
+  RequestWorker::{
+    pending: Mutex::new(RequestPending::{ has: false, stopped: false }),
+    wake: host_runtime::BoundedChan::new(1),
+  }
+}
+
+fn RequestWorker::kick(self : RequestWorker) -> Bool {
+  let cur = self.pending.lock()
+  if cur.stopped {
+    self.pending.unlock()
+    return false
+  }
+  self.pending.unlock(RequestPending::{ has: true, stopped: false })
+  let _ = self.wake.try_send(0)
+  true
+}
+
+fn RequestWorker::take(self : RequestWorker) -> Bool {
+  let cur = self.pending.lock()
+  if cur.stopped || !cur.has {
+    self.pending.unlock()
+    return false
+  }
+  self.pending.unlock(RequestPending::{ has: false, stopped: false })
+  true
+}
+
+fn RequestWorker::stop(self : RequestWorker) -> Unit {
+  let _ = self.pending.lock()
+  self.pending.unlock(RequestPending::{ has: false, stopped: true })
+  self.wake.close()
+}
+
+fn RequestWorker::run_next(self : RequestWorker, answer_fn : () -> Unit) -> Bool {
+  if self.wake.recv().is_none() { return false }
+  if self.take() { answer_fn() }
+  true
+}
+
+fn run_request_worker(
+  w : World,
+  requests : RequestWorker,
+  data : String,
+  dir : String,
+  cpu_profile : CpuProfileCoordinator = g_cpu_profile,
+) -> Unit {
+  let answer = fn() -> Unit { answer_requests(w, data, dir, cpu_profile=cpu_profile) }
+  while requests.run_next(answer) { () }
+}

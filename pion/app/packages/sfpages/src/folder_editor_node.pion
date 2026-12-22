@@ -1,0 +1,317 @@
+import "collections"
+import "sf"
+import "settings"
+import "sfbase"
+import "signals"
+import "ui"
+import "utf16"
+import "view"
+
+// A folder made or its prompt edited in place, from the sidebar or 设置 › 项目与标签: one panel (the app's own
+// concentric panel, its fields on the panel's ground as 设置's project page has them, no card in a card) with the
+// folder's name (a new one's alone, in a dialog's width, its mark's key at the end of that line), its mark (an existing
+// one's under its own label), its prompt (what the agents of its chats are told, at most folder_prompt_most characters,
+// counted as it is written), nothing else: the paths or links it is about are the stations' own, never written over
+// here. Saved, it is kept at once (`folder.update`); a new folder shows the list grouped by folder, the folder in
+// it empty.
+
+///|
+/// The panel for folder `name` of workspace `ws` (None: a new folder), opened from `from`. `on_saved`: told the folder's
+/// name once it is kept.
+pub fn open_folder_editor(src : sfbase::Source, ws : String, name : Option[String], from~ : sf::Anchor, on_saved? : (String) -> Unit) -> Unit {
+  let on_saved = on_saved.unwrap_or(fn(_) { })
+  let is_new = name is Option::None
+  let name_field = ui::Field::new()
+  let note_field = ui::Field::new()
+  let note_len : signals::Signal[Int] = signals::signal(0)
+  let err : signals::Signal[String] = signals::signal("")
+  let saving : signals::Signal[Bool] = signals::signal(false)
+  // (an existing folder's prompt read whole before it may be saved over: the first folder page)
+  let filled : signals::Signal[Bool] = signals::signal(is_new)
+  // (its own mark: as it is, read with its prompt; as picked here, saved with it)
+  let note_was : signals::Ref[String] = signals::ref_new("")
+  let icon_touched : signals::Ref[Bool] = signals::ref_new(false)
+  let icon_was : signals::Ref[String] = signals::ref_new("")
+  let icon : signals::Signal[String] = signals::signal("")
+  let title = if is_new { sf::t("web-main.folders.new") } else { sf::t("web-main.folders.edit_prompt") }
+  let too_long = fn() { note_len.get() > sfbase::folder_prompt_most }
+  let save = fn(close : () -> Unit) {
+    guard !signals::untracked(fn() { saving.get() || too_long() || !filled.get() }) else { return }
+    let note = note_field.text().trim()
+    saving.set(true)
+    match name {
+      Option::None =>
+      sfbase::folder_write(src, ws, None, name=name_field.text(), prompt=note, icon=icon.untracked(), on_done=fn(r) {
+        saving.set(false)
+        match r {
+          Ok(made) => {
+            close()
+            sfbase::toast_later(sf::t("web-main.folders.created", args=[("name", name_field.text().trim())]))
+            on_saved(made)
+          }
+          Err(e) => err.set(e)
+        }
+      })
+      Some(n) =>
+      sfbase::folder_write(src, ws, Some(n), prompt?=if note_field.text() == note_was.v { Option::None } else { Some(note) }, icon?=if signals::untracked(fn() { icon.get() }) != icon_was.v { Some(signals::untracked(fn() { icon.get() })) } else { Option::None }, on_done=fn(r) {
+        saving.set(false)
+        match r {
+          Ok(_) => {
+            close()
+            sfbase::toast_later(sf::t("web-main.folders.saved"))
+            on_saved(n)
+          }
+          Err(e) => err.set(e)
+        }
+      })
+    }
+  }
+  let closer : signals::Ref[() -> Unit] = signals::ref_new(fn() { })
+  sf::panel_nodes(title, w?=if is_new { Option::None } else { Some(360.0) }, from=from, form=true, fn(body, close) {
+    closer.v = close
+    match name {
+      Some(n) => {
+        body.reacts(fn() { sfbase::folder_record(src, ws, n) }, fn(d) {
+          if settings::flag(d, "gone") { err.set(sf::t("web-main.projects.save_failed")); filled.set(false); return }
+          if d.is_some() && !filled.untracked() {
+            note_was.v = settings::text(d, "prompt")
+            icon_was.v = settings::text(d, "icon")
+            if !icon_touched.v { icon.set(icon_was.v) }
+            note_field.set(note_was.v)
+            note_len.set(utf16::len(note_was.v))
+            filled.set(true)
+          }
+        })
+      }
+      Option::None => ()
+    }
+    body.box(fn(col) {
+      sf::style_node(col, fn() { ui::css("w=Full gap=S3") }, loc="src/sfpages/folder_editor_node.pion@stillfail")
+      // (its mark: the folder's own, or an icon or emoji picked (the stations' and workspaces' picker, no picture), "" the
+      // folder's again; a key `beside` the new one's name, as high as its field, on its ground and cornered as it is)
+      let icon_key = fn(k : view::View, beside : Bool) {
+        sf::action_box_node(k, fn() { sf::t("web-main.folders.change_icon") }, fn(_) {
+          settings::open_folder_mark_pick(if is_new { name_field.text() } else { folder_label(src, ws, name.unwrap_or("")) }, signals::untracked(fn() { icon.get() }), fn(w) { sfbase::toast_later(w) }, fn(next, done) {
+            icon_touched.v = true
+            icon.set(next)
+            done(Ok(()))
+          })
+        }, fn(m) {
+          sf::style_node(m, fn() { if beside { folder_icon_key_beside } else { folder_icon_key_at } }, loc="src/sfpages/folder_editor_node.pion@stillfail")
+          if beside {
+            m
+            .width(.By(fn() { Some(sf::theme().control_h) }), loc="src/sfpages/folder_editor_node.pion@stillfail")
+            .height(.By(fn() { Some(sf::theme().control_h) }), loc="src/sfpages/folder_editor_node.pion@stillfail")
+            .shrink(.Is(0.0), loc="src/sfpages/folder_editor_node.pion@stillfail")
+            .radius(.By(fn() { sf::field_round() }), loc="src/sfpages/folder_editor_node.pion@stillfail")
+            |> ignore
+            // (with no label of its own over it: lit under the hand, the keyboard's focus or a press, and its name told in
+            // a tip)
+            sf::hover_ground_node(m)
+            sf::panel_tip_node(m, fn() { sf::t("web-main.folders.change_icon") })
+          }
+          folder_mark_node(m, fn() { icon.get() }, folder_icon_key_mark)
+        }, disabled=fn() { !filled.get() }, loc="src/sfpages/folder_editor_node.pion@stillfail")
+        |> ignore
+      }
+      if is_new {
+        // (a new one's name and its mark on one line under its label: the name first (the label's press and the panel's
+        // opening give it the focus, Enter makes the folder), its mark's key at the line's end)
+        sf::field_node(col, fn() { sf::t("web-main.folders.name_label") }, fn(b) {
+          b.box(fn(r) {
+            sf::style_node(r, fn() { folder_name_line }, loc="src/sfpages/folder_editor_node.pion@stillfail")
+            r.box(fn(n) {
+              n.grow(.Is(1.0), loc="src/sfpages/folder_editor_node.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfpages/folder_editor_node.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/folder_editor_node.pion@stillfail") |> ignore
+              sf::input_node(n, name_field, placeholder_by=fn() { sf::t("web-main.folders.name_placeholder") }, solid=true, edited=fn(_) { err.set("") }, submitted=fn(_) { save(closer.v) })
+              |> ignore
+            }, loc="src/sfpages/folder_editor_node.pion@stillfail")
+            |> ignore
+            icon_key(r, true)
+          }, loc="src/sfpages/folder_editor_node.pion@stillfail")
+          |> ignore
+        }, loc="src/sfpages/folder_editor_node.pion@stillfail")
+      } else {
+        sf::field_node(col, fn() { sf::t("web-main.folders.icon_label") }, fn(b) {
+          b.box(fn(k) { icon_key(k, false) }, loc="src/sfpages/folder_editor_node.pion@stillfail") |> ignore
+        }, loc="src/sfpages/folder_editor_node.pion@stillfail")
+      }
+      sf::field_node(col, fn() { sf::t("web-main.folders.prompt_label") }, fn(b) {
+        sf::textarea_node(b, note_field, rows=5, placeholder_by=fn() { sf::t("web-main.folders.prompt_placeholder") }, invalid=too_long, read_only=fn() { !filled.get() }, edited=fn(s) {
+          note_len.set(utf16::len(s))
+          err.set("")
+        }, solid=true)
+        |> ignore
+      }, aside=fn(a) {
+        sf::words_node(a, fn() { sf::t("web-main.folders.prompt_count", args=[("n", note_len.get().to_string()), ("max", sfbase::folder_prompt_most.to_string())]) }, fn() { if too_long() { folder_count_bad } else { folder_count_words } }, loc="src/sfpages/folder_editor_node.pion@stillfail") |> ignore
+      }, hint=fn() { sf::t("web-main.folders.prompt_hint") }, error=fn() {
+        if too_long() { sf::t("web-main.folders.prompt_too_long", args=[("max", sfbase::folder_prompt_most.to_string())]) } else { "" }
+      }, loc="src/sfpages/folder_editor_node.pion@stillfail")
+      col.show(fn() { err.get() != "" }, at_once=true, fn(e) {
+        sf::words_node(e, fn() { err.get() }, fn() { proj_picker_err }, loc="src/sfpages/folder_editor_node.pion@stillfail") |> ignore
+      }, loc="src/sfpages/folder_editor_node.pion@stillfail")
+    }, loc="src/sfpages/folder_editor_node.pion@stillfail")
+    |> ignore
+  }, foot=fn(f, close) {
+    sf::foot_spacer_node(f, loc="src/sfpages/folder_editor_node.pion@stillfail")
+    sf::button_node(f, fn() { sf::t("web-main.folders.cancel") }, close, tone=.Plain, loc="src/sfpages/folder_editor_node.pion@stillfail") |> ignore
+    sf::button_node(f, fn() { if is_new { sf::t("web-main.folders.create") } else { sf::t("web-main.folders.save") } }, fn() { save(close) }, tone=.Primary, busy=fn() { saving.get() }, disabled=fn() { too_long() || !filled.get() }, loc="src/sfpages/folder_editor_node.pion@stillfail")
+    |> ignore
+  })
+}
+
+///|
+/// Folder `name` of workspace `ws` let go of, asked first: its chats back in none, never deleted.
+pub fn confirm_folder_delete(src : sfbase::Source, ws : String, name : String, from? : sf::Anchor, on_done? : () -> Unit) -> Unit {
+  let on_done = on_done.unwrap_or(fn() { })
+  let label = folder_label(src, ws, name)
+  sf::confirm(sf::t("web-main.folders.delete"), sf::t("web-main.folders.delete_body", args=[("name", label)]), sf::t("web-main.folders.delete_confirm"), fn() {
+    sfbase::folder_write(src, ws, Some(name), remove=true, on_done=fn(r) {
+      match r {
+        Ok(_) => {
+          sfbase::toast_later(sf::t("web-main.folders.deleted", args=[("name", label)]))
+          on_done()
+        }
+        Err(e) => sfbase::toast_later(e)
+      }
+    })
+  }, danger=true, from?=from)
+}
+
+///|
+/// What a folder's `···` offers (its header's, desktop's on hover, a finger's always): a chat made in it, its prompt
+/// edited, renamed, the list filtered to it alone, and let go of (asked first).
+pub fn folder_menu(src : sfbase::Source, ws : String, name : String, from~ : sf::Beside, at~ : sf::Anchor, order_from? : () -> (String) -> Unit) -> Unit {
+  let label = folder_label(src, ws, name)
+  let key = "folder:" + name
+  let items : Array[Option[sf::MenuItem]] = [Some(sf::menu_item_of(sf::t("web-main.folders.new_chat"), icon="compose", fn() { folder_new_chat(ws, name) })), Some(sf::menu_item_of(sf::t("web-main.folders.edit_prompt"), icon="file-text", fn() {
+    open_folder_editor(src, ws, Some(name), from=at)
+  })), Some(sf::menu_item_of(sf::t("web-main.folders.change_icon"), icon="star", fn() {
+    open_folder_icon_pick(src, ws, name)
+  })), Some(sf::menu_item_of(sf::t("web-main.folders.rename"), icon="edit", fn() {
+    sf::ask(sf::t("web-pages.projects.rename_title"), sf::t("web-pages.projects.rename"), fn(to) {
+      let to = to.trim()
+      if to != "" && to != label {
+        sfbase::folder_write(src, ws, Some(name), name=to, on_done=fn(res) {
+          if res is Err(e) { sfbase::toast_later(e) }
+        })
+      }
+    }, value=label, placeholder=sf::t("web-pages.projects.rename_placeholder"))
+  }))]
+  if folder_top_offered(src, ws, key) {
+    items.push(Some(sf::menu_item_of(sf::t("web-pages.profiles.priority.sort"), icon="list", further=true, fn() {
+      folder_sort(src, ws, "", key, order_from.unwrap_or(fn() { fn(_) { } }))
+    })))
+  }
+  sf::menu(collections::arr_concat(items, [Some(sf::menu_item_of(sf::t("web-main.folders.new"), icon="folder-plus", fn() { open_folder_editor(src, ws, Option::None, from=at) })), Some(sf::menu_item_of(sf::t("web-main.folders.delete"), icon="trash", danger=true, fn() {
+    confirm_folder_delete(src, ws, name, from=at)
+  }))]), from=from, opener?=match at { .Node(v) => Some(v), _ => None })
+}
+
+///|
+/// A new chat of workspace `ws` opened in folder `name`: its page shows the folder, and the chat is made in it.
+pub fn folder_new_chat(ws : String, name : String) -> Unit {
+  open_folder_draft(ws, Some(name))
+}
+
+///|
+/// Drop any folder selected by the previous draft before opening an unclassified chat.
+pub fn loose_new_chat(ws : String) -> Unit {
+  open_folder_draft(ws, Option::None)
+}
+
+///|
+fn open_folder_draft(ws : String, folder : Option[String]) -> Unit {
+  sfbase::fresh_reset()
+  sfbase::set_new_chat_folder(ws, folder)
+  sfbase::open_page(.NewChat)
+  composer_take_focus(drafts=new_chat_drafts + ws)
+}
+
+///|
+/// Whether workspace `ws`'s folders may be changed here (a member who may write, a station that takes it).
+pub fn folders_writable(src : sfbase::Source, ws : String) -> Bool {
+  !src.read_only && ws != ""
+}
+
+///|
+/// The names of the folders a list of `days` shows, in order.
+pub fn folder_names(days : Array[sfbase::ChatDay]) -> Array[String] {
+  collections::arr_filter_map(days, fn(d) {
+    match d.group_folder {
+      Some(p) if d.group_kind == "folder" && p != "" => Some(p)
+      _ => Option::None
+    }
+  })
+}
+
+///|
+/// The new chat's capsule of the folder it is made in (`folder`, of workspace `ws`: opened from a folder's +), × making
+/// it in none; nothing made where it is in none. Over the composer a capsule of its glass (`floating`), as the page's
+/// other choices.
+fn new_chat_folder_capsule(r : view::View, src : sfbase::Source, ws : String, folder : Option[String], floating : Bool) -> Unit {
+  guard folder is Some(name) else { return }
+  let label = folder_label(src, ws, name)
+  let l = "src/sfpages/folder_editor_node.pion@stillfail"
+  new_capsule_node(r, fn() { sf::t("web-main.folders.target_in", args=[("name", label)]) }, floating, fn() { false }, fn(_) {
+    sfbase::set_new_chat_folder(ws, Option::None)
+  }, fn(b) {
+    b.row(.Is(true), loc=l).gap(.Is(ui::Space::px(.S1)), loc=l).lines_up(.Is(Some(.Middle)), loc=l) |> ignore
+    folder_mark_node(b, fn() { folder_icon_now(src, ws, name) }, 14.0)
+    sf::words_node(b, fn() { label }, fn() { new_capsule_words }, loc=l).shrink(.Is(1.0), loc=l).min_width(.Is(Some(0.0)), loc=l).cuts(.Is(true), loc=l).allow_ellipsis(.Is(true), loc=l) |> ignore
+    sf::icon_node(b, "close", 12.0, .By(fn() { sf::theme().p.subtle }), loc=l).shrink(.Is(0.0), loc=l) |> ignore
+  })
+}
+
+///|
+/// Folder `name` of workspace `ws`'s own mark as its list shows it now ("" the folder's).
+fn folder_icon_now(src : sfbase::Source, ws : String, name : String) -> String {
+  let (view, _) = sfbase::chats_of_query(src, ws, sfbase::pane_list_query(src, ws, sfbase::filter_of(src, ws)))
+  match view {
+    Some(v) =>
+    match collections::arr_iter(v.days).find_first(fn(d) { d.group_folder == Some(name) }) {
+      Some(d) => d.group_icon
+      Option::None => ""
+    }
+    Option::None => ""
+  }
+}
+
+///|
+/// Folder `name` of workspace `ws` given a mark of its own (its menu's 更改图标): the picker of icons and emoji, the one
+/// picked saved at once (`folder.update` with its `icon` alone, its prompt left as it is), none the folder's again.
+pub fn open_folder_icon_pick(src : sfbase::Source, ws : String, name : String) -> Unit {
+  settings::open_folder_mark_pick(folder_label(src, ws, name), signals::untracked(fn() { folder_icon_now(src, ws, name) }), fn(w) { sfbase::toast_later(w) }, fn(next, done) {
+    sfbase::folder_write(src, ws, Some(name), icon=next, on_done=fn(r) {
+      match r {
+        Ok(_) => done(Ok(()))
+        Err(e) => done(Err(e))
+      }
+    })
+  })
+}
+
+///|
+/// A folder's mark in `parent`, `size` wide: its own (`icon`: an icon, its colour as picked; an emoji), else the folder's.
+pub fn folder_mark_node(parent : view::View, icon : () -> String, size : Double) -> Unit {
+  parent.pick(at_once=true, fn() { icon() != "" }, fn(k, own) {
+    if own {
+      sf::station_mark_node(k, fn() { if icon().starts_with("glyph:") { "" } else { icon() } }, fn() { if icon().starts_with("glyph:") { icon() } else { "" } }, size, fn() { sf::alpha(sf::theme().p.text, 0.56) }, fn() { 0 }, loc="src/sfpages/folder_editor_node.pion@stillfail")
+    } else {
+      sf::icon_node(k, "folder", size, .By(fn() { sf::alpha(sf::theme().p.text, 0.56) }), loc="src/sfpages/folder_editor_node.pion@stillfail") |> ignore
+    }
+  }, loc="src/sfpages/folder_editor_node.pion@stillfail")
+}
+
+fn folder_label(src : sfbase::Source, ws : String, id : String) -> String {
+  match folder_day_now(src, ws, id) {
+    Some(day) => day.label
+    None => ""
+  }
+}
+
+///|
+/// The name a folder of `id` is shown by (its label; its id while the list has none of it).
+fn folder_shown(src : sfbase::Source, ws : String, id : String) -> String {
+  let label = folder_label(src, ws, id)
+  if label == "" { id } else { label }
+}

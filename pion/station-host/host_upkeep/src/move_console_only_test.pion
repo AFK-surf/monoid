@@ -1,0 +1,699 @@
+// Adversarial tests for console_only target station chat move (Fix 1).
+
+import "base_codec"
+import "host_mesh"
+import "host_runtime"
+import "host_shim"
+import "sql_db"
+import "station_ops"
+import "station_store"
+import "station_sys"
+
+fn mco_j(s : String) -> base_codec::Json {
+  match base_codec::json_parse(s) { Ok(v) => v; Err(e) => panic(e) }
+}
+
+fn mco_dir(tag : String) -> String {
+  let d = station_sys::tmpdir() + "/mco-" + tag + "-" + host_shim::pid().to_string() + "-" + host_shim::wall_ms().to_string()
+  debug_assert(station_sys::mkdir_p(d), "mkdir " + d)
+  d
+}
+
+fn mco_seed_source_db(dir : String) -> sql_db::Db {
+  let db = match sql_db::Db::create(dir + "/stillfail.db") { Ok(d) => d; Err(e) => panic(e.message) }
+  debug_assert(
+    db.exec(
+      "CREATE TABLE sessions (key TEXT PRIMARY KEY, ws TEXT, profile TEXT, runtime TEXT, profiles TEXT, profile_pinned INTEGER DEFAULT 0, title TEXT, archived_at INTEGER, came_from TEXT); " +
+      "CREATE TABLE runtime_sessions (session_key TEXT, id TEXT, runtime TEXT, profile TEXT, PRIMARY KEY (session_key, id));",
+    ).is_ok(),
+    "create source db tables",
+  )
+  db
+}
+
+fn mco_hand_ins(dir : String, here : String, home : String, lang : Words, machine_called : Array[Bool]) -> HandIns {
+  HandIns::{
+    data: dir,
+    here,
+    home,
+    lang,
+    shown: fn(_keys) { () },
+    hold: fn(_k) { true },
+    release: fn(_k) { () },
+    machines: fn() {
+      machine_called.push(true)
+      let m : Map[String, Bool] = Map::new()
+      m.set("claude", true)
+      m.set("codex", true)
+      m
+    },
+    update_holds: Mutex::new(Map::new()),
+    in_index: Mutex::new(HandInIndex::new()),
+    stop: host_runtime::CancelToken::new(),
+  }
+}
+
+test "console_only move.accounts filters non-pool and cross-workspace profiles, never uses machine_here, and returns consoleOnly: true" {
+  let p_local = mco_j("{\"id\":\"local-cc\",\"name\":\"Local Claude\",\"runtime\":\"claude\",\"access\":{\"kind\":\"subscription\"}}")
+  let p_machine = mco_j("{\"id\":\"mach-cc\",\"name\":\"Machine Claude\",\"runtime\":\"claude\",\"machine\":true}")
+  let p_pool_other_ws = mco_j("{\"id\":\"pool-other\",\"name\":\"Pool Other\",\"runtime\":\"codex\",\"share\":{\"id\":\"sh-other\",\"borrowed\":true,\"origin\":\"pool\",\"workspaces\":[\"ws-2\"]}}")
+  let p_pool_disabled = mco_j("{\"id\":\"pool-dis\",\"name\":\"Pool Disabled\",\"runtime\":\"codex\",\"disabled\":true,\"share\":{\"id\":\"sh-dis\",\"borrowed\":true,\"origin\":\"pool\",\"workspaces\":[\"ws-1\"]}}")
+  let p_pool_claude = mco_j("{\"id\":\"pool-cc\",\"name\":\"Pool Claude\",\"runtimes\":[\"claude\"],\"share\":{\"id\":\"sh-pool-cc\",\"borrowed\":true,\"origin\":\"pool\",\"workspaces\":[\"ws-1\"]}}")
+  let p_pool_agy = mco_j("{\"id\":\"pool-agy\",\"name\":\"Pool AGY\",\"runtime\":\"agy\",\"share\":{\"id\":\"sh-pool-agy\",\"borrowed\":true,\"origin\":\"pool\"}}")
+  let profiles = [p_local, p_machine, p_pool_other_ws, p_pool_disabled, p_pool_claude, p_pool_agy]
+
+  let machine_logins : Map[String, Bool] = Map::new()
+  machine_logins.set("claude", true)
+  machine_logins.set("codex", true)
+
+  let req = mco_j(
+    "{\"accounts\":{" +
+    "\"own:src-cc@st-src\":{\"own\":\"src-cc@st-src\",\"name\":\"Src Claude\"}," +
+    "\"own:src-codex@st-src\":{\"own\":\"src-codex@st-src\",\"name\":\"Src Codex\"}," +
+    "\"own:src-acp@st-src\":{\"own\":\"src-acp@st-src\",\"name\":\"Src ACP\"}," +
+    "\"own:local-cc@st-src\":{\"own\":\"local-cc@st-src\",\"name\":\"Same Local Id\"}" +
+    "},\"runtimes\":{" +
+    "\"own:src-cc@st-src\":[\"claude\"]," +
+    "\"own:src-codex@st-src\":[\"codex\"]," +
+    "\"own:src-acp@st-src\":[\"acp\"]," +
+    "\"own:local-cc@st-src\":[\"codex\"]" +
+    "},\"machines\":{" +
+    "\"machine:m-cc\":\"claude\"," +
+    "\"machine:m-codex\":\"codex\"," +
+    "\"machine:m-acp\":\"acp\"" +
+    "}}",
+  )
+
+  let ans = move_accounts_answer_of(profiles, req, fn() { machine_logins }, console_only=true, ws="ws-1", home="ws-1")
+  debug_assert(jtrue(ans, "consoleOnly"), "consoleOnly must be true")
+  let here_obj = jget(ans, "here")
+  let hosts_obj = jget(ans, "hosts")
+  let mach_obj = jget(ans, "machines")
+
+  debug_assert(jstr(here_obj, "own:src-cc@st-src") == "pool-cc", "claude runtime matched pool-cc")
+  debug_assert(match jget(hosts_obj, "own:src-cc@st-src") { Bool(false) => true; _ => false }, "hosts must be false for pool match")
+  debug_assert(jget(here_obj, "own:src-codex@st-src") is Null, "wrong-ws and disabled codex pool profiles must not match")
+  debug_assert(jget(here_obj, "own:src-acp@st-src") is Null, "acp must never match pool")
+  debug_assert(jget(here_obj, "own:local-cc@st-src") is Null, "non-pool local profile with same id must NOT match under console_only")
+
+  debug_assert(jstr(mach_obj, "machine:m-cc") == "pool-cc", "machine claude maps to pool-cc, never machine_here")
+  debug_assert(jget(mach_obj, "machine:m-codex") is Null, "machine codex must NOT fall back to machine_here")
+  debug_assert(jget(mach_obj, "machine:m-acp") is Null, "machine acp must NOT match")
+}
+
+test "console_only lend_for_chat skips LendTo on pool match and fails closed without LendTo when runtime or acp missing; chat_need_there fails closed" (w : World) {
+  station_sys::set_world(w)
+  let dir = mco_dir("lend")
+  let cfg = "{\"profiles\":[" +
+  "{\"id\":\"p-cc\",\"name\":\"Lin Claude\",\"runtime\":\"claude\",\"access\":{\"kind\":\"subscription\"}}," +
+  "{\"id\":\"p-cx\",\"name\":\"Lin Codex\",\"runtime\":\"codex\",\"access\":{\"kind\":\"subscription\"}}," +
+  "{\"id\":\"p-acp\",\"name\":\"Lin ACP\",\"runtime\":\"acp\",\"access\":{\"kind\":\"subscription\"}}" +
+  "]}"
+  debug_assert(station_sys::write_file_atomic(dir + "/config.json", cfg.to_bytes(), 384), "write config")
+  let db = mco_seed_source_db(dir)
+  debug_assert(
+    db.exec(
+      "INSERT INTO sessions (key, ws, profile, runtime) VALUES " +
+      "('s-cc', 'ws-1', 'p-cc', 'claude'), " +
+      "('s-cx', 'ws-1', 'p-cx', 'codex'), " +
+      "('s-acp', 'ws-1', 'p-acp', 'acp');",
+    ).is_ok(),
+    "seed sessions",
+  )
+  let lang_en = Words::{ lang: station_ops::lang_of(Some("en")), product: station_ops::stillfail_product() }
+  let lang_zh = Words::{ lang: station_ops::lang_of(Some("zh")), product: station_ops::stillfail_product() }
+
+  // 1) Pool covers claude -> lend_for_chat skips lend() and writes no accounts-lent.log.
+  let mut lend_calls = 0
+  let mut saw_runtimes = false
+  let res_ok = lend_for_chat(
+    w,
+    dir,
+    db,
+    "st-src",
+    "ws-1",
+    "ws-1",
+    "st-pool",
+    "s-cc",
+    fn(req) {
+      let rts = jget(req, "runtimes")
+      if json_strings(jget(rts, "own:p-cc@st-src")).contains("claude") { saw_runtimes = true }
+      Ok(mco_j("{\"here\":{\"own:p-cc@st-src\":\"pool-cc\"},\"hosts\":{\"own:p-cc@st-src\":false},\"machines\":{},\"consoleOnly\":true}"))
+    },
+    fn(_pid) {
+      lend_calls += 1
+      panic("must not call lend when target pool matches")
+    },
+    fn(_s) { true },
+    lang=Some(lang_en),
+  )
+  debug_assert(res_ok.is_ok() && lend_calls == 0 && saw_runtimes, "pool match skips lend and sends runtimes")
+  debug_assert(station_sys::read_file_strict_capped(dir + "/move/accounts-lent.log", 65536L).is_err(), "no accounts-lent.log written on pool match")
+
+  // 2) Pool lacks codex -> lend_for_chat MUST NOT call lend() and returns localized consolePoolMissing.
+  let res_missing_zh = lend_for_chat(
+    w,
+    dir,
+    db,
+    "st-src",
+    "ws-1",
+    "ws-1",
+    "st-pool",
+    "s-cx",
+    fn(_req) { Ok(mco_j("{\"here\":{\"own:p-cx@st-src\":null},\"hosts\":{},\"machines\":{},\"consoleOnly\":true}")) },
+    fn(_pid) {
+      lend_calls += 1
+      panic("must NEVER call lend on consoleOnly target")
+    },
+    fn(_s) { true },
+    lang=Some(lang_zh),
+  )
+  match res_missing_zh {
+    Err(msg) => debug_assert(msg.contains("Monoid Console") && msg.contains("Codex"), "expected zh consolePoolMissing, got: " + msg)
+    Ok(_) => panic("missing codex on consoleOnly target must fail")
+  }
+  debug_assert(lend_calls == 0, "lend never called on missing runtime")
+
+  // 3) acp runtime -> lend_for_chat MUST NOT call lend() and returns consolePoolMissing.
+  let res_acp = lend_for_chat(
+    w,
+    dir,
+    db,
+    "st-src",
+    "ws-1",
+    "ws-1",
+    "st-pool",
+    "s-acp",
+    fn(_req) { Ok(mco_j("{\"here\":{\"own:p-acp@st-src\":null},\"hosts\":{},\"machines\":{},\"consoleOnly\":true}")) },
+    fn(_pid) {
+      lend_calls += 1
+      panic("must NEVER call lend for acp on consoleOnly target")
+    },
+    fn(_s) { true },
+    lang=Some(lang_en),
+  )
+  match res_acp {
+    Err(msg) => debug_assert(msg.contains("Monoid Console"), "expected en consolePoolMissing for acp, got: " + msg)
+    Ok(_) => panic("acp on consoleOnly target must fail")
+  }
+
+  // 4) chat_need_there fails closed with consolePoolMissing even for arriveStopped path.
+  let need_missing = chat_need_there(
+    w,
+    dir,
+    db,
+    "st-src",
+    "ws-1",
+    "ws-1",
+    "s-cx",
+    fn(_req) { Ok(mco_j("{\"here\":{\"own:p-cx@st-src\":null},\"hosts\":{},\"machines\":{},\"consoleOnly\":true}")) },
+    lang=Some(lang_en),
+  )
+  match need_missing {
+    Err(msg) => debug_assert(msg.contains("Monoid Console") && msg.contains("Codex"), "chat_need_there must fail closed: " + msg)
+    Ok(_) => panic("chat_need_there must reject missing console pool runtime")
+  }
+
+  db.close()
+  let _ = remove_tree_under_root(station_sys::tmpdir(), dir)
+}
+
+test "console_only handover.begin refuses missing runtime/acp even with stoppedFor, persists consoleRebound, and unpins on import" (w : World) {
+  station_sys::set_world(w)
+  let dir = mco_dir("handin")
+  let cfg = "{\"profiles\":[" +
+  "{\"id\":\"local-cc\",\"name\":\"Local CC\",\"runtime\":\"claude\",\"access\":{\"kind\":\"subscription\"}}," +
+  "{\"id\":\"pool-cc\",\"name\":\"Pool CC\",\"runtime\":\"claude\",\"share\":{\"id\":\"sh-p-cc\",\"borrowed\":true,\"origin\":\"pool\",\"workspaces\":[\"ws-1\"]}}," +
+  "{\"id\":\"pool-agy\",\"name\":\"Pool AGY\",\"runtime\":\"agy\",\"share\":{\"id\":\"sh-p-agy\",\"borrowed\":true,\"origin\":\"pool\",\"workspaces\":[\"ws-1\"]}}" +
+  "]}"
+  debug_assert(station_sys::write_file_atomic(dir + "/config.json", cfg.to_bytes(), 384), "write target config")
+  let db = match sql_db::Db::create(dir + "/stillfail.db") { Ok(d) => d; Err(e) => panic(e.message) }
+  debug_assert(station_store::init_schema(db, wait_ms=1).is_ok(), "init_schema")
+  debug_assert(db.exec("CREATE TABLE IF NOT EXISTS vault_plain (ws TEXT, owner TEXT); CREATE TABLE IF NOT EXISTS vaults (ws TEXT, body TEXT);").is_ok(), "vault tables")
+  let lang = Words::{ lang: station_ops::lang_of(Some("en")), product: station_ops::stillfail_product() }
+  let machine_called : Array[Bool] = []
+  let ins = mco_hand_ins(dir, "st-pool", "ws-1", lang, machine_called)
+
+  // 1) Missing runtime (codex) with stoppedFor MUST still be refused.
+  let req_missing = mco_j(
+    "{\"method\":\"handover.begin\",\"workspace\":\"ws-1\",\"origin\":\"st-src\",\"id\":\"h-miss\",\"keys\":[\"s-1\"],\"dataDir\":\"/src\",\"accounts\":{\"src-cx\":{\"own\":\"src-cx@st-src\",\"name\":\"Src Codex\"}},\"accountRuntimes\":{\"src-cx\":[\"codex\"]},\"stoppedFor\":{\"module\":\"accounts\",\"id\":\"own:src-cx@st-src\",\"label\":\"Src Codex\"}}",
+  )
+  match ins.answer_from(w, "st-src", "ws-1", base_codec::json_stringify(req_missing), None, console_only=true) {
+    Err(e) => debug_assert(e.contains("Monoid Console") && e.contains("Codex"), "expected consolePoolMissing even with stoppedFor: " + e)
+    Ok(_) => panic("missing runtime with stoppedFor must fail closed")
+  }
+  debug_assert(machine_called.length() == 0, "machine_here must NEVER be called under console_only")
+
+  // 2) ACP runtime MUST be refused even with stoppedFor.
+  let req_acp = mco_j(
+    "{\"method\":\"handover.begin\",\"workspace\":\"ws-1\",\"origin\":\"st-src\",\"id\":\"h-acp\",\"keys\":[\"s-2\"],\"dataDir\":\"/src\",\"accounts\":{\"src-acp\":{\"own\":\"src-acp@st-src\",\"name\":\"Src ACP\"}},\"accountRuntimes\":{\"src-acp\":[\"acp\"]},\"stoppedFor\":{\"module\":\"accounts\",\"id\":\"own:src-acp@st-src\"}}",
+  )
+  match ins.answer_from(w, "st-src", "ws-1", base_codec::json_stringify(req_acp), None, console_only=true) {
+    Err(e) => debug_assert(e.contains("Monoid Console"), "expected consolePoolMissing for acp: " + e)
+    Ok(_) => panic("acp must fail closed under console_only")
+  }
+
+  // 3) Matching pool runtimes succeed, persist consoleRebound/consoleRuntimeProfiles, unpin on import, and map runtime_sessions by runtime.
+  let req_ok = mco_j(
+    "{\"method\":\"handover.begin\",\"workspace\":\"ws-1\",\"origin\":\"st-src\",\"id\":\"h-ok\",\"keys\":[\"s-ok\"],\"dataDir\":\"/src\",\"accounts\":{\"src-multi\":{\"own\":\"src-multi@st-src\",\"name\":\"Src Multi\"}},\"accountRuntimes\":{\"src-multi\":[\"claude\",\"agy\"]}}",
+  )
+  match ins.answer_from(w, "st-src", "ws-1", base_codec::json_stringify(req_ok), None, console_only=true) {
+    Ok(_) => ()
+    Err(e) => panic("console_only begin should succeed: " + e)
+  }
+  debug_assert(machine_called.length() == 0, "machine_here still never called")
+
+  let rows_req = mco_j(
+    "{\"method\":\"handover.rows\",\"workspace\":\"ws-1\",\"origin\":\"st-src\",\"id\":\"h-ok\",\"table\":\"sessions\",\"rows\":[{" +
+    "\"key\":\"s-ok\",\"title\":\"Demo\",\"ws\":\"ws-1\",\"runtime\":\"claude\",\"profile\":\"src-multi\",\"profile_pinned\":1,\"profiles\":\"[\\\"src-multi\\\"]\",\"workspace\":\"/src/sessions/own/s-ok\",\"connect\":\"stillfail\",\"scope\":\"s-ok\",\"token\":\"tok-1\",\"created_at\":1000,\"last_active_at\":1000" +
+    "}]}",
+  )
+  match ins.answer_from(w, "st-src", "ws-1", base_codec::json_stringify(rows_req), None, console_only=true) {
+    Ok(_) => ()
+    Err(e) => panic("import sessions failed: " + e)
+  }
+  let rt_rows_req = mco_j(
+    "{\"method\":\"handover.rows\",\"workspace\":\"ws-1\",\"origin\":\"st-src\",\"id\":\"h-ok\",\"table\":\"runtime_sessions\",\"rows\":[" +
+    "{\"session_key\":\"s-ok\",\"id\":\"rs-1\",\"runtime\":\"claude\",\"profile\":\"src-multi\",\"at\":1000}," +
+    "{\"session_key\":\"s-ok\",\"id\":\"rs-2\",\"runtime\":\"agy\",\"profile\":\"src-multi\",\"at\":1000}," +
+    "{\"session_key\":\"s-ok\",\"id\":\"rs-3\",\"runtime\":\"codex\",\"profile\":\"src-multi\",\"at\":1000}" +
+    "]}",
+  )
+  match ins.answer_from(w, "st-src", "ws-1", base_codec::json_stringify(rt_rows_req), None, console_only=true) {
+    Ok(_) => ()
+    Err(e) => panic("import runtime_sessions failed: " + e)
+  }
+
+  match db.first("SELECT profile, profile_pinned, profiles FROM sessions WHERE key='s-ok'", []) {
+    Ok(Some(r)) => {
+      debug_assert(match r.get("profile") { Some(Str(v)) => v == "pool-cc"; _ => false }, "session profile mapped to pool-cc")
+      debug_assert(match r.get("profile_pinned") { Some(Num(v, _)) => v == 0.0; _ => false }, "profile_pinned must be cleared to 0")
+      debug_assert(match r.get("profiles") { None | Some(Null) => true; _ => false }, "profiles must be NULL after console rebind")
+    }
+    _ => panic("imported session s-ok missing")
+  }
+  match db.first("SELECT profile FROM runtime_sessions WHERE session_key='s-ok' AND id='rs-1'", []) {
+    Ok(Some(r)) => debug_assert(match r.get("profile") { Some(Str(v)) => v == "pool-cc"; _ => false }, "rs-1 claude mapped to pool-cc")
+    _ => panic("rs-1 missing")
+  }
+  match db.first("SELECT profile FROM runtime_sessions WHERE session_key='s-ok' AND id='rs-2'", []) {
+    Ok(Some(r)) => debug_assert(match r.get("profile") { Some(Str(v)) => v == "pool-agy"; _ => false }, "rs-2 agy mapped to pool-agy")
+    _ => panic("rs-2 missing")
+  }
+  match db.first("SELECT profile FROM runtime_sessions WHERE session_key='s-ok' AND id='rs-3'", []) {
+    Ok(Some(r)) => debug_assert(match r.get("profile") { None | Some(Null) => true; _ => false }, "rs-3 unmapped codex runtime must become NULL, not misbound to pool-cc")
+    _ => panic("rs-3 missing")
+  }
+
+  db.close()
+  let _ = remove_tree_under_root(station_sys::tmpdir(), dir)
+}
+
+test "console_only plan marks unmatched accounts consoleManaged and prunes pool-covered chat needs" {
+  let lang = Words::{ lang: station_ops::lang_of(Some("en")), product: station_ops::stillfail_product() }
+  let st_src = "st-src"
+  let st_pool = "st-pool"
+  let p_cc = mco_j("{\"id\":\"p-cc\",\"name\":\"Lin Claude\",\"runtime\":\"claude\",\"access\":{\"kind\":\"subscription\"}}")
+  let p_cx = mco_j("{\"id\":\"p-cx\",\"name\":\"Lin Codex\",\"runtime\":\"codex\",\"access\":{\"kind\":\"subscription\"}}")
+  let profiles = [p_cc, p_cx]
+  let peer_ans = mco_j("{\"here\":{\"own:p-cc@st-src\":\"pool-cc\",\"own:p-cx@st-src\":null},\"hosts\":{\"own:p-cc@st-src\":false},\"machines\":{\"machine:m-cc\":\"pool-cc\"},\"consoleOnly\":true}")
+  let lent = LentLog::{ path: "", bases: Map::new(), items: Map::new(), intents: Map::new(), before: "" }
+  let mapped : Map[String, String] = Map::new()
+  let chats_by_p : Map[String, Array[String]] = Map::new()
+  let items = account_items(lang, st_src, st_pool, profiles, ["p-cc", "p-cx"], lent, mapped, chats_by_p, fn(id) { id }, peer_accounts=Some(peer_ans))
+  let expected_cannot = lang.tr("station.refused.profile.consoleManaged", [])
+  for it in items {
+    debug_assert(jstr(it, "cannot") == expected_cannot, "non-hosted account under consoleOnly must have consoleManaged cannot: " + jstr(it, "id"))
+  }
+
+  let covered = console_covered_account_needs(st_pool, Some(peer_ans), "")
+  let chats = [
+    mco_j("{\"id\":\"c-ok\",\"label\":\"OK\",\"state\":\"here\",\"needs\":[\"accounts own:p-cc@st-src\",\"accounts machine:m-cc\",\"repos r1\"]}"),
+    mco_j("{\"id\":\"c-miss\",\"label\":\"Miss\",\"state\":\"here\",\"needs\":[\"accounts own:p-cx@st-src\"]}"),
+  ]
+  let pruned = prune_dangling_account_needs(chats, covered)
+  let ok_needs = json_strings(jget(pruned[0], "needs"))
+  let miss_needs = json_strings(jget(pruned[1], "needs"))
+  debug_assert(!ok_needs.contains("accounts own:p-cc@st-src"), "pool-covered account need pruned")
+  debug_assert(!ok_needs.contains("accounts machine:m-cc"), "pool-covered machine need pruned")
+  debug_assert(ok_needs.contains("repos r1"), "non-account need preserved")
+  debug_assert(miss_needs.contains("accounts own:p-cx@st-src"), "uncovered account need preserved")
+}
+
+test "console_only derives real pool profile runtimes (codex->mar, anthropic-api, api-provider) and rejects service/mar profiles" {
+  let p_codex = mco_j("{\"id\":\"pool-cx\",\"runtime\":\"codex\",\"access\":{\"kind\":\"subscription\"},\"share\":{\"id\":\"sh-cx\",\"borrowed\":true,\"origin\":\"pool\",\"workspaces\":[\"ws-1\"]}}")
+  let p_ant = mco_j("{\"id\":\"pool-ant\",\"access\":{\"kind\":\"anthropic-api\",\"key\":\"sk-ant-test\"},\"share\":{\"id\":\"sh-ant\",\"borrowed\":true,\"origin\":\"pool\",\"workspaces\":[\"ws-1\"]}}")
+  let p_or = mco_j("{\"id\":\"pool-or\",\"access\":{\"kind\":\"api-provider\",\"provider\":\"openrouter\",\"key\":\"sk-or-test\"},\"share\":{\"id\":\"sh-or\",\"borrowed\":true,\"origin\":\"pool\",\"workspaces\":[\"ws-1\"]}}")
+  let p_svc = mco_j("{\"id\":\"pool-svc\",\"runtime\":\"claude\",\"access\":{\"kind\":\"service\"},\"share\":{\"id\":\"sh-svc\",\"borrowed\":true,\"origin\":\"pool\",\"workspaces\":[\"ws-1\"]}}")
+  let p_mar = mco_j("{\"id\":\"pool-mar\",\"runtime\":\"mar\",\"access\":{\"kind\":\"subscription\"},\"share\":{\"id\":\"sh-mar\",\"borrowed\":true,\"origin\":\"pool\",\"workspaces\":[\"ws-1\"]}}")
+
+  debug_assert(console_pool_profile_for_runtime([p_codex], "ws-1", "ws-1", "mar") == Some("pool-cx"), "codex subscription pool profile must match mar")
+  debug_assert(console_pool_profile_for_runtime([p_ant], "ws-1", "ws-1", "claude") == Some("pool-ant"), "anthropic-api pool profile must match claude")
+  debug_assert(console_pool_profile_for_runtime([p_ant], "ws-1", "ws-1", "dsh") == Some("pool-ant"), "anthropic-api pool profile must match dsh")
+  debug_assert(console_pool_profile_for_runtime([p_ant], "ws-1", "ws-1", "pi") == Some("pool-ant"), "anthropic-api pool profile must match pi")
+  debug_assert(console_pool_profile_for_runtime([p_ant], "ws-1", "ws-1", "mar") == Some("pool-ant"), "anthropic-api pool profile must match mar")
+  debug_assert(console_pool_profile_for_runtime([p_or], "ws-1", "ws-1", "dsh") == Some("pool-or"), "openrouter api-provider pool profile must match dsh")
+  debug_assert(pool_profile_runtimes(p_svc).length() == 0, "service access.kind must not serve chat runtimes")
+  debug_assert(pool_profile_runtimes(p_mar).length() == 0, "runtime=mar profile must not serve chat runtimes")
+  debug_assert(console_pool_profile_for_runtime([p_svc, p_mar], "ws-1", "ws-1", "claude").is_none(), "service profile rejected")
+  debug_assert(console_pool_profile_for_runtime([p_svc, p_mar], "ws-1", "ws-1", "mar").is_none(), "mar profile rejected")
+
+  let rts = console_pool_runtimes([p_codex, p_ant, p_svc, p_mar], "ws-1", "ws-1")
+  debug_assert(rts.contains("codex") && rts.contains("claude") && rts.contains("dsh") && rts.contains("pi") && rts.contains("mar"), "console_pool_runtimes returns union of eligible pool runtimes")
+}
+
+test "console_only rejects cross-station a.own ID collision on both move.accounts and handover.begin" (w : World) {
+  station_sys::set_world(w)
+  let p_pool_cc = mco_j("{\"id\":\"pool-cc\",\"name\":\"Pool Claude\",\"runtime\":\"claude\",\"access\":{\"kind\":\"subscription\"},\"share\":{\"id\":\"sh-p-cc\",\"borrowed\":true,\"origin\":\"pool\",\"workspaces\":[\"ws-1\"]}}")
+  let req = mco_j(
+    "{\"accounts\":{" +
+    "\"own:pool-cc@st-src\":{\"own\":\"pool-cc@st-src\",\"name\":\"Src Codex Named Pool CC\"}," +
+    "\"own:pool-cc-acp@st-src\":{\"own\":\"pool-cc@st-src\",\"name\":\"Src ACP Named Pool CC\"}" +
+    "},\"runtimes\":{" +
+    "\"own:pool-cc@st-src\":[\"codex\"]," +
+    "\"own:pool-cc-acp@st-src\":[\"acp\"]" +
+    "},\"machines\":{}}",
+  )
+  let ans = move_accounts_answer_of([p_pool_cc], req, fn() { Map::new() }, console_only=true, ws="ws-1", home="ws-1", here="st-pool")
+  let here_obj = jget(ans, "here")
+  debug_assert(jget(here_obj, "own:pool-cc@st-src") is Null, "cross-station own=pool-cc@st-src (codex) must NOT collide with target pool-cc (claude)")
+  debug_assert(jget(here_obj, "own:pool-cc-acp@st-src") is Null, "cross-station own=pool-cc@st-src (acp) must NOT collide with target pool-cc")
+  let pool_rts = parse_runtimes_json(jget(ans, "consolePoolRuntimes"))
+  debug_assert(pool_rts.contains("claude") && !pool_rts.contains("codex"), "consolePoolRuntimes returned in move.accounts")
+
+  let dir = mco_dir("own-collide")
+  let cfg = "{\"profiles\":[{\"id\":\"pool-cc\",\"name\":\"Pool CC\",\"runtime\":\"claude\",\"access\":{\"kind\":\"subscription\"},\"share\":{\"id\":\"sh-p-cc\",\"borrowed\":true,\"origin\":\"pool\",\"workspaces\":[\"ws-1\"]}}]}"
+  debug_assert(station_sys::write_file_atomic(dir + "/config.json", cfg.to_bytes(), 384), "write cfg")
+  let db = match sql_db::Db::create(dir + "/stillfail.db") { Ok(d) => d; Err(e) => panic(e.message) }
+  debug_assert(station_store::init_schema(db, wait_ms=1).is_ok(), "init_schema")
+  debug_assert(db.exec("CREATE TABLE IF NOT EXISTS vault_plain (ws TEXT, owner TEXT); CREATE TABLE IF NOT EXISTS vaults (ws TEXT, body TEXT);").is_ok(), "vault tables")
+  let lang = Words::{ lang: station_ops::lang_of(Some("en")), product: station_ops::stillfail_product() }
+  let ins = mco_hand_ins(dir, "st-pool", "ws-1", lang, [])
+  let begin_cx = mco_j("{\"method\":\"handover.begin\",\"workspace\":\"ws-1\",\"origin\":\"st-src\",\"id\":\"h-col-cx\",\"keys\":[\"s-cx\"],\"dataDir\":\"/src\",\"accounts\":{\"pool-cc\":{\"own\":\"pool-cc@st-src\",\"name\":\"Src Codex\"}},\"accountRuntimes\":{\"pool-cc\":[\"codex\"]}}")
+  match ins.answer_from(w, "st-src", "ws-1", base_codec::json_stringify(begin_cx), None, console_only=true) {
+    Err(e) => debug_assert(e.contains("Monoid Console") && e.contains("Codex"), "collision codex must be refused: " + e)
+    Ok(_) => panic("cross-station own collision (codex) must NOT succeed")
+  }
+  let begin_acp = mco_j("{\"method\":\"handover.begin\",\"workspace\":\"ws-1\",\"origin\":\"st-src\",\"id\":\"h-col-acp\",\"keys\":[\"s-acp\"],\"dataDir\":\"/src\",\"accounts\":{\"pool-cc\":{\"own\":\"pool-cc@st-src\",\"name\":\"Src ACP\"}},\"accountRuntimes\":{\"pool-cc\":[\"acp\"]}}")
+  match ins.answer_from(w, "st-src", "ws-1", base_codec::json_stringify(begin_acp), None, console_only=true) {
+    Err(e) => debug_assert(e.contains("Monoid Console"), "collision acp must be refused: " + e)
+    Ok(_) => panic("cross-station own collision (acp) must NOT succeed")
+  }
+  db.close()
+  let _ = remove_tree_under_root(station_sys::tmpdir(), dir)
+}
+
+test "console_only chat plan evaluates per-chat runtimes on multi-runtime source profile without dead-end account needs" {
+  let lang = Words::{ lang: station_ops::lang_of(Some("en")), product: station_ops::stillfail_product() }
+  let peer_ans = mco_j("{\"here\":{\"own:p-ant@st-src\":null},\"hosts\":{},\"machines\":{},\"consoleOnly\":true,\"consolePoolRuntimes\":[\"claude\"]}")
+  let chats = [
+    mco_j("{\"id\":\"c-cc\",\"label\":\"Claude Chat\",\"state\":\"here\",\"needs\":[\"accounts own:p-ant@st-src\",\"repos r1\"]}"),
+    mco_j("{\"id\":\"c-dsh\",\"label\":\"DSH Chat\",\"state\":\"here\",\"needs\":[\"accounts own:p-ant@st-src\"]}"),
+    mco_j("{\"id\":\"c-acp\",\"label\":\"ACP Chat\",\"state\":\"here\",\"needs\":[\"accounts own:p-ant@st-src\"]}"),
+  ]
+  let chat_rts : Map[String, Array[String]] = Map::new()
+  chat_rts.set("c-cc", ["claude"])
+  chat_rts.set("c-dsh", ["dsh"])
+  chat_rts.set("c-acp", ["acp"])
+  let out = apply_console_pool_chat_plan(lang, "st-pool", Some(peer_ans), "", chats, chat_rts)
+
+  // c-cc: allowed (no cannot, account need stripped, non-account need kept)
+  debug_assert(jstr(out[0], "cannot") == "", "claude chat on multi-runtime profile must be allowed")
+  let cc_needs = json_strings(jget(out[0], "needs"))
+  debug_assert(!cc_needs.contains("accounts own:p-ant@st-src") && cc_needs.contains("repos r1"), "account need stripped, repo need kept")
+
+  // c-dsh: refused directly on chat with consolePoolMissing (no account need, no consoleManaged dead-end)
+  let dsh_cannot = jstr(out[1], "cannot")
+  debug_assert(dsh_cannot.contains("Monoid Console"), "dsh chat must fail directly with consolePoolMissing: " + dsh_cannot)
+  debug_assert(json_strings(jget(out[1], "needs")).length() == 0, "dsh account need stripped")
+
+  // c-acp: refused directly on chat with consolePoolMissing
+  let acp_cannot = jstr(out[2], "cannot")
+  debug_assert(acp_cannot.contains("Monoid Console"), "acp chat must fail directly with consolePoolMissing: " + acp_cannot)
+}
+
+test "console_only rejects deleted active nowhere account on empty pool, rebinds when covered, keeps historical nowhere skipped, and validates sessionRuntimes" (w : World) {
+  station_sys::set_world(w)
+  let dir = mco_dir("gone-active")
+  let cfg = "{\"profiles\":[{\"id\":\"pool-cc\",\"name\":\"Pool CC\",\"runtime\":\"claude\",\"access\":{\"kind\":\"subscription\"},\"share\":{\"id\":\"sh-p-cc\",\"borrowed\":true,\"origin\":\"pool\",\"workspaces\":[\"ws-1\"]}}]}"
+  debug_assert(station_sys::write_file_atomic(dir + "/config.json", cfg.to_bytes(), 384), "write cfg")
+  let db = match sql_db::Db::create(dir + "/stillfail.db") { Ok(d) => d; Err(e) => panic(e.message) }
+  debug_assert(station_store::init_schema(db, wait_ms=1).is_ok(), "init_schema")
+  debug_assert(db.exec("CREATE TABLE IF NOT EXISTS vault_plain (ws TEXT, owner TEXT); CREATE TABLE IF NOT EXISTS vaults (ws TEXT, body TEXT);").is_ok(), "vault tables")
+  let lang = Words::{ lang: station_ops::lang_of(Some("en")), product: station_ops::stillfail_product() }
+  let ins = mco_hand_ins(dir, "st-pool", "ws-1", lang, [])
+
+  // 1) Deleted active account `gone` in nowhere + activeAccounts -> refused on Claude-only pool.
+  let req_gone_miss = mco_j(
+    "{\"method\":\"handover.begin\",\"workspace\":\"ws-1\",\"origin\":\"st-src\",\"id\":\"h-gm\",\"keys\":[\"s-1\"],\"dataDir\":\"/src\",\"accounts\":{\"gone\":{\"name\":\"gone\"}},\"nowhere\":[\"gone\"],\"activeAccounts\":[\"gone\"],\"accountRuntimes\":{\"gone\":[\"codex\"]}}",
+  )
+  match ins.answer_from(w, "st-src", "ws-1", base_codec::json_stringify(req_gone_miss), None, console_only=true) {
+    Err(e) => debug_assert(e.contains("Monoid Console") && e.contains("Codex"), "deleted active nowhere must be refused: " + e)
+    Ok(_) => panic("deleted active nowhere codex must NOT bypass console_only")
+  }
+
+  // 2) Legacy sender omitting activeAccounts with nowhere + accountRuntimes.gone=["acp"] -> refused.
+  let req_legacy_acp = mco_j(
+    "{\"method\":\"handover.begin\",\"workspace\":\"ws-1\",\"origin\":\"st-src\",\"id\":\"h-la\",\"keys\":[\"s-2\"],\"dataDir\":\"/src\",\"accounts\":{\"gone\":{\"name\":\"gone\"}},\"nowhere\":[\"gone\"],\"accountRuntimes\":{\"gone\":[\"acp\"]}}",
+  )
+  match ins.answer_from(w, "st-src", "ws-1", base_codec::json_stringify(req_legacy_acp), None, console_only=true) {
+    Err(e) => debug_assert(e.contains("Monoid Console"), "legacy nowhere acp must be refused: " + e)
+    Ok(_) => panic("legacy nowhere acp must NOT bypass console_only")
+  }
+
+  // 3) Deleted active account `gone` (claude) + historical `hist` (not in activeAccounts) -> succeeds, rebinds gone, skips hist.
+  let req_gone_ok = mco_j(
+    "{\"method\":\"handover.begin\",\"workspace\":\"ws-1\",\"origin\":\"st-src\",\"id\":\"h-go\",\"keys\":[\"s-3\"],\"dataDir\":\"/src\",\"accounts\":{\"gone\":{\"name\":\"gone\"},\"hist\":{\"name\":\"hist\"}},\"nowhere\":[\"gone\",\"hist\"],\"activeAccounts\":[\"gone\"],\"accountRuntimes\":{\"gone\":[\"claude\"]},\"sessionRuntimes\":[\"claude\"]}",
+  )
+  match ins.answer_from(w, "st-src", "ws-1", base_codec::json_stringify(req_gone_ok), None, console_only=true) {
+    Ok(_) => ()
+    Err(e) => panic("deleted active claude + historical hist should succeed: " + e)
+  }
+  let row_gone = mco_j(
+    "{\"method\":\"handover.rows\",\"workspace\":\"ws-1\",\"origin\":\"st-src\",\"id\":\"h-go\",\"table\":\"sessions\",\"rows\":[{\"key\":\"s-3\",\"title\":\"Gone\",\"ws\":\"ws-1\",\"runtime\":\"claude\",\"profile\":\"gone\",\"profile_pinned\":1,\"profiles\":\"[\\\"gone\\\"]\",\"workspace\":\"/src/sessions/own/s-3\",\"connect\":\"stillfail\",\"scope\":\"s-3\",\"token\":\"t3\",\"created_at\":1000,\"last_active_at\":1000}]}",
+  )
+  debug_assert(ins.answer_from(w, "st-src", "ws-1", base_codec::json_stringify(row_gone), None, console_only=true).is_ok(), "import s-3 ok")
+  match db.first("SELECT profile, profile_pinned, profiles FROM sessions WHERE key='s-3'", []) {
+    Ok(Some(r)) => {
+      debug_assert(match r.get("profile") { Some(Str(v)) => v == "pool-cc"; _ => false }, "deleted active account rebound to pool-cc")
+      debug_assert(match r.get("profile_pinned") { Some(Num(v, _)) => v == 0.0; _ => false }, "deleted active account unpinned")
+    }
+    _ => panic("s-3 missing")
+  }
+
+  // 4) Empty sessions.profile with sessionRuntimes containing acp or missing codex -> refused.
+  let req_sr_acp = mco_j("{\"method\":\"handover.begin\",\"workspace\":\"ws-1\",\"origin\":\"st-src\",\"id\":\"h-sra\",\"keys\":[\"s-4\"],\"dataDir\":\"/src\",\"accounts\":{},\"sessionRuntimes\":[\"acp\"]}")
+  match ins.answer_from(w, "st-src", "ws-1", base_codec::json_stringify(req_sr_acp), None, console_only=true) {
+    Err(e) => debug_assert(e.contains("Monoid Console"), "sessionRuntimes acp refused: " + e)
+    Ok(_) => panic("sessionRuntimes acp must fail closed")
+  }
+  let req_sr_cx = mco_j("{\"method\":\"handover.begin\",\"workspace\":\"ws-1\",\"origin\":\"st-src\",\"id\":\"h-srcx\",\"keys\":[\"s-5\"],\"dataDir\":\"/src\",\"accounts\":{},\"sessionRuntimes\":[\"codex\"]}")
+  match ins.answer_from(w, "st-src", "ws-1", base_codec::json_stringify(req_sr_cx), None, console_only=true) {
+    Err(e) => debug_assert(e.contains("Monoid Console") && e.contains("Codex"), "sessionRuntimes codex refused: " + e)
+    Ok(_) => panic("sessionRuntimes codex must fail closed")
+  }
+
+  // 5) lend_for_chat & chat_need_there with deleted source profile still probe consoleOnly target and fail closed.
+  let src_dir = mco_dir("gone-src")
+  debug_assert(station_sys::write_file_atomic(src_dir + "/config.json", "{\"profiles\":[]}".to_bytes(), 384), "write empty src cfg")
+  let src_db = mco_seed_source_db(src_dir)
+  debug_assert(src_db.exec("INSERT INTO sessions (key, ws, profile, runtime) VALUES ('s-gone', 'ws-1', 'gone', 'codex');").is_ok(), "seed gone session")
+  let lend_res = lend_for_chat(
+    w,
+    src_dir,
+    src_db,
+    "st-src",
+    "ws-1",
+    "ws-1",
+    "st-pool",
+    "s-gone",
+    fn(_req) { Ok(mco_j("{\"here\":{\"own:gone@st-src\":null},\"hosts\":{},\"machines\":{},\"consoleOnly\":true}")) },
+    fn(_pid) { panic("must not lend") },
+    fn(_s) { true },
+    lang=Some(lang),
+  )
+  debug_assert(lend_res.is_err(), "lend_for_chat with deleted source profile must fail closed on consoleOnly missing runtime")
+  let need_res = chat_need_there(
+    w,
+    src_dir,
+    src_db,
+    "st-src",
+    "ws-1",
+    "ws-1",
+    "s-gone",
+    fn(_req) { Ok(mco_j("{\"here\":{\"own:gone@st-src\":null},\"hosts\":{},\"machines\":{},\"consoleOnly\":true}")) },
+    lang=Some(lang),
+  )
+  debug_assert(need_res.is_err(), "chat_need_there with deleted source profile must fail closed on consoleOnly missing runtime")
+
+  src_db.close()
+  db.close()
+  let _ = remove_tree_under_root(station_sys::tmpdir(), src_dir)
+  let _ = remove_tree_under_root(station_sys::tmpdir(), dir)
+}
+
+test "console_only runtime_sessions conflict clears stale profile on rebound unmapped runtime and preserves on non-rebound NULL" (w : World) {
+  station_sys::set_world(w)
+  let dir = mco_dir("rs-conflict")
+  let db = match sql_db::Db::create(dir + "/stillfail.db") { Ok(d) => d; Err(e) => panic(e.message) }
+  debug_assert(station_store::init_schema(db, wait_ms=1).is_ok(), "init_schema")
+  debug_assert(db.exec("CREATE TABLE IF NOT EXISTS vault_plain (ws TEXT, owner TEXT); CREATE TABLE IF NOT EXISTS vaults (ws TEXT, body TEXT);").is_ok(), "vault tables")
+  debug_assert(
+    db.exec(
+      "INSERT INTO sessions (key, title, ws, runtime, profile, workspace, connect, scope, token, created_at, last_active_at) VALUES " +
+      "('s-conf', 'Conf', 'ws-1', 'claude', 'pool-cc', '/tmp/w', 'stillfail', 's-conf', 'tok', 1000, 1000); " +
+      "INSERT INTO runtime_sessions (session_key, id, runtime, profile, at) VALUES " +
+      "('s-conf', 'rs-clear', 'codex', 'previous-cx', 1000), " +
+      "('s-conf', 'rs-keep', 'codex', 'previous-cx', 1000);",
+    ).is_ok(),
+    "seed conflict rows",
+  )
+  let st = station_store::HandoverImportState::new("st-src", "/src", dir, "coming:ws-1")
+  st.console_rebound.push("src-multi")
+  st.console_runtime_profiles.set("claude", "pool-cc")
+  st.profiles.set("src-multi", "pool-cc")
+  let row_clear : Map[String, base_codec::Json] = Map::new()
+  row_clear.set("session_key", base_codec::json_str("s-conf"))
+  row_clear.set("id", base_codec::json_str("rs-clear"))
+  row_clear.set("runtime", base_codec::json_str("codex"))
+  row_clear.set("profile", base_codec::json_str("src-multi"))
+  row_clear.set("at", base_codec::json_int(2000))
+  let row_keep : Map[String, base_codec::Json] = Map::new()
+  row_keep.set("session_key", base_codec::json_str("s-conf"))
+  row_keep.set("id", base_codec::json_str("rs-keep"))
+  row_keep.set("runtime", base_codec::json_str("codex"))
+  row_keep.set("profile", base_codec::json_null())
+  row_keep.set("at", base_codec::json_int(2000))
+  let res = station_store::import_rows_tx(db, st, "runtime_sessions", [row_clear, row_keep])
+  debug_assert(res.is_ok(), "import_rows conflict ok")
+  match db.first("SELECT profile FROM runtime_sessions WHERE session_key='s-conf' AND id='rs-clear'", []) {
+    Ok(Some(r)) => debug_assert(match r.get("profile") { None | Some(Null) => true; _ => false }, "rebound unmapped conflict must clear previous-cx to NULL")
+    _ => panic("rs-clear missing")
+  }
+  match db.first("SELECT profile FROM runtime_sessions WHERE session_key='s-conf' AND id='rs-keep'", []) {
+    Ok(Some(r)) => debug_assert(match r.get("profile") { Some(Str(v)) => v == "previous-cx"; _ => false }, "non-rebound NULL must preserve previous-cx")
+    _ => panic("rs-keep missing")
+  }
+  db.close()
+  let _ = remove_tree_under_root(station_sys::tmpdir(), dir)
+}
+
+test "console_only lend_for_chat leaves pre-existing accounts-lent.log byte-for-byte untouched" (w : World) {
+  station_sys::set_world(w)
+  let dir = mco_dir("lent-untouched")
+  let cfg = "{\"profiles\":[{\"id\":\"p-cc\",\"name\":\"Lin Claude\",\"runtime\":\"claude\",\"share\":{\"id\":\"sh-old\",\"borrowed\":false},\"access\":{\"kind\":\"subscription\"}}]}"
+  debug_assert(station_sys::write_file_atomic(dir + "/config.json", cfg.to_bytes(), 384), "write cfg")
+  let db = mco_seed_source_db(dir)
+  debug_assert(db.exec("INSERT INTO sessions (key, ws, profile, runtime) VALUES ('s-cc', 'ws-1', 'p-cc', 'claude');").is_ok(), "seed session")
+  debug_assert(station_sys::mkdir_p(dir + "/move"), "mkdir move")
+  let before = "{\"k\":\"s:sh-old\",\"v\":{\"to\":\"st-pool\",\"item\":\"share:sh-old\",\"pid\":\"p-cc\",\"made\":true,\"widened\":false,\"ws\":\"ws-1\"}}\n"
+  debug_assert(station_sys::write_file_atomic(dir + "/move/accounts-lent.log", before.to_bytes(), 384), "seed accounts-lent.log")
+  match lent_load(w, dir) {
+    Ok(pre) => debug_assert(pre.lent_to("sh-old") == Some("st-pool"), "pre-seeded accounts-lent.log must parse as valid LentLog")
+    Err(e) => panic("pre-seeded lent_load failed: " + e)
+  }
+  let lang = Words::{ lang: station_ops::lang_of(Some("en")), product: station_ops::stillfail_product() }
+  let r_ok = lend_for_chat(
+    w,
+    dir,
+    db,
+    "st-src",
+    "ws-1",
+    "ws-1",
+    "st-pool",
+    "s-cc",
+    fn(_req) { Ok(mco_j("{\"here\":{\"share:sh-old\":\"pool-cc\"},\"hosts\":{\"share:sh-old\":false},\"machines\":{},\"consoleOnly\":true}")) },
+    fn(_pid) { panic("must not lend") },
+    fn(_s) { true },
+    lang=Some(lang),
+  )
+  debug_assert(r_ok.is_ok(), "consoleOnly pool match returns Ok")
+  let after = match station_sys::read_file_strict_capped(dir + "/move/accounts-lent.log", 65536L) { Ok(b) => b.to_string(); Err(_) => panic("log missing") }
+  debug_assert(after == before, "accounts-lent.log must remain byte-for-byte unchanged on consoleOnly target")
+  db.close()
+  let _ = remove_tree_under_root(station_sys::tmpdir(), dir)
+}
+
+test "console_only lend_for_chat and chat_need_there fail closed for empty profile and machine login" (w : World) {
+  station_sys::set_world(w)
+  let dir = mco_dir("empty-and-machine")
+  let cfg = "{\"profiles\":[{\"id\":\"m-cx\",\"name\":\"Machine Codex\",\"runtime\":\"codex\",\"machine\":true}]}"
+  debug_assert(station_sys::write_file_atomic(dir + "/config.json", cfg.to_bytes(), 384), "write cfg")
+  let db = mco_seed_source_db(dir)
+  debug_assert(db.exec("INSERT INTO sessions (key, ws, profile, runtime) VALUES ('s-empty', 'ws-1', '', 'codex'), ('s-null', 'ws-1', NULL, 'acp'), ('s-mach', 'ws-1', 'm-cx', 'codex');").is_ok(), "seed sessions")
+  let lang = Words::{ lang: station_ops::lang_of(Some("en")), product: station_ops::stillfail_product() }
+  let peer_claude_only = fn(req : base_codec::Json) -> Result[base_codec::Json, String] {
+    let pool_profiles : Array[base_codec::Json] = [
+      mco_j("{\"id\":\"pool-cc\",\"name\":\"Pool CC\",\"runtime\":\"claude\",\"share\":{\"id\":\"sh-cc\",\"borrowed\":true,\"origin\":\"pool\",\"workspaces\":[\"ws-1\"]},\"access\":{\"kind\":\"subscription\"}}"),
+    ]
+    Ok(move_accounts_answer_of(pool_profiles, req, fn() { Map::new() }, console_only=true, ws="ws-1", home="ws-1"))
+  }
+  for key in ["s-empty", "s-null", "s-mach"] {
+    match lend_for_chat(w, dir, db, "st-src", "ws-1", "ws-1", "st-pool", key, peer_claude_only, fn(_pid) { panic("must not lend") }, fn(_s) { true }, lang=Some(lang)) {
+      Err(e) => debug_assert(e.contains("Monoid Console"), "lend_for_chat must fail closed for " + key + ": " + e)
+      Ok(_) => panic("lend_for_chat must reject " + key)
+    }
+    match chat_need_there(w, dir, db, "st-src", "ws-1", "ws-1", key, peer_claude_only, lang=Some(lang)) {
+      Err(e) => debug_assert(e.contains("Monoid Console"), "chat_need_there must fail closed for " + key + ": " + e)
+      Ok(_) => panic("chat_need_there must reject " + key)
+    }
+  }
+  db.close()
+  let _ = remove_tree_under_root(station_sys::tmpdir(), dir)
+}
+
+test "console_only move_page preview marks zero-chat bound connects with consoleManaged or unanswered while leaving unbound movable" (w : World) {
+  station_sys::set_world(w)
+  let dir = mco_dir("connects-preview")
+  let cfg = "{\"profiles\":[{\"id\":\"p-1\",\"name\":\"Lin Codex\",\"runtime\":\"codex\",\"access\":{\"kind\":\"subscription\"}}],"
+  + "\"connects\":["
+  + "{\"id\":\"sl-bound\",\"name\":\"Bound Slack\",\"kind\":\"slack\",\"workspace\":\"ws-1\",\"bind\":{\"profile\":\"p-1\"}},"
+  + "{\"id\":\"sl-free\",\"name\":\"Free Slack\",\"kind\":\"slack\",\"workspace\":\"ws-1\"}"
+  + "]}"
+  debug_assert(station_sys::write_file_atomic(dir + "/config.json", cfg.to_bytes(), 384), "write cfg")
+  let db = match sql_db::Db::create(dir + "/stillfail.db") { Ok(d) => d; Err(e) => panic(e.message) }
+  debug_assert(station_store::init_schema(db, wait_ms=1).is_ok(), "init_schema")
+  debug_assert(db.exec("CREATE TABLE IF NOT EXISTS vault_plain (ws TEXT, owner TEXT); CREATE TABLE IF NOT EXISTS vaults (ws TEXT, body TEXT);").is_ok(), "vault tables")
+  let lang = Words::{ lang: station_ops::lang_of(Some("en")), product: station_ops::stillfail_product() }
+  let read = MoveRead::{ to: "st-pool", module: Some("connects"), after: None, limit: 50 }
+  let find_connect = fn(page : upkeep_move_page::MovePage, id : String) -> base_codec::Json {
+    match jget(mco_j(page.to_json()), "modules") {
+      Arr(mods) => {
+        for m in mods {
+          if jstr(m, "id") == "connects" {
+            match jget(m, "items") {
+              Arr(xs) => {
+                for it in xs {
+                  if jstr(it, "id") == id { return it }
+                }
+              }
+              _ => ()
+            }
+          }
+        }
+      }
+      _ => ()
+    }
+    panic("missing connect item " + id)
+  }
+  let console_ans = mco_j("{\"here\":{},\"hosts\":{},\"machines\":{},\"consoleOnly\":true,\"consolePoolRuntimes\":[\"claude\"]}")
+  let page_console = match move_page(w, dir, db, lang, "st-src", "ws-1", read, "ws-1", base_codec::json_null(), base_codec::json_null(), fn(s) { s }, peer_accounts=Some(console_ans)) {
+    Ok(p) => p
+    Err(e) => panic("move_page consoleOnly: " + e)
+  }
+  let bound_c = find_connect(page_console, "sl-bound@st-src")
+  let free_c = find_connect(page_console, "sl-free@st-src")
+  debug_assert(jstr(bound_c, "cannot") == lang.tr("station.refused.profile.consoleManaged", []), "bound connect must show consoleManaged: " + base_codec::json_stringify(bound_c))
+  debug_assert(jstr(free_c, "cannot") == "", "unbound connect must have no cannot: " + base_codec::json_stringify(free_c))
+  let page_err = match move_page(w, dir, db, lang, "st-src", "ws-1", read, "ws-1", base_codec::json_null(), base_codec::json_null(), fn(s) { s }, peer_accounts=None, peer_accounts_err="peer refused") {
+    Ok(p) => p
+    Err(e) => panic("move_page err: " + e)
+  }
+  let bound_e = find_connect(page_err, "sl-bound@st-src")
+  let free_e = find_connect(page_err, "sl-free@st-src")
+  debug_assert(jstr(bound_e, "cannot") == lang.tr("station.move.sched.unanswered", []), "bound connect must show unanswered: " + base_codec::json_stringify(bound_e))
+  debug_assert(jget(bound_e, "again") is Bool(true), "bound connect probe error must set again=true")
+  debug_assert(jstr(free_e, "cannot") == "", "unbound connect must have no cannot on probe error")
+  db.close()
+  let _ = remove_tree_under_root(station_sys::tmpdir(), dir)
+}

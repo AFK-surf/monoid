@@ -1,0 +1,243 @@
+import "base_codec"
+import "crypto"
+import "effect"
+import "sql"
+import "sqlite_shell"
+import "store"
+import "views"
+import "wire"
+
+fn w169_open(n : Int, archived : Int, live : Int) -> (ClientCore, sqlite_shell::SqliteShell) {
+  let (c, s) = ikbn_open(effect::Runtime::new(), n, n)
+  cmr_index(c.db)
+  let keys : Array[String] = []
+  for st in 1..<(n + 1) {
+    for i in 1..<(archived + 1) {
+      let id = "past" + i.to_string()
+      ikb_chat(c, st, id, id, 100 + i, i.to_double(), archived=1)
+      keys.push(ikb_key(st, id))
+    }
+    for i in 1..<(live + 1) {
+      let id = "live" + i.to_string()
+      ku_chat(c, st, id, i, if i == 1 { ",\"card\":{\"seq\":9,\"card\":{}}" } else { "" })
+      keys.push(ikb_key(st, id))
+    }
+  }
+  mkst_derive(c.db)
+  ikb_run(c, "UPDATE chat SET unread=1,tone='done' WHERE archived=0", [])
+  ikb_must(c.inbox_write(OPS_WS, "u-alice", inbox_held_none(), (Some(ikb_state(keys)), [], []), false) is Ok(_), "seed inbox")
+  let _ = ku_marks_cold(c)
+  ikb_must(c.inbox_state_shown(OPS_WS).kept.length() == keys.length(), "all keys installed")
+  let _ = mkst_flush(c, "seed")
+  ikb_must(mkst_states(c.db) == n * live, "live states installed " + mkst_states(c.db).to_string())
+  let _ = kio_marks(c)
+  (c, s)
+}
+
+fn w169_cold(c : ClientCore, s : sqlite_shell::SqliteShell) -> ClientCore {
+  ikb_must(c.db.flush_soon() is sql::SqlResult::Ok(_), "commit before reopen")
+  let db = batch_ok(store::open_account_db(s.sh, DK_ACCT)).db
+  let st = FileStation::new()
+  let cold = ClientCore::new(OPS_WS, DL_ST, c.rt, db, st.transport(), fn() -> Unit {}, lang=Some(c.lang))
+  let _ = cold.set_db_account_sub("u-alice")
+  cold.attach_station_transport(DL_ST, st.transport(), workspace=OPS_WS)
+  cold.prefs_override = c.prefs_override
+  cold
+}
+
+fn w169_event(name : String) -> wire::Event {
+  let data = match name {
+    "pin" => "{\"session\":\"s-live1\",\"at\":5}"
+    "muted" => "{\"thread\":1,\"muted\":true}"
+    "hidden" => "{\"thread\":1,\"hidden\":true}"
+    _ => "{\"thread\":1,\"n\":9}"
+  }
+  wire::Event::{ id: None, name, data }
+}
+
+fn w169_ask(c : ClientCore) -> Unit {
+  let st = pcs_address(1)
+  ikb_must(c.show_read_asked(st, 2, 100) is sql::SqlResult::Ok(true), "read asked")
+  c.read_recovery.asked.set(rr_thread_key(st, 2), true)
+  c.workspace_marks.changed(st, ["live2"])
+}
+
+fn w169_dirty(c : ClientCore, keys : Array[String]) -> Unit {
+  guard c.inbox_memo.kept.get(OPS_WS) is Some(h) else { panic("no kept memo") }
+  let actual = h.dirty_keys.keys()
+  actual.sort()
+  ikb_must(h.chat_gen == opened_chat_gen(c.db) && actual == keys, "dirty keys " + actual.join(","))
+}
+
+test "w169 detach retains marks until forget and a detached optimistic read restores full marks" {
+  let (c, s) = w169_open(3, 2, 2)
+  let before = kio_marks(c)
+  c.detach_station_transport(pcs_address(2))
+  let start = s.ran.length()
+  let warm = kio_marks(c)
+  ikb_must(s.ran.length() == start && warm == before && warm == ku_marks_cold(c), "detach warm and cold")
+  let _ = c.forget_station_memory([pcs_address(2)])
+  let after = s.ran.length()
+  let _ = kio_marks(c)
+  ikb_must(ikb_count(s, after, views::MARKS_ONE) == 1, "forget drops the station")
+  w169_ask(c)
+  let shown = kio_marks(c)
+  c.detach_station_transport(pcs_address(1))
+  w169_dirty(c, [ikb_key(1, "live2")])
+  let at = s.ran.length()
+  let restored = kio_marks(c)
+  ikb_must(ikb_count(s, at, views::MARKS_MANY) == 0 && ikb_count(s, at, views::sql_marks_kept_by_sessions()) == 0, "undo by key")
+  ikb_must(restored != shown && restored == ku_marks_cold(c), "restored full marks")
+  iku_compare(c, c.inbox_state_shown(OPS_WS), "undo")
+  ikb_must(restored == kio_marks(w169_cold(c, s)), "undo on a fresh core")
+  s.dispose()
+}
+
+test "w169 edits of one live chat keep 200 archived and 19 other live lookups" {
+  let (c, s) = w169_open(2, 100, 10)
+  for name in ["mentioned", "dismiss", "pin", "hidden", "muted"] {
+    iku_apply(c.events, [w169_event(name)])
+    w169_dirty(c, [ikb_key(1, "live1")])
+    let at = s.ran.length()
+    let got = kio_marks(c)
+    ikb_must(ikb_count(s, at, views::sql_marks_kept_by_sessions()) == 0, name + " no archived lookup")
+    ikb_must(got == ku_marks_cold(c), name + " cold parity")
+    ikb_must(got == kio_marks(w169_cold(c, s)), name + " on a fresh core")
+  }
+  c.events.rows_told_clear()
+  ikb_run(c, "UPDATE chat SET unread=0 WHERE station=? AND id='live2'", [base_codec::json_str(pcs_address(1))])
+  c.events.note_untracked_chat_write(1L)
+  c.events.take_rows_told(false)
+  guard c.inbox_memo.kept.get(OPS_WS) is Some(h) else { panic("lost memo") }
+  ikb_must(h.dirty_keys.length() == 110, "unknown write invalidates one station")
+  iku_compare(c, c.inbox_state_shown(OPS_WS), "unknown")
+  s.dispose()
+}
+
+test "w169 a read and an edit in either order tell both inbox keys" {
+  for first in [true, false] {
+    let (c, s) = w169_open(2, 2, 3)
+    let pin = w169_event("pin")
+    iku_apply(c.events, if first { [pin, iku_read(2)] } else { [iku_read(2), pin] })
+    w169_dirty(c, [ikb_key(1, "live1"), ikb_key(1, "live2")])
+    iku_compare(c, c.inbox_state_shown(OPS_WS), "mixed edits")
+    s.dispose()
+  }
+}
+
+fn w169_change(id : String, th : Int, extra : String) -> wire::Event {
+  wire::Event::{ id: None, name: "chat-shared", data: "{\"id\":\"" + id + "\",\"session\":\"s-" + id +
+    "\",\"thread\":" + th.to_string() + ",\"title\":\"Updated " + id + "\",\"lastActiveAt\":9000" + extra + "}" }
+}
+
+test "w169 shared updates keep the exact cold state with or without listed columns" {
+  let (c, s) = ikb_open(effect::Runtime::new())
+  ku_chat(c, 1, "listed", 1, "")
+  ku_chat(c, 1, "plain", 2, "")
+  mkst_derive(c.db)
+  let list = views::RowsMemo::new()
+  let _ = mkst_list(c, list)
+  list.flush_listed(c.db)
+  ku_chat(c, 1, "only", 3, "")
+  let entries = ikb_entries([ikb_key(1, "listed"), ikb_key(1, "only")])
+  let _ = ikb_many(c, entries)
+  let _ = mkst_flush(c, "initial")
+  for extra in ["", ",\"unread\":false", ",\"card\":{\"seq\":8,\"card\":{}}"] {
+    iku_apply(c.events, [w169_change("listed", 1, extra), w169_change("plain", 2, extra), w169_change("only", 3, extra)])
+    let a = mkst_state_of(c.db, "listed")
+    let b = mkst_state_of(c.db, "only")
+    ikb_must(a.contains("Updated listed") && b.contains("Updated only") && mkst_state_of(c.db, "plain") == "null", "states: " + a + " / " + b)
+    ikb_must(mkst_int(c.db, "SELECT count(*) FROM chat_row WHERE whole <> ''") == 2, "both listed")
+    let pairs = base_codec::json_str("[[\"" + pcs_address(1) + "\",\"listed\"],[\"" + pcs_address(1) + "\",\"only\"]]")
+    let prefix = base_codec::json_str(store::LISTED_CHAT_KEY_PREFIX + c.lang + "/")
+    let rows = mt_rows_p(c.db, views::sql_marks_kept_by_keys(), [pairs, prefix])
+    ikb_must(rows.length() == 2, "two hits")
+    for r in rows {
+      ikb_must(sql::col_opt_text(r, 1).is_some() && sql::col_opt_text(r, 2).is_none() && sql::col_opt_text(r, 4).is_none(), "no source record")
+    }
+    let _ = mkst_same(c, entries, "retained")
+    ikb_must(!c.workspace_marks.has_pending_marks_rows(), "no fill on state hit")
+    ikb_run(c, "UPDATE chat_row SET state=NULL WHERE state IS NOT NULL", [])
+    let _ = mkst_same(c, entries, "recomputed")
+    ikb_must(mkst_flush(c, "cold") == 2 && a == mkst_state_of(c.db, "listed") && b == mkst_state_of(c.db, "only"), "cold state bytes")
+  }
+  s.dispose()
+}
+
+// Install the counts, then load a fresh summary so untouched stations hold snapshots.
+fn w169_summary(c : ClientCore) -> String {
+  let marks = base_codec::json_stringify(mis_view(c, true))
+  marks + "\n" + ikb_items_text(c.inbox_kept_items(OPS_WS, c.inbox_state_shown(OPS_WS)))
+}
+
+fn w169_prepare_undo(c : ClientCore) -> Unit {
+  w169_ask(c)
+  ikb_must(c.db.flush_soon() is sql::SqlResult::Ok(_), "commit optimistic read")
+  c.workspace_marks.clear()
+  let _ = w169_summary(c)
+  let _ = mkst_flush(c, "counts")
+  c.workspace_marks.clear()
+  let _ = w169_summary(c)
+  let _ = mkst_flush(c, "snapshot")
+}
+
+test "w169 undo preserves other stations' summary snapshots and kept items" {
+  let (c, s) = w169_open(4, 10, 2)
+  w169_prepare_undo(c)
+  let before = w169_summary(c)
+  ikb_must(cms_count(c.db) == 4, "summary installed")
+  let _ = c.undo_read_asked()
+  w169_dirty(c, [ikb_key(1, "live2")])
+  let at = s.ran.length()
+  let warm = w169_summary(c)
+  ikb_must(ikb_count(s, at, views::MARKS_ONE) == 1 && ikb_count(s, at, views::MARKS_MANY) == 0 &&
+    ikb_count(s, at, views::MARKS_POINTS) == 0 && ikb_count(s, at, views::sql_marks_kept_by_sessions()) == 0, "one station only")
+  c.workspace_marks.clear()
+  c.inbox_memo.kept.clear()
+  ikb_must(warm != before && warm == w169_summary(c), "undo summary and inbox cold parity")
+  ikb_must(warm == w169_summary(w169_cold(c, s)), "undo summary on a fresh core")
+  s.dispose()
+}
+
+// Run this test alone on each revision with W169_BENCH=1. Measure the first evaluation after each event.
+// Both binaries use the same seed. The caller alternates their order and compares the output digests.
+test "w169 benchmark workspace marks" {
+  if ikbn_env("W169_BENCH") == 0 { return }
+  for scene in ["detach", "pin", "state", "undo"] {
+    let (c, s) = w169_open(20, 10, 2)
+    let entries = ikb_entries([ikb_key(1, "live2")])
+    let mut hits = 0
+    if scene == "undo" { w169_prepare_undo(c) }
+    let start = clock_monotonic_us()
+    match scene {
+      "detach" => { for st in 1..<21 { c.detach_station_transport(pcs_address(st)) } }
+      "pin" => iku_apply(c.events, [w169_event("pin")])
+      "state" => iku_apply(c.events, [w169_change("live2", 2, ",\"unread\":false")])
+      _ => {
+        let _ = c.undo_read_asked()
+      }
+    }
+    let change = clock_monotonic_us() - start
+    if scene == "state" {
+      hits = mkst_int(c.db, "SELECT count(*) FROM chat_row WHERE station=? AND id='live2' AND state IS NOT NULL", [base_codec::json_str(pcs_address(1))])
+    }
+    let at = s.ran.length()
+    let t = clock_monotonic_us()
+    let out = match scene {
+      "state" => ikb_many(c, entries).join("\n")
+      "undo" => w169_summary(c)
+      _ => kio_marks(c)
+    }
+    let us = clock_monotonic_us() - t
+    let tally = ikbn_tally(s, at)
+    let many = ikb_count(s, at, views::MARKS_MANY)
+    let sums = ikb_count(s, at, "SELECT m.station,m.ver,m.base")
+    let sessions = ikb_count(s, at, views::sql_marks_kept_by_sessions())
+    let keys = ikb_count(s, at, views::sql_marks_kept_by_keys())
+    let puts = if scene == "state" { mkst_flush(c, "cold state") } else { 0 }
+    ikbn_say("W169 " + scene + " " + us.to_string() + " " + tally.0.to_string() + " " + tally.1.to_string() +
+      " " + many.to_string() + " " + sums.to_string() + " " + sessions.to_string() + " " + keys.to_string() +
+      " " + hits.to_string() + " " + puts.to_string() + " " + change.to_string() + " " + crypto::sha256_hex(out.to_bytes()))
+    s.dispose()
+  }
+}

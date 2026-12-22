@@ -1,0 +1,33 @@
+import "base_codec"
+import "effect"
+
+test "inbox phase two routes shared prompts to joined workspaces and defaults to the first unmuted one" {
+  let (core, _) = pcs_open(effect::Runtime::new(), 1)
+  let prefs = Some(nr_json("{\"experimental\":{\"inbox\":true}}"))
+  let view = nr_json("{\"workspaces\":{\"a\":{\"muted\":true},\"b\":{},\"c\":{}}}")
+  core.lock_pairing_prompts.push(ig_pairing("pair"))
+  let shown = core.apply_inbox_phase2_marks(view, prefs, false)
+  bp_must(base_codec::json_stringify(shown).contains("lock_pair:b:pair"), "primary pairing")
+  bp_must(core.inbox_memo.sys_until.get("lock_pair:b:pair") == Some(9999999999999L), "pairing deadline")
+  let inputs = InboxSystemInputs::{
+    pairing: [nr_json("{\"device\":\"pair\",\"workspaces\":[\"c\"],\"until\":1700000001}")],
+    pending: [nr_json("{\"id\":\"p\",\"workspaces\":[{\"id\":\"a\"},\"c\"],\"expiresAt\":1700000002}")],
+    asks: [nr_json("{\"workspace\":\"a\",\"vault\":\"v\",\"device\":\"d\",\"at\":3}"),
+      nr_json("{\"workspace\":\"gone\",\"vault\":\"w\",\"device\":\"d\",\"at\":4}")],
+  }
+  let keys = fn(ws : String) -> String {
+    let out : Array[String] = []
+    let joined : Map[String, Bool] = Map::new()
+    for id in core.inbox_memo.sys_joined { joined.set(id, true) }
+    for item in core.inbox_system_items(ws, 1700000000000L, joined, ws == core.inbox_memo.sys_primary, shared=Some(inputs)) {
+      out.push(im_str(item, "dismissKey"))
+    }
+    out.join(",")
+  }
+  bp_must(keys("a") == "lock_pending:a:p,vault_ask:a:v:d:3", "muted explicit")
+  bp_must(keys("b") == "vault_ask:b:w:d:4", "unjoined fallback")
+  bp_must(keys("c") == "lock_pair:c:pair,lock_pending:c:p", "explicit pairing and pending")
+  let until = core.inbox_memo.sys_until
+  bp_must(until.length() == 4 && until.get("lock_pair:c:pair") == Some(1700000001000L) &&
+    until.get("lock_pending:a:p") == Some(1700000002000L) && until.get("lock_pending:c:p") == Some(1700000002000L), "exact deadlines")
+}

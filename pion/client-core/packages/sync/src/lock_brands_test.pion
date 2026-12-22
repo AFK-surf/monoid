@@ -19,7 +19,7 @@ test "device_brand: the brand before the app's words, in any language; none for 
   lb_must(device_brand("monoid.zone Android · Pixel") == Some("monoid"), "monoid's beta")
   lb_must(device_brand("still.fail iOS · iPhone") == Some("still.fail"), "still.fail iOS")
   lb_must(device_brand("youdid.wtf 网页版 · Chrome · macOS") == Some("still.fail"), "still.fail's beta, a web page")
-  lb_must(device_brand("still.fail mbui Desktop · Mac") == Some("still.fail"), "an mbui app is still.fail's")
+  lb_must(device_brand("still.fail mbui Desktop · Mac") == Some("still.fail"), "the MoonBit app's devices are still.fail's")
   lb_must(device_brand("monoid Desktop") == Some("monoid"), "no machine said")
   lb_must(device_brand("Chrome · macOS Android").is_none(), "its machine before the app's words")
   lb_must(device_brand("Alice Mac").is_none(), "a name given at approval")

@@ -4,7 +4,7 @@ import "signals"
 
 // A keyed list of a subscription's value as the core changes it (client/core-ts collections.ts: the lists its SPECS
 // key, a chat's `messages` by `seq` and `outgoing`): the core sends what changed of such a list item by item (keyed
-// `put`, `patch`, `drop`, `move` at its path), and the list here takes each the same way, by key, into an mbui
+// `put`, `patch`, `drop`, `move` at its path), and the list here takes each the same way, by key, into an Invar
 // KeyedList (@signals.KeyedList): so what reads one item is told only as that item changes, what reads the order only
 // as an item comes, goes or moves, and nothing walks the list for a change of one item. The subscription's whole
 // value is still kept as before (Sub.value) for what reads it whole; a value that comes whole (its first, one asked
@@ -36,8 +36,8 @@ fn KeyedField::take_whole(self : KeyedField, value : Option[codec::Json]) -> Uni
     }
     _ => []
   }
-  let keys : Array[String] = []
-  let vals : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
+  let keys : Array[String] = Array::with_capacity(items.length())
+  let vals : collections::OrderedMap[String, codec::Json] = collections::ordered_map_with_capacity_str(items.length())
   for item in items {
     let k = self.item_key(item)
     if !collections::ordered_map_contains_mapkey(vals, k) {

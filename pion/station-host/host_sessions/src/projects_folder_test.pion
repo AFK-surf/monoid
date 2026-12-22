@@ -1,0 +1,93 @@
+import "base_codec"
+import "sql_db"
+import "station_store"
+import "station_sys"
+import "host_shim"
+import "readops_core"
+
+// A folder's prompt (projects_folder.pion), twin of `station/test/arc-folders.test.ts`: the same bytes for the same
+// folder, a change told once, a chat's folder read from its home chat else the first thread it joined.
+
+let FOLDER_VECTOR : String = "This chat belongs to the folder \"A & <b> \"q\"\". Follow its context and instructions below (priority: current user turn > preset instructions > folder instructions > global MEMORY.md):\n<folder-instructions name=\"A &amp; &lt;b&gt; &quot;q&quot;\">\nUse pnpm.\nNever push.\nReferences:\n- https://example.com/spec\n- AFK-surf/monoid\n</folder-instructions>"
+
+test "a folder's prompt: none with no note and no refs, Node's bytes otherwise" {
+  debug_assert(folder_instructions("p", "", []) == "", "no note, no refs")
+  debug_assert(folder_instructions("", "note", ["r"]) == "", "no folder")
+  debug_assert(folder_attr("a&\"<>") == "a&amp;&quot;&lt;&gt;", "attribute escaped")
+  let got = folder_instructions("A & <b> \"q\"", "Use pnpm.\nNever push.", ["https://example.com/spec", "AFK-surf/monoid"])
+  debug_assert(got == FOLDER_VECTOR, got)
+  debug_assert(folder_instructions("Ops", "", ["r1"]) == "This chat belongs to the folder \"Ops\". Follow its context and instructions below (priority: current user turn > preset instructions > folder instructions > global MEMORY.md):\n<folder-instructions name=\"Ops\">\nReferences:\n- r1\n</folder-instructions>", "refs alone")
+  debug_assert(folder_block("") == "" && folder_block("x") == "\n\nx", "block")
+}
+
+test "a chat opened with a project named is kept there from agents; a preset's default or none is not" {
+  let named = base_codec::json_obj([("project", base_codec::json_str("Ops"))])
+  debug_assert(opener_locks_project(named, Some("Ops")), "named")
+  debug_assert(!opener_locks_project(base_codec::json_obj([]), Some("Ops")), "a preset's default")
+  debug_assert(!opener_locks_project(base_codec::json_obj([("project", base_codec::json_null())]), None), "none")
+  debug_assert(!opener_locks_project(base_codec::json_obj([("project", base_codec::json_str(" "))]), Some("")), "blank")
+}
+
+// Twin of arc-folders.test.ts' "a chat's project_rev".
+test "a chat's project_rev: one more each time its project is written, by one chat or many, none for the same again; said as projectRev" (w : World) {
+  station_sys::set_world(w)
+  let (dir, db, events) = refusal_rig("projects-rev")
+  let home = dir + "/agent"
+  let rev_of = fn(r : host_http::Reply) -> (Int, Bool) {
+    if r.status != 200 { panic("status " + r.status.to_string() + " " + r.body) }
+    let j = match base_codec::json_parse(r.body) { Ok(j) => j; Err(_) => panic("not JSON: " + r.body) }
+    let t = base_codec::json_get(j, "thread").unwrap_or(base_codec::Json::Null)
+    let rev = match base_codec::json_get(t, "projectRev") { Some(base_codec::Json::Num(n, _)) => n.to_int(); None => 0; _ => panic("projectRev: " + r.body) }
+    let changed = match base_codec::json_get(j, "changed") { Some(base_codec::Json::Bool(b)) => b; _ => panic("changed: " + r.body) }
+    (rev, changed)
+  }
+  let put = fn(project : String) -> (Int, Bool) { rev_of(classify_thread(db, events, home, "w1", "7", "{\"project\":\"" + project + "\"}", 1000L)) }
+  if put("A") != (1, true) { panic("A") }
+  if put("B") != (2, true) { panic("B") }
+  if put("B") != (2, false) { panic("the same again: as it was") }
+  let batch = batch_classify_route(db, events, home, "w1", "{\"items\":[{\"thread\":7,\"project\":\"C\"}]}", 1000L)
+  if batch.status != 200 { panic("batch " + batch.body) }
+  if !batch.body.contains("{\"thread\":7,\"ok\":true,\"changed\":true,\"projectRev\":3}") { panic("batch result " + batch.body) }
+  let again = batch_classify_route(db, events, home, "w1", "{\"items\":[{\"thread\":7,\"project\":\"C\"}]}", 1000L)
+  if !again.body.contains("{\"thread\":7,\"ok\":true,\"changed\":false,\"projectRev\":3}") { panic("batch again " + again.body) }
+  if rev_of(classify_thread(db, events, home, "w1", "7", "{\"project\":\"C\"}", 1000L)) != (3, false) { panic("C by the batch") }
+  if put("A") != (4, true) { panic("A again") }
+  // (said in the reader's thread too)
+  let row = match db.first("SELECT * FROM threads WHERE id = 7", []) { Ok(Some(r)) => r; _ => panic("row") }
+  if !base_codec::json_stringify(readops_core::thread_json(row)).contains("\"projectRev\":4") { panic("thread_json") }
+}
+
+// Check the indexed legacy queries used by the Node store. No agent reads them.
+fn session_folder(db : sql_db::Db, key : String) -> String {
+  let k = [base_codec::json_str(key)]
+  let home = match db.first("SELECT project FROM threads WHERE home = COALESCE((SELECT NULLIF(conv, '') FROM sessions WHERE key = ?1), ?1) ORDER BY id LIMIT 1", k) {
+    Ok(r) => r
+    Err(_) => return ""
+  }
+  let row = match home {
+    Some(r) => Some(r)
+    None => match db.first("SELECT t.project AS project FROM thread_sessions ts JOIN threads t ON t.id = ts.thread WHERE ts.session = ?1 ORDER BY ts.rowid LIMIT 1", k) {
+      Ok(r) => r
+      Err(_) => None
+    }
+  }
+  match row {
+    Some(r) => match sql_db::row_val(r, "project") { Str(p) => p; _ => "" }
+    None => ""
+  }
+}
+
+test "legacy project lookup by home or earliest thread does not supply launch instructions" (w : World) {
+  station_sys::set_world(w)
+  let dir = station_sys::tmpdir() + "/host-sessions-folder-" + host_shim::pid().to_string()
+  let _ = station_sys::mkdir_p(dir + "/agent")
+  let db = match sql_db::Db::create(dir + "/s.db") { Ok(d) => d; Err(e) => panic(e.message) }
+  debug_assert(station_store::init_schema(db, 1).is_ok(), "schema")
+  debug_assert(db.run("INSERT INTO threads(id,surface,channel,thread_ts,created_at,home,project) VALUES(1,'slack:c','C','1',1,NULL,'Ops'),(2,'slack:c','C','2',1,NULL,'Docs'),(3,'chat','CHAT','3',1,'chat:c-1','Docs')", []).is_ok(), "threads")
+  debug_assert(db.run("INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(1,'slack:s','c',1),(2,'slack:s','c',2),(3,'chat:c-1','chat',1)", []).is_ok(), "members")
+  debug_assert(session_folder(db, "slack:s") == "Ops", "the first thread it joined")
+  debug_assert(session_folder(db, "chat:c-1") == "Docs", "its home chat")
+  debug_assert(session_folder(db, "none") == "", "none")
+  debug_assert(initial_folder_instructions(db, "slack:s", "ws").is_none(), "no personal launch binding")
+  db.close()
+}

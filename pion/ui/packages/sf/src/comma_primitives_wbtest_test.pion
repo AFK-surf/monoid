@@ -1,0 +1,509 @@
+import "comma_tokens"
+import "comma_ui"
+import "collections"
+import "signals"
+import "ui"
+import "view"
+
+///|
+fn primitive_scene(comma : Bool, look : Look, build : (view::View) -> Unit) -> ui::Tester {
+  let t = ui::Tester::new(fn(_) { }, w=600.0, h=400.0, platform=0)
+  t.check_looks(false)
+  ui::set_view_app(fn(root) {
+    set_comma_look(comma)
+    look_lent(root, look)
+    root.padding(.Is((24.0, 48.0, 24.0, 24.0))) |> ignore
+    build(root)
+  }, theme=ui_theme_now)
+  t.draw()
+  t.run_for(ui::move_most_ms)
+  t
+}
+
+///|
+test "primitive skins: the switch follows the page size, handles the keyboard and skips a disabled switch" {
+  for comma in [false, true] {
+    for look in [Look::Wide, Look::Narrow] {
+      for initial in [false,true] {
+        let on = signals::signal(initial)
+        let t = primitive_scene(comma, look, fn(root) {
+          switch_node(root, fn() { on.get() }, fn(v) { on.set(v) }, fn() { "Enable" })
+          switch_node(root, fn() { false }, fn(_) { panic("disabled switch changed") }, fn() { "Locked" }, disabled=fn() { true })
+        })
+        let (w, h) = if comma { if look is Look::Wide { (36.0, 20.0) } else { (44.0, 24.0) } } else { switch_size(look) }
+        if !collections::arr_iter(t.boxes_held()).any(fn(n) { n.w == w && n.h == h && n.radius > 0.0 }) { panic("missing switch track") }
+        t.key(ui::key_tab)
+        t.frame()
+        if initial { t.enter() } else { t.key(ui::key_space) }
+        t.run_shown(ui::move_most_ms)
+        if on.get() == initial || !t.get(.Switch, label="Locked").disabled { panic("switch input state") }
+        if comma && !t.drawn_glass().is_empty() { panic("switch drew glass") }
+        t.dispose()
+      }
+    }
+  }
+  set_comma_look(false)
+}
+
+///|
+test "primitive skins: stops expose an adjustable slider with optimistic selection, Comma's naming the level it is at" {
+  for comma in [false, true] {
+    let state = Stops::new()
+    let picks : Array[Int] = []
+    let t = primitive_scene(comma, Look::Narrow, fn(root) {
+      stops_node(root, fn() { ["Low", "Medium", "High"] }, fn() { 0 }, state, said="Effort", on_pick=fn(i) { picks.push(i) }) |> ignore
+    })
+    let slider = t.get(.Slider, label="Effort")
+    if comma {
+      if t.rect_of("Low") is None { panic("the level it is at not named") }
+      let (x, y, w, h) = slider.rect
+      t.tap(x + w - 2.0, y + h / 2.0)
+      t.run_for(ui::move_most_ms)
+      if picks.length() == 0 || picks[picks.length() - 1] != 2 { panic("a press at its end did not pick the last level: \{picks.length()}") }
+      if t.rect_of("High") is None { panic("the level picked not named") }
+      if !t.drawn_glass().is_empty() { panic("Comma's stops drew glass") }
+    }
+    t.dispose()
+  }
+  set_comma_look(false)
+}
+
+///|
+test "primitive skins: Comma's stops hold seven long levels in a narrow row, a dot each, none over another nor past it, and follow their number" {
+  let n = signals::signal(7)
+  let all = ["Low", "Medium", "High", "Extra high", "Max", "Ultra", "Persistent"]
+  let labels = fn() { if n.get() == 7 { all } else { ["Low", "Medium", "High"] } }
+  let state = Stops::new()
+  let at = signals::signal(6)
+  let t = primitive_scene(true, Look::Narrow, fn(root) {
+    root.box(fn(row) {
+      row.width(.Is(Some(270.0))).row(.Is(true)).clips(.Is(true)) |> ignore
+      stops_node(row, labels, fn() { at.get() }, state, said="Effort", on_pick=fn(i) { at.set(i) }) |> ignore
+    }) |> ignore
+  })
+  let row_end = 24.0 + 270.0
+  let check = fn(name : String, most : Double) {
+    let slider = t.get(.Slider, label="Effort")
+    match slider.range {
+      Some((_, _, hi)) => if hi != most { panic("\{name}: slider's last level \{hi}, want \{most}") }
+      None => panic("\{name}: slider says no range")
+    }
+    let (sx, sy, sw, sh) = slider.rect
+    let dots = collections::arr_filter(t.drawn(), fn(d) { d.w == comma_ui::slider_stop_dot && d.h == comma_ui::slider_stop_dot && d.y >= sy && d.y + d.h <= sy + sh })
+    if dots.length().to_double() != most + 1.0 { panic("\{name}: \{dots.length()} level dots, want \{most + 1.0}") }
+    match t.rect_of(name) {
+      Some((x, _, w, _)) => {
+        if x < sx + sw { panic("\{name}: named over the slider (\{x} < \{sx + sw})") }
+        if x + w > row_end + 0.01 { panic("\{name}: past the row's end (\{x + w} > \{row_end})") }
+      }
+      None => panic("\{name}: the level it is at not named")
+    }
+  }
+  check("Persistent", 6.0)
+  let slider_w = t.get(.Slider, label="Effort").rect.2
+  at.set(3)
+  t.run_for(ui::move_most_ms)
+  check("Extra high", 6.0)
+  if t.get(.Slider, label="Effort").rect.2 != slider_w { panic("the slider moved as the level's name changed") }
+  n.set(3)
+  at.set(1)
+  t.run_for(ui::move_most_ms)
+  check("Medium", 2.0)
+  n.set(7)
+  t.run_for(ui::move_most_ms)
+  check("Medium", 6.0)
+  t.dispose()
+  set_comma_look(false)
+}
+
+///|
+test "primitive skins: value reader and hue sliders use the round Comma handle during a drag" {
+  for comma in [false, true] {
+    for dark in [false,true] {
+      for kind in ["value","reader","hue"] {
+        let value = signals::signal(32.0)
+        let commits : Array[Double] = []
+        let t = primitive_scene(comma, Look::Narrow, fn(root) {
+          set_dark(Some(dark))
+          match kind {
+            "reader" => slider_node(root, fn() { kind }, fn() { value.get() }, 0.0, 100.0, 1.0, fn() { reader_paper("white") }, fn(v) { value.set(v) }, fn(v) { commits.push(v) })
+            "hue" => hue_slider_node(root, fn() { value.get().to_int() }, fn() { kind }, fn(v) { value.set(v.to_double()) })
+            _ => value_slider_node(root, fn() { kind }, fn() { value.get() }, fn(v) { value.set(v) }, on_commit=fn(v) { commits.push(v) }) |> ignore
+          }
+        })
+        let (x,y,w,h) = t.get(.Slider, label=kind).rect
+        t.press_at(x+w*0.75,y+h/2.0)
+        t.run_for(slider_held_ms)
+        if comma && (!t.drawn_glass().is_empty() || !collections::arr_iter(t.boxes_held()).any(fn(n) { n.w == 20.0 && n.h == 20.0 && n.radius >= 10.0 })) { panic("missing solid round handle in " + kind) }
+        if comma {
+          let colors = comma_ui::colors()
+          let accent = if kind == "reader" { reader_paper("white").accent } else { theme().p.accent }
+          let (bg, border) = if kind == "hue" {
+            let tone = custom_tone(value.get().to_int())
+            (if dark { tone.dark } else { tone.light }, colors.fg_white)
+          } else if dark { (accent, colors.slider_handle_border) } else { (colors.slider_handle_bg, accent) }
+          let handles = collections::arr_filter(collections::opt_unwrap(ui::view_tree()).drawn(), fn(d) { d.w == 20.0 && d.h == 20.0 && d.edge.0 == 2.0 })
+          if theme().dark != dark || handles.length() != 1 || handles[0].ground != bg || handles[0].edge.1 != border { panic("incorrect painted handle colors in " + kind) }
+        }
+        if kind == "value" && t.words().is_empty() { panic("missing value bubble") }
+        t.release(x+w*0.75,y+h/2.0)
+        t.run_for(slider_past_ms)
+        if value.get() <= 32.0 || (kind != "hue" && commits != [value.get()]) { panic("slider did not commit in " + kind) }
+      }
+    }
+  }
+  set_dark(None)
+  set_comma_look(false)
+}
+
+///|
+test "primitive skins: a toast reads and invokes its action once" {
+  for comma in [false,true] {
+    let label = signals::signal("Undo")
+    let calls : Array[String] = []
+    let t = primitive_scene(comma, Look::Narrow, fn(root) {
+      toaster_node(root, fn() { [toast("archive","Archived",action=label.get())] }, fn(_) { 60000.0 }, fn() { 16.0 }, fn(id) { calls.push(id) }, fn(_) { }, key="primitive-toast") |> ignore
+    })
+    let button = t.get(.Button,label="Undo")
+    if comma {
+      label.set("撤销")
+      t.run_for(ui::move_most_ms)
+      let renamed = t.get(.Button,label="撤销")
+      if renamed.id != button.id || t.query(.Button,label="Undo") is Some(_) || !collections::arr_iter(t.words()).any(fn(word) { word.0 == "撤销" }) {
+        panic("toast action did not update its text and accessible name in place")
+      }
+    }
+    let (x,y,w,h) = t.get(.Button,label=label.get()).rect
+    if comma && !t.drawn_glass().is_empty() { panic("toast drew glass") }
+    t.tap(x+w/2.0,y+h/2.0)
+    t.run_for(ui::move_most_ms)
+    if calls != ["archive"] { panic("toast action was not delivered once") }
+  }
+  set_comma_look(false)
+}
+
+///|
+test "Comma floating controls and popovers draw flat surfaces" {
+  let cases : Array[(String, (view::View) -> Unit)] = [
+    ("panel", fn(b) { panel_surface_decorate(b) |> ignore }),
+    ("drawer", fn(b) { drawer_surface_decorate(b) |> ignore }),
+  ]
+  for item in cases {
+    let (name, make) = item
+    let t = primitive_scene(true, Look::Narrow, fn(root) {
+      root.box(fn(b) { b.width(.Is(Some(400.0))).height(.Is(Some(100.0))) |> ignore; make(b) }) |> ignore
+    })
+    if t.drawn_rects().is_empty() || !t.drawn_glass().is_empty() { panic("missing flat surface: " + name) }
+  }
+  let menu = primitive_scene(true, Look::Wide, fn(root) {
+    let anchor = root.box(fn(v) { v.width(.Is(Some(80.0))).height(.Is(Some(36.0))) |> ignore })
+    root.box(fn(layer) {
+      layer.over(.Is(true)) |> ignore
+      menu_node(layer, fn() { true }, fn(_) { anchor }, fn() { [Some(menu_item_of("Copy Link", fn() { }))] },
+        "", view::Along::Start, panel_offset, false, false, fn(_) { }, fn() { })
+    }) |> ignore
+  })
+  menu.run_for(400.0)
+  if menu.rect_of("Copy Link") is None || !menu.drawn_glass().is_empty() { panic("expected a visible flat menu") }
+  let offers = offers_window_tester(3, true, false, comma=true)
+  offers.t.run_for(400.0)
+  if !offers.open.get() || !offers.t.drawn_glass().is_empty() { panic("expected visible flat completions") }
+  set_comma_look(false)
+  set_dark(None)
+}
+
+///|
+test "Comma quiet cards use the card ground and half-point outline" {
+  for style in [quiet_card_style_now, dialog_facts_popover_card, ask_line_ground] {
+    let t = primitive_scene(true, Look::Narrow, fn(root) {
+      root.box(fn(b) { style_node(b, style); b.width(.Is(Some(180.0))).height(.Is(Some(60.0))) |> ignore }) |> ignore
+    })
+    let tree = collections::opt_unwrap(ui::view_tree())
+    if !collections::arr_iter(tree.drawn()).any(fn(d) {
+      d.w == 180.0 && d.h == 60.0 && d.ground == ui::tree_theme().color(.Card) && d.edge.0 == 0.5
+    }) { panic("expected an outlined quiet card") }
+    t.draw()
+  }
+  set_comma_look(false)
+}
+
+///|
+test "Comma dock keeps its base and the search field keeps its own rim" {
+  let saved = comma_look_now()
+  let k = signals::signal(0.0)
+  let active = signals::signal(true)
+  let base = 0xF5F5F6FFL
+  let solid = 0xFFFFFFFFL
+  let rim = 0xB8B8BAFFL
+  let t = primitive_scene(true, Look::Wide, fn(root) {
+    root.box(fn(b) {
+      b.width(.Is(Some(240.0))).height(.Is(Some(180.0))) |> ignore
+      drawer_surface_decorate(b, base_ground=fn() { base }, solid=fn() { solid }, strength=fn() { k.get() }, active=fn() { active.get() }, with_edge=false) |> ignore
+    }) |> ignore
+    root.box(fn(b) {
+      b.width(.Is(Some(140.0))).height(.Is(Some(32.0))).ground(.Is(base)).edge(.Is((0.5, rim))) |> ignore
+      search_capsule_decorate(b, active=fn() { k.get() > 0.0 }) |> ignore
+    }) |> ignore
+  })
+  for state in [(0.0, true, base), (0.4, true, mix(solid, 0.4, base)), (1.0, true, solid), (1.0, false, base)] {
+    let (level, on, color) = state
+    k.set(level)
+    active.set(on)
+    t.frame()
+    let drawn = collections::opt_unwrap(ui::view_tree()).drawn()
+    let dock = collections::opt_unwrap(collections::arr_iter(drawn).find_first(fn(d) { d.w == 240.0 && d.h == 180.0 }))
+    let field = collections::opt_unwrap(collections::arr_iter(drawn).find_first(fn(d) { d.w == 140.0 && d.h == 32.0 }))
+    if dock.ground != color || dock.edge.0 != 0.0 || dock.edge.1 != 0L { panic("unexpected dock fill or edge at \{level}") }
+    if (dock.shadow.0 > 0.0) != (on && level > 0.0) || !t.drawn_glass().is_empty() { panic("unexpected dock shadow or glass") }
+    if field.ground != base || field.edge != (0.5, rim) { panic("search capsule changed the field surface") }
+  }
+  set_comma_look(saved)
+}
+
+///|
+test "a mounted Comma field and filter chip follow repeated look changes" {
+  let saved = comma_look_now()
+  let t = primitive_scene(true, Look::Wide, fn(root) {
+    input_node(root, ui::Field::new(), solid=true) |> ignore
+    filter_toggle_chip_node(root, fn() { "Active" }, fn() { true }, fn() { }) |> ignore
+  })
+  let tree = collections::opt_unwrap(ui::view_tree())
+  let held = tree.bindings_held()
+  for comma in [true, false, true, false, true] {
+    set_comma_look(comma)
+    t.run_for(ui::move_most_ms)
+    let drawn = tree.drawn()
+    let field = collections::opt_unwrap(collections::arr_iter(drawn).find_first(fn(d) { d.w > 124.0 && d.edge.0 > 0.0 }))
+    if (field.shadow.0 > 0.0) != comma { panic("stale field shadow") }
+    let chip = collections::opt_unwrap(collections::arr_iter(drawn).find_first(fn(d) { d.w <= 124.0 && d.edge.0 > 0.0 }))
+    let p = theme().p
+    let edge = if comma { (comma_control_edge_w, p.line_strong) } else { (control_edge_w, alpha(p.accent, 0.35)) }
+    if chip.edge != edge || (chip.radius == comma_menu_row_corner) != comma { panic("stale filter chip") }
+    if comma && tree.bindings_held() != held { panic("look change added bindings") }
+  }
+  t.dispose()
+  set_comma_look(saved)
+}
+
+///|
+test "tab_strip_node clears the mounted Comma pill on every return to Apple" {
+  let saved = comma_look_now()
+  let t = primitive_scene(true, .Wide, fn(root) {
+    root.row(.Is(true)) |> ignore
+    tab_strip_node(root, TabStripSpec::{
+      group_label: fn() { "Tabs" },
+      more_label: fn() { "More" },
+      tabs: fn() { ["A", "B"] },
+      front: fn() { "A" },
+      names: fn(k) { (k, "Close " + k) },
+      mark: fn(_, _, _) { },
+      on_select: fn(_) { },
+      on_close: fn(_) { },
+      on_move: fn(_, _) { },
+      on_menu: fn(_, _, _) { },
+      on_overflow: fn(_) { },
+      tips: TipLayer::new(fn() { Option::None }),
+      strip_h: 44.0,
+      panel_w: fn() { Some(552.0) },
+      words_front: toggle_chip_words,
+      words_lit: toggle_chip_words,
+      words_rest: toggle_chip_words,
+    })
+  })
+  let tree = collections::opt_unwrap(ui::view_tree())
+  let pill = collections::opt_unwrap(collections::arr_iter(tree.drawn()).find_first(fn(d) { d.radius == comma_tab_corner && d.edge.0 == comma_control_edge_w && d.shadow.0 > 0.0 }))
+  for comma in [true, false, true, false] {
+    set_comma_look(comma)
+    t.run_for(ui::move_most_ms)
+    let d = collections::opt_unwrap(collections::arr_iter(tree.drawn()).find_first(fn(v) { v.id == pill.id }))
+    if comma {
+      if d.ground != theme().p.raised || d.edge != pill.edge || d.shadow != pill.shadow { panic("missing Comma tab decoration") }
+    } else if d.ground != ui::tree_theme().color(.Selected) || d.edge != (0.0, 0L) || d.shadow != (0.0, 0.0, 0L) {
+      panic("stale Comma tab decoration")
+    }
+  }
+  t.dispose()
+  set_comma_look(saved)
+}
+
+///|
+test "seg_node follows unequal columns at fixed width and after font scaling, then rests" {
+  let saved = comma_look_now()
+  let labels = signals::signal(["A", "Preview"])
+  let t = primitive_scene(true, .Wide, fn(root) {
+    seg_node(root, fn() { labels.get() }, fn() { 1 }, fn(_) { }, each_own=true) |> ignore
+  })
+  let check = fn() {
+    t.draw()
+    for _i in 0..<12 {
+      if !t.frame_as_host() { break }
+    }
+    if t.frame_requested() { panic("segmented control still requests frames") }
+    let (x, y, w, h) = seg_shown(t, .Radio)[1].rect
+    if !collections::arr_iter(t.drawn_rects()).any(fn(r) {
+      r.4 == theme().p.raised && (r.0 - x).abs() < 0.01 && (r.1 - y).abs() < 0.01 && (r.2 - w).abs() < 0.01 && (r.3 - h).abs() < 0.01
+    }) { panic("indicator missed its option") }
+    x
+  }
+  let before = check()
+  let width = seg_shown(t, .RadioGroup)[0].rect.2
+  labels.set(["Preview", "A"])
+  let swapped = check()
+  if swapped <= before || seg_shown(t, .RadioGroup)[0].rect.2 != width { panic("columns did not swap at fixed width") }
+  t.set_font_scale(2.0)
+  if check() <= swapped { panic("font scale did not widen the first column") }
+  t.dispose()
+  set_comma_look(saved)
+}
+
+///|
+test "send_button_node follows Comma ground and arrow ink when ready, hovered and disabled" {
+  let saved = comma_look_now()
+  let ready = signals::signal(true)
+  let t = primitive_scene(true, .Wide, fn(root) {
+    send_button_node(root, fn() { "Send" }, fn() { ready.get() }, fn() { false }, fn() { }) |> ignore
+  })
+  let tree = collections::opt_unwrap(ui::view_tree())
+  let check = fn(able : Double, lit : Double) {
+    t.run_for(ui::move_most_ms)
+    let p = theme().p
+    let bg = comma_ui::send_button_ground(able, lit, primary=p.primary, primary_hover=p.primary_hover, disabled_bg=p.chip)
+    let ink = comma_ui::send_button_ink(able, active_ink=p.on_primary, disabled_ink=p.subtle)
+    if send_drawn_ground(t) != bg { panic("wrong send ground") }
+    let arrow = collections::opt_unwrap(collections::arr_iter(tree.drawn()).find_first(fn(d) { tree.drawn_name(d.id) == "/icon/arrow-up/" }))
+    if arrow.tint != ink { panic("wrong send ink") }
+  }
+  check(1.0, 0.0)
+  let (x, y, w, h) = t.get(.Button, label="Send").rect
+  t.move_to(x + w / 2.0, y + h / 2.0)
+  check(1.0, 1.0)
+  ready.set(false)
+  check(0.0, 0.0)
+  t.dispose()
+  set_comma_look(saved)
+}
+
+///|
+test "Comma palettes keep each RGBA value and follow the shared colors" {
+  let light = comma_light_palette
+  let light_tokens = comma_tokens::light
+  if light.bg != 0xFFFFFFFFL || light.bg != light_tokens.bg_primary { panic("light.bg") }
+  if light.canvas != 0xFFFFFFFFL || light.canvas != light_tokens.bg_popup_primary { panic("light.canvas") }
+  if light.raised != 0xFFFFFFFFL || light.raised != light_tokens.bg_popup_secondary { panic("light.raised") }
+  if light.sidebar != 0xF5F5F6FFL || light.sidebar != light_tokens.bg_window { panic("light.sidebar") }
+  if light.list != 0xF5F5F6FFL || light.list != light_tokens.bg_tertiary { panic("light.list") }
+  if light.text != 0x1A1B1DFFL || light.text != light_tokens.text_primary { panic("light.text") }
+  if light.muted != 0x494C50FFL || light.muted != light_tokens.text_secondary { panic("light.muted") }
+  if light.subtle != 0x5B5E62FFL || light.subtle != light_tokens.text_tertiary { panic("light.subtle") }
+  if light.line != 0xDFE0E2FFL || light.line != light_tokens.border_primary { panic("light.line") }
+  if light.line_strong != 0xB6B8BBFFL || light.line_strong != light_tokens.border_menu_primary { panic("light.line_strong") }
+  if light.hover != 0x1A1B1D0FL { panic("light.hover") }
+  if light.selected != 0xE8E9EBFFL { panic("light.selected") }
+  if light.paper != 0xFAFAFAFFL || light.paper != light_tokens.bg_secondary { panic("light.paper") }
+  if light.accent != 0x205BFFFFL || light.accent != light_tokens.bg_brand_solid { panic("light.accent") }
+  if light.accent_text != 0x092FC0FFL || light.accent_text != light_tokens.text_brand_tertiary { panic("light.accent_text") }
+  if light.accent_bg != 0x092FC02EL { panic("light.accent_bg") }
+  if light.green != 0x079455FFL || light.green != light_tokens.text_success_primary { panic("light.green") }
+  if light.green_ink != 0x067647FFL || light.green_ink != light_tokens.utility_success_700 { panic("light.green_ink") }
+  if light.warn_ink != 0xB54708FFL || light.warn_ink != light_tokens.utility_warning_700 { panic("light.warn_ink") }
+  if light.red != 0xCE2518FFL { panic("light.red") }
+  if light.red_bg != 0xD92D202EL { panic("light.red_bg") }
+  if light.green_bg != 0x0676472EL { panic("light.green_bg") }
+  if light.blue_bg != 0x092FC02EL { panic("light.blue_bg") }
+  if light.amber_bg != 0xB547082EL { panic("light.amber_bg") }
+  if light.neutral_bg != 0x1A1B1D13L { panic("light.neutral_bg") }
+  if light.secondary_bg != 0x1A1B1D17L { panic("light.secondary_bg") }
+  if light.overlay != 0x11121466L { panic("light.overlay") }
+  if light.shadow != 0x1018281AL { panic("light.shadow") }
+  if light.primary != 0x205BFFFFL || light.primary != light_tokens.button_primary_bg { panic("light.primary") }
+  if light.primary_hover != 0x1040F2FFL || light.primary_hover != light_tokens.button_primary_bg_hover { panic("light.primary_hover") }
+  if light.on_primary != 0xFFFFFFFFL || light.on_primary != light_tokens.button_primary_fg { panic("light.on_primary") }
+  if light.card != 0xF5F5F6FFL || light.card != light_tokens.bg_tertiary { panic("light.card") }
+  if light.card2 != 0xF1F1F2FFL || light.card2 != light_tokens.bg_quaternary { panic("light.card2") }
+  if light.chip != 0xE8E9EBFFL { panic("light.chip") }
+  if light.blue != 0x3B7CFFFFL || light.blue != light_tokens.markdown_text_link { panic("light.blue") }
+  if light.code_ink != 0x1A1B1DFFL || light.code_ink != light_tokens.text_primary { panic("light.code_ink") }
+  if light.code_ground != 0xF5F5F6FFL || light.code_ground != light_tokens.bg_tertiary { panic("light.code_ground") }
+  if light.online != 0x45B164FFL { panic("light.online") }
+  let dark = comma_dark_palette
+  let dark_tokens = comma_tokens::dark
+  if dark.bg != 0x0E0F11FFL || dark.bg != dark_tokens.bg_primary { panic("dark.bg") }
+  if dark.canvas != 0x18191BFFL || dark.canvas != dark_tokens.bg_popup_primary { panic("dark.canvas") }
+  if dark.raised != 0x26282BFFL || dark.raised != dark_tokens.bg_popup_secondary { panic("dark.raised") }
+  if dark.sidebar != 0x18191BFFL || dark.sidebar != dark_tokens.bg_secondary { panic("dark.sidebar") }
+  if dark.list != 0x18191BFFL || dark.list != dark_tokens.bg_secondary { panic("dark.list") }
+  if dark.text != 0xF6F6F7FFL || dark.text != dark_tokens.text_primary { panic("dark.text") }
+  if dark.muted != 0xD0D1D3FFL || dark.muted != dark_tokens.text_secondary { panic("dark.muted") }
+  if dark.subtle != 0xA3A5A9FFL || dark.subtle != dark_tokens.text_tertiary { panic("dark.subtle") }
+  if dark.line != 0x333538FFL || dark.line != dark_tokens.border_primary { panic("dark.line") }
+  if dark.line_strong != 0x53565AFFL || dark.line_strong != dark_tokens.border_menu_primary { panic("dark.line_strong") }
+  if dark.hover != 0xFFFFFF14L { panic("dark.hover") }
+  if dark.selected != 0x26282BFFL { panic("dark.selected") }
+  if dark.paper != 0x18191BFFL || dark.paper != dark_tokens.bg_secondary { panic("dark.paper") }
+  if dark.accent != 0x3B7CFFFFL || dark.accent != dark_tokens.bg_brand_solid { panic("dark.accent") }
+  if dark.accent_text != 0x8CBFFFFFL { panic("dark.accent_text") }
+  if dark.accent_bg != 0x8CBFFF29L { panic("dark.accent_bg") }
+  if dark.green != 0x47CD89FFL || dark.green != dark_tokens.text_success_primary { panic("dark.green") }
+  if dark.green_ink != 0x47CD89FFL || dark.green_ink != dark_tokens.text_success_primary { panic("dark.green_ink") }
+  if dark.warn_ink != 0xFDB022FFL || dark.warn_ink != dark_tokens.text_warning_primary { panic("dark.warn_ink") }
+  if dark.red != 0xF97066FFL || dark.red != dark_tokens.text_error_primary { panic("dark.red") }
+  if dark.red_bg != 0xF9706629L { panic("dark.red_bg") }
+  if dark.green_bg != 0x47CD8929L { panic("dark.green_bg") }
+  if dark.blue_bg != 0x8CBFFF29L { panic("dark.blue_bg") }
+  if dark.amber_bg != 0xFDB02229L { panic("dark.amber_bg") }
+  if dark.neutral_bg != 0xF6F6F718L { panic("dark.neutral_bg") }
+  if dark.secondary_bg != 0xF6F6F71EL { panic("dark.secondary_bg") }
+  if dark.overlay != 0x00000099L { panic("dark.overlay") }
+  if dark.shadow != 0x0000007AL { panic("dark.shadow") }
+  if dark.primary != 0x205BFFFFL || dark.primary != dark_tokens.button_primary_bg { panic("dark.primary") }
+  if dark.primary_hover != 0x1040F2FFL || dark.primary_hover != dark_tokens.button_primary_bg_hover { panic("dark.primary_hover") }
+  if dark.on_primary != 0xFFFFFFFFL || dark.on_primary != dark_tokens.button_primary_fg { panic("dark.on_primary") }
+  if dark.card != 0x18191BFFL || dark.card != dark_tokens.bg_secondary { panic("dark.card") }
+  if dark.card2 != 0x26282BFFL || dark.card2 != dark_tokens.bg_tertiary { panic("dark.card2") }
+  if dark.chip != 0x333538FFL { panic("dark.chip") }
+  if dark.blue != 0x619EFFFFL || dark.blue != dark_tokens.markdown_text_link { panic("dark.blue") }
+  if dark.code_ink != 0xF6F6F7FFL || dark.code_ink != dark_tokens.text_primary { panic("dark.code_ink") }
+  if dark.code_ground != 0x18191BFFL || dark.code_ground != dark_tokens.bg_secondary { panic("dark.code_ground") }
+  if dark.online != 0x45B164FFL { panic("dark.online") }
+}
+
+///|
+test "Comma tips use the same dark ground in both themes" {
+  let previous = comma_look_now()
+  let previous_dark = dark_set.untracked()
+  set_comma_look(true)
+  for dark in [false, true] {
+    set_dark(Some(dark))
+    let expected = if dark { comma_tokens::dark.tooltip_bg } else { comma_tokens::light.tooltip_bg }
+    if theme().dark != dark || tip_ground() != expected || tip_ground() != 0x26282BFFL { panic("tooltip ground") }
+  }
+  set_dark(previous_dark)
+  set_comma_look(previous)
+}
+
+///|
+test "only Comma draws a raised corner key with a one-point edge and an outside shadow" {
+  for comma in [false, true] {
+    for dark in [false, true] {
+      let keys : Array[view::View] = []
+      let t = primitive_scene(comma, Look::Narrow, fn(root) {
+        set_dark(Some(dark))
+        keys.push(corner_pill_key_node(root, "close", fn() { "Close" }, fn() { }, side=44.0, icon_size=20.0))
+      })
+      let tree = collections::opt_unwrap(ui::view_tree())
+      let drawn = tree.drawn()
+      if comma {
+        let pill = collections::opt_unwrap(collections::arr_find_first(drawn, fn(d) { d.id == keys[0].id() }))
+        if pill.ground != theme().p.raised || pill.edge != (1.0, theme().p.line) || pill.radius != comma_control_corner { panic("corner key surface") }
+        if pill.shadow != comma_shadow_xs() || pill.shadow.0 <= 0.0 || !tree.shadow_outside_of(pill.id) { panic("corner key shadow") }
+      } else {
+        for d in drawn {
+          if d.w == 44.0 && d.h == 44.0 && (d.edge == (1.0, theme().p.line) || d.shadow == comma_shadow_xs() || d.ground == theme().p.raised) { panic("unexpected Comma surface") }
+        }
+      }
+      t.dispose()
+    }
+  }
+  set_dark(None)
+  set_comma_look(false)
+}

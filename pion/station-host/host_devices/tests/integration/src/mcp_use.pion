@@ -3,11 +3,12 @@ import "host_devices"
 import "host_runtime"
 import "rig_proto"
 import "rig_use_proto"
+import "station_sys"
 
 fn test_mcp_device_use_station_use_and_cancel(w : World) -> Unit {
   let db = temp_db_path(w, "mcp_use")
   let now_ms = clock_now_ms(w)
-  let ws_dir = "/tmp/hd_mcp_ws_" + clock_monotonic_us().to_string()
+  let ws_dir = station_sys::tmpdir() + "/hd_mcp_ws_" + clock_monotonic_us().to_string()
   let _ = fs_mkdir_p(w, ws_dir)
   let file_path = ws_dir + "/payload.bin"
   let _ = fs_write(w, file_path, "hello-cancel-test")
@@ -96,9 +97,7 @@ fn test_mcp_device_use_station_use_and_cancel(w : World) -> Unit {
                       while true {
                         let fd = tcp_accept_nb(w, mock_l)
                         if fd < 0 { break }
-                        let arr = held_fds.lock()
-                        arr.push(fd)
-                        held_fds.unlock()
+                        held_fds.with_lock(fn(arr) { arr.push(fd) })
                       }
                     }
                     _ => ()
@@ -112,9 +111,7 @@ fn test_mcp_device_use_station_use_and_cancel(w : World) -> Unit {
         }
         Err(_) => ()
       }
-      let arr = held_fds.lock()
-      for fd in arr { tcp_close(w, fd) }
-      held_fds.unlock()
+      held_fds.with_lock(fn(arr) { for fd in arr { tcp_close(w, fd) } })
       tcp_close(w, mock_l)
     })
 

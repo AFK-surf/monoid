@@ -88,21 +88,24 @@ fn cx_renew_twice(mode : String) -> (Int, Array[String]) {
   (n, told)
 }
 
-test "two renewals of a Codex login asked while the first is unanswered: one account/read, one answer for both" {
+test "two renewals of a Codex login asked while the first is unanswered: one account/read, one answer for both" (w : World) {
+  station_sys::set_world(w)
   if station_sys::os_name() == "win32" { return }
   let (n, told) = cx_renew_twice("ok")
   debug_assert(n == 1, "asked once: " + n.to_string())
   debug_assert(told == [""], "renewed, told once: " + told.join("|"))
 }
 
-test "two renewals of a Codex login asked while the first is unanswered: refused, both told the refusal" {
+test "two renewals of a Codex login asked while the first is unanswered: refused, both told the refusal" (w : World) {
+  station_sys::set_world(w)
   if station_sys::os_name() == "win32" { return }
   let (n, told) = cx_renew_twice("refused")
   debug_assert(n == 1, "asked once: " + n.to_string())
   debug_assert(told == ["refresh_token_reused"], "the refusal, told once: " + told.join("|"))
 }
 
-test "two renewals of a Codex login asked while the first is unanswered: its app-server gone, both let go" {
+test "two renewals of a Codex login asked while the first is unanswered: its app-server gone, both let go" (w : World) {
+  station_sys::set_world(w)
   if station_sys::os_name() == "win32" { return }
   let (n, told) = cx_renew_twice("gone")
   debug_assert(n == 1, "asked once: " + n.to_string())

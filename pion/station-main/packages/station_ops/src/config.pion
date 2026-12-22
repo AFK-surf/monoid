@@ -139,7 +139,7 @@ pub struct ConfigFile {
   pub mut reload_again : Bool
   pub mut write_seq : Int
   pub mut latest_text : String
-  pub pending_writes : Array[Int]
+  pub pending_writes : station_common::FifoQueue[Int]
   pub listeners : Array[(base_codec::Json) -> Unit]
 }
 
@@ -179,7 +179,7 @@ pub fn ConfigFile::open(
     reload_again: false,
     write_seq: 0,
     latest_text: "",
-    pending_writes: [],
+    pending_writes: station_common::FifoQueue::new(),
     listeners: [],
   }
   match cfg.reload_now() {
@@ -491,17 +491,9 @@ pub fn ConfigFile::update_soon(
 /// Executes the next queued `update_soon` write (`station/src/ops/config.ts` `#write`),
 /// coalescing multiple edits taken before the write starts into one atomic 0600 write.
 pub fn ConfigFile::flush_next_write(self : ConfigFile) -> Option[(Int, Result[Unit, ConfigError])] {
-  if self.pending_writes.length() == 0 {
-    return None
-  }
-  let asked = self.pending_writes[0]
-  let rest : Array[Int] = []
-  for i in 1..<self.pending_writes.length() {
-    rest.push(self.pending_writes[i])
-  }
-  self.pending_writes.clear()
-  for x in rest {
-    self.pending_writes.push(x)
+  let asked = match self.pending_writes.pop() {
+    Some(a) => a
+    None => return None
   }
   if self.written_seq >= asked {
     if self.writing > 0 { self.writing = self.writing - 1 }

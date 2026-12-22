@@ -149,7 +149,9 @@ describe("DriverCapabilities contract", () => {
       copilot: "copilot.ts",
       kiro: "kiro.ts",
       fx: "fx.ts",
+      vibe: "vibe.ts",
       acp: "generic-acp.ts",
+      mar: "mar.ts",
     };
 
     for (const kind of RUNTIME_KINDS) {

@@ -5,8 +5,10 @@
 // view first (#9818: active stations ahead of idle ones).
 
 import "base_codec"
+import "effect"
 import "mesh"
 import "protocol"
+import "sync"
 import "i18n"
 import "shell"
 
@@ -23,6 +25,9 @@ pub struct Wake {
   pub network : Bool
   pub retry : Bool
   pub station : String
+  /// A serverless station a person asked to wake (`<workspace>/<station>`, "" none): woken by the Hub where it keeps
+  /// it asleep, whatever else the wake tries again (wake_asleep.pion).
+  pub asleep : String
 }
 
 pub fn Wake::left(self : Wake) -> Int64 {
@@ -82,16 +87,28 @@ pub fn wake_of(at : Int64, params : base_codec::Json) -> Wake {
     }
   }
   let retry = flag("retry")
-  let station = match base_codec::json_get(params, "station") {
-    Some(base_codec::Json::Str(s)) => s
-    _ => ""
+  let text = fn(key : String) -> String {
+    match base_codec::json_get(params, key) {
+      Some(base_codec::Json::Str(s)) => s
+      _ => ""
+    }
   }
-  Wake::{ at: at, away: away, network: flag("network") && !retry, retry: retry, station: station }
+  Wake::{ at: at, away: away, network: flag("network") && !retry, retry: retry, station: text("station"), asleep: text("asleep") }
 }
 
 /// The stations a wake is told to, those of the workspace in view first, each once (`#prioritizedOpenLinks`, as
 /// `MeshEnv.idle` says the others are idle).
 fn wake_stations(sess : RuntimeSession) -> Array[String] {
+  let (shown, rest) = wake_tiers(sess)
+  for st in rest {
+    shown.push(st)
+  }
+  shown
+}
+
+/// The stations a wake is told to, each once, in two tiers: those in view (a station a window's chat shows first, then
+/// the rest of the workspaces in view) and the others.
+fn wake_tiers(sess : RuntimeSession) -> (Array[String], Array[String]) {
   let all : Array[String] = []
   let seen : Map[String, Bool] = Map::new()
   let add = fn(st : String) -> Unit {
@@ -110,31 +127,64 @@ fn wake_stations(sess : RuntimeSession) -> Array[String] {
   for st in sess.core.station_event_keys() {
     add(st)
   }
+  let focused : Array[String] = []
   let shown : Array[String] = []
   let rest : Array[String] = []
   for st in all {
     let at = st.index_of("/")
     let ws = if at > 0 { st.slice(0, at) } else { sess.core.workspace }
-    if sess.core.workspace_in_view(ws) {
+    if sess.core.focus_shows_station(st) {
+      focused.push(st)
+    } else if sess.core.workspace_in_view(ws) {
       shown.push(st)
     } else {
       rest.push(st)
     }
   }
-  for st in rest {
-    shown.push(st)
+  for st in shown {
+    focused.push(st)
   }
-  shown
+  (focused, rest)
+}
+
+/// How many stations a staggered wake tells at once, and each batch after.
+pub let WAKE_BATCH : Int = 2
+/// The time between batches of the stations in view.
+pub let WAKE_SHOWN_STEP_MS : Int = 150
+/// The time after the last batch in view before the first of the others.
+pub let WAKE_REST_GAP_MS : Int = 300
+/// The time between batches of the other stations.
+pub let WAKE_REST_STEP_MS : Int = 200
+
+/// Whether a wake is told to its stations a batch at a time (`WAKE_BATCH`): the UI back long enough that its links are
+/// asked or suspected (`counts`), or the network changed, with more than a batch of stations; never a person's retry
+/// nor a wake of one station, told to all at once.
+fn wake_staggers(wake : Wake, counts : Bool, stations : Int) -> Bool {
+  counts && !wake.retry && wake.station.length() == 0 && stations > WAKE_BATCH
 }
 
 /// Tells every station of a wake, its mesh and its stream the same wake (`sess.wakes`, its count).
 /// `device`: the shell's connections and the stations' one mesh told too (once a wake, by the primary's slot; another
 /// account's slot tells its own cloud and stations alone, `tell_other_slots`).
+/// A wake of many stations (`wake_staggers`) tells the first `WAKE_BATCH` (those a window shows first, then those in
+/// view) at once and the rest a batch at a time after (`wake_stagger_k`), so their links are not all dialled and their
+/// streams all caught up in the same moment the UI comes back; the mesh races its links in that order, as many at a
+/// time. A later wake, a stop or another account ends what is left of one.
 pub fn runtime_wake(sess : RuntimeSession, wake : Wake, device : Bool = true) -> Unit {
+  if sess.core.push_only { return }
   sess.wakes += 1
   let id = sess.wakes
   let checks = wake.checks_connections()
   let counts = checks || wake.suspects_connections()
+  let (shown, rest) = wake_tiers(sess)
+  let ordered : Array[String] = []
+  for st in shown {
+    ordered.push(st)
+  }
+  for st in rest {
+    ordered.push(st)
+  }
+  let stagger = wake_staggers(wake, counts, ordered.length())
   // (what is asked again as the wake fails what was under way goes on new connections: `resetConnections`)
   if device && wake.suspects_connections() {
     sess.sh.tell("reset", base_codec::json_obj([]))
@@ -143,8 +193,12 @@ pub fn runtime_wake(sess : RuntimeSession, wake : Wake, device : Bool = true) ->
     if device {
       sess.sh.wake_requests(wake.request_wake())
     }
+    // (a refresh waiting out a failure asks again on a changed network or as a person asks: `Accounts.noteWake`)
+    if wake.network || wake.retry {
+      sess.refresh_coord.clear_backoff()
+    }
     match sess.cloud {
-      Some(cs) => cs.note_wake(wake.suspects_connections())
+      Some(cs) => cs.note_wake(wake.suspects_connections(), checks=checks)
       None => ()
     }
     if counts {
@@ -154,11 +208,18 @@ pub fn runtime_wake(sess : RuntimeSession, wake : Wake, device : Bool = true) ->
       }
     }
   }
+  // (a serverless station a person asked to wake: on the Hub socket redialled above where it was suspect, by the slot
+  // of the account that holds its workspace, its ask answered once the wake ends, wake_asleep.pion)
+  if wake.asleep.length() > 0 {
+    wake_asleep(sess, wake)
+  }
   // (the stations' one mesh told once, whatever the stations on it: `mesh.ts` `#watch`; a wake that neither checks nor
   // suspects them leaves the links be)
   if device && counts {
     match sess.slots.station_mesh {
-      Some(sm) => {
+      Some(sm) => if stagger {
+        let _ = sm.wake(wake.network, wake.retry, wake.away, checks, order=ordered, batch=WAKE_BATCH, step_ms=WAKE_SHOWN_STEP_MS)
+      } else {
         let _ = sm.wake(wake.network, wake.retry, wake.away, checks, target=wake.station)
       }
       None => ()
@@ -167,27 +228,113 @@ pub fn runtime_wake(sess : RuntimeSession, wake : Wake, device : Bool = true) ->
   if wake.station == "" {
     sess.core.fresh_wake(wake.away, wake.network, wake.retry)
   }
-  for st in wake_stations(sess) {
-    if wake.station.length() > 0 && st != wake.station {
-      continue
-    }
-    // (a transport on a mesh of its own told as its own: one on the shared mesh tells nothing more)
-    if counts {
-      match sess.mesh_transports.get(st) {
-        Some(ctrl) => if !ctrl.shares_mesh() {
-          let _ = ctrl.wake(wake.network, wake.retry, wake.away, checks, target=wake.station)
-        }
-        None => ()
+  if !stagger {
+    for st in ordered {
+      if wake.station.length() > 0 && st != wake.station {
+        continue
       }
+      wake_station(sess, st, wake, id, counts, checks)
     }
-    match sess.core.station_events(st) {
-      Some(ev) => {
-        sess.core.start_station_back(st, ev, wake.away, wake.network, wake.retry)
-        ev.note_wake(sess.core.rt, id, counts)
+    return
+  }
+  let now : Array[String] = []
+  let later : Array[String] = []
+  let rest_from = if shown.length() > WAKE_BATCH { shown.length() } else { WAKE_BATCH }
+  for i in 0..<ordered.length() {
+    if i < WAKE_BATCH { now.push(ordered[i]) } else { later.push(ordered[i]) }
+  }
+  for st in now {
+    wake_station(sess, st, wake, id, counts, checks)
+  }
+  let left = WakeLeft::{
+    wake: wake,
+    id: id,
+    epoch: sess.core.account_epoch,
+    counts: counts,
+    checks: checks,
+    stations: later,
+    shown: rest_from - WAKE_BATCH,
+  }
+  let _ = sess.core.rt.fork_quiet_named("wake-stagger", fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
+    wake_stagger_k(sess, left, 0, fk)
+  })
+}
+
+/// One station told of a wake: a transport on a mesh of its own told as its own (one on the shared mesh tells nothing
+/// more), its stream begun again and the wake noted.
+fn wake_station(sess : RuntimeSession, st : String, wake : Wake, id : Int, counts : Bool, checks : Bool) -> Unit {
+  if counts {
+    match sess.mesh_transports.get(st) {
+      Some(ctrl) => if !ctrl.shares_mesh() {
+        let _ = ctrl.wake(wake.network, wake.retry, wake.away, checks, target=wake.station)
       }
       None => ()
     }
   }
+  match sess.core.station_events(st) {
+    Some(ev) => {
+      sess.core.start_station_back(st, ev, wake.away, wake.network, wake.retry)
+      // (a station waiting out `OFFLINE_RETRY_MS` is dialled again only on a changed network, a retry, its own wake or
+      // an absence as long, as the leaf links are: `StationMesh::wake`; the UI merely back leaves it to its time)
+      let wake_offline = wake.network || wake.retry || wake.station.length() > 0 || wake.away >= sync::OFFLINE_RETRY_MS.to_int64()
+      ev.note_wake(sess.core.rt, id, counts, wake_offline=wake_offline, away=wake.away)
+    }
+    None => ()
+  }
+}
+
+/// What a staggered wake has left to tell: `stations` in order, the first `shown` of them in view.
+struct WakeLeft {
+  wake : Wake
+  id : Int
+  epoch : Int64
+  counts : Bool
+  checks : Bool
+  stations : Array[String]
+  shown : Int
+}
+
+/// The wait before the batch of `left` beginning at `from`: `WAKE_SHOWN_STEP_MS` within those in view, and for the
+/// others `WAKE_REST_GAP_MS` after the last in view (after the wake itself, where it had them all at once) and
+/// `WAKE_REST_STEP_MS` between theirs.
+fn wake_wait_ms(left : WakeLeft, from : Int) -> Int {
+  if from < left.shown {
+    WAKE_SHOWN_STEP_MS
+  } else if from == left.shown {
+    WAKE_REST_GAP_MS
+  } else {
+    WAKE_REST_STEP_MS
+  }
+}
+
+/// Tells what is left of a wake a batch at a time, while it is still the session's last wake, the session runs and the
+/// account it began under is still the one mounted.
+fn wake_stagger_k(sess : RuntimeSession, left : WakeLeft, from : Int, k : (effect::Exit[Unit]) -> Unit) -> Unit {
+  // timer: spacing a wake's reconnects, the next batch after the last
+  effect::sleep_k(wake_wait_ms(left, from), fn(ex : effect::Exit[Unit]) -> Unit {
+    match ex {
+      effect::Exit::Interrupted => {
+        k(effect::Exit::Interrupted)
+        return
+      }
+      _ => ()
+    }
+    if sess.wakes != left.id || sess.stopped || sess.core.account_epoch != left.epoch {
+      k(effect::Exit::Succeeded(()))
+      return
+    }
+    // (a batch never spans those in view and the others: the others wait their gap)
+    let cap = if from < left.shown { left.shown } else { left.stations.length() }
+    let end = if from + WAKE_BATCH < cap { from + WAKE_BATCH } else { cap }
+    for i in from..<end {
+      wake_station(sess, left.stations[i], left.wake, left.id, left.counts, left.checks)
+    }
+    if end < left.stations.length() {
+      wake_stagger_k(sess, left, end, k)
+    } else {
+      k(effect::Exit::Succeeded(()))
+    }
+  })
 }
 
 /// `client.wake {away, network, retry}`: told to every station, answered `{}` (`execute.ts`).
@@ -201,7 +348,11 @@ fn handle_wake_call(sess : RuntimeSession, id : Int64, params : base_codec::Json
   if wake.station != "" && sess.core.station_events(wake.station).is_some() {
     (span.own_fn)("station", mesh::SpanValue::Str(wake.station))
   }
+  // (a person's ask to wake a serverless station: answered once its wake ends, wake_asleep.pion)
+  let held = wake.asleep.length() > 0 && hold_asleep_call(sess, id, wake.asleep)
   runtime_wake(sess, wake)
   (span.end_fn)()
-  emit_reply(sess, protocol::CoreEvent::Ok(id, base_codec::json_obj([]), None))
+  if !held {
+    emit_reply(sess, protocol::CoreEvent::Ok(id, base_codec::json_obj([]), None))
+  }
 }

@@ -129,7 +129,7 @@ describe("the DeepSeek Harness driver", { concurrency: true }, () => {
     assert.deepEqual(byId["llm-pi-ai"].config.providers.stillfail, {
       displayName: "OpenCode Go", api: "openai-completions", baseURL: "https://opencode.ai/zen/go/v1", apiKeyEnv: "STILLFAIL_DSH_KEY",
       models: [{ id: "m1", reasoningEfforts: { off: null, max: "max" } }], headers: { "x-opencode-session": `stillfail-${o.route}` }, reasoning: "max",
-      compat: { supportsDeveloperRole: false },
+      compat: { supportsDeveloperRole: false, supportsStore: false },
       retryPolicy: { mode: "normal", retryableCodes: ["EMPTY_RESPONSE", "MALFORMED_RESPONSE", "RATE_LIMIT", "SERVER", "STREAM_CLOSED", "TIMEOUT", "TRANSPORT"] },
     });
     assert.deepEqual(byId["agent-default-model"].config, { provider: "stillfail", model: "m1" });
@@ -197,6 +197,14 @@ describe("the DeepSeek Harness driver", { concurrency: true }, () => {
     assert.equal(classifyFailure("UNKNOWN", 'turn failed: 401: {"message":"Upstream request failed: Invalid credential"}'), "auth");
     assert.equal(classifyFailure("MISSING_CREDENTIAL", "the route's key resolves to nothing"), "auth");
     assert.equal(classifyFailure("QUOTA", "insufficient balance"), "rate_limit");
+    assert.equal(classifyFailure("AUTH", '403: {"code":"policy_violation","message":"The request was blocked by a safety policy.","type":"policy_error","param":"messages","request_id":"req-1"}'), "denied");
+    assert.equal(classifyFailure("AUTH", "403: Workspace is not authorized in this region."), "refused");
+    assert.equal(classifyFailure("AUTH", "403: <html><title>Attention Required! | Cloudflare</title>"), "blocked");
+    assert.equal(classifyFailure("AUTH", "403: OAuth token does not meet scope requirement"), "auth");
+    assert.equal(classifyFailure("AUTH", "403: invalid api key"), "auth");
+    assert.equal(classifyFailure("AUTH", "401: Unauthorized"), "auth");
+    assert.equal(classifyFailure("MISSING_CREDENTIAL", "403 missing key"), "auth");
+    assert.equal(classifyFailure("AUTH", "request_id: 4030"), "auth");
     // FB-17: pi-ai's own words when the provider gave none; a provider's own under the same code.
     assert.equal(classifyFailure("CONTEXT_WINDOW_EXCEEDED", 'pi-ai detected context overflow for model "openai/claude-opus-5-5"'), "context");
     assert.equal(classifyFailure("CONTEXT_WINDOW_EXCEEDED", "400 upstream said no"), "context");
@@ -386,23 +394,29 @@ describe("what a profile runs DeepSeek Harness on", () => {
 
   test("a provider's key: DeepSeek on its own route, the rest on the protocol they speak, chat completions first", () => {
     const deepseek = profile({ kind: "api-provider", provider: "deepseek", key: "sk" });
-    assert.deepEqual(profileRuntimes(deepseek), ["dsh", "pi"], "DeepSeek speaks chat completions only: dsh and Pi alone run it");
+    assert.deepEqual(profileRuntimes(deepseek), ["dsh", "pi", "mar"], "DeepSeek speaks chat completions only: dsh, Pi and MAR run it");
     assert.deepEqual(dshRoute(deepseek), { kind: "deepseek" });
     assert.deepEqual(profileEnv(deepseek, "dsh"), { DEEPSEEK_API_KEY: "sk" });
     const setup = dshSetup(dshRoute(deepseek), "deepseek-v4-pro", "medium", "", "/h", "r", "http://127.0.0.1:1/mcp");
     const byId = Object.fromEntries(setup.patch.map((p) => [p.id, p]));
     assert.deepEqual(byId["llm-deepseek"].config, {
       apiKeyEnv: "DEEPSEEK_API_KEY",
-      models: [{ id: "deepseek-v4-pro" }],
       reasoningEffort: "high",
       retryPolicy: { mode: "normal", retryableCodes: ["EMPTY_RESPONSE", "MALFORMED_RESPONSE", "RATE_LIMIT", "SERVER", "STREAM_CLOSED", "TIMEOUT", "TRANSPORT"] },
     });
+    assert.equal(byId["llm-deepseek"].config.models, undefined, "keeps dsh built-in catalog and official /models listing");
+    assert.deepEqual(byId["agent-default-model"].config, { provider: "deepseek-official", model: "deepseek-v4-pro" });
     assert.deepEqual([setup.provider, setup.model, setup.effort], ["deepseek-official", "deepseek-v4-pro", "high"]);
+
+    const flash = dshSetup(dshRoute(deepseek), "deepseek-flash", undefined, "", "/h", "r", "http://127.0.0.1:1/mcp");
+    const flashById = Object.fromEntries(flash.patch.map((p) => [p.id, p]));
+    assert.equal(flashById["llm-deepseek"].config.models, undefined, "deepseek-flash retains dsh built-in image input modality");
+    assert.deepEqual(flashById["agent-default-model"].config, { provider: "deepseek-official", model: "deepseek-flash" });
 
     assert.deepEqual(dshRoute(profile({ kind: "api-provider", provider: "moonshotai", key: "k" })), { kind: "pi", name: "Kimi", api: "openai-completions", baseURL: "https://api.moonshot.ai/v1" });
     assert.deepEqual(dshRoute(profile({ kind: "api-provider", provider: "minimax", key: "k" })), { kind: "pi", name: "MiniMax", api: "anthropic-messages", baseURL: "https://api.minimax.io/anthropic" });
     assert.deepEqual(dshRoute(profile({ kind: "api-provider", provider: "openai", key: "k" })), { kind: "pi", name: "OpenAI", api: "openai-responses", baseURL: "https://api.openai.com/v1" });
-    assert.deepEqual(profileRuntimes(profile({ kind: "api-provider", provider: "openai", key: "k" })), ["codex", "dsh", "pi"]);
+    assert.deepEqual(profileRuntimes(profile({ kind: "api-provider", provider: "openai", key: "k" })), ["codex", "dsh", "pi", "mar"]);
     assert.deepEqual(profileEnv(profile({ kind: "api-provider", provider: "openai", key: "k" }), "dsh"), { STILLFAIL_DSH_KEY: "k" });
     // A decision-only provider runs no runtime.
     assert.deepEqual(profileRuntimes(profile({ kind: "api-provider", provider: "jev", key: "k" })), []);
@@ -415,15 +429,17 @@ describe("what a profile runs DeepSeek Harness on", () => {
     assert.equal(own.provider, undefined, "dsh's own default route");
     assert.deepEqual(profileRuntimes(profile({ kind: "env" })), ["dsh"]);
     assert.deepEqual(profileRuntimes(profile({ kind: "subscription" })), [], "no subscription to sign in to");
-    assert.deepEqual(profileRuntimes(profile({ kind: "opencode-go", key: "k" }, { runtime: "claude" })), ["claude", "codex", "dsh", "pi"]);
-    assert.deepEqual(profileRuntimes(profile({ kind: "anthropic-api", key: "k" }, { runtime: "claude" })), ["claude", "dsh", "pi"]);
+    assert.deepEqual(profileRuntimes(profile({ kind: "opencode-go", key: "k" }, { runtime: "claude" })), ["claude", "codex", "dsh", "pi", "mar"]);
+    assert.deepEqual(profileRuntimes(profile({ kind: "anthropic-api", key: "k" }, { runtime: "claude" })), ["claude", "dsh", "pi", "mar"]);
   });
 
-  test("instructions go as system, not developer, on an OpenAI protocol anywhere but OpenAI's own API", () => {
+  test("instructions go as system and store is omitted on an OpenAI protocol anywhere but OpenAI's own API", () => {
     // FB-7: a gateway behind a custom provider refused the "developer" role pi-ai gives a reasoning model's instructions.
+    // Google Gemini's OpenAI-compatible endpoint also rejects `store: false` with HTTP 400.
     const compat = (access: Record<string, unknown>) =>
       dshSetup(dshRoute(profile(access)), "m", "high", "", "/h", "r", "http://127.0.0.1:1/mcp").patch.find((p) => p.id === "llm-pi-ai").config.providers.stillfail.compat;
-    assert.deepEqual(compat({ kind: "api-provider", provider: "custom", key: "k", endpoint: "https://gateway.example/v1", protocol: "chat_completions" }), { supportsDeveloperRole: false });
+    assert.deepEqual(compat({ kind: "api-provider", provider: "custom", key: "k", endpoint: "https://gateway.example/v1", protocol: "chat_completions" }), { supportsDeveloperRole: false, supportsStore: false });
+    assert.deepEqual(compat({ kind: "api-provider", provider: "google", key: "k" }), { supportsDeveloperRole: false, supportsStore: false });
     assert.equal(compat({ kind: "api-provider", provider: "openai", key: "k" }), undefined, "OpenAI's own takes it");
     assert.equal(compat({ kind: "api-provider", provider: "minimax", key: "k" }), undefined, "Anthropic's protocol has no such role");
   });

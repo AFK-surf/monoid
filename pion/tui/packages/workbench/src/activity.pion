@@ -1,6 +1,7 @@
 import "codec"
 import "richtext"
 import "widgets"
+import "tui_words"
 
 fn Workbench::transcript_size(self : Workbench) -> Int { self.transcript.length() + self.tail.length() }
 
@@ -64,14 +65,14 @@ fn Workbench::rebuild_tail(self : Workbench, width : Int) -> Unit {
   if summary == "" && detail.length() == 0 { return }
   let expanded = self.collapsed.get(self.activity_key()).unwrap_or(false)
   let text = first(summary.split("\n")[0], first(words(group, "summary"), words(group, "title")))
-  self.tail_text((if expanded { "▾ " } else { "▸ " }) + text, width, self.theme.running_green, 1, marker)
+  self.tail_text((if expanded { "▾ " } else { "▸ " }) + text, width, self.theme.active_green, 1, marker)
   if !expanded { return }
   let first_row = widgets::clamp(detail.length() - 16, 0, detail.length())
   for i in first_row..<detail.length() {
     let kind = words(detail[i], "kind")
     let payload = field(detail[i], "content")
     if kind == "thought" {
-      self.tail_text("  思考", width, self.theme.muted, 1, marker)
+      self.tail_text("  " + tui_words::tr("tui.ui.activity.thought"), width, self.theme.muted, 1, marker)
       for line in richtext::markdown_lines(words(payload, "text"), field(payload, "md"), width, self.theme) {
         self.tail.push(TranscriptRow::{line, message: marker})
       }

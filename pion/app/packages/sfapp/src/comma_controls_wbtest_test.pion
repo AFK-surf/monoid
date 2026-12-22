@@ -1,0 +1,298 @@
+import "view"
+import "collections"
+import "sf"
+import "sfbase"
+import "ui"
+
+/// Check the painted control in its real fixture. Its size and creator distinguish it
+/// from avatars, status dots and the separate glass controls above the composer.
+test "Comma toolbars, cards and controls keep their corners in the app" {
+  for sample in [
+    ("chat-letters-pop", 1280, 308, 36, "ui/src/controls/panel_parts_node.pion"),
+    ("chat-preview-csv", 600, 222, 32, "ui/src/controls/viewer_bar_node.pion"),
+    ("reader-bars", 360, 336, 143, "ui/src/controls/reader_node.pion"),
+    ("settings-local-fonts", 1280, 760, 202, ""),
+    ("chat-publish", 360, 336, 40, "ui/src/controls/viewer_frame.pion"),
+    ("landing-invited", 360, 300, 108, "stillfail/src/sfpages/landing_node.pion"),
+    ("newchat-preset-theirs", 1280, 101, 28, "ui/src/controls/page_node.pion"),
+    ("files-split", 1280, 356, 32, "ui/src/controls/tab_bar_node.pion"),
+    ("screen-full", 360, 40, 40, "ui/src/controls/text_action_node.pion"),
+    ("drive-upload", 360, 32, 32, "ui/src/controls/icon_button_node.pion"),
+  ] {
+    let (mode, width, box_w, box_h, source) = sample
+    let h = if width == 360 { 740.0 } else if width == 600 { 760.0 } else { 800.0 }
+    let t = screen_in(mode, ("", width.to_double(), h, if width == 360 { 2 } else { 0 }, ""), "zh", comma=true, moves_held=false)
+    let tree = collections::opt_unwrap(ui::view_tree())
+    let mut seen = false
+    for d in tree.drawn() {
+      if d.w.to_int() == box_w && (d.h.to_int() == box_h || (mode == "reader-bars" && d.h > 125.0 && d.h < 150.0)) && d.radius > 0.0 && tree.source_of(d.id).0 == source {
+        if mode == "drive-upload" {
+          // The upload controls sit below the navigation bar, on a card 12pt
+          // inside the viewport. The outermost key needs 8pt of its own room.
+          if d.y < 80.0 { continue }
+          if width.to_double() - 12.0 - (d.x + d.w) < 8.0 {
+            panic("upload key touches the trailing edge of its card")
+          }
+        }
+        if mode == "chat-letters-pop" && d.radius != sf::comma_menu_row_corner { panic("chat info row has a \{d.radius}pt corner") }
+        seen = true
+        if d.radius >= 18.0 || d.radius >= d.h / 2.0 - 0.5 || d.radius >= d.w / 2.0 - 0.5 {
+          panic("\{mode} has a \{d.radius}pt corner on a \{d.w} × \{d.h} control")
+        }
+      }
+    }
+    if !seen { panic("missing painted control in \{mode}") }
+    if mode == "newchat-preset-theirs" {
+      // All three labels must have their own 28pt control on the same composer row.
+      t.drive("key escape\nwait 450\n") |> ignore
+      let mut row_y = -1.0
+      let mut last_end = 0.0
+      for label in ["线上排障", "Willow", "Opus 5.5"] {
+        let mut found = false
+        for word in t.words_said() {
+          if word.0 != label { continue }
+          for d in tree.drawn() {
+            if d.h == 28.0 && d.x >= last_end && d.x <= word.1 && d.x + d.w >= word.1 + word.3 &&
+            d.y <= word.2 && d.y + d.h >= word.2 + word.4 && (row_y < 0.0 || d.y == row_y) && d.radius > 0.0 {
+              if d.radius != 8.0 { panic("wrong inline corner for " + label) }
+              row_y = d.y
+              last_end = d.x + d.w
+              found = true
+              break
+            }
+          }
+          if found { break }
+        }
+        if !found { panic("missing inline chooser for " + label) }
+      }
+    }
+    t.frame()
+  }
+  let phone = screen_in("newchat-preset-theirs", ("", 390.0, 844.0, 2, ""), "zh", comma=true, moves_held=false)
+  phone.drive("key escape\nwait 450\n") |> ignore
+  let phone_tree = collections::opt_unwrap(ui::view_tree())
+  let mut floating = 0
+  let mut model = 0
+  for d in phone_tree.drawn() {
+    let maker = phone_tree.source_of(d.id).0
+    if d.h == 30.0 && d.w > d.h && d.radius > 0.0 && (maker == "ui/src/controls/page_node.pion" || maker == "stillfail/src/sfpages/model_triple.pion") {
+      if d.radius < d.h / 2.0 { panic("floating composer control lost its capsule") }
+      floating += 1
+      if maker == "stillfail/src/sfpages/model_triple.pion" { model += 1 }
+    }
+  }
+  if floating != 3 || model != 1 { panic("missing floating composer controls") }
+  sf::set_comma_look(false)
+}
+
+///|
+test "Comma workspace switcher keeps both text anchors aligned across the moving outline" {
+  let kept : Array[sfbase::Source] = []
+  let made = fn() {
+    if kept.is_empty() { kept.push(fixture_app("home")) }
+    kept[0]
+  }
+  let t = ui::Tester::new(fn(c) { view(c, made()) }, tree=fn(root) { app_tree(made())(root) }, w=390.0, h=844.0, platform=2, corners_held=false, words_over_held=true, env=[("STILLFAIL_LOOK", "comma"), ("STILLFAIL_LOCALE", "zh")])
+  t.run_for(squeeze_opening)
+  t.frame()
+  let tree = collections::opt_unwrap(ui::view_tree())
+  let (tx, ty) = collections::opt_unwrap(t.find("星火工作室"))
+  let labels = ["切换 workspace", "星火工作室", "个人", "新建 workspace", "登录其他账号"]
+  let source = collections::arr_filter(tree.drawn(), fn(d) { d.words == labels[1] })[0]
+  let outline = fn(d : view::Drawn) {
+    let shape = tree.ground_drawn_of(d.id)
+    (d.x + shape.dx, d.y + shape.dy, d.w + shape.dw, d.h + shape.dh)
+  }
+  let mut mark_gap : Option[Double] = None
+  for opening in [true, false] {
+    if opening { t.press_at(tx, ty); t.release(tx, ty) } else { t.key(ui::key_escape) }
+    t.draw()
+    let duration = if opening { 160 } else { 130 }
+    let mut heading_frames = 0
+    let mut dual_frames = 0
+    let mut prev_p = if opening { 0.0 } else { 1.0 }
+    let mut prev_cy : Option[Double] = None
+    for tick in 0..=((duration + 7) / 8) {
+      if tick > 0 { t.run_for_exact(if tick * 8 > duration { (duration % 8).to_double() } else { 8.0 }) }
+      let nodes = tree.drawn()
+      let a = collections::arr_filter(nodes, fn(d) { d.id == source.id })[0]
+      let mut p = 0.0
+      for shell in nodes {
+        if !shell.clips || shell.h < 100.0 || shell.w >= 390.0 || shell.y > 90.0 { continue }
+        let rows = collections::arr_filter(nodes, fn(d) { d.words == labels[1] && tree.stack_of(d.id) == tree.stack_of(shell.id) && d.id != a.id })
+        if rows.is_empty() { continue }
+        let b = rows[0]
+        let mut host = tree.view_of(b.id)
+        let mut opacity = 1.0
+        while host is Some(k) && k.id() != shell.id {
+          opacity *= tree.group_alpha_of(k.id())
+          host = k.parent()
+        }
+        if host is None { continue }
+        p = opacity * tree.group_alpha_of(shell.id)
+        if p <= 0.001 { continue }
+        let mut last_y : Option[Double] = None
+        for label in labels {
+          let found = collections::arr_filter(nodes, fn(d) { d.words == label && d.id != a.id && tree.stack_of(d.id) == tree.stack_of(shell.id) })
+          if found.length() != 1 || (last_y is Some(y) && found[0].y <= y) { panic("workspace menu order: " + label) }
+          if label == labels[0] && found[0].alpha > 0.0 {
+            heading_frames += 1
+            if found[0].y < outline(shell).1 { panic("visible workspace heading crosses the moving top edge") }
+          }
+          last_y = Some(found[0].y)
+        }
+        let marks = collections::arr_filter(nodes, fn(d) { d.words == "星" && tree.stack_of(d.id) == tree.stack_of(b.id) })
+        if marks.length() != 1 { panic("missing workspace mark") }
+        let gap = b.x - (marks[0].x + marks[0].w)
+        if mark_gap is Some(rest) && (gap - rest).abs() > 0.01 { panic("workspace mark separated from its label") }
+        mark_gap = Some(gap)
+        let cy = b.y + b.h * 0.5
+        if prev_cy is Some(y) && (if opening { cy < y - 0.01 } else { cy > y + 0.01 }) { panic("workspace anchor reversed") }
+        prev_cy = Some(cy)
+        if p < 0.999 {
+          if (a.x - b.x).abs() > 1.0 ||
+          (a.y + a.h * 0.5 - cy).abs() > 1.0 || (a.h - b.h).abs() > 1.5 { panic("workspace anchors diverged") }
+          let box = outline(shell)
+          let mut ancestor = tree.view_of(a.id)
+          let mut matched = false
+          while ancestor is Some(k) {
+            let shape = tree.ground_drawn_of(k.id())
+            if shape.corners is Some(_) {
+              for d in nodes {
+                if d.id != k.id() { continue }
+                let under = outline(d)
+                matched = (box.0 - under.0).abs() <= 0.5 && (box.1 - under.1).abs() <= 0.5 &&
+                (box.2 - under.2).abs() <= 0.5 && (box.3 - under.3).abs() <= 0.5
+              }
+              if matched { break }
+            }
+            ancestor = k.parent()
+          }
+          if !matched { panic("workspace layer outlines diverged") }
+          dual_frames += 1
+        }
+      }
+      if (opening && p < prev_p - 0.001) || (!opening && p > prev_p + 0.001) { panic("workspace crossfade reversed") }
+      if a.alpha != 0.0 && a.alpha != 1.0 { panic("workspace title faded") }
+      for pair in t.words_over_now() {
+        panic("workspace text overlap: " + pair)
+      }
+      prev_p = p
+    }
+    if heading_frames == 0 { panic("workspace heading never appeared") }
+    if dual_frames < 1 { panic("workspace crossfade was not exercised") }
+  }
+  t.run_for(32.0)
+  let restored = collections::arr_filter(tree.drawn(), fn(d) { d.id == source.id })[0]
+  if restored.alpha != 1.0 || restored.x != source.x || restored.y != source.y ||
+  restored.w != source.w || restored.h != source.h { panic("workspace trigger was not restored") }
+  sf::set_comma_look(false)
+}
+
+///|
+test "Comma look key places and dialogs render without style or strict-read faults across viewports and font scales" {
+  let modes : Array[String] = [
+    "place-profiles",
+    "place-remote",
+    "place-remote-tabs",
+    "place-stations",
+    "place-stations-devices",
+    "settings-profiles",
+    "settings-profiles-several",
+    "settings-profile",
+    "profiles-manage",
+    "settings-home",
+    "settings-appearance",
+    "chat",
+    "chat-cards",
+    "chat-handoff",
+    "chat-info",
+    "chat-jobs",
+    "files",
+    "drive",
+    "reader",
+  ]
+  let wins : Array[(String, Double, Double, Int, String)] = [
+    ("wide", 1280.0, 800.0, 0, ""),
+    ("desk", 600.0, 760.0, 0, ""),
+    ("phone", 360.0, 740.0, 2, ""),
+  ]
+  for mode in modes {
+    for win in wins {
+      let t = screen_in(mode, win, "zh", comma=true, moves_held=false)
+      t.dispose()
+    }
+    let t_lg = screen_in(mode, ("wide", 1280.0, 800.0, 0, ""), "zh", comma=true, font_scale=1.25, moves_held=false)
+    t_lg.dispose()
+  }
+  sf::set_comma_look(false)
+}
+
+///|
+/// Where words `w` start (the first drawn so), or none.
+fn comma_words_at(t : ui::Tester, w : String) -> Option[(Double, Double)] {
+  for s in t.words_said() {
+    if s.0 == w {
+      return Some((s.1, s.2))
+    }
+  }
+  Option::None
+}
+
+///|
+test "Comma's accounts: every row's mark on one line and a usable one's name in the words' own ink" {
+  for dark in [false, true] {
+    // (the accounts: every row's name on one line, a usable one in the words' ink)
+    let p = screen_in("place-profiles", ("", 390.0, 844.0, 2, ""), "zh", comma=true, dark~, moves_held=false)
+    // (each row's mark, the leftmost thing drawn before its name on its line)
+    let mark_x = fn(name : String) -> Double {
+      let (wx, wy) = collections::opt_unwrap(comma_words_at(p, name))
+      let mut x = wx
+      for d in p.drawn_order() {
+        if d.3 >= 10.0 && d.3 <= 24.0 && d.2 >= wy - 8.0 && d.2 <= wy + 12.0 && d.1 < x && d.1 > 0.0 {
+          x = d.1
+        }
+      }
+      x
+    }
+    let claude = mark_x("Claude 主账号")
+    let codex = mark_x("Codex")
+    if (claude - codex).abs() > 1.0 {
+      panic("dark=\{dark}: Codex's mark at \{codex}, Claude 主账号's at \{claude}")
+    }
+    let tree = collections::opt_unwrap(ui::view_tree())
+    let mut ink = 0L
+    for d in tree.drawn() {
+      if d.words == "Claude 主账号" {
+        ink = d.ink
+      }
+    }
+    if ink != sf::theme().p.text {
+      panic("dark=\{dark}: a usable account's name in \{ink}, not the words' ink \{sf::theme().p.text}")
+    }
+    p.frame()
+    sf::set_comma_look(false)
+  }
+}
+
+///|
+test "Comma's settings cards: a card's words, a group's and its foot's buttons stand on one line 16 in" {
+  for dark in [false, true] {
+    let t = screen_in("settings-profile-verify", ("", 390.0, 844.0, 2, ""), "zh", comma=true, dark~, moves_held=false)
+    let title = collections::opt_unwrap(comma_words_at(t, "服务商拒绝了这个账号"))
+    let button = t.get(.Button, label="重新查询额度").rect
+    let shield = collections::opt_unwrap(comma_words_at(t, "新号保护期已开启（并发上限 8）"))
+    let close = t.get(.Button, label="关闭新号保护").rect
+    // (the cards' words 16 in from their edge, as a group's: the window's 12 and the card's 16)
+    for x in [title.0, button.0, shield.0, close.0] {
+      if (x - title.0).abs() > 0.5 {
+        panic("dark=\{dark}: a card's words or button at \{x}, the first card's words at \{title.0}")
+      }
+    }
+    if (title.0 - 28.0).abs() > 0.5 {
+      panic("dark=\{dark}: the card's words at \{title.0}, not 16 in from a card 12 in")
+    }
+    t.frame()
+    sf::set_comma_look(false)
+  }
+}

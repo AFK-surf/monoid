@@ -1,0 +1,173 @@
+import "codec"
+import "collections"
+import "hostapi"
+import "pixels"
+import "sf"
+import "sfapp"
+import "sfbase"
+import "sffixture"
+import "signals"
+import "ui"
+
+fn has_log(logs : Array[String], needle : String) -> Bool {
+  for line in logs {
+    if line.contains(needle) {
+      return true
+    }
+  }
+  false
+}
+
+fn open_viewer_with_bytes(name : String, bytes : Bytes) -> (ui::Tester, sfbase::Viewer) {
+  sfapp::new_run()
+  let src = sffixture::fixture("chat")
+  let t = ui::Tester::new(fn(c) { sfapp::view(c, src) }, tree=sfapp::app_tree(src), w=1280.0, h=800.0, loc="src/sfapp_pages_test/image_copy_feedback_test.pion:24:11-24:100@stillfail")
+  t.draw()
+  let path = "draft:test/" + name
+  sfbase::keep_read("ws1/st1//" + path, bytes)
+  sfbase::open_preview("ws1/st1", "", sfbase::Attachment::{
+    name: name,
+    path: path,
+    size: bytes.length().to_double(),
+    width: 120.0,
+    height: 80.0,
+    thumbhash: "",
+    owner: "",
+    upload: "",
+    duration: 0.0,
+    frames: 0,
+    held: false,
+  })
+  t.draw()
+  t.run_for(ui::move_most_ms)
+  let v = collections::opt_unwrap(sfbase::viewer.get())
+  (t, v)
+}
+
+test "viewer ask_copy: logs and toasts on success, clipboard failure, and missing bytes" {
+  let png = sffixture::fixture_png(16, 12)
+  let (t, v) = open_viewer_with_bytes("shot.png", png)
+  let host = hostapi::host()
+  let prev_then = host.clipboard_set_image_then
+
+  // 1. Success path: confirming host returns true -> ok log, returns true (lights ✓), NO bottom toast
+  let written : Array[Bytes] = []
+  host.clipboard_set_image_then = Some(fn(b, done) {
+    written.push(b)
+    done(true)
+  })
+  hostapi::clear_test_logs()
+  let ok = v.ask_copy()
+  t.draw()
+  let logs_ok = hostapi::take_test_logs()
+  if !ok { panic("ask_copy should return true when host confirms") }
+  if v.copied != 1 { panic("v.copied should increment on success") }
+  if written.length() != 1 || !pixels::is_png(written[0]) { panic("expected PNG written to clipboard") }
+  if !has_log(logs_ok, "copy-image: start source=viewer name=shot.png") { panic("missing start log: \{logs_ok.length()}") }
+  if !has_log(logs_ok, "copy-image: ok source=viewer name=shot.png") { panic("missing ok log") }
+  if sfbase::toast_words() != "" { panic("viewer ask_copy must not show bottom toast on success, got: " + sfbase::toast_words()) }
+
+  // 2. Clipboard refusal path: confirming host returns false -> returns false (no ✓) + clipboard-failed log + common.copyFailed toast
+  host.clipboard_set_image_then = Some(fn(_, done) { done(false) })
+  hostapi::clear_test_logs()
+  let refused = v.ask_copy()
+  t.draw()
+  let logs_fail = hostapi::take_test_logs()
+  if refused { panic("ask_copy should return false when host refuses") }
+  if v.copied != 1 { panic("v.copied must not increment when host refuses") }
+  if !has_log(logs_fail, "copy-image: clipboard-failed source=viewer name=shot.png") { panic("missing clipboard-failed log") }
+  if sfbase::toast_words() != sf::t("common.copyFailed") { panic("expected common.copyFailed toast, got: " + sfbase::toast_words()) }
+
+  // 3. No bytes path -> returns false (no ✓) + no-bytes log + common.copyFailed toast
+  v.bytes.set(Option::None)
+  hostapi::clear_test_logs()
+  let empty_res = v.ask_copy()
+  t.draw()
+  let logs_empty = hostapi::take_test_logs()
+  if empty_res { panic("ask_copy should return false when no bytes") }
+  if !has_log(logs_empty, "copy-image: no-bytes source=viewer name=shot.png") { panic("missing no-bytes log") }
+  if sfbase::toast_words() != sf::t("common.copyFailed") { panic("expected common.copyFailed toast on no-bytes, got: " + sfbase::toast_words()) }
+
+  host.clipboard_set_image_then = prev_then
+}
+
+test "viewer copy_came and read_failed: deferred whole success (no toast), clipboard failure, and read failure" {
+  sfapp::new_run()
+  let preview_png = sffixture::fixture_png(300, 200)
+  let whole_png = sffixture::fixture_png(600, 400)
+  let on_done : signals::Ref[(Result[(codec::Json, Bytes), codec::Json]) -> Unit] = signals::ref_new(fn(_) { })
+  let base = sffixture::fixture("chat")
+  let src = sfbase::Source::{
+    ..base,
+    read_going: fn(call, params, on_value, done) {
+      if call == "station.file" {
+        on_done.v = done
+      } else {
+        (base.read_going)(call, params, on_value, done)
+      }
+    },
+  }
+  let t = ui::Tester::new(fn(c) { sfapp::view(c, src) }, tree=sfapp::app_tree(src), w=1280.0, h=800.0, loc="src/sfapp_pages_test/image_copy_feedback_test.pion:108:11-108:100@stillfail")
+  t.draw()
+  sfbase::open_preview("ws1/st1", "s1", sfbase::Attachment::{
+    name: "big.png",
+    path: "work/big.png",
+    size: 3_000_000.0,
+    width: 600.0,
+    height: 400.0,
+    thumbhash: "",
+    owner: "",
+    upload: "",
+    duration: 0.0,
+    frames: 0,
+    held: false,
+  })
+  t.draw()
+  (on_done.v)(Ok((codec::Json::Object(collections::ordered_map_from_array([("type", codec::Json::String("image/png")), ("preview", codec::Json::True)])), preview_png)))
+  t.run_for(ui::move_most_ms)
+  let v = collections::opt_unwrap(sfbase::viewer.get())
+
+  // 1. Deferred whole fetch fails -> read-failed log + error toast
+  hostapi::clear_test_logs()
+  if v.ask_copy() { panic("expected deferred ask_copy to return false") }
+  let logs_defer = hostapi::take_test_logs()
+  if !has_log(logs_defer, "copy-image: deferred-whole source=viewer name=big.png") { panic("missing deferred-whole log") }
+  t.draw()
+  hostapi::clear_test_logs()
+  (on_done.v)(Err(codec::Json::Object(collections::ordered_map_from_array([("message", codec::Json::String("disk timeout"))]))))
+  t.run_for(ui::move_most_ms)
+  let logs_read_fail = hostapi::take_test_logs()
+  if v.copy_after { panic("copy_after should clear on read_failed") }
+  if !has_log(logs_read_fail, "copy-image: read-failed source=viewer-deferred name=big.png error=disk timeout") { panic("missing read-failed log") }
+
+  // 2. Deferred whole arrives, but host refuses clipboard -> clipboard-failed log + common.copyFailed toast
+  let host = hostapi::host()
+  let prev_then = host.clipboard_set_image_then
+  host.clipboard_set_image_then = Some(fn(_, done) { done(false) })
+  if v.ask_copy() { panic("expected second deferred ask_copy to return false") }
+  t.draw()
+  hostapi::clear_test_logs()
+  (on_done.v)(Ok((codec::Json::Object(collections::ordered_map_from_array([("type", codec::Json::String("image/png"))])), whole_png)))
+  t.run_for(ui::move_most_ms)
+  let logs_deferred_fail = hostapi::take_test_logs()
+  if v.copy_after { panic("copy_after should clear after copy_came") }
+  if v.copied != 0 { panic("v.copied must remain 0 when clipboard refused") }
+  if !has_log(logs_deferred_fail, "copy-image: start source=viewer-deferred name=big.png") { panic("missing viewer-deferred start log") }
+  if !has_log(logs_deferred_fail, "copy-image: clipboard-failed source=viewer-deferred bytes=") { panic("missing viewer-deferred clipboard-failed log") }
+  if sfbase::toast_words() != sf::t("common.copyFailed") { panic("expected common.copyFailed toast on deferred refusal, got: " + sfbase::toast_words()) }
+
+  // 3. Deferred whole arrives and host confirms clipboard -> ok log + v.copied increments + NO bottom toast (toast_ok=false)
+  let prev_toast_n = sfbase::app.toast.untracked().n
+  v.copy_after = true
+  host.clipboard_set_image_then = Some(fn(_, done) { done(true) })
+  hostapi::clear_test_logs()
+  v.copy_came()
+  t.run_for(ui::move_most_ms)
+  let logs_deferred_ok = hostapi::take_test_logs()
+  if v.copy_after { panic("copy_after should clear after copy_came ok") }
+  if v.copied != 1 { panic("v.copied should increment on deferred ok") }
+  if !has_log(logs_deferred_ok, "copy-image: ok source=viewer-deferred bytes=") { panic("missing viewer-deferred ok log") }
+  if sfbase::app.toast.untracked().n != prev_toast_n { panic("viewer copy_came must not show bottom toast on success, got: " + sfbase::toast_words()) }
+
+  host.clipboard_set_image_then = prev_then
+}

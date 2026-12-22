@@ -1,14 +1,13 @@
 # Working in `pion/client-core/packages/passwords` (for agents)
 
-`passwords_core`: a third-party password manager's cryptography and protocol as pure steps, 1:1 with
-`client/core-ts/src/passwords/` (`bitwarden-crypto.ts`, `bitwarden.ts`, `crypto.ts`, `site-match.ts`, `totp.ts`,
-`provider.ts`), its calls and topic made of them by `sync`'s `cc_passwords.pion`. No IO, no clock, no state but the Public Suffix List read once; it builds for `wasm32`. The host's fetch
+`passwords_core`: a third-party password manager's cryptography and protocol as pure steps, as the TypeScript core's
+`passwords/` was (`bitwarden-crypto.ts`, `bitwarden.ts`, `crypto.ts`, `site-match.ts`, `totp.ts`, `provider.ts`), its calls and topic made of them by `sync`'s `cc_passwords.pion`. No IO, no clock, no state but the Public Suffix List read once; it builds for `wasm32`. The host's fetch
 sits between a `*_request` and its `*_answer`.
 
-- Every refusal is the TypeScript core's (its `CoreError` code and words, or its thrown message), so a page shows the
-  same either way. `pion/client-core/scripts/gen-passwords-parity.mjs` writes `src/passwords_parity_data_test.pion` from the live
-  TypeScript core (it needs `client/core-ts`'s `node_modules` and the Node of `.node-version`, whose ICU's case tables
-  it writes down); rerun it after either side changes (`--check` says whether it is current). Never edit that file.
+- Every refusal keeps the TypeScript core's code and words, so a page shows the same as before.
+  `src/passwords_parity_data_test.pion` holds this package to what that core answered (written by its generator,
+  `git show fc6fef1bae:pion/client-core/scripts/gen-passwords-parity.mjs`): kept as it is, changed only with a refusal
+  or a case meant to change.
 - An EncString's MAC is checked in constant time before anything of it is decrypted; its padding after, in constant
   time over the last block, one refusal for every way it is wrong. AES-CBC, Argon2id and TOTP's HOTP are the official
   `crypto`, `argon2` and `totp` tags', never copied here; this package only bounds them and says their refusals in its

@@ -118,7 +118,7 @@ fn vrb_seed_browser_grant(
     ).is_ok(),
     "insert vault_grants row",
   )
-  base_codec::json_stringify(grant)
+  plain_version(grant)
 }
 
 test "parity(vault-renewal-bounded): plain browser renewal routes to original workspace in O(1) vm_steps and rejects wrong session or missing workspace" {
@@ -175,7 +175,7 @@ test "parity(vault-renewal-bounded): plain browser renewal routes to original wo
       stop,
       held: Mutex::new(Map::new()),
       unsaved: Mutex::new(Map::new()),
-      browser_changes: Mutex::new(Map::new()), handover: VaultHandover::new(),
+      browser_changes: Mutex::new(Map::new()), request_changes: Mutex::new(Map::new()), card_outbox_dirty: AtomicInt::new(0), handover: VaultHandover::new(),
     }
     let door = VaultDoor::{ data: "", actor, stop, station: "st1" }
     let caller = Caller::{ token: "tok_session", workspace: "z-origin" }
@@ -292,7 +292,7 @@ test "parity(vault-renewal-bounded): older kept browser context with empty works
     stop,
     held: Mutex::new(Map::new()),
     unsaved: Mutex::new(Map::new()),
-    browser_changes: Mutex::new(Map::new()), handover: VaultHandover::new(),
+    browser_changes: Mutex::new(Map::new()), request_changes: Mutex::new(Map::new()), card_outbox_dirty: AtomicInt::new(0), handover: VaultHandover::new(),
   }
   let door = VaultDoor::{ data: "", actor, stop, station: "st1" }
   // Empty workspace string restores within the session's workspace via `browser_use_on`.

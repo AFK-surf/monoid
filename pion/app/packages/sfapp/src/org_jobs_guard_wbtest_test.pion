@@ -1,0 +1,37 @@
+import "codec"
+import "collections"
+import "sf"
+import "sfbase"
+
+// 后台任务 where the workspace's org hid jobs from the person: whatever asks to open a chat's jobs (its sheet, an
+// agent's card's row, a note's link), nothing opens and none of them is asked of the core.
+
+///|
+test "a chat's jobs asked to open where its workspace's org hid jobs: no sheet, no side tab, nothing asked" {
+  sfbase::reset()
+  sf::presenters_reset()
+  sf::set_words(sfbase::fill)
+  let w : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("id", codec::Json::String("ws1")), ("name", codec::Json::String("W")), ("role", codec::Json::String("member"))])
+  w.set("org", codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("acme")), ("name", codec::Json::String("Acme"))])))
+  w.set("ui_config", codec::Json::Object(collections::ordered_map_from_array([("hidden", codec::Json::Array([codec::Json::String("jobs")]))])))
+  let account : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("loaded", codec::Json::True), ("workspaces", codec::Json::Array([codec::Json::Object(w)]))])
+  sfbase::workspaces_of(Some(codec::Json::Array([codec::Json::Object(account)]))) |> ignore
+  let asked : Array[String] = []
+  let src = sfbase::made_source(topic=fn(name, _) {
+    asked.push(name)
+    Option::None
+  }, call=fn(name, _, done) {
+    asked.push(name)
+    done(Ok(codec::Json::Null))
+  })
+  let r = sfbase::ChatRef::{ station: "ws1/st1", session: "s1", title: "", station_name: "" }
+  let depth = sf::panel_depth()
+  open_chat_jobs(src, r)
+  (sfbase::chat_jobs_open.v)(src, r, 400.0)
+  (sfbase::chat_jobs_open.v)(src, r, 1280.0)
+  let after = sf::panel_depth()
+  sf::presenters_reset()
+  sfbase::reset()
+  if after != depth { panic("a panel opened: \{depth} -> \{after}") }
+  if !(asked == []) { panic("asked: " + asked.join(",")) }
+}

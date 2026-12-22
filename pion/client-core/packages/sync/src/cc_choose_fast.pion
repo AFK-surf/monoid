@@ -1,0 +1,224 @@
+// What a model control's panel (`pick`) and a new chat's page (`newChat`) read of a station's overview, read once a
+// view: each profile by its id, those that can run fast, and Ultrafast as each account offers it. `choose_uf_offers`
+// answers what `present::offers_ultrafast` (`model-speed.ts` `offersUltrafast`) answers for the same overview, model,
+// accounts and allowed ids, without reading the overview's profiles again each time; a profile that reports no list
+// is answered by `present::offers_ultrafast` itself, once a model, so its default list stays in `present` alone.
+
+import "base_codec"
+import "present"
+
+struct ChooseOvIndex {
+  /// The first profile of each id (`present::overview_profile`).
+  by_id : Map[String, base_codec::Json]
+  /// The ids of profiles that say whether they run fast (`fast` a boolean).
+  fast_said : Map[String, Bool]
+  /// The ids of profiles that run fast (`fast: true`).
+  fast_on : Map[String, Bool]
+  /// Each subscription's id: the keys of the models its reported lists name.
+  uf_listed : Map[String, Map[String, Bool]]
+  /// Each subscription's id one of which reports no list (the default list holds for it).
+  uf_default : Map[String, Bool]
+  /// The default list's answer, by model.
+  uf_default_of : Map[String, Bool]
+}
+
+/// One pass over `overview`'s profiles.
+fn choose_ov_index(overview : base_codec::Json) -> ChooseOvIndex {
+  let ix = ChooseOvIndex::{
+    by_id: Map::new(),
+    fast_said: Map::new(),
+    fast_on: Map::new(),
+    uf_listed: Map::new(),
+    uf_default: Map::new(),
+    uf_default_of: Map::new(),
+  }
+  // A model name the subscriptions' lists share is made a key once.
+  let model_keys : Map[String, String] = Map::new()
+  let ps = present::cj_arr(overview, "profiles")
+  for i in 0..<ps.length() {
+    let p = ps[i]
+    let id = match cj_string(p, "id") {
+      Some(x) => x
+      None => continue
+    }
+    if !ix.by_id.contains(id) {
+      ix.by_id.set(id, p)
+    }
+    match present::cj_bool(p, "fast") {
+      Some(f) => {
+        ix.fast_said.set(id, true)
+        if f {
+          ix.fast_on.set(id, true)
+        }
+      }
+      None => ()
+    }
+    if cj_string(present::cj_at(p, "access"), "kind") != Some("subscription") {
+      continue
+    }
+    match present::cj_get(present::cj_at(p, "check"), "codexUltrafastModels") {
+      Some(base_codec::Json::Arr(xs)) => {
+        let keys = match ix.uf_listed.get(id) {
+          Some(k) => k
+          None => {
+            let k : Map[String, Bool] = Map::new()
+            ix.uf_listed.set(id, k)
+            k
+          }
+        }
+        let ms = present::ch_strings(xs)
+        for j in 0..<ms.length() {
+          let k = match model_keys.get(ms[j]) {
+            Some(k) => k
+            None => {
+              let k = present::model_key(ms[j])
+              model_keys.set(ms[j], k)
+              k
+            }
+          }
+          keys.set(k, true)
+        }
+      }
+      _ => ix.uf_default.set(id, true)
+    }
+  }
+  ix
+}
+
+/// The profile of id `id` (null where none), as `present::overview_profile` finds it.
+fn ChooseOvIndex::profile(self : ChooseOvIndex, id : String) -> base_codec::Json {
+  match self.by_id.get(id) {
+    Some(p) => p
+    None => base_codec::Json::Null
+  }
+}
+
+/// Whether a subscription of id `pid` reports Ultrafast for `model` with precomputed `model_key`.
+fn ChooseOvIndex::uf_of_key(self : ChooseOvIndex, pid : String, m : String, m_key : String) -> Bool {
+  let listed = self.uf_listed.get(pid)
+  let default = self.uf_default.contains(pid)
+  if listed.is_none() && !default {
+    return false
+  }
+  match listed {
+    Some(keys) => if keys.contains(m_key) { return true }
+    None => ()
+  }
+  default && self.uf_default_for(m)
+}
+
+/// Whether a subscription of id `pid` reports Ultrafast for `model` (`ultrafastModel` of its list).
+fn ChooseOvIndex::uf_of(self : ChooseOvIndex, pid : String, model : Option[String]) -> Bool {
+  match model {
+    Some(x) => self.uf_of_key(pid, x, present::model_key(x))
+    None => false
+  }
+}
+
+/// The default list's answer for model `m`: `present::offers_ultrafast` of one subscription reporting none.
+fn ChooseOvIndex::uf_default_for(self : ChooseOvIndex, m : String) -> Bool {
+  match self.uf_default_of.get(m) {
+    Some(b) => return b
+    None => ()
+  }
+  let one = base_codec::json_obj([("id", base_codec::json_str("p"))])
+  let ov = base_codec::json_obj([
+    ("profiles", base_codec::json_arr([present::cj_with(one, "access", base_codec::json_obj([("kind", base_codec::json_str("subscription"))]))])),
+  ])
+  let b = present::offers_ultrafast(ov, Some(m), [one])
+  self.uf_default_of.set(m, b)
+  b
+}
+
+/// `present::offers_ultrafast(overview, model, accounts, allowed)` of the overview indexed.
+fn ChooseOvIndex::uf_offers(self : ChooseOvIndex, model : Option[String], accounts : Array[base_codec::Json], allowed : Option[Array[String]] = None) -> Bool {
+  let m = match model {
+    Some(x) => x
+    None => return false
+  }
+  if accounts.length() == 0 {
+    return false
+  }
+  let m_key = present::model_key(m)
+  let allowed_set : Option[Map[String, Bool]] = match allowed {
+    Some(a) => {
+      let set : Map[String, Bool] = Map::new()
+      for k in 0..<a.length() { set.set(a[k], true) }
+      Some(set)
+    }
+    None => None
+  }
+  for j in 0..<accounts.length() {
+    let id = match cj_string(accounts[j], "id") {
+      Some(x) => x
+      None => continue
+    }
+    match allowed_set { Some(set) => if !set.contains(id) { continue }; None => () }
+    if self.uf_of_key(id, m, m_key) {
+      return true
+    }
+  }
+  false
+}
+
+/// Ultrafast for model `id` among `candidates` as the accounts `asked` pick them (`ultrafastOfferedFor`).
+fn ChooseOvIndex::uf_offered_for(self : ChooseOvIndex, candidates : Array[base_codec::Json], id : String, asked : Array[String], multi : Bool) -> Bool {
+  if candidates.length() == 0 {
+    return false
+  }
+  let (sp, sps, _) = present::resolve_accounts(candidates, asked, multi)
+  let allowed = match sps {
+    Some(x) => Some(x)
+    None => match sp { Some(p) => Some([p]); None => None }
+  }
+  self.uf_offers(Some(id), candidates, allowed=allowed)
+}
+
+/// An option's Codex accounts `codex` for model `id`: Ultrafast as the accounts asked pick them, offered by any of
+/// them, and some account to fall back to Standard on (`#pick`'s `optUltrafast`, `codexCanUltrafast`,
+/// `codexCanFallback`).
+fn ChooseOvIndex::uf_codex(self : ChooseOvIndex, codex : Array[base_codec::Json], id : String, asked : Array[String], multi : Bool) -> (Bool, Bool, Bool) {
+  if codex.length() == 0 {
+    return (false, false, true)
+  }
+  let m_key = present::model_key(id)
+  let picked = self.uf_offered_for(codex, id, asked, multi)
+  let can = picked || self.uf_offers(Some(id), codex)
+  if !picked {
+    return (false, can, true)
+  }
+  // (each account alone: one that offers none for it falls back; one without an id is asked as `""`)
+  for a in 0..<codex.length() {
+    let off = match cj_string(codex[a], "id") {
+      Some(aid) => self.uf_of_key(aid, id, m_key)
+      None => self.uf_offers(Some(id), codex, allowed=Some([""]))
+    }
+    if !off {
+      return (true, can, true)
+    }
+  }
+  (true, can, false)
+}
+
+/// What `#likedFirst` (`choose_liked_first`) made, and of which overviews.
+struct ChooseLikedMade {
+  overviews : Array[base_codec::Json]
+  keys : Array[String]
+}
+
+fn ClientCore::choose_ov_index_cached(self : ClientCore, station : String, overview : base_codec::Json) -> ChooseOvIndex {
+  let cache = self.overview_cache.ov_index_cache
+  match cache.get(station) {
+    Some(kept) if physical_equal(kept.0, overview) => return kept.1
+    _ => ()
+  }
+  let ix = choose_ov_index(overview)
+  if cache.length() >= 64 { cache.clear() }
+  cache.set(station, (overview, ix))
+  ix
+}
+
+fn pick_option_sig(opt : base_codec::Json, uf : Bool, can_uf : Bool, can_fb : Bool) -> String {
+  let bits = (if uf { 4 } else { 0 }) + (if can_uf { 2 } else { 0 }) + (if can_fb { 1 } else { 0 })
+  bits.to_string() + pick_choices_key(opt)
+}

@@ -1,0 +1,240 @@
+import "base_codec"
+import "codec"
+import "collections"
+import "core_bus"
+import "signals"
+
+// White-box tests of how the app's maps of the core's messages are sized at once (bus_json_to_codec,
+// bus_frame_to_wire, build_key_index, KeyedField::take_whole, the delta's Copy-on-Write children): every size up to
+// and past the short list (8 fields) and keys said twice read as a parse of the core's text reads them, the maps
+// still changed after as any other; and reading the core bus's frames timed apart from JSON parsed
+// (bus_decode_ms_total, never decode_ms_total), never said as none.
+
+///|
+/// (test-only) an object of `n` fields `f0`.., each a number, then `dups` of the first fields said again.
+fn w7_obj(n : Int, dups : Int) -> base_codec::Json {
+  let fields : Array[(String, base_codec::Json)] = []
+  for i in 0..<n {
+    fields.push(("f" + i.to_string(), base_codec::json_int(i)))
+  }
+  for i in 0..<dups {
+    fields.push(("f" + (i % n).to_string(), base_codec::json_str("again " + i.to_string())))
+  }
+  base_codec::json_obj(fields)
+}
+
+///|
+test "an object off the bus of 0 to 50 fields, keys said twice too, reads as the parse of its text, every key found and the map changed after" {
+  for shape in [(0, 0), (1, 0), (2, 1), (7, 0), (8, 0), (8, 3), (9, 0), (12, 5), (20, 0), (25, 2), (50, 0), (50, 50)] {
+    let (n, dups) = shape
+    let v = w7_obj(n, dups)
+    let text = base_codec::json_stringify(v)
+    let want = match codec::parse_json(text) { Ok(j) => j; Err(e) => panic(e) }
+    let got = bus_json_to_codec(core_bus::from_base(v))
+    if !bw_same(got, want) { panic("read " + got.stringify() + " for " + text) }
+    guard got is codec::Json::Object(m) else { panic("not an object") }
+    if m.length() != n { panic("size \{m.length()} for \{n}") }
+    for i in 0..<n {
+      let k = "f" + i.to_string()
+      // (one said again keeps its first place and its last value: bw_same above; one said once its own value)
+      match collections::ordered_map_get_mapkey(m, k) {
+        Some(x) => if i >= dups && !bw_same(x, codec::Json::Number(i.to_double(), Option::None)) { panic("value of " + k) }
+        Option::None => panic("lost " + k)
+      }
+    }
+    if collections::ordered_map_get_mapkey(m, "missing") is Some(_) { panic("found a key not there") }
+    // (changed after as any other map: one more, one gone, order kept)
+    m.set("extra", codec::Json::True)
+    m.remove("f0")
+    let keys = m.keys()
+    if keys.length() != (if n > 0 { n } else { 1 }) || keys[keys.length() - 1] != "extra" { panic("changed after: " + m.length().to_string()) }
+  }
+}
+
+///|
+test "a frame's own map is sized for exactly the fields it writes, whatever its kind and generations" {
+  let texts = [
+    "{\"id\":1,\"value\":{}}",
+    "{\"id\":1,\"value\":1,\"conn\":7}",
+    "{\"id\":1,\"value\":1,\"conn\":7,\"authGen\":2}",
+    "{\"id\":1,\"value\":1,\"conn\":7,\"authGen\":2,\"vaultGen\":3}",
+    "{\"id\":2,\"delta\":[]}",
+    "{\"id\":2,\"delta\":[],\"from\":4}",
+    "{\"id\":2,\"delta\":[],\"kept\":true}",
+    "{\"id\":2,\"delta\":[],\"from\":4,\"kept\":true,\"conn\":7,\"authGen\":2,\"vaultGen\":3}",
+    "{\"id\":3,\"waiting\":true}",
+    "{\"id\":4,\"same\":true,\"conn\":7}",
+    "{\"id\":5,\"v\":\"tok\"}",
+    "{\"id\":5,\"v\":null}",
+    "{\"id\":6,\"ok\":[1,2]}",
+    "{\"id\":7,\"error\":{\"code\":\"x\",\"message\":\"y\"}}",
+  ]
+  for text in texts {
+    let frame = bw_frame(text)
+    let got = bus_frame_to_wire(frame)
+    guard got is codec::Json::Object(m) else { panic("not an object") }
+    if m.length() != bus_frame_fields(frame) { panic("sized \{bus_frame_fields(frame)} wrote \{m.length()}: " + text) }
+    let want = match codec::parse_json(text) { Ok(j) => j; Err(e) => panic(e) }
+    if !bw_same(got, want) { panic("read " + got.stringify() + " for " + text) }
+  }
+}
+
+///|
+test "a keyed list's index sized for it at once keeps each key's first place at every size" {
+  let fields = [codec::Json::String("id")]
+  for n in [0, 1, 8, 9, 31, 100, 300] {
+    let list : Array[codec::Json] = []
+    for i in 0..<n {
+      // (every tenth said again: its first place kept)
+      let id = if i % 10 == 9 { i - 9 } else { i }
+      list.push(codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::Number(id.to_double(), Option::None)), ("i", codec::Json::Number(i.to_double(), Option::None))])))
+    }
+    let at = build_key_index(list, fields)
+    for i in 0..<n {
+      let k = key_text(list[i], fields)
+      match collections::ordered_map_get_mapkey(at, k) {
+        Some(p) => if p != (if i % 10 == 9 { i - 9 } else { i }) { panic("first place of " + k) }
+        Option::None => panic("lost " + k)
+      }
+    }
+    if at.length() != n - n / 10 { panic("keys \{at.length()} of \{n}") }
+  }
+}
+
+///|
+test "a chat's message patched as it streams, over a list of 100 messages of 20 fields, keeps every other message shared" {
+  let msgs : Array[codec::Json] = []
+  for i in 0..<100 {
+    let m : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("seq", codec::Json::Number(i.to_double(), Option::None)), ("text", codec::Json::String("m"))])
+    for f in 0..<18 {
+      m.set("x" + f.to_string(), codec::Json::Number(f.to_double(), Option::None))
+    }
+    msgs.push(codec::Json::Object(m))
+  }
+  let mut value = codec::Json::Object(collections::ordered_map_from_array([("messages", codec::Json::Array(msgs)), ("title", codec::Json::String("t"))]))
+  let first = value
+  for t in 0..<200 {
+    let op = match codec::parse_json("{\"path\":[\"messages\"],\"key\":[\"seq\"],\"patch\":99,\"ops\":[{\"path\":[\"text\"],\"append\":\"" + (t % 10).to_string() + "\"}]}") { Ok(j) => j; Err(e) => panic(e) }
+    // (two ops in one delta too: the Copy-on-Write path, its children maps made as it goes)
+    let ops = if t % 2 == 0 { [op] } else {
+      [op, match codec::parse_json("{\"path\":[\"title\"],\"set\":\"t" + t.to_string() + "\"}") { Ok(j) => j; Err(e) => panic(e) }]
+    }
+    value = apply_delta(value, ops)
+  }
+  guard value is codec::Json::Object(v) && collections::ordered_map_get_mapkey(v, "messages") is Some(codec::Json::Array(now)) else { panic("no messages") }
+  guard first is codec::Json::Object(f0) && collections::ordered_map_get_mapkey(f0, "messages") is Some(codec::Json::Array(was)) else { panic("no first") }
+  for i in 0..<99 {
+    if !physical_equal(now[i], was[i]) { panic("message \{i} not shared") }
+  }
+  guard now[99] is codec::Json::Object(last) && collections::ordered_map_get_mapkey(last, "text") is Some(codec::Json::String(s)) else { panic("no last") }
+  if s.length() != 201 || last.length() != 20 { panic("last message: " + s.length().to_string()) }
+  guard was[99] is codec::Json::Object(old) && collections::ordered_map_get_mapkey(old, "text") == Some(codec::Json::String("m")) else { panic("first value changed") }
+  if collections::ordered_map_get_mapkey(v, "title") != Some(codec::Json::String("t199")) { panic("title") }
+  // (a field removed and set beside the stream: the children of the Copy-on-Write tree)
+  let both = [
+    match codec::parse_json("{\"path\":[\"title\"],\"remove\":true}") { Ok(j) => j; Err(e) => panic(e) },
+    match codec::parse_json("{\"path\":[\"messages\",0,\"x0\"],\"set\":\"y\"}") { Ok(j) => j; Err(e) => panic(e) },
+    match codec::parse_json("{\"path\":[\"messages\",0,\"x1\"],\"remove\":true}") { Ok(j) => j; Err(e) => panic(e) },
+  ]
+  let after = apply_delta(value, both)
+  guard after is codec::Json::Object(a) && collections::ordered_map_get_mapkey(a, "messages") is Some(codec::Json::Array(am)) && am[0] is codec::Json::Object(m0) else { panic("after") }
+  if collections::ordered_map_contains_mapkey(a, "title") || collections::ordered_map_get_mapkey(m0, "x0") != Some(codec::Json::String("y")) || collections::ordered_map_contains_mapkey(m0, "x1") || m0.length() != 19 {
+    panic("remove and set: " + after.stringify())
+  }
+  if !physical_equal(am[1], now[1]) { panic("untouched message copied") }
+}
+
+///|
+test "a keyed list taken whole sizes its map for every item, keys said twice the first kept" {
+  let kf = KeyedField::{ field: "messages", key_fields: [codec::Json::String("seq")], list: signals::keyed_list() }
+  let items : Array[codec::Json] = []
+  for i in 0..<20 {
+    items.push(codec::Json::Object(collections::ordered_map_from_array([("seq", codec::Json::Number((i % 15).to_double(), Option::None)), ("i", codec::Json::Number(i.to_double(), Option::None))])))
+  }
+  kf.take_whole(Some(codec::Json::Object(collections::ordered_map_from_array([("messages", codec::Json::Array(items))]))))
+  let keys = kf.list.keys()
+  if keys.length() != 15 { panic("keys \{keys.length()}") }
+  match kf.list.get("0") {
+    Some(x) => if !physical_equal(x, items[0]) { panic("not the first said") }
+    Option::None => panic("lost 0")
+  }
+}
+
+///|
+test "a frame read off the bus is billed apart from JSON parsed: bus_decode_ms_total in all and in front, decode_ms_total never" {
+  let prev_clock = decode_clock_override.v
+  let prev_fg = decode_fg_check.v
+  let saved = (decode_total_ms.v, decode_fg_ms.v, bus_decode_total_ms.v, bus_decode_fg_ms.v)
+  let now = signals::ref_new(100.0)
+  let step = signals::ref_new(2.5)
+  // (each read of the clock a step on: a read's two reads of it `step` apart, whatever reads it between reads)
+  decode_clock_override.v = Some(fn() {
+    now.v = now.v + step.v
+    now.v
+  })
+  let fg = signals::ref_new(true)
+  set_decode_foreground(fn() { fg.v })
+  bw_on()
+  // 1. A marker taken (bus_take): the bus's totals advance, the parse's do not.
+  let t0 = (decode_ms_total(), decode_fg_ms_total(), bus_decode_ms_total(), bus_decode_fg_ms_total())
+  match bus_take(bw_mark("{\"id\":1,\"value\":{\"a\":1}}")) {
+    Some(_) => ()
+    Option::None => panic("frame not read")
+  }
+  if bus_decode_ms_total() != t0.2 + 2.5 || bus_decode_fg_ms_total() != t0.3 + 2.5 { panic("bus read not counted") }
+  if decode_ms_total() != t0.0 || decode_fg_ms_total() != t0.1 { panic("bus read timed as a parse") }
+  // 2. A frame kept unread then read (LaterItem::Frame), hidden: in all, not in front.
+  fg.v = false
+  let t1 = (decode_ms_total(), bus_decode_ms_total(), bus_decode_fg_ms_total())
+  match bus_take_frame(bw_mark("{\"id\":2,\"value\":[1,2,3]}")) {
+    Some(f) => if later_item_msg(LaterItem::Frame(f)) is Option::None { panic("kept frame not read") }
+    Option::None => panic("no frame")
+  }
+  if bus_decode_ms_total() != t1.1 + 2.5 || bus_decode_fg_ms_total() != t1.2 { panic("kept frame billed wrong") }
+  if decode_ms_total() != t1.0 { panic("kept frame timed as a parse") }
+  // 3. A frame that waited for a drag (receive_frame): the bus's total, never the parse's.
+  fg.v = true
+  let t2 = (decode_ms_total(), bus_decode_ms_total())
+  match bus_take_frame(bw_mark("{\"id\":3,\"v\":null}")) {
+    Some(f) => receive_frame(f, -1.0)
+    Option::None => panic("no frame")
+  }
+  if bus_decode_ms_total() != t2.1 + 2.5 || decode_ms_total() != t2.0 { panic("waiting frame billed wrong") }
+  // 4. A JSON parse advances decode_ms_total alone.
+  let t3 = (decode_ms_total(), bus_decode_ms_total())
+  let _ = parse_wire_json("{\"ok\":1}")
+  if decode_ms_total() != t3.0 + 2.5 || bus_decode_ms_total() != t3.1 { panic("parse billed as a bus read") }
+  // 5. A single read past the outlier bound (a sleep) dropped.
+  step.v = 75_000.0
+  let t4 = bus_decode_ms_total()
+  let _ = bus_take(bw_mark("{\"id\":4,\"value\":1}"))
+  if bus_decode_ms_total() != t4 { panic("outlier bus read billed") }
+  if core_bus::waiting() != 0 { panic("frame left on the bus") }
+  bw_off()
+  decode_clock_override.v = prev_clock
+  decode_fg_check.v = prev_fg
+  decode_total_ms.v = saved.0
+  decode_fg_ms.v = saved.1
+  bus_decode_total_ms.v = saved.2
+  bus_decode_fg_ms.v = saved.3
+}
+
+///|
+test "kept Markdown decodes to the same message and byte count" {
+  let raw = "[[\"p\",[[\"text\",\"中文\\n\\u4e2d\"]],{\"span\":[1,4]}]]"
+  let tree = match base_codec::json_parse(raw) {
+    base_codec::JsonParseResult::Ok(v) => v
+    _ => panic("invalid fixture")
+  }
+  let msg = base_codec::json_obj([("text", base_codec::json_str("text")), ("authorKind", base_codec::json_str("agent")), ("md", tree)])
+  let j = base_codec::json_obj([("messages", base_codec::json_arr([msg]))])
+  let find = fn(_text : String, _tree : base_codec::Json) -> Option[String] { Some(raw) }
+  let a = core_bus::typed_chat_from_base(j, core_bus::ChatMemo::new()).messages[0].raw
+  let b = core_bus::typed_chat_from_base(j, core_bus::ChatMemo::new(), md_raw=Some(find)).messages[0].raw
+  guard b is core_bus::BusJson::Obj(fields) else { panic("message") }
+  guard fields[2].1 is core_bus::BusJson::RawJson(_, _) else { panic("missing raw Markdown") }
+  let na = signals::ref_new(0)
+  let nb = signals::ref_new(0)
+  if !bw_same(bus_json_sized(a, na), bus_json_sized(b, nb)) || na.v != nb.v { panic("size or value") }
+  if !bw_same(bus_json_to_codec(a), bus_json_to_codec(b)) { panic("decoded message") }
+}

@@ -77,7 +77,7 @@ export function proxyPreview(method: string, headers: [string, string][], body: 
       for (let i = 0; i + 1 < raw.length; i += 2) {
         const name = raw[i].toLowerCase();
         let value = raw[i + 1];
-        if (HOP.includes(name) || (!peer && FRAMING.includes(name))) continue;
+        if (HOP.includes(name) || (!peer && (FRAMING.includes(name) || name === "x-stillfail-wire-encoding"))) continue;
         // A redirect to the service itself stays on the preview's path.
         if (name === "location") {
           const origin = service.find((o) => value.startsWith(o) && /^(?:[/?#]|$)/.test(value.slice(o.length)));

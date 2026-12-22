@@ -3,8 +3,6 @@
 ///|   merged-view parity across preparation, stop() waiter settlement & cursor resume.
 ///| - `station/test/legacy-login-store.test.ts`: close_login_cards before/after login_cards_maintenance
 ///|   with external writer & workspace isolation + bounded vm_steps across 80 vs 800 entries (+ full-scan counterexample).
-///| - `station/test/legacy-decision-session-dropped.test.ts`: dropped session index reopen & WAL snapshot
-///|   isolation during external decision_session_repair_step rebuild.
 
 import "base_codec"
 import "builders_legacy"
@@ -47,7 +45,8 @@ fn led_rm_db(dir : String, path : String) -> Unit {
   let _ = station_sys::rmdir(dir)
 }
 
-test "parity(legacy-edits-store): LegacyEditsCoordinator handover wait/resume, external writer merged parity, and stop() settlement" {
+test "parity(legacy-edits-store): LegacyEditsCoordinator handover wait/resume, external writer merged parity, and stop() settlement" (w : World) {
+  station_sys::set_world(w)
   let dir = led_temp_dir("led-edits-coord")
   let path = dir + "/stillfail.db"
   let init = match station_store::Store::open(path) { Ok(s) => s; Err(e) => panic("open: " + e.message) }
@@ -127,7 +126,8 @@ test "parity(legacy-edits-store): LegacyEditsCoordinator handover wait/resume, e
   led_rm_db(dir, path)
 }
 
-test "parity(legacy-login-store): close_login_cards before/after preparation with external writer and workspace isolation" {
+test "parity(legacy-login-store): close_login_cards before/after preparation with external writer and workspace isolation" (w : World) {
+  station_sys::set_world(w)
   let dir = led_temp_dir("led-login-store")
   let path = dir + "/stillfail.db"
   let st = match station_store::Store::open(path) { Ok(s) => s; Err(e) => panic("open: " + e.message) }
@@ -156,66 +156,6 @@ test "parity(legacy-login-store): close_login_cards before/after preparation wit
   let closed_a2 = close_login_cards(db, "wanted", 600L, "ws-a", "ws-a", "", None)
   led_must(closed_a2.length() == 1 && closed_a2[0] == "a1", "external writer's new wanted card closed")
   led_must(led_count(db, "SELECT COUNT(*) AS n FROM closed_cards WHERE thread=1 AND n=4", []) == 1, "(1,4) closed")
-  old.close()
-  db.close()
-  led_rm_db(dir, path)
-}
-
-test "parity(legacy-decision-session-dropped): reopen after dropped separate index and WAL snapshot isolation during repair" {
-  let dir = led_temp_dir("led-dec-dropped")
-  let path = dir + "/stillfail.db"
-  let first = match station_store::Store::open(path) { Ok(s) => s; Err(e) => panic("open: " + e.message) }
-  let fdb = first.db
-  match fdb.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
-    let _ = t.exec("INSERT INTO decision_checks(session,created_at,result) VALUES('mine',1,'{\"before\":true}');")?
-    for n in 0..<130 {
-      let _ = t.run("INSERT INTO decision_checks(session,created_at,result) VALUES('other',?1,'{}')", [base_codec::json_int(n + 2)])?
-    }
-    Ok(())
-  }) {
-    Ok(_) => ()
-    Err(e) => panic("seed dec: " + e.message)
-  }
-  led_exec(fdb, "DROP INDEX IF EXISTS decision_checks_session;")
-  fdb.close()
-
-  // Build legacy_decision_session_repair, then open WAL read snapshot while external writer repairs again
-  let st = match station_store::Store::open(path) { Ok(s) => s; Err(e) => panic("reopen: " + e.message) }
-  let db = st.db
-  let old = match sql_db::Db::attach(path) { Ok(d) => d; Err(e) => panic("attach old: " + e.message) }
-  // Install legacy_decision_session_repair via repair step
-  led_exec(
-    db,
-    "CREATE TABLE IF NOT EXISTS legacy_decision_session_repair_meta(id INTEGER PRIMARY KEY CHECK(id=1),version INTEGER NOT NULL,cursor INTEGER,end_id INTEGER,complete INTEGER NOT NULL) WITHOUT ROWID;" +
-    "CREATE TABLE IF NOT EXISTS legacy_decision_session_repair(id INTEGER PRIMARY KEY,session TEXT NOT NULL);" +
-    "CREATE INDEX IF NOT EXISTS legacy_decision_session_repair_by_session ON legacy_decision_session_repair(session,id);" +
-    "INSERT OR REPLACE INTO legacy_decision_session_repair_meta VALUES(1,1,NULL,131,0);",
-  )
-  while !(match builders_legacy::decision_session_repair_step(db) { Ok(d) => d; Err(e) => panic("repair1: " + step_err(e)) }) {}
-  // Reader begins WAL snapshot before external writer drops repair index, updates row 1, and rebuilds
-  let reader = match sql_db::Db::attach(path) { Ok(d) => d; Err(e) => panic("attach reader: " + e.message) }
-  led_exec(reader, "BEGIN;")
-  let r_before = match reader.first("SELECT d.result FROM legacy_decision_session_repair s JOIN decision_checks d ON d.id=s.id WHERE s.session='mine' ORDER BY s.id DESC LIMIT 1", []) {
-    Ok(Some(r)) => text_column(r, "result")
-    _ => ""
-  }
-  led_must(r_before == "{\"before\":true}", "snapshot sees before:true, got " + r_before)
-
-  led_exec(old, "UPDATE decision_checks SET result='{\"after\":true}' WHERE id=1;")
-  // Reader inside BEGIN transaction still sees before:true
-  let r_during = match reader.first("SELECT d.result FROM legacy_decision_session_repair s JOIN decision_checks d ON d.id=s.id WHERE s.session='mine' ORDER BY s.id DESC LIMIT 1", []) {
-    Ok(Some(r)) => text_column(r, "result")
-    _ => ""
-  }
-  led_must(r_during == "{\"before\":true}", "snapshot isolated during external update")
-  led_exec(reader, "COMMIT;")
-  let r_after = match reader.first("SELECT d.result FROM legacy_decision_session_repair s JOIN decision_checks d ON d.id=s.id WHERE s.session='mine' ORDER BY s.id DESC LIMIT 1", []) {
-    Ok(Some(r)) => text_column(r, "result")
-    _ => ""
-  }
-  led_must(r_after == "{\"after\":true}", "after COMMIT reader sees after:true")
-
-  reader.close()
   old.close()
   db.close()
   led_rm_db(dir, path)

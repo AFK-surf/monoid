@@ -1,0 +1,280 @@
+import "base_codec"
+import "host_runtime"
+import "host_shim"
+import "sql_db"
+import "station_sys"
+
+// Only raw database values survive a check. A symlink can change without a database write.
+struct SessionPathsCache {
+  mut file_key : String
+  mut gen : Int
+  mut ext_gen : Int
+  mut connection : Int64
+  mut data_version : Int64
+  mut total_changes : Int64
+  mut rows : Array[(String, String, String)]
+  mut ws_by_key : Map[String, String]
+}
+
+fn SessionPathsCache::new() -> SessionPathsCache {
+  { file_key: "", gen: -1, ext_gen: -1, connection: -1L, data_version: -1L, total_changes: -1L, rows: [], ws_by_key: Map::new() }
+}
+
+struct SharedSessionPaths {
+  gen : Int
+  ext_gen : Int
+  rows : Array[(String, String, String)]
+  tick : Int64
+}
+
+struct SessionPathsBook {
+  files : Map[String, SharedSessionPaths]
+  mut tick : Int64
+}
+
+let SESSION_PATHS_SHARED : Mutex[SessionPathsBook] = Mutex::new(SessionPathsBook::{ files: Map::new(), tick: 0L })
+
+// Neither the caller nor another thread can mutate the stored rows.
+fn copy_session_paths(rows : Array[(String, String, String)]) -> Array[(String, String, String)] {
+  let out : Array[(String, String, String)] = Array::with_capacity(rows.length())
+  for r in rows { out.push((own_str(r.0), own_str(r.1), own_str(r.2))) }
+  out
+}
+
+fn share_session_paths(c : SessionPathsCache) -> Unit {
+  SESSION_PATHS_SHARED.with_lock(fn(book) {
+    // When one session moves, retain the other immutable copies. Compare all fields:
+    // the new scan alone determines membership, order and every value.
+    let rows : Array[(String, String, String)] = Array::with_capacity(c.rows.length())
+    let prior = match book.files.get(c.file_key) { Some(e) => e.rows; None => [] }
+    for i in 0..<c.rows.length() {
+      let r = c.rows[i]
+      if i < prior.length() && prior[i].0 == r.0 && prior[i].1 == r.1 && prior[i].2 == r.2 {
+        rows.push(prior[i])
+      } else {
+        rows.push((own_str(r.0), own_str(r.1), own_str(r.2)))
+      }
+    }
+    if book.files.length() >= 16 && !book.files.contains(c.file_key) {
+      let mut victim = ""
+      let mut oldest = book.tick
+      for k in book.files.keys() {
+        if book.files[k].tick <= oldest {
+          victim = k
+          oldest = book.files[k].tick
+        }
+      }
+      book.files.remove(victim)
+    }
+    book.tick += 1L
+    book.files.set(own_str(c.file_key), SharedSessionPaths::{ gen: c.gen, ext_gen: c.ext_gen, rows, tick: book.tick })
+  })
+}
+
+fn shared_session_paths(fk : String, gen : Int, eg : Int) -> Option[SessionPathsCache] {
+  let mut copied : Option[Array[(String, String, String)]] = None
+  SESSION_PATHS_SHARED.with_lock(fn(book) {
+    match book.files.get(fk) {
+      Some(e) if e.gen == gen && e.ext_gen == eg => {
+        book.tick += 1L
+        book.files.set(own_str(fk), SharedSessionPaths::{ ..e, tick: book.tick })
+        copied = Some(copy_session_paths(e.rows))
+      }
+      _ => ()
+    }
+  })
+  let rows = copied?
+  let by : Map[String, String] = Map::with_capacity(rows.length())
+  for r in rows { by.set(r.0, r.1) }
+  Some(SessionPathsCache::{ ..SessionPathsCache::new(), file_key: fk, gen, ext_gen: eg, rows, ws_by_key: by })
+}
+
+fn same_room_with_slash(path : String, ws : String, ws_slash : String) -> Bool {
+  if path == "" { return false }
+  if path == ws { return true }
+  let real = station_sys::realpath(path).unwrap_or(path)
+  real == ws || real.starts_with(ws_slash) || (real.length() < ws.length() && ws.starts_with(real + "/"))
+}
+
+fn same_room(path : String, ws : String) -> Bool {
+  same_room_with_slash(path, ws, ws + "/")
+}
+
+let SESSION_PATHS_PAGE : String = "SELECT rowid,key,workspace,cwd FROM sessions WHERE rowid>=?1 ORDER BY rowid LIMIT 256"
+
+fn first_session_path(seen : Map[String, Bool], path : String) -> Bool {
+  if path == "" || seen.contains(path) { return false }
+  seen.set(path, true)
+  true
+}
+
+// Torn: another write was committed while the pages were read, so the scan proves nothing either way.
+enum ExclusivePathsScan {
+  Exclusive
+  Shared
+  Torn
+  Committing
+}
+
+// If the paths keep changing, refuse to remove the room.
+let EXCLUSIVE_PATHS_TORN_RETRIES : Int = 8
+
+fn exclusive_paths(
+  db : sql_db::Db, key : String, stop : Option[host_runtime::CancelToken] = None, archive_room : Option[String] = None,
+) -> Bool {
+  exclusive_paths_cached(db, key, stop=stop, archive_room=archive_room)
+}
+
+fn paths_commit_sleep(delay_ms : Int) -> Unit {
+  match host_shim::world() { Some(w) => sleep_ms(w, delay_ms); None => () }
+}
+
+// A cached scanner (an archive pass's `visit_archive`) does not come again for an hour, so its torn scan is read again
+// too. A torn scan never fills the cache: only a clean one does, for the pass's next sessions to hit.
+fn exclusive_paths_cached(
+  db : sql_db::Db, key : String, stop : Option[host_runtime::CancelToken] = None,
+  archive_room : Option[String] = None, cache : Option[SessionPathsCache] = None,
+  wait_for_commit~ : (Int) -> Unit = paths_commit_sleep,
+) -> Bool {
+  let mut commit_waits = 0
+  let mut attempt = 0
+  while attempt < EXCLUSIVE_PATHS_TORN_RETRIES {
+    match exclusive_paths_scan(db, key, stop=stop, archive_room=archive_room, cache=cache) {
+      ExclusivePathsScan::Exclusive => return true
+      ExclusivePathsScan::Shared => return false
+      ExclusivePathsScan::Torn => attempt += 1
+      ExclusivePathsScan::Committing => {
+        // Give the writer up to 255 ms in total. Never use a pre-commit snapshot.
+        if commit_waits >= 8 { return false }
+        let delay_ms = 1 << commit_waits
+        commit_waits += 1
+        match stop { Some(t) if host_runtime::cancelled(t) => return false; _ => () }
+        wait_for_commit(delay_ms)
+        match stop { Some(t) if host_runtime::cancelled(t) => return false; _ => () }
+      }
+    }
+  }
+  false
+}
+
+fn exclusive_paths_scan(
+  db : sql_db::Db, key : String, stop : Option[host_runtime::CancelToken] = None,
+  archive_room : Option[String] = None, cache : Option[SessionPathsCache] = None,
+) -> ExclusivePathsScan {
+  let cancelled = fn() -> Bool { match stop { Some(t) => host_runtime::cancelled(t); None => false } }
+  if cancelled() { return ExclusivePathsScan::Shared }
+  if db.is_closed() { return ExclusivePathsScan::Shared }
+  let auto = db.autocommit()
+  let keep = if auto { cache } else { None }
+  let gen = if auto {
+    match sql_db::session_paths_cache_gen() { Some(g) => g; None => return ExclusivePathsScan::Committing }
+  } else { -1 }
+  // external_unchanged checks the file identity as well as the live stamp.
+  let local = match keep {
+    Some(c) if c.file_key != "" && c.gen == gen && db.external_unchanged(c.file_key, c.ext_gen) => Some(c)
+    _ => None
+  }
+  let token = if auto && local.is_none() { db.external_write_token() } else { None }
+  let fallback = auto && local.is_none() && token.is_none()
+  let dv = if fallback { match db.data_version() { Ok(v) => v; Err(_) => return ExclusivePathsScan::Shared } } else { -1L }
+  let tc = if fallback { db.total_changes() } else { -1L }
+  let hit = match token {
+    Some((fk, eg)) => match shared_session_paths(fk, gen, eg) {
+      Some(c) if db.external_unchanged(fk, eg) => Some(c)
+      _ => None
+    }
+    None => match keep {
+      Some(c) if fallback && c.file_key == "" && c.connection == db.handle_id() && c.data_version == dv && c.total_changes == tc => Some(c)
+      _ => local
+    }
+  }
+  let own = match hit {
+    Some(c) => match c.ws_by_key.get(key) { Some(p) => p; None => return ExclusivePathsScan::Shared }
+    None => match db.first("SELECT workspace FROM sessions WHERE key=?1", [base_codec::json_str(key)]) {
+      Ok(Some(row)) => text_column(row, "workspace")
+      _ => return ExclusivePathsScan::Shared
+    }
+  }
+  let ws = match station_sys::realpath(own) { Some(p) => p; None => return ExclusivePathsScan::Shared }
+  if let Some(room) = archive_room {
+    if archive_path_name(ws) != room + "/workspace" { return ExclusivePathsScan::Shared }
+  }
+  let data = match hit {
+    Some(c) => c
+    None => {
+      let capacity = match keep { Some(c) => c.rows.length(); None => 0 }
+      let rows : Array[(String, String, String)] = Array::with_capacity(capacity)
+      let by : Map[String, String] = Map::with_capacity(capacity)
+      let mut next_rowid = -9223372036854775807L - 1L
+      while true {
+        if cancelled() { return ExclusivePathsScan::Shared }
+        let start = rows.length()
+        let mut last_rowid = next_rowid
+        let paged = db.each_row(SESSION_PATHS_PAGE, [sql_db::int64_to_json(next_rowid)], fn(cur : sql_db::RowCursor) -> Unit {
+          let row = (cur.str(1), cur.str(2), cur.str(3))
+          rows.push(row)
+          by.set(row.0, row.1)
+          last_rowid = cur.raw_i64(0)
+        })
+        if paged is Err(_) { return ExclusivePathsScan::Shared }
+        if rows.length() - start < 256 || last_rowid == 9223372036854775807L { break }
+        next_rowid = last_rowid + 1L
+      }
+      // A write behind the cursor can hide a conflict. Validate before touching the other paths on disk.
+      if auto {
+        if !db.autocommit() { return ExclusivePathsScan::Torn }
+        match token {
+          Some((fk, eg)) => {
+            if sql_db::session_paths_cache_gen() != Some(gen) {
+              if sql_db::session_paths_committing() { return ExclusivePathsScan::Committing }
+              return ExclusivePathsScan::Torn
+            }
+            if !db.external_unchanged(fk, eg) { return ExclusivePathsScan::Torn }
+          }
+          None => {
+            if db.total_changes() != tc { return ExclusivePathsScan::Torn }
+            match db.data_version() { Ok(v) if v == dv => (); _ => return ExclusivePathsScan::Torn }
+          }
+        }
+      }
+      if cancelled() { return ExclusivePathsScan::Shared }
+      let (file_key, ext_gen) = token.unwrap_or(("", -1))
+      let fresh = SessionPathsCache::{ file_key, gen, ext_gen, connection: db.handle_id(), data_version: dv, total_changes: tc, rows, ws_by_key: by }
+      if token.is_some() { share_session_paths(fresh) }
+      fresh
+    }
+  }
+  let slash = ws + "/"
+  let size = data.rows.length()
+  let workspaces : Map[String, Bool] = Map::with_capacity(size)
+  // Only an archived workspace can be absent. Its cwd must still resolve.
+  let cwds = if archive_room.is_some() { Map::new() } else { workspaces }
+  let conflict = fn(path : String, seen : Map[String, Bool], workspace : Bool) -> Bool {
+    if !first_session_path(seen, path) { return false }
+    match archive_room {
+      Some(room) => archive_conflict(path, room, missing_workspace=workspace)
+      None => same_room_with_slash(path, ws, slash)
+    }
+  }
+  let safe = fn(row : (String, String, String)) -> Bool {
+    !cancelled() && (row.0 == key || (
+      !conflict(row.1, workspaces, true) &&
+      ((archive_room.is_none() && row.1 == row.2) || !conflict(row.2, cwds, false))
+    ))
+  }
+  for row in data.rows { if !safe(row) { return ExclusivePathsScan::Shared } }
+  if cancelled() { return ExclusivePathsScan::Shared }
+  if let Some(c) = keep {
+    if hit.is_none() || token.is_some() {
+      c.file_key = data.file_key
+      c.gen = data.gen
+      c.ext_gen = data.ext_gen
+      c.connection = data.connection
+      c.data_version = data.data_version
+      c.total_changes = data.total_changes
+      c.rows = data.rows
+      c.ws_by_key = data.ws_by_key
+    }
+  }
+  ExclusivePathsScan::Exclusive
+}

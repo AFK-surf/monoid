@@ -1,0 +1,158 @@
+import "form"
+
+/// Same grammar as plugin_proto::is_valid_plugin_id. The pure core cannot depend on the Wasm host.
+fn scheduler_id(id : String) -> Bool {
+  let n = id.length()
+  if n < 2 || n > 63 { return false }
+  let mut dot = false
+  let mut start = true
+  let mut dash = false
+  for i in 0..<n {
+    let c = id.code_unit_at(i)
+    if c == 46 {
+      if start || dash { return false }
+      dot = true
+    } else if c == 45 {
+      if start { return false }
+    } else if !(c >= 97 && c <= 122 || c >= 48 && c <= 57 || c == 95 && i > 0) { return false }
+    start = c == 46
+    dash = c == 45
+  }
+  dot && !start && !dash
+}
+
+pub fn resolve_scheduler(policy : Policy, rule : Rule) -> String {
+  match rule.scheduler {
+    "default" => ""
+    "" => policy.default_scheduler
+    id => id
+  }
+}
+
+pub struct DecideAsk {
+  pub plugin_id : String
+  pub workload : String
+  pub event : String
+  pub now_ms : Double
+  pub request : form::Json
+  pub session : form::Json
+  pub targets : Array[form::Json]
+  pub accounts : Array[form::Json]
+  /// Host-only check over the same target and account slots. Never sent to the guest.
+  pub account_allowed : (Int, Int) -> Bool
+}
+
+pub enum DecideVerdict {
+  Pass
+  Decided(String, String, String, String)
+  Fault(String, String)
+  MissingPlugin
+}
+
+/// Validate at both boundaries. The runtime records a bad answer against its instance, and the core
+/// applies the same checks to a native callback. Ambiguous world ids cannot identify a unique row.
+pub fn DecideAsk::accepts(self : DecideAsk, action : String, tid : String, aid : String) -> Bool {
+  let kind = self.workload
+  let current = jstr(self.request, "stationId", "")
+  let local = action == "stay" || action == "queue"
+  match action {
+    "reject" => return tid == "" && aid == ""
+    "place" => {
+      if kind != "chat_placement" && kind != "compute_task" { return false }
+      if kind == "compute_task" && aid != "" { return false }
+      if has_str(jstrs(self.request, "excludedTargets"), tid) { return false }
+      let explicit = jstr(self.request, "explicitStation", "")
+      if explicit != "" && tid != explicit { return false }
+    }
+    "handoff" => if kind != "session_handoff" || aid != "" || tid == current || has_str(jstrs(self.request, "excludedTargets"), tid) { return false }
+    "queue" => if tid != "" || kind != "session_handoff" { return false }
+    "stay" => if tid != "" || (kind != "session_handoff" && kind != "turn_account_route") { return false }
+    _ => return false
+  }
+  let id = if local { current } else { tid }
+  if id == "" { return false }
+  let runtime = jstr(self.request, "runtime", "")
+  let mut target = -1
+  for i, t in self.targets {
+    if jstr(t, "id", "") == id {
+      if target >= 0 || jstr(t, "wakeState", "") == "offline" || (kind != "compute_task" && jstr(t, "kind", "") == "rig") { return false }
+      if runtime != "" && jget(t, "runtimes") is Some(form::Json::Arr(_)) && !has_str(jstrs(t, "runtimes"), runtime) { return false }
+      target = i
+    }
+  }
+  if target < 0 || aid == "" { return target >= 0 }
+  let excluded = jstrs(self.request, "excludedProfiles")
+  let mut account = false
+  for i, a in self.accounts {
+    if jstr(a, "id", "") == aid {
+      if runtime != "" && jstr(a, "runtime", "") != runtime { return false }
+      if has_str(excluded, aid) || has_str(excluded, jstr(a, "profileId", aid)) { return false }
+      if account || !self.account_allowed(target, i) { return false }
+      account = true
+    }
+  }
+  account
+}
+
+fn Ctx::run_scheduler(self : Ctx, pid : String, rule : String) -> Option[form::Json] {
+  let r = self.req
+  let targets : Array[form::Json] = []
+  let accounts : Array[form::Json] = []
+  for t in self.targets { targets.push(t.raw) }
+  for a in self.accounts { accounts.push(a.raw) }
+  let ask = DecideAsk::{
+    plugin_id: pid, workload: r.kind, event: r.event, now_ms: self.now,
+    request: r.raw, session: r.session, targets, accounts,
+    account_allowed: fn(t : Int, a : Int) -> Bool {
+      self.scope_blocker(self.targets[t], self.accounts[a]).0 == ""
+    },
+  }
+  let verdict = match self.hooks.custom_decide {
+    Some(f) => f(ask)
+    None => DecideVerdict::MissingPlugin
+  }
+  match verdict {
+    DecideVerdict::Pass => return None
+    DecideVerdict::Decided(action, tid, aid, reason) if ask.accepts(action, tid, aid) => {
+      let mut selected : Option[Candidate] = None
+      if action != "reject" {
+        let mut account : Option[Account] = None
+        for a in self.accounts {
+          if a.id == aid { account = Some(a) }
+        }
+        match self.find_target(if tid == "" { r.station_id } else { tid }) {
+          Some(target) => selected = Some(Candidate::{ target, account, tier: "", score: 0.0, breakdown: [], rank_keys: [], penalty: 0.0, plugin_points: 0.0 })
+          None => ()
+        }
+      }
+      let kept = action == "stay" && aid != "" && aid == r.current_account
+      let why = if reason != "" {
+        form::Json::Str(reason)
+      } else if action == "reject" {
+        form::Json::Str("rejected_by_scheduler")
+      } else {
+        form::Json::Null
+      }
+      // Existing clients and station holds consume admission actions, not guest verbs.
+      let public_action = if action == "place" || (r.kind == "turn_account_route" && action == "stay") {
+        match selected {
+          Some(c) => admit_action(c)
+          None => "admit_now"
+        }
+      } else {
+        action
+      }
+      // SessionAdmit reads the ranked candidates, including a station-only choice with no account.
+      let ranked = match selected {
+        Some(c) => [c]
+        None => []
+      }
+      return Some(self.result(rule, public_action, selected, kept, ranked, [], why, form::Json::Null, scheduler=pid))
+    }
+    _ => ()
+  }
+  if self.policy.on_scheduler_fault == "reject" {
+    return Some(self.result(rule, "reject", None, false, [], [], form::Json::Str("scheduler_fault"), form::Json::Null, scheduler=pid))
+  }
+  None
+}

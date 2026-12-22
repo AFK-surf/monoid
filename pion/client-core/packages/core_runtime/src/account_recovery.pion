@@ -121,7 +121,13 @@ fn restore_rescued(db : sql::Sql, tables : Array[RescuedTable]) -> Result[Unit, 
 fn account_checkpoint(db : sql::Sql) -> Result[Bool, String] {
   match db.all("PRAGMA wal_checkpoint(TRUNCATE)") {
     sql::SqlResult::Ok(rows) if rows.length() == 1 && rows[0].length() == 3 =>
-    match rows[0][0] { base_codec::Json::Num(n,_) => Ok(n == 0.0); _ => Err("invalid checkpoint result") }
+    match rows[0][0] {
+      base_codec::Json::Num(n,_) => {
+        store::wal_checkpoint_answered(db, rows)
+        Ok(n == 0.0)
+      }
+      _ => Err("invalid checkpoint result")
+    }
     sql::SqlResult::Ok(_) => Err("missing checkpoint result")
     sql::SqlResult::Err(e) => Err(e.message)
   }

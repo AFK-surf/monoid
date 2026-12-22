@@ -161,9 +161,12 @@ fn append_jobs_mutation(data : String, id : String, value_json : Option[String],
   if station_sys::write_file_mode(path, payload.to_bytes(), 384, true) { Ok(()) } else { Err("cannot write " + path) }
 }
 
-pub fn move_jobs_set_moved(data : String, id : String, job : base_codec::Json, to : String) -> Result[Unit,String] {
+/// `op`: the key of its move back's stop, kept before it is asked (move/jobs.ts `Kept`'s `op`; "" none yet).
+pub fn move_jobs_set_moved(data : String, id : String, job : base_codec::Json, to : String, op~ : String = "") -> Result[Unit,String] {
   let _ = MOVE_JOBS_LOCK.lock()
-  let encoded = base_codec::json_stringify(base_codec::json_obj([("moved",job),("to",base_codec::json_str(to))]))
+  let fields : Array[(String, base_codec::Json)] = [("moved",job),("to",base_codec::json_str(to))]
+  if op != "" { fields.push(("op", base_codec::json_str(op))) }
+  let encoded = base_codec::json_stringify(base_codec::json_obj(fields))
   let res = append_jobs_mutation(data,id,Some(encoded))
   MOVE_JOBS_LOCK.unlock()
   res
@@ -236,4 +239,4 @@ pub fn move_vault_moved_set(data : String, id : String, present : Bool) -> Resul
   kept_set_update(data,data + "/move/vault-moved.json",id,present)
 }
 
-pub fn moved_settings_list() -> Array[String] { MOVED_SETTINGS }
+pub fn moved_settings_list() -> Array[String] { MOVED_SETTINGS.to_array() }

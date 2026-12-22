@@ -1,0 +1,425 @@
+import "base_codec"
+import "crypto"
+import "effect"
+import "shell"
+import "sql"
+import "sqlite_shell"
+import "store"
+import "views"
+
+fn w178_folder(name : String) -> base_codec::Json {
+  let row = legacy_folder(name, base_codec::json_obj([]), 10L)
+  base_codec::json_obj([("folders", base_codec::json_obj([(legacy_folder_id(name), row)]))])
+}
+
+fn w178_core(rt : effect::Runtime, db : sql::Sql) -> ClientCore {
+  let c = ClientCore::new(CO_WS, CO_ST, rt, db, SimStation::new(rt).transport(), fn() -> Unit {})
+  c.membership.set_unauthenticated(false)
+  let _ = c.membership.bind_station(CO_WS, CO_ST)
+  let _ = c.membership.bind_station(CO_WS, "ws/b")
+  c.set_choose_host(fn(_) { true }, fn() { 1000000L })
+  wpk_ok(store::upsert_workspace(db, CO_WS, co_workspace(), confirmed=Some(1000L)), "roster")
+  cmr_index(db)
+  // Cold installation commits separately. Measure a wake on an already initialized account.
+  wpk_ok(store::ensure_md_kept_counted(db), "warm markdown")
+  let _ = cms_fill(db)
+  wpk_ok(db.flush_soon(), "setup")
+  c
+}
+
+fn w178_stage(c : ClientCore, raw : String) -> Unit {
+  wpk_ok(c.cache_step_in_soon_tx(fn(b) { store::put_meta_in_burst(b, "mirror", "held") }), "mirror")
+  wpk_ok(c.put_workspace_pref_soon_staged(CO_WS, "inboxState", raw), "inbox")
+}
+
+fn w178_drain(c : ClientCore) -> Unit {
+  for _ in 0..<8 { if !c.flush_md_stores_turn() { return } }
+  panic("pending cache writes did not drain")
+}
+
+fn w178_wake(c : ClientCore, i : Int, inbox : String) -> Unit {
+  let db = c.db
+  let n = i.to_string()
+  let id = "k" + n
+  let json = "{\"id\":\"" + id + "\",\"session\":\"" + id + "\",\"thread\":" + n + ",\"title\":\"Test\",\"mine\":true,\"unread\":true,\"lastActiveAt\":5000,\"agents\":[]}"
+  w178_stage(c, inbox)
+  let _ = wpk_ok(c.cache_step_in_soon_tx(fn(b : sql::Burst) -> sql::SqlResult[Int] {
+    // Populate the derived columns too. A legacy unmade row is rewritten on reopen,
+    // which correctly invalidates the three caches this test is measuring.
+    b.run(sql_chat_upsert(), params=[
+      base_codec::json_str(CO_ST), base_codec::json_str(id), base_codec::json_int(0), base_codec::json_int(i),
+      base_codec::json_int(i), base_codec::json_str(id), base_codec::json_null(), base_codec::json_int(5000),
+      base_codec::json_null(), base_codec::json_int(1), base_codec::json_int(1), base_codec::json_int(0), base_codec::json_str("done"),
+      base_codec::json_int(0), base_codec::json_int(0), base_codec::json_str(json),
+      base_codec::json_null(), base_codec::json_int(0), base_codec::json_int(0),
+    ])
+  }), "chat")
+  // Direct mirror writes bypass station event notifications. Invalidate both projections.
+  // Read both stations cold. A single whole-station read does not queue station totals.
+  c.workspace_marks.clear_projection()
+  c.rows_memo.invalidate_station(CO_ST)
+  let _ = mbb_marks(db, c.workspace_marks, false)
+  wpk_must(c.workspace_marks.has_pending_marks_rows(), "marks pending before kept states")
+  let _ = wpk_ok(views::marks_kept_read_items_with_meta(db, c.workspace_marks, CO_WS, [("chat:" + CO_ST + "/" + id, 5000L, None)], "zh"), "marks")
+  let _ = csp_list(db, c.rows_memo, views::ViewerMarks::new("lin@example.com"), "Station A")
+  let children : Array[base_codec::Json] = []
+  for j in 0..<32 { children.push(pack_child(i * 32 + j)) }
+  let _ = pack_show(c, children, id="parent-" + n)
+  let ms = c.md_store_for(CO_ST)
+  ms.put_prepared(store::md_key("turn" + n), "[]", "t:" + n, 10L)
+  c.md_store_for("ws/b").put_prepared(store::md_key("other" + n), "[]", "t:" + n, 10L)
+  w178_drain(c)
+  c.flush_listed_rows_soon()
+  ms.put_prepared(store::md_key("router" + n), "[]", "t:" + n, 11L)
+  c.flush_router_md_stores_soon()
+  ms.put_prepared(store::md_key("single" + n), "[]", "t:" + n, 12L)
+  c.flush_md_store_soon(ms)
+  let text = "**hello** " + n
+  c.md_ahead.queue.push(MdAheadItem::{ station: CO_ST, of_: "t:" + n, text, key: store::md_key(text) })
+  let _ = c.md_ahead_step()
+  rcr_fetched(c, CO_ST, [rcr_row("linked-" + n, "Title")])
+  wpk_must(c.folder_take(CO_WS, w178_folder("Folder" + n), defer_commit=true).is_some(), "folder")
+  let merged = "{\"test\":" + n + "}"
+  wpk_must(c.projects_store_pair(CO_WS, "{\"a\":" + merged + "}", merged, defer_commit=true) is Ok(true), "project pair")
+}
+
+// Hash ordered rows, including every column. The connection has been closed and reopened.
+fn w178_digest(db : sql::Sql, count : Int) -> String {
+  let lines : Array[String] = []
+  for table in ["chat", "chat_marks_row", "chat_marks_sum", "chat_row", "chat_opened_named", "chat_opened_pack", "chat_opened_edge", "md_kept", "chat_linked_meta", "workspace_pref", "meta"] {
+    let rows = mt_rows(db, "SELECT * FROM " + table)
+    wpk_must(rows.length() > 0, "missing " + table)
+    lines.push(table)
+    let encoded : Array[String] = []
+    for row in rows { encoded.push(pack_array(row)) }
+    encoded.sort()
+    for row in encoded { lines.push(row) }
+  }
+  wpk_must(om_int(db, "SELECT count(*) FROM chat_row WHERE whole != '' AND state != ''") == count, "listed and marks state")
+  wpk_must(cmr_count(db) == count, "marks rows")
+  wpk_must(om_int(db, "SELECT count(*) FROM chat_opened_named") == 32 * count, "named")
+  wpk_must(om_int(db, "SELECT count(*) FROM chat_opened_edge WHERE dirty=0") == 32 * count, "edges")
+  wpk_must(om_int(db, "SELECT count(*) FROM chat_opened_pack") == count, "packs")
+  wpk_must(om_int(db, "SELECT count(*) FROM md_kept") == 5 * count, "trees")
+  wpk_must(om_int(db, "SELECT count(*) FROM chat_linked_meta") == count, "linked")
+  crypto::sha256_hex(lines.join("\n").to_bytes())
+}
+
+fn w178_scene(count : Int, check_batch : Bool) -> String {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let path = wci_tmpdir() + "/w178-" + wci_getpid().to_string() + "-" + clock_monotonic_us().to_string() + ".db"
+  sqlite_shell::seed_empty_account_file(path)
+  sh.keep_wal_file("w178", path)
+  let keys = ["inboxState", "choice:folders", "choice:projectsInfoByStation", "choice:projectsInfo"]
+  let calls = [0, 0, 0, 0]
+  let bytes = [0, 0, 0, 0]
+  let bridge = shell::Shell::stood_in(rt, fn(_, _, _, _) {}, fn(op, args) {
+    if op == "sql.run" && j_str(args, "sql").contains("INSERT INTO workspace_pref") {
+      if let Some(base_codec::Json::Arr(params)) = base_codec::json_get(args, "params") {
+        let mut i = 0
+        while i + 2 < params.length() {
+          for k in 0..<4 {
+            if sql::col_text(params, i + 1) != keys[k] { continue }
+            calls[k] += 1
+            for j in i..<(i + 3) {
+              if let base_codec::Json::Str(s) = params[j] { bytes[k] += s.to_bytes().length() }
+            }
+          }
+          i += 3
+        }
+      }
+    }
+    sh.sh.ask(op, args)
+  }, fn(n) { sh.sh.random(n) })
+  let db = wpk_ok(store::open_account_db(bridge, "w178"), "open").db
+  mt_exec(db, "PRAGMA synchronous=NORMAL; PRAGMA wal_autocheckpoint=0")
+  let c = w178_core(rt, db)
+  wpk_must(pcs_int(c, "PRAGMA page_size") == 4096 && sql::col_int(mt_rows(db, "PRAGMA wal_checkpoint(TRUNCATE)")[0], 0) == 0, "empty WAL")
+  let from = sh.ran.length()
+  let seed = w174_text(45000)
+  let start = clock_monotonic_us()
+  for i in 1..<(count + 1) { w178_wake(c, i, "[" + seed + "," + i.to_string() + "]") }
+  let early = hb_count(sh, from, "COMMIT")
+  if check_batch {
+    wpk_must(db.has_soon_open() && early == 0, "no early commit: " + early.to_string())
+    wpk_must(calls == [0, 0, 0, 0], "all preferences staged")
+  }
+  wpk_ok(db.flush_soon(), "finish")
+  let elapsed = clock_monotonic_us() - start
+  let commits = hb_count(sh, from, "COMMIT")
+  let writes = hb_count(sh, from, "INSERT INTO workspace_pref")
+  let mut steps = 0L
+  for i in from..<sh.ran.length() { steps += sh.ran_steps[i] }
+  let (busy, frames, done) = wci_ckpt_now(db)
+  wpk_must(busy == 0L && frames > 0L && frames == done, "physical WAL frames")
+  if check_batch {
+    wpk_must(commits == 1 && !db.has_soon_open(), "single commit")
+    wpk_must(calls == [1, 1, 1, 1] && writes == 1, "four preferences batched in 1 SQL")
+  }
+  wpk_must(cmr_count(db) == count && cms_count(db) == 2, "marks and both station totals before reopen")
+  let folders = base_codec::json_stringify(c.folder_doc(CO_WS))
+  db.close()
+  let d = css_real_db(sh, "w178")
+  wpk_must(cmr_count(d) == count && cms_count(d) == 2, "marks and both station totals after reopen")
+  let digest = w178_digest(d, count)
+  let n = count.to_string()
+  let merged = "{\"test\":" + n + "}"
+  let expected = ["[" + seed + "," + n + "]", folders, "{\"a\":" + merged + "}", merged]
+  for k in 0..<4 { wpk_must(wpk_ok(store::get_workspace_pref(d, CO_WS, keys[k]), "read") == Some(expected[k]), keys[k]) }
+  wpk_must(wpk_ok(store::get_workspace_pref(d, CO_WS, keys[1]), "folders").unwrap_or("").contains("Folder" + n), "last folder")
+  d.close()
+  sh.dispose()
+  if count > 1 && !ptr_is_null(cw_getenv(str_data_ptr("W178_KEEP_DB\u{0}"))) {
+    cw_say("W178_DB " + path)
+  } else {
+    for suffix in ["", "-wal", "-shm", "-journal"] {
+      let file = path + suffix
+      let _ = unlink(file.as_cstr())
+      let _ = file.length()
+    }
+  }
+  if count > 1 {
+    let bound = bytes[0] + bytes[1] + bytes[2] + bytes[3]
+    cw_say("W179_PROJECTS " + (calls[2] + calls[3]).to_string() + " " + (bytes[2] + bytes[3]).to_string())
+    cw_say("W178 " + early.to_string() + " " + commits.to_string() + " " + writes.to_string() + " " + bound.to_string() + " " + calls[0].to_string() + " " + bytes[0].to_string() + " " + frames.to_string() + " " + steps.to_string() + " " + elapsed.to_string() + " " + digest)
+  }
+  digest
+}
+
+test "w178 wake coalesces sidecars on real SQLite" {
+  let _ = w178_scene(1, true)
+}
+
+test "w178 WAL benchmark" {
+  let enabled = cw_getenv(str_data_ptr("W178_BENCH\u{0}"))
+  if !ptr_is_null(enabled) && cstr_to_str(enabled) == "1" { let _ = w178_scene(10, true) }
+}
+
+test "w178 failed savepoint preserves the mirror and staged inbox" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let c = or_core(rt, sh, "savepoint")
+  let raw = w174_text(45000)
+  w178_stage(c, raw)
+  let failed = c.cache_step_in_soon_tx(fn(b : sql::Burst) -> sql::SqlResult[Int] {
+    wpk_ok(store::put_meta_in_burst(b, "sidecar", "discard"), "inner")
+    b.run("INSERT INTO no_such_table(x) VALUES(1)")
+  })
+  wpk_must(failed is sql::SqlResult::Err(_) && c.db.has_soon_open(), "only inner rollback")
+  wpk_must(store::pref_pending_get(c.db, CO_WS, "inboxState") == Some(raw), "still staged")
+  wpk_ok(c.db.flush_soon(), "outer")
+  c.db.close()
+  let d = css_real_db(sh, "savepoint")
+  wpk_must(wpk_ok(store::get_meta(d, "sidecar"), "sidecar").is_none(), "sidecar rolled back")
+  wpk_must(wpk_ok(store::get_meta(d, "mirror"), "mirror") == Some("held"), "mirror committed")
+  wpk_must(wpk_ok(store::get_workspace_pref(d, CO_WS, "inboxState"), "read") == Some(raw), "inbox committed")
+  d.close()
+  sh.dispose()
+}
+
+test "w178 lost batch invalidates named and linked records and rewrites every pack edge" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let c = co_open(rt, sh, "lost", 0)
+  let db = c.db
+  wpk_must(c.folder_take(CO_WS, w178_folder("old")).is_some(), "old")
+  let old = base_codec::json_stringify(c.folder_doc(CO_WS))
+  wpk_ok(store::ensure_md_kept_counted(db), "warm markdown")
+  let ms = c.md_store_for(CO_ST)
+  let key = store::md_key("lost")
+  let prior = "{\"P\":{\"note\":\"old\"}}"
+  let next = "{\"P\":{\"note\":\"new\"}}"
+  let project = fn() -> String { wpk_ok(store::get_workspace_pref(db, CO_WS, "choice:projectsInfo"), "projects").unwrap_or("") }
+  wpk_must(c.projects_store_pair(CO_WS, "{\"ws/a\":" + prior + "}", prior) is Ok(true), "old projects")
+  let update = fn(info : ProjectsInfoWs) -> Unit {
+    info.by_station.set(CO_ST, shape_parse(next))
+    info.loaded.set(CO_ST, true)
+    wpk_must(c.projects_info_persist(CO_WS, info, defer_commit=true).is_none() && project() == next, "new projects")
+    ms.put_prepared(key, "[]", "t:1", 17L)
+    c.flush_md_store_soon(ms)
+    wpk_must(ms.has(key) && db.has_soon_open(), "pending markdown")
+  }
+  let linked = fn() -> Bool {
+    guard c.linked_meta_kept_read([(CO_ST, "linked")]) is Some(m) else { panic("linked") }
+    m.get(CO_ST + "\u{1}linked").unwrap_or(None).is_some()
+  }
+  wpk_must(!linked(), "cold")
+  let _ = pack_show(c, pack_children(32))
+  let pending = c.opened_pack.pending
+  guard pending.get(pending.keys()[0]) is Some(fill) else { panic("pack") }
+  w178_drain(c)
+  rcr_fetched(c, CO_ST, [rcr_row("linked", "new")])
+  wpk_must(c.folder_take(CO_WS, w178_folder("new"), defer_commit=true).is_some(), "folder")
+  wpk_must(linked() && base_codec::json_stringify(c.folder_doc(CO_WS)) != old, "tentative reads")
+  wpk_must(fill.entry.pack_updated_at > 0L && c.opened_meta.cached() > 0, "tentative cache")
+  let tentative = c.projects_info_of(CO_WS)
+  update(tentative)
+  sh.fail_commits = 1
+  wpk_must(db.flush_soon() is sql::SqlResult::Err(_), "lost commit")
+  wpk_must(!linked() && base_codec::json_stringify(c.folder_doc(CO_WS)) == old, "restored reads")
+  wpk_must(!ms.has(key) && ms.get(key, 18L).is_none(), "rolled back markdown is missing")
+  // Both counters move before the first project read. The later commit cannot save the lost update.
+  wpk_ok(c.cache_step_in_soon_tx(fn(b) { store::put_meta_in_burst(b, "unrelated", "1") }), "other batch")
+  wpk_ok(db.flush_soon(), "other commit")
+  wpk_must(db.soon_commit_count() > tentative.soon_commits && db.soon_rollback_count() != tentative.soon_losses, "both counters moved")
+  c.project_transport_changed(CO_WS, CO_ST)
+  wpk_must(!c.projects_info.contains(CO_WS), "transport discarded lost projects")
+  c.project_transport_changed(CO_WS, CO_ST)
+  wpk_must(!c.projects_info.contains(CO_WS), "transport kept absent projects cold")
+  let cold = c.projects_info_of(CO_WS)
+  wpk_must(!physical_equal(tentative, cold) && !cold.loaded.contains(CO_ST) && project() == prior, "reload projects after loss")
+  update(cold)
+  let _ = wpk_ok(store::chat_named_many(db, [(CO_ST, "sub-0")], false, opened_meta=Some(c.opened_meta)), "named")
+  wpk_must(c.opened_meta.held() == 1, "named miss after loss")
+  wpk_must(store::opened_pack_at(db, fill.key) != fill.entry.pack_updated_at, "no delta base")
+  c.queue_opened_pack(fill.entry, "big", "en", sql::col_text(fill.key, 3))
+  w178_drain(c)
+  wpk_ok(db.flush_soon(), "repaired")
+  wpk_must(store::MdStore::new(db, CO_ST).has(key), "retried markdown persisted")
+  wpk_must(physical_equal(c.projects_info_of(CO_WS), cold) && cold.loaded.contains(CO_ST) && project() == next, "retried projects persisted")
+  wpk_must(om_int(db, "SELECT count(*) FROM chat_opened_edge") == 32, "all edges rewritten")
+  db.close()
+  sh.dispose()
+}
+
+test "w178 schema installation bypasses deferred callbacks" {
+  let (c, sh) = msc_open("install", 1, install=false, fresh_schema=true)
+  let db = c.db
+  wpk_must(store::marks_sum_ready(db) == Some(false), "first install")
+  let p = store::MarksRowPending::new()
+  p.hold_sum(db, msc_st(1), "viewer", 1, "[]")
+  let _ = wpk_ok(p.flush(db, in_soon=Some(fn(_) { panic("deferred install") })), "marks")
+  wpk_must(store::marks_sum_ready(db) == Some(true) && !db.has_soon_open() && cms_count(db) == 1, "installed")
+  let ms = store::MdStore::new(db, CO_ST)
+  let key = store::md_key("first")
+  // Reading the missing table sets kept_there to false, so the first flush must install it.
+  wpk_must(!ms.has(key), "missing cache")
+  ms.put_prepared(key, "[]", "t:1", 1L)
+  let _ = wpk_ok(ms.flush_turn(in_soon=Some(fn(_) { panic("deferred markdown install") })), "md")
+  wpk_must(!db.has_soon_open() && store::MdStore::new(db, CO_ST).has(key), "markdown installed")
+  db.close()
+  sh.dispose()
+}
+
+test "w178 explicit flushes and preferences still commit immediately" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let c = co_open(rt, sh, "direct", 0)
+  let db = c.db
+  wpk_ok(store::ensure_md_kept_counted(db), "warm markdown")
+  let _ = pack_show(c, pack_children(32))
+  c.md_store_for(CO_ST).put_prepared(store::md_key("explicit"), "[]", "t:1", 42L)
+  w178_stage(c, "1")
+  c.flush_all_md_stores()
+  wpk_must(!db.has_soon_open(), "explicit cache flush")
+  lr_put(db, 55, "listed")
+  let _ = csp_list(db, c.rows_memo, views::ViewerMarks::new("lin@example.com"), "Station A")
+  w178_stage(c, "2")
+  c.rows_memo.flush_listed(db)
+  wpk_must(!db.has_soon_open(), "listed")
+  w178_stage(c, "3")
+  wpk_must(c.folder_take(CO_WS, w178_folder("direct")).is_some() && !db.has_soon_open(), "folder")
+  w178_stage(c, "4")
+  wpk_must(c.projects_store_pair(CO_WS, "{\"a\":{}}", "{\"test\":1}") is Ok(true) && !db.has_soon_open(), "pair")
+  let d = css_real_db(sh, "direct")
+  wpk_must(om_int(d, "SELECT count(*) FROM chat_opened_pack") == 1 && pcs_rows(d) > 0 && om_int(d, "SELECT count(*) FROM md_kept") == 1, "visible to second connection")
+  wpk_must(om_int(d, "SELECT count(*) FROM workspace_pref WHERE key IN ('choice:folders','choice:projectsInfo','choice:projectsInfoByStation')") == 3, "all prefs")
+  d.close()
+  db.close()
+  sh.dispose()
+}
+
+fn w178_pair_db(rt : effect::Runtime, sh : sqlite_shell::SqliteShell, writes : Array[Int]) -> sql::Sql {
+  seed_empty_account(sh, "pair")
+  let bridge = shell::Shell::stood_in(rt, fn(_, _, _, _) {}, fn(op, args) {
+    if op == "sql.run" && j_str(args, "sql") == store::sql_pref_put() {
+      writes[0] += 1
+      if writes[0] == 2 { return shell::AskResult::Err(shell::ShellError::{ message: "second preference failed" }) }
+    }
+    sh.sh.ask(op, args)
+  }, fn(n) { sh.sh.random(n) })
+  wpk_ok(store::open_account_db(bridge, "pair"), "open pair").db
+}
+
+test "w178 unchanged preference pair stays cold and a restricted pair rolls back together" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let writes = [0]
+  let db = w178_pair_db(rt, sh, writes)
+  let pairs = [("one","1"), ("choice:usual:two","2")]
+  let save = fn() { store::pref_put_many_soon_staged(db, CO_WS, pairs, history_commit_timer(rt)) }
+  let start = sh.ran.length()
+  wpk_must(save() is sql::SqlResult::Err(_) && writes[0] == 2, "second write failed")
+  wpk_must(hb_count(sh, start, "ROLLBACK TO") == 1 && om_int(db, "SELECT count(*) FROM workspace_pref WHERE key IN ('one','choice:usual:two')") == 0, "savepoint restored both")
+  wpk_must(!db.has_soon_open() && !db.in_savepoint(), "failed cold batch closed")
+  wpk_ok(save(), "retry pair")
+  wpk_ok(db.flush_soon(), "commit pair")
+  for pair in pairs {
+    wpk_must(wpk_ok(store::get_workspace_pref(db, CO_WS, pair.0), "warm") == Some(pair.1), "retry persisted")
+  }
+  let batch = db.soon_batch()
+  wpk_ok(save(), "unchanged")
+  wpk_must(!db.has_soon_open() && db.soon_batch() == batch && writes[0] == 4, "no new transaction")
+  db.close()
+  sh.dispose()
+}
+
+test "w178 failed preference pair leaves a shared batch and its outer savepoint intact" {
+  for nested in [false, true] {
+    let rt = effect::Runtime::new()
+    let sh = sqlite_shell::SqliteShell::new(rt)
+    let writes = [0]
+    let db = w178_pair_db(rt, sh, writes)
+    let schedule = history_commit_timer(rt)
+    wpk_ok(store::pref_put_soon_staged(db, CO_WS, "prior", "7", schedule), "stage prior")
+    let outer = sql::Burst::new(db)
+    if nested { wpk_ok(outer.begin(), "outer savepoint") }
+    let owner = if nested { outer } else { sql::Burst::in_step(db) }
+    wpk_ok(store::put_meta_in_burst(owner, "mirror", "held"), "prior meta")
+    let losses = db.soon_rollback_count()
+    let second = if nested { "two" } else { "choice:usual:two" }
+    let failed = store::pref_put_many_soon_staged(db, CO_WS, [("one","1"), (second,"2")], schedule)
+    wpk_must(failed is sql::SqlResult::Err(_) && writes[0] == 2, "second write failed")
+    wpk_must(db.has_soon_open() && db.in_savepoint() == nested && db.soon_rollback_count() == losses, "owner intact")
+    let check = "SELECT count(*) FROM workspace_pref WHERE key IN ('one','two','choice:usual:two')"
+    wpk_must(om_int(db, check) == 0 && store::pref_pending_get(db, CO_WS, "prior") == Some("7"), "only pair rolled back")
+    if nested { wpk_ok(outer.commit(), "commit outer") } else { wpk_ok(db.flush_soon(), "commit shared") }
+    wpk_must(!db.has_soon_open() && !db.in_savepoint() && db.soon_rollback_count() == losses, "owner committed")
+    db.close()
+    let d = css_real_db(sh, "pair")
+    wpk_must(om_int(d, check) == 0, "pair absent after reopen")
+    wpk_must(wpk_ok(store::get_meta(d, "mirror"), "mirror") == Some("held"), "meta persisted")
+    wpk_must(wpk_ok(store::get_workspace_pref(d, CO_WS, "prior"), "prior") == Some("7"), "prior persisted")
+    d.close()
+    sh.dispose()
+  }
+}
+
+test "w178 folders subscribers see retraction even after an unrelated commit" {
+  for later in [false, true] {
+    let rt = effect::Runtime::new()
+    let sh = sqlite_shell::SqliteShell::new(rt)
+    let c = co_open(rt, sh, "retract", 0)
+    let db = c.db
+    wpk_must(c.folder_take(CO_WS, w178_folder("old")).is_some(), "old")
+    let initial = dp_value(dp_sub(c, 79, "folders", ",\"scope\":\"" + CO_WS + "\""))
+    let _ = c.drain_pending_wire_events()
+    wpk_must(c.folder_take(CO_WS, w178_folder("tentative"), defer_commit=true).is_some(), "stage")
+    guard ak_said(c, 79) is Some((first, _)) else { panic("no tentative folders") }
+    wpk_must(base_codec::json_stringify(dp_value(first)).contains("tentative"), "pending visible")
+    sh.fail_commits = 1
+    wpk_must(db.flush_soon() is sql::SqlResult::Err(_), "rollback")
+    if later {
+      wpk_ok(c.put_workspace_pref_soon_staged(CO_WS, "unrelated", "1"), "unrelated")
+      wpk_ok(db.flush_soon(), "later commit")
+    }
+    c.folders_sync_soon_losses()
+    guard ak_said(c, 79) is Some((last, _)) else { panic("no retraction") }
+    wpk_must(base_codec::json_stringify(dp_value(last)) == base_codec::json_stringify(initial), "old folders restored")
+    c.folders_sync_soon_losses()
+    wpk_must(c.chats_windows.folder_soon_ws.is_empty() && ak_said(c, 79).is_none(), "one retraction")
+    db.close()
+    sh.dispose()
+  }
+}

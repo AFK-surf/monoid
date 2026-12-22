@@ -1,4 +1,5 @@
 import "cli"
+import "tui_words"
 
 pub enum ThemeChoice { Auto; Dark; Light }
 
@@ -18,7 +19,7 @@ pub enum Invocation { Run(Options); Help(String); Version; Invalid(String) }
 
 pub fn parse_args(argv : Array[String]) -> Invocation {
   let command = cli::Command::new("monoid-tui")
-  .about("Open the Monoid terminal workbench.")
+  .about("Open the Monoid terminal workbench. For scripts, see monoid-tui exec --help.")
   .arg(cli::Arg::new("version").long("version").short('V').action(cli::ArgAction::SetTrue).help("Print the version."))
   .arg(cli::Arg::new("demo").long("demo").action(cli::ArgAction::SetTrue).help("Explore offline with sample data."))
   .arg(cli::Arg::new("inline").long("inline").action(cli::ArgAction::SetTrue).help("Keep the terminal scrollback."))
@@ -44,13 +45,13 @@ pub fn parse_args(argv : Array[String]) -> Invocation {
   if (terminal && new_chat) || (chat != "" && (station != "" || terminal || new_chat)) ||
   (station == "" && (terminal || new_chat)) || (station != "" && !terminal && !new_chat) ||
   (inline && terminal) {
-    return Invocation::Invalid("Use --chat LINK, --station NAME --terminal, or --new --station NAME. Inline mode supports chats.")
+    return Invocation::Invalid(tui_words::tr("tui.ui.cli.invalidTargets"))
   }
   let theme = match args.get_string("theme").unwrap_or("auto") {
     "auto" => ThemeChoice::Auto
     "dark" => ThemeChoice::Dark
     "light" => ThemeChoice::Light
-    _ => return Invocation::Invalid("Choose --theme dark, light, or auto.")
+    _ => return Invocation::Invalid(tui_words::tr("tui.ui.cli.invalidTheme"))
   }
   Invocation::Run(Options::{
     demo: args.get_flag("demo"), inline, chat, station, terminal, no_kitty: args.get_flag("no-kitty-keys"),

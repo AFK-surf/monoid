@@ -3,6 +3,8 @@ import test from "node:test";
 import { exportJWK, generateKeyPair, SignJWT } from "jose";
 import { harness, NOW_MS } from "./harness.ts";
 
+let actionsKeys: ReturnType<typeof generateKeyPair> | undefined;
+
 // A cron at a minute that is only the every-minute one's (not the hourly models' at :07, not a probe's): the real
 // clock's minute made the hourly catalog's fetch of models.dev run in the test at :07 (2026-11-08, run 42469996303).
 const EVERY_MINUTE_ONLY = new Date(Date.UTC(2026, 0, 1, 0, 1));
@@ -79,7 +81,7 @@ test("the status page's numbers: what the cron found of each service, a failure 
 });
 
 test("incidents come from the repository's workflow alone, and show as its issues say: opened, then closed", async () => {
-  const { publicKey, privateKey } = await generateKeyPair("RS256");
+  const { publicKey, privateKey } = await (actionsKeys ??= generateKeyPair("RS256"));
   const jwk = { ...(await exportJWK(publicKey)), kid: "actions", alg: "RS256", use: "sig" };
   const h = await harness({
     statusRepoId: "42",
@@ -122,7 +124,7 @@ test("incidents come from the repository's workflow alone, and show as its issue
 });
 
 test("a branch pipeline hands an R2 chunk to its readers by a receipt", async () => {
-  const { publicKey, privateKey } = await generateKeyPair("RS256");
+  const { publicKey, privateKey } = await (actionsKeys ??= generateKeyPair("RS256"));
   const jwk = { ...(await exportJWK(publicKey)), kid: "actions", alg: "RS256", use: "sig" };
   const h = await harness({ statusRepoId: "42", push: () => ({ status: 200, body: JSON.stringify({ keys: [jwk] }) }) });
   try {
@@ -136,31 +138,55 @@ test("a branch pipeline hands an R2 chunk to its readers by a receipt", async ()
     for (const wrong of [{ repository_id: "41" }, { event_name: "pull_request" }, { workflow_ref: "o/r/.github/workflows/other.yml@" + ref }]) {
       assert.equal((await put(wrong)).status, 401);
     }
-    // mbui-check.yml may stage on main (push, schedule, workflow_dispatch, with or without job_workflow_ref)
-    // and when called from mbui-testflight.yml or pipeline.yml at the same ref, while direct
-    // pipeline.yml@refs/heads/main, cross-ref callers, mismatched job_workflow_ref, or workflow_run stay refused.
-    const mainRef = "refs/heads/main";
-    for (const allowed of [
-      { ref: mainRef, event_name: "push", workflow_ref: `o/r/.github/workflows/mbui-check.yml@${mainRef}` },
-      { ref: mainRef, event_name: "schedule", workflow_ref: `o/r/.github/workflows/mbui-check.yml@${mainRef}` },
-      { ref: mainRef, event_name: "push", workflow_ref: `o/r/.github/workflows/mbui-check.yml@${mainRef}`, job_workflow_ref: `o/r/.github/workflows/mbui-check.yml@${mainRef}` },
-      { ref: mainRef, event_name: "schedule", workflow_ref: `o/r/.github/workflows/mbui-check.yml@${mainRef}`, job_workflow_ref: `o/r/.github/workflows/mbui-check.yml@${mainRef}` },
-      { ref: mainRef, event_name: "workflow_dispatch", workflow_ref: `o/r/.github/workflows/mbui-testflight.yml@${mainRef}`, job_workflow_ref: `o/r/.github/workflows/mbui-check.yml@${mainRef}` },
-      { ref: mainRef, event_name: "push", workflow_ref: `o/r/.github/workflows/pipeline.yml@${mainRef}`, job_workflow_ref: `o/r/.github/workflows/mbui-check.yml@${mainRef}` },
-    ]) {
-      assert.equal((await put(allowed)).status, 201);
+    const pull = "refs/pull/42/merge";
+    const queue = "refs/heads/gh-readonly-queue/main/pr-42-abc";
+    for (const file of ["pipeline.yml", "ci.yml"]) {
+      const stage = (event_name: string, ref: string, workflowRef = ref) => ({
+        event_name, ref, workflow_ref: `o/r/.github/workflows/${file}@${workflowRef}`,
+      });
+      for (const allowed of [
+        stage("push", ref),
+        stage("workflow_dispatch", ref),
+        stage("pull_request", pull),
+        stage("merge_group", queue),
+      ]) {
+        assert.equal((await put(allowed)).status, 201, JSON.stringify(allowed));
+      }
+      for (const denied of [
+        stage("push", "refs/heads/main"),
+        stage("workflow_dispatch", "refs/heads/main"),
+        stage("pull_request", "refs/heads/main"),
+        stage("pull_request", "refs/pull/42/head"),
+        stage("pull_request", "refs/pull/foo/merge"),
+        stage("pull_request", pull, ref),
+        stage("pull_request_target", pull),
+        stage("merge_group", ref),
+        stage("merge_group", "refs/heads/gh-readonly-queue/"),
+        stage("merge_group", "refs/heads/gh-readonly-queue/main/"),
+        stage("merge_group", "refs/heads/gh-readonly-queue//pr-42-abc"),
+        stage("merge_group", "refs/heads/gh-readonly-queue-other/main"),
+        stage("push", pull),
+        { ...stage("pull_request", pull), repository_id: "41" },
+        { ...stage("merge_group", queue), workflow_ref: `o/r/.github/workflows/other.yml@${queue}` },
+      ]) {
+        assert.equal((await put(denied)).status, 401, JSON.stringify(denied));
+      }
     }
+    // Only pipeline.yml and ci.yml stage. The retired mbui-check.yml (deleted with the MoonBit app in #10203) staged on
+    // main, directly or called from pipeline.yml or the TestFlight workflow: its tokens are refused now, whatever calls it.
+    const mainRef = "refs/heads/main";
+    const retired = `o/r/.github/workflows/mbui-check.yml@${mainRef}`;
     for (const wrongMain of [
       { ref: mainRef, event_name: "push", workflow_ref: `o/r/.github/workflows/pipeline.yml@${mainRef}` },
-      { ref: mainRef, event_name: "push", workflow_ref: `o/r/.github/workflows/mbui-check.yml@${mainRef}`, job_workflow_ref: `o/r/.github/workflows/other.yml@${mainRef}` },
-      { ref: mainRef, event_name: "push", workflow_ref: `o/r/.github/workflows/mbui-check.yml@${mainRef}`, job_workflow_ref: `o/r/.github/workflows/mbui-check.yml@${ref}` },
-      { ref: mainRef, event_name: "push", workflow_ref: `o/r/.github/workflows/pipeline.yml@${mainRef}`, job_workflow_ref: `o/r/.github/workflows/mbui-check.yml@${ref}` },
-      { ref: mainRef, event_name: "push", workflow_ref: `o/r/.github/workflows/other.yml@${mainRef}`, job_workflow_ref: `o/r/.github/workflows/mbui-check.yml@${mainRef}` },
-      { ref: mainRef, event_name: "pull_request", workflow_ref: `o/r/.github/workflows/mbui-check.yml@${mainRef}`, job_workflow_ref: `o/r/.github/workflows/mbui-check.yml@${mainRef}` },
-      { ref: mainRef, event_name: "workflow_run", workflow_ref: `o/r/.github/workflows/mbui-check.yml@${mainRef}`, job_workflow_ref: `o/r/.github/workflows/mbui-check.yml@${mainRef}` },
-      { ref: mainRef, event_name: "workflow_dispatch", workflow_ref: `o/r/.github/workflows/mbui-testflight.yml@${mainRef}`, job_workflow_ref: `o/r/.github/workflows/mbui-testflight.yml@${mainRef}` },
+      { ref: mainRef, event_name: "push", workflow_ref: retired },
+      { ref: mainRef, event_name: "schedule", workflow_ref: retired },
+      { ref: mainRef, event_name: "workflow_dispatch", workflow_ref: retired },
+      { ref: mainRef, event_name: "push", workflow_ref: retired, job_workflow_ref: retired },
+      { ref: ref, event_name: "push", workflow_ref: `o/r/.github/workflows/mbui-check.yml@${ref}` },
+      { ref: mainRef, event_name: "workflow_dispatch", workflow_ref: `o/r/.github/workflows/testflight.yml@${mainRef}`, job_workflow_ref: retired },
+      { ref: mainRef, event_name: "push", workflow_ref: `o/r/.github/workflows/pipeline.yml@${mainRef}`, job_workflow_ref: retired },
     ]) {
-      assert.equal((await put(wrongMain)).status, 401);
+      assert.equal((await put(wrongMain)).status, 401, JSON.stringify(wrongMain));
     }
     const sent = await put({});
     assert.equal(sent.status, 201);
@@ -182,7 +208,7 @@ test("a branch pipeline hands an R2 chunk to its readers by a receipt", async ()
 });
 
 test("the branch pipeline gets a short PUT link for a single immutable CI object", async () => {
-  const { publicKey, privateKey } = await generateKeyPair("RS256");
+  const { publicKey, privateKey } = await (actionsKeys ??= generateKeyPair("RS256"));
   const jwk = { ...(await exportJWK(publicKey)), kid: "actions", alg: "RS256", use: "sig" };
   const signer = { accessKeyId: "b".repeat(32), secretAccessKey: "c".repeat(64), sessionToken: "test-session-token" };
   const fixture = (seconds: number) => harness({
@@ -207,6 +233,15 @@ test("the branch pipeline gets a short PUT link for a single immutable CI object
       { ref: "refs/heads/main", workflow_ref: "o/r/.github/workflows/pipeline.yml@refs/heads/main" },
       { workflow_ref: `o/r/.github/workflows/other.yml@${ref}` }]) {
       assert.equal((await ticket(4, wrong)).status, 401);
+    }
+    for (const [event_name, ref] of [
+      ["pull_request", "refs/pull/42/merge"],
+      ["merge_group", "refs/heads/gh-readonly-queue/main/pr-42-abc"],
+    ] as const) {
+      const response = await ticket(4, { event_name, ref, workflow_ref: `o/r/.github/workflows/ci.yml@${ref}` });
+      assert.equal(response.status, 201, event_name);
+      const { upload } = await response.json() as { upload: string };
+      assert.match(new URL(upload).pathname, /^\/stillfail-releases\/staged\/ci-natives\//);
     }
     for (const invalid of [0, 32 * 1024 * 1024 + 1, 1.5, "4"]) {
       assert.equal((await ticket(invalid)).status, 400);
@@ -245,7 +280,7 @@ test("the branch pipeline gets a short PUT link for a single immutable CI object
 });
 
 test("a pipeline's token stands with GitHub's clock a little ahead, and GitHub's keys not had are a 503, not a refusal", async () => {
-  const { publicKey, privateKey } = await generateKeyPair("RS256");
+  const { publicKey, privateKey } = await (actionsKeys ??= generateKeyPair("RS256"));
   const jwk = { ...(await exportJWK(publicKey)), kid: "actions", alg: "RS256", use: "sig" };
   const ref = "refs/heads/branch";
   const claims = { repository: "o/r", repository_id: "42", ref, event_name: "push", sha: "a".repeat(40), workflow_ref: `o/r/.github/workflows/pipeline.yml@${ref}` };

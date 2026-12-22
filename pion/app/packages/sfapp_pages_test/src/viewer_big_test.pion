@@ -2,7 +2,6 @@ import "codec"
 import "collections"
 import "dmath"
 import "hostapi"
-import "settings"
 import "sfapp"
 import "sfbase"
 import "sffixture"
@@ -10,9 +9,35 @@ import "ui"
 import "utf16"
 import "view"
 
-// A picture too big to show (past big_file): the viewer tells of it (its name, size and kind) with 下载, never its
-// picture, the old frame's; read whole once 下载 is pressed (a drive's: Viewer::ask_save), it is told of still, and
-// nothing offers to mark a picture it does not show. One it shows is the window's tree's (viewer_tree.mbt).
+// A large file stays on the facts screen while the application writes
+// download.read chunks directly to the host.
+fn big_drive_source() -> sfbase::Source {
+  let base = sffixture::fixture("drive")
+  sfbase::Source::{ ..base, read_bytes: fn(name, params, done) {
+    if name == "download.read" {
+      let head = codec::Json::Object(collections::ordered_map_from_array([("total", codec::Json::Number(1024.0, None))]))
+      done(Ok((head, collections::bytes_make(1024, 97.to_byte()))))
+    } else {
+      (base.read_bytes)(name, params, done)
+    }
+  }, read_going: fn(name, params, value, done) {
+    if name == "drive.read" { panic("viewer must not read the whole file") }
+    (base.read_going)(name, params, value, done)
+  } }
+}
+
+fn finish_big_drive(t : ui::Tester, v : sfbase::Viewer, src : sfbase::Source) -> Unit {
+  if !sfbase::downloading(v.download(src)) || v.bytes.get() is Some(_) || !buttons_said(t).contains("取消下载") {
+    panic("expected cancellable core download")
+  }
+  let d = sffixture::fix_downloads[0]
+  sffixture::fix_now(fn() {
+    d.loaded = d.size
+    d.state = "ready"
+  })
+  t.run_for(ui::move_most_ms)
+  if v.bytes.get() is Some(_) || t.kept().length() != 1 || t.kept()[0].2.length() != 1024 { panic("stream once to host") }
+}
 
 ///|
 /// The buttons read out now.
@@ -32,12 +57,12 @@ fn big_offers(t : ui::Tester, native : Bool, label : String, id : String) -> Boo
 
 ///|
 /// A picture too big to show, from a drive, open in a window `w` × `h` (beside an iPhone Duo's own bars on its side,
-/// `native`, its actions in them once it is read): told of with 下载 on it; read whole once that is pressed, told of
+/// `native`, its actions in them once it is read): told of with 下载 on it; streamed once that is pressed, told of
 /// still; 标注图片 offered neither before nor after.
 fn big_picture_told_of(w : Double, h : Double, native : Bool) -> Unit {
   let at = (w, h, native)
   sfapp::new_run()
-  let src = sffixture::fixture("drive")
+  let src = big_drive_source()
   let t = if native {
     ui::Tester::new(fn(c) { sfapp::view(c, src) }, tree=sfapp::app_tree(src), w=w, h=h, platform=1, nav_able=true, loc="src/sfapp_pages_test/viewer_big_test.mbt:30:5-30:99@stillfail")
   } else {
@@ -67,9 +92,23 @@ fn big_picture_told_of(w : Double, h : Double, native : Bool) -> Unit {
   // Viewer::coming)
   if !(buttons_said(t).contains("下载")) { panic("assertion failed at viewer_big_test.mbt:56: \{repr_tuple([dmath::format_double_shortest(at.0), dmath::format_double_shortest(at.1), (at.2).to_string()])}: 下载 offered: \{repr_array(collections::arr_map(buttons_said(t), fn(x) { utf16::debug_quote(x) }))}") }
   if !(!big_offers(t, native, "标注图片", "over/mark")) { panic("assertion failed at viewer_big_test.mbt:57: \{repr_tuple([dmath::format_double_shortest(at.0), dmath::format_double_shortest(at.1), (at.2).to_string()])}: 标注图片 not offered: \{repr_array(collections::arr_map(buttons_said(t), fn(x) { utf16::debug_quote(x) }))} \{t.nav_said()}") }
+  if native {
+    for id in ["over/fit", "over/actual", "over/copy", "over/mark"] {
+      if t.nav_said().contains(id) { panic("image action without a displayed image: " + id) }
+    }
+    if !big_offers(t, true, "下载", "over/download") { panic("missing native download") }
+  }
   t.click(view::Role::Button, label="下载")
   t.run_for(ui::move_most_ms)
-  if !(v.bytes.get() is Some(_)) { panic("assertion failed at viewer_big_test.mbt:60: \{repr_tuple([dmath::format_double_shortest(at.0), dmath::format_double_shortest(at.1), (at.2).to_string()])}: read whole once 下载 is pressed") }
+  if native && (t.nav_said().contains("over/download") || t.nav_said().contains("over/share")) {
+    panic("native actions must wait for the current download")
+  }
+  finish_big_drive(t, v, src)
+  if native {
+    for id in ["over/fit", "over/actual", "over/copy", "over/mark"] {
+      if t.nav_said().contains(id) { panic("saving must not enable image actions: " + id) }
+    }
+  }
   if !(v.told_of()) { panic("assertion failed at viewer_big_test.mbt:61: \{repr_tuple([dmath::format_double_shortest(at.0), dmath::format_double_shortest(at.1), (at.2).to_string()])}: told of still") }
   if !(big_offers(t, native, "下载", "over/download")) { panic("assertion failed at viewer_big_test.mbt:62: \{repr_tuple([dmath::format_double_shortest(at.0), dmath::format_double_shortest(at.1), (at.2).to_string()])}: 下载 offered still: \{repr_array(collections::arr_map(buttons_said(t), fn(x) { utf16::debug_quote(x) }))} \{t.nav_said()}") }
   if !(!big_offers(t, native, "标注图片", "over/mark")) { panic("assertion failed at viewer_big_test.mbt:63: \{repr_tuple([dmath::format_double_shortest(at.0), dmath::format_double_shortest(at.1), (at.2).to_string()])}: 标注图片 not offered, its picture not shown: \{repr_array(collections::arr_map(buttons_said(t), fn(x) { utf16::debug_quote(x) }))} \{t.nav_said()}") }
@@ -77,32 +116,24 @@ fn big_picture_told_of(w : Double, h : Double, native : Bool) -> Unit {
 }
 
 ///|
-test "a picture too big to show, from a drive, narrow: told of with 下载; read whole once 下载 is pressed, told of still; 标注图片 offered neither before nor after" {
+test "a picture too big to show, from a drive, narrow: told of with 下载; streamed once 下载 is pressed, told of still; 标注图片 offered neither before nor after" {
   big_picture_told_of(390.0, 844.0, false)
 }
 
 ///|
-test "a picture too big to show, from a drive, wide: told of with 下载; read whole once 下载 is pressed, told of still; 标注图片 offered neither before nor after" {
+test "a picture too big to show, from a drive, wide: told of with 下载; streamed once 下载 is pressed, told of still; 标注图片 offered neither before nor after" {
   big_picture_told_of(1200.0, 844.0, false)
 }
 
 ///|
-test "a picture too big to show, from a drive, beside an iPhone Duo's own bars: told of with 下载 on it; read whole once that is pressed, told of still, 下载 handed them then; 标注图片 handed them neither before nor after" {
+test "a picture too big to show, from a drive, beside an iPhone Duo's own bars: told of with 下载 on it; streamed once that is pressed, told of still, 下载 handed them then; 标注图片 handed them neither before nor after" {
   big_picture_told_of(951.0, 669.0, true)
 }
 
 ///|
-test "a picture too big to show, from a drive, 下载 pressed: the same viewer reading it (下载 at work, saying 正在读取) till its whole comes, then 下载 again" {
+test "a picture too big to show, from a drive, 下载 pressed: the same viewer shows core progress, then 下载 again" {
   sfapp::new_run()
-  let base = sffixture::fixture("drive")
-  let held : Array[(Result[(codec::Json, Bytes), codec::Json]) -> Unit] = []
-  let src : sfbase::Source = sfbase::Source::{ ..base, read_going: fn(name, params, on_value, done) {
-    if name == "drive.read" && settings::text(Some(params), "path").ends_with("全景.png") {
-      held.push(done)
-    } else {
-      (base.read_going)(name, params, on_value, done)
-    }
-  } }
+  let src = big_drive_source()
   let t = ui::Tester::new(fn(c) { sfapp::view(c, src) }, tree=sfapp::app_tree(src), w=390.0, h=844.0, loc="src/sfapp_pages_test/viewer_big_test.mbt:97:11-97:88@stillfail")
   t.draw()
   let big : sfbase::DriveFile = sfbase::DriveFile::{
@@ -122,29 +153,15 @@ test "a picture too big to show, from a drive, 下载 pressed: the same viewer r
   if !(buttons_said(t).contains("下载") && t.find("正在打开") is Option::None) { panic("assertion failed at viewer_big_test.mbt:113: told of, 下载: \{repr_array(collections::arr_map(buttons_said(t), fn(x) { utf16::debug_quote(x) }))}") }
   t.click(view::Role::Button, label="下载")
   t.run_for(ui::move_most_ms)
-  if !(physical_equal(collections::opt_unwrap(sfbase::viewer.get()), v) && v.asked && v.bytes.get() is Option::None) { panic("assertion failed at viewer_big_test.mbt:116: asked, reading") }
-  if !(buttons_said(t).contains("正在读取") && !buttons_said(t).contains("下载")) { panic("assertion failed at viewer_big_test.mbt:117: 下载 at work: \{repr_array(collections::arr_map(buttons_said(t), fn(x) { utf16::debug_quote(x) }))}") }
-  if !(!held.is_empty()) { panic("assertion failed at viewer_big_test.mbt:118: its whole asked for") }
-  for done in held {
-    done(Ok((codec::Json::Object(collections::ordered_map_from_array([("total", codec::Json::Number(1024.0, Option::None))])), collections::bytes_make(1024, 0.to_byte()))))
-  }
-  t.draw()
-  t.run_for(ui::move_most_ms)
-  if !(v.bytes.get() is Some(_) && buttons_said(t).contains("下载")) { panic("assertion failed at viewer_big_test.mbt:124: read whole: no longer reading") }
+  if !physical_equal(collections::opt_unwrap(sfbase::viewer.get()), v) || v.asked { panic("same viewer without whole read") }
+  finish_big_drive(t, v, src)
+  if !buttons_said(t).contains("下载") { panic("download available after completion") }
 }
 
 ///|
-test "a table too big to show, from a drive, 下载 pressed on it: its bar's 下载 held off while it is read, given back once its whole is here" {
+test "a table too big to show, from a drive, 下载 pressed on it: its bar stays while the facts show progress" {
   sfapp::new_run()
-  let base = sffixture::fixture("drive")
-  let held : Array[(Result[(codec::Json, Bytes), codec::Json]) -> Unit] = []
-  let src : sfbase::Source = sfbase::Source::{ ..base, read_going: fn(name, params, on_value, done) {
-    if name == "drive.read" && settings::text(Some(params), "path").ends_with("大表.csv") {
-      held.push(done)
-    } else {
-      (base.read_going)(name, params, on_value, done)
-    }
-  } }
+  let src = big_drive_source()
   let t = ui::Tester::new(fn(c) { sfapp::view(c, src) }, tree=sfapp::app_tree(src), w=1280.0, h=844.0, loc="src/sfapp_pages_test/viewer_big_test.mbt:142:11-142:89@stillfail")
   t.draw()
   let big : sfbase::DriveFile = sfbase::DriveFile::{
@@ -175,16 +192,8 @@ test "a table too big to show, from a drive, 下载 pressed on it: its bar's 下
   let (x, y, w, h) = facts.rect
   t.tap(x + w / 2.0, y + h / 2.0)
   t.run_for(ui::move_most_ms)
-  if !(v.asked && v.bytes.get() is Option::None) { panic("assertion failed at viewer_big_test.mbt:172: asked, reading") }
-  let reading = bar_now()
-  if !(reading.length() == 1 && reading[0].disabled) { panic("assertion failed at viewer_big_test.mbt:174: its bar's 下载 there, held off: \{repr_array(collections::arr_map(reading, fn(e) { invar_dbg_sem_node(e) }))}") }
-  if !(t.all(view::Role::Button, label="正在读取").length() == 1 && t.all(view::Role::Button, label="下载").length() == 1) { panic("assertion failed at viewer_big_test.mbt:175: its facts' 下载 at work, saying 正在读取: \{repr_array(collections::arr_map(t.all(view::Role::Button, label="下载"), fn(e) { invar_dbg_sem_node(e) }))}") }
-  for done in held {
-    done(Ok((codec::Json::Object(collections::ordered_map_from_array([("total", codec::Json::Number(1024.0, Option::None))])), collections::bytes_make(1024, 97.to_byte()))))
-  }
-  t.draw()
-  t.run_for(ui::move_most_ms)
+  if v.asked || bar_now().length() != 1 || t.all(view::Role::Button, label="下载").length() != 1 { panic("show the bar and replace the facts button with progress") }
+  finish_big_drive(t, v, src)
   let after = bar_now()
-  if !(v.bytes.get() is Some(_)) { panic("assertion failed at viewer_big_test.mbt:185: read whole") }
   if !(after.length() == 1 && !after[0].disabled) { panic("assertion failed at viewer_big_test.mbt:186: its bar's 下载 given back: \{repr_array(collections::arr_map(after, fn(e) { invar_dbg_sem_node(e) }))}") }
 }

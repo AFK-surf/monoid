@@ -1,3 +1,4 @@
+import "station_sys"
 import "base_codec"
 import "host_upkeep"
 
@@ -80,10 +81,17 @@ test "a profile's sharing as the overview says it: of the stations it names only
   debug_assert(base_codec::json_stringify(prop(copy,"allow")) == "[\"me\",\"peer-w2\"]", "its host's allowance, as seen here")
   let off = share_view(jparse("{\"id\":\"c\",\"enabled\":false,\"share\":{\"id\":\"sh-2\",\"borrowed\":true,\"host\":\"peer-w2\"}}"),state,seen,None)
   debug_assert(!(prop(off,"pausable") is Bool(true)), "turned off by its host: not pausable here")
+  debug_assert(prop(off,"hostOff") is Bool(true), "turned off by its host: said so")
+  debug_assert(!(prop(copy,"hostOff") is Bool(true)), "a copy in use: not host-disabled")
+  let paused = share_view(jparse("{\"id\":\"c\",\"enabled\":false,\"share\":{\"id\":\"sh-2\",\"borrowed\":true,\"host\":\"peer-w2\",\"paused\":true}}"),state,seen,None)
+  debug_assert(prop(paused,"pausable") is Bool(true) && !(prop(paused,"hostOff") is Bool(true)), "paused here: pausable, not host-disabled")
+  let pool_off = share_view(jparse("{\"id\":\"c\",\"share\":{\"id\":\"sh-3\",\"borrowed\":true,\"host\":\"peer-w2\",\"origin\":\"pool\",\"hostOff\":true}}"),state,seen,None)
+  debug_assert(field(pool_off,"origin") == "pool" && prop(pool_off,"hostOff") is Bool(true) && !(prop(pool_off,"pausable") is Bool(true)), "a pool copy its pool turned off")
   debug_assert(share_view(jparse("{\"id\":\"q\"}"),state,seen,None) is Null, "not shared")
 }
 
-test "an overview's connects, chats and mesh are of its viewer's workspace alone, the station's own door seeing all" {
+test "an overview's connects, chats and mesh are of its viewer's workspace alone, the station's own door seeing all" (w : World) {
+  station_sys::set_world(w)
   let dir = scratch("overview-scope")
   let db = match sql_db::Db::create(dir + "/s.db") { Ok(d) => d; Err(e) => panic(e.message) }
   debug_assert(station_store::init_schema(db, 1).is_ok(), "init_schema")

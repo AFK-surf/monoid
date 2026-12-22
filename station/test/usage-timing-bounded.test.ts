@@ -25,6 +25,7 @@ import {
   recentTimingCandidates,
 } from "./usage-counter-reference.ts";
 import { testClock } from "./hub-fakes.ts";
+import { readerSkip } from "./prereq.ts";
 
 const binary = pionBinary();
 const dirs: string[] = [];
@@ -136,7 +137,7 @@ test("recentTimingCandidates paginates >256 turns and thousands of same-millisec
   assert.ok(queries <= maxLinearPages, `expected <= ${maxLinearPages} paged queries, got ${queries}`);
 });
 
-test("mixed-runtime session (pi ',,,' + archived agy 'v1:') does not re-decompress or rewrite timing on repeated startups", { skip: binary === null && "no MoonBit reader built" }, async () => {
+test("mixed-runtime session (pi ',,,' + archived agy 'v1:') does not re-decompress or rewrite timing on repeated startups", { skip: readerSkip(binary, "no MoonBit reader built") }, async () => {
   const data = mkdtempSync(join(tmpdir(), "usage-timing-mixed-"));
   dirs.push(data);
   const time = testClock();
@@ -210,7 +211,7 @@ test("mixed-runtime session (pi ',,,' + archived agy 'v1:') does not re-decompre
   assert.equal((tsStore.db.prepare("SELECT gen_ms FROM usage WHERE id = 'agy:r1'").get() as { gen_ms: number }).gen_ms, 0, "TS reference parity");
 });
 
-test("agy-only startup backfill skips Codex transcript lookup for pure-codex and mixed codex+agy/agy+codex sessions", { skip: binary === null && "no MoonBit reader built" }, async () => {
+test("agy-only startup backfill skips Codex transcript lookup for pure-codex and mixed codex+agy/agy+codex sessions", { skip: readerSkip(binary, "no MoonBit reader built") }, async () => {
   const data = mkdtempSync(join(tmpdir(), "usage-timing-agy-only-"));
   dirs.push(data);
   const time = testClock();
@@ -344,7 +345,7 @@ test("agy-only startup backfill skips Codex transcript lookup for pure-codex and
   }
 });
 
-test("agy-only startup backfill skips untracked idle agy files (plain + archived) and already-upgraded v1 unarchived files", { skip: binary === null && "no MoonBit reader built" }, async () => {
+test("agy-only startup backfill skips untracked idle agy files (plain + archived) and already-upgraded v1 unarchived files", { skip: readerSkip(binary, "no MoonBit reader built") }, async () => {
   const data = mkdtempSync(join(tmpdir(), "usage-timing-untracked-agy-"));
   dirs.push(data);
   const time = testClock();

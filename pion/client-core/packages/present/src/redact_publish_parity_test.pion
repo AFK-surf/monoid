@@ -1,0 +1,118 @@
+import "base_codec"
+/// The first position at or after `from` where `at` finds a match.
+fn rd_scan(text : String, from : Int, at : (Int) -> Option[Int]) -> Option[(Int, Int)] {
+  let mut p = from
+  while p < text.length() {
+    match at(p) {
+      Some(e) => return Some((p, e))
+      None => ()
+    }
+    p += tp_char_len(text.code_unit_at(p))
+  }
+  None
+}
+
+fn ref_redact(text : String, mark : String) -> (String, Int) {
+  let count = [0]
+  let any = fn(_ : String) -> Bool { true }
+  let mut out = text
+  let first = out
+  out = rd_each(first, mark, fn(from : Int) -> Option[(Int, Int)] {
+    match g_rd_private.find_at(first, from) {
+      Some(m) => Some((m.start, m.end))
+      None => None
+    }
+  }, any, count)
+  for shape in g_rd_word_shapes {
+    let t = out
+    out = rd_each(t, mark, fn(from : Int) -> Option[(Int, Int)] { rd_word_match(t, from, shape.0, shape.1) }, any, count)
+  }
+  let u = out
+  out = rd_each(u, mark, fn(from : Int) -> Option[(Int, Int)] { rd_scan(u, from, fn(p : Int) -> Option[Int] { rd_url_password(u, p) }) }, any, count)
+  let bearers = rd_bearers(out)
+  let next_bearer = [0]
+  out = rd_each(out, mark, fn(from : Int) -> Option[(Int, Int)] {
+    while next_bearer[0] < bearers.length() {
+      let m = bearers[next_bearer[0]]
+      next_bearer[0] = next_bearer[0] + 1
+      if m.0 >= from {
+        return Some(m)
+      }
+    }
+    None
+  }, any, count)
+  let k = out
+  let seps : Array[Int] = []
+  for i in 0..<k.length() {
+    let c = k.code_unit_at(i)
+    if c == 58 || c == 61 {
+      seps.push(i)
+    }
+  }
+  let next_sep = [0]
+  out = rd_each(k, mark, fn(from : Int) -> Option[(Int, Int)] { rd_key_value_next(k, seps, next_sep, from) }, rd_looks, count)
+  (out, count[0])
+}
+
+fn rp_parse(s : String) -> base_codec::Json {
+  match base_codec::json_parse(s) { base_codec::JsonParseResult::Ok(v) => v; _ => panic(s) }
+}
+
+test "redact publish: every prefix and changes introduced by a mark" {
+  let a = "AAAAAAAAAAAAAAAA"
+  let many = a + a + a
+  let cases = [
+    "-----BEGIN RSA PRIVATE KEY-----\nbody\n-----END RSA PRIVATE KEY----- tail",
+    "-----BEGIN PRIVATE KEY-----body", "ftp://人:😀x@host https://test:😀@host user:abc@host https://a:abc",
+    "Bearer\t"+a, "Bearer "+a+"=", "token=abcdefgh token=12345678 token=abcd1234 token="+a,
+    "token=abc[hidden]123", "eyJabcdefgh.eyJabcdefgh.abcdefgh",
+    "AKIA"+a, "AIza"+a+a+"abc", "npm_"+a+a+"abcd", "sk-ant-"+a,
+    "https://a:secret@host token=abc123456 Bearer "+a+" sk-"+many,
+    "https://a:abc@host:something@host", "password=😀😀😀😀", "pwd=123456a"
+  ]
+  for prefix in ["sk-", "ghp_", "gho_", "ghu_", "ghs_", "ghr_", "github_pat_", "glpat-", "xoxa-", "xoxb-", "xoxp-", "xoxo-", "xoxs-", "xoxr-", "xapp-", "sk_live_", "rk_test_", "pk_live_", "hf_", "ya29."] {
+    cases.push(prefix+many)
+  }
+  for key in ["API_KEY", "Api-key", "apikey", "seCRET", "TOKEN", "Password", "passwd", "pwd", "Private_Key", "private-key", "privatekey", "access_key", "ACCESS-KEY", "AccessKey", "client_secret", "client-secret", "clientSecret", "Authorization"] {
+    let keyval = "\"my."+key+"_v\" : 'abc12345'"
+    if redact(keyval, "!").0 != "\"my."+key+"_v\" : '!'" { panic(key) }
+    cases.push(keyval)
+  }
+  for s in cases {
+    for mark in ["[hidden]", "sk-", "://", "Bearer", ":", "=", "token=", ""] {
+      let got = redact(s, mark)
+      let want = ref_redact(s, mark)
+      if got.0 != want.0 || got.1 != want.1 { panic(s+" / "+mark) }
+      if got.1 == 0 && !physical_equal(s, got.0) { panic("copied unchanged text") }
+    }
+  }
+  let clean = rp_parse("{\"nested\":[\"a=b\",{}]}")
+  if !physical_equal(hidden_in(clean, "!").0, clean) { panic("copied clean tree") }
+}
+
+test "publish: turn matches slicing the whole preview across duplicate numbers and edits" {
+  let rows = pp_arr(rp_parse("{\"xs\":[{\"n\":2,\"kind\":\"message\"},{\"n\":1,\"kind\":\"message\",\"authorKind\":\"person\",\"attachments\":[{},false]},{\"n\":3,\"kind\":\"message\",\"authorKind\":\"person\",\"text\":4},{\"n\":4,\"kind\":\"message\",\"text\":\"token=abc12345\",\"attachments\":[{\"pv\":1,\"inlinePreview\":\"x\"}]},{\"n\":4,\"kind\":\"message\",\"text\":\"duplicate\"},{\"n\":5,\"kind\":\"message\",\"authorKind\":\"person\"},{\"kind\":\"edit\",\"n\":6,\"target\":4,\"text\":\"changed\"},{\"kind\":\"edit\",\"n\":7,\"target\":99}]}"), "xs")
+  let all = held_preview_of(rows, "pwd=abc12345", "!")
+  for preview in [all, held_preview_of(rows, "pwd=abc12345", "!", turn=Some(4.0))] {
+    let files = pp_arr(preview, "files")
+    if files.length() == 0 || pp_str(files[files.length() - 1], "k") != Some("f1") { panic("missing numbered file") }
+    for file in files {
+      if cj_get(file, "pv").is_some() || cj_get(file, "inlinePreview").is_some() { panic("private attachment preview") }
+    }
+  }
+  if preview_list_entries(all).length() != 8 { panic("lost orphan edit") }
+  for n in [1.0, 4.0, 5.0, 99.0] {
+    let got = held_preview_of(rows, "pwd=abc12345", "!", turn=Some(n))
+    if base_codec::json_stringify(got) != base_codec::json_stringify(turn_shown(all, n)) { panic("turn "+n.to_string()) }
+  }
+  let same : Array[base_codec::Json] = [rows[3]]
+  for _ in 0..<PUBLISH_MOST { same.push(rows[4]) }
+  let kept = held_preview_of(same, "", "!", turn=Some(4.0))
+  if pp_str(pp_arr(kept, "entries")[0], "text") != Some("duplicate") { panic("wrong first retained text") }
+}
+
+test "publish: timestamps match full traversal" {
+  let c = PresentClock::{ now:600000L, offset_min:0, lang:"zh", origin:"" }
+  let x = rp_parse("{\"list\":[{\"createdAt\":10,\"md\":[[\"p\"]],\"words\":[\"x\"],\"card\":{\"createdAt\":12,\"words\":[{\"createdAt\":5}]},\"quotes\":[{\"createdAt\":4}],\"attachments\":[{\"createdAt\":3}],\"proposal\":{\"createdAt\":9}}],\"messages\":[{\"createdAt\":10,\"time\":{\"other\":1}},{\"createdAt\":0}],\"files\":[{}]}")
+  if base_codec::json_stringify(present_preview_times(x, c)) != base_codec::json_stringify(present_times(x, c)) { panic("preview time") }
+}

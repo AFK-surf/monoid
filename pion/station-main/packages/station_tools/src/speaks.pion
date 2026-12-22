@@ -15,12 +15,11 @@ pub fn outward_tools() -> Array[String] {
     "station_file",
     "station_rescue",
     "peer_forward",
-    "project_manage",
   ]
 }
 
 /// Refusal message returned for outward tool calls while the station is unbound.
-pub let UNBOUND_REFUSAL : String = "Refused: this station is not in a still.fail workspace right now (it was removed from it, or has not joined one), so it does not post to chats or Slack, call Slack, or start jobs. Nothing was sent. Stop here and do not retry: when the station is back in its workspace, the interrupted work resumes and you can post then."
+pub let UNBOUND_REFUSAL : String = "Refused: this station is not in a still.fail workspace right now (it was removed from it, or has not joined one), so it cannot post to chats or Slack, call Slack, or start jobs. Nothing was sent. Ask a workspace owner or admin to re-add this station; once it rejoins, interrupted work resumes and you can post then."
 
 /// Tools declared first regardless of runtime tool budget.
 pub fn core_tools() -> Array[String] {
@@ -69,7 +68,7 @@ pub fn hidden_tools() -> Array[String] {
 /// call: its owner's contract has it answer only through the owner's MCP tools (1:1 with `station/src/tools/mcp.ts`
 /// `HOST_CHAT_TOOLS`). It keeps chat_state, chat_create, session_send and the rest.
 pub fn host_chat_tools() -> Array[String] {
-  ["chat_post", "chat_configure", "project_manage", "chat_leave", "chat_archive"]
+  ["chat_post", "chat_configure", "chat_leave", "chat_archive"]
 }
 
 /// Tools called on every turn (marked always-loaded for runtimes that defer tool loading).
@@ -87,7 +86,6 @@ pub fn speaks_tools() -> Array[String] {
     "chat_leave",
     "chat_archive",
     "chat_configure",
-    "project_manage",
   ]
 }
 

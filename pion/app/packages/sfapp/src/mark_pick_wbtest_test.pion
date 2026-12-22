@@ -30,7 +30,7 @@ struct MarkRun {
 /// The picker opened for `name` whose mark is `emoji` and `icon`, over the fixture's chat on a window of `platform` (390
 /// by 844; `wide`: 1200 by 800); decodes done as the host is told they are where not `finish` (MarkRun's `finish`); at
 /// rest unless not `rest` (the frame it opened in).
-fn mark_open(platform? : Int, wide? : Bool, name? : String, emoji? : String, icon? : String, rest? : Bool, finish? : Bool) -> MarkRun {
+fn mark_open(platform? : Int, wide? : Bool, name? : String, emoji? : String, icon? : String, rest? : Bool, finish? : Bool, comma? : Bool) -> MarkRun {
   let platform = match platform { Some(x) => x, None => 2 }
   let wide = match wide { Some(x) => x, None => false }
   let name = match name { Some(x) => x, None => "Willow" }
@@ -38,14 +38,27 @@ fn mark_open(platform? : Int, wide? : Bool, name? : String, emoji? : String, ico
   let icon = match icon { Some(x) => x, None => "glyph:rocket:orange" }
   let rest = match rest { Some(x) => x, None => true }
   let finish = match finish { Some(x) => x, None => true }
+  let comma = match comma { Some(x) => x, None => false }
 
   sf::presenters_reset()
   new_run()
-  let src = sffixture::fixture("chat")
-  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=platform, finish=finish, loc="src/sfapp/mark_pick_wbtest.mbt:34:11-34:108@stillfail")
+  // (made as the Tester first asks, so its env (Comma's look) is what the fixture's prefs are made in)
+  let held : signals::Ref[Option[sfbase::Source]] = signals::ref_new(None)
+  let made = fn() {
+    match held.v {
+      Some(s) => s
+      None => {
+        let s = sffixture::fixture("chat")
+        held.v = Some(s)
+        s
+      }
+    }
+  }
+  let t = ui::Tester::new(fn(c) { view(c, made()) }, tree=fn(root) { app_tree(made())(root) }, w=390.0, h=844.0, platform=platform, finish=finish, env=if comma { [("STILLFAIL_LOOK", "comma")] } else { [] }, loc="src/sfapp/mark_pick_wbtest.mbt:34:11-34:108@stillfail")
   if wide {
     t.resize(1200.0, 800.0)
   }
+  let src = made()
   t.draw()
   t.run_for(ui::move_most_ms)
   let set = []
@@ -171,14 +184,24 @@ test "图标: on each screen the icons' side, its field, the colours with the ma
     if !(collections::arr_map(collections::arr_filter(said, fn(c) { c.1 }), fn(c) { c.0 }) == ["orange"]) { panic("assert_eq failed at mark_pick_wbtest.mbt:159") }
     if !(said.length() == 9) { panic("assert_eq failed at mark_pick_wbtest.mbt:160") }
     if !(collections::arr_iter(said).all(fn(c) { !c.0.ends_with(" none") })) { panic("assertion failed at mark_pick_wbtest.mbt:161: \{about}: \{repr_array(collections::arr_map(said, fn(x) { repr_tuple([utf16::debug_quote(x.0), (x.1).to_string()]) }))}") }
-    // six to a row, as wide as they are tall, none of them picked but the mark's own
+    // compact grid (10 across on wide, 8 on narrow), with outer colour dot centres aligned to outer icon centres
+    let across = if s.1 { 10 } else { 8 }
     let cells = mark_cells(t)
-    if !(cells.length() >= 12) { panic("assertion failed at mark_pick_wbtest.mbt:164: " + about) }
-    if !((cells[6].rect.1 - cells[5].rect.1) > cell.3) { panic("assertion failed at mark_pick_wbtest.mbt:165: " + about) }
+    if !(cells.length() >= across * 2) { panic("assertion failed at mark_pick_wbtest.mbt:164: " + about) }
+    if !((cells[across].rect.1 - cells[across - 1].rect.1) > cell.3) { panic("assertion failed at mark_pick_wbtest.mbt:165: " + about) }
+    let colour_first = collections::opt_unwrap(collections::arr_iter(mark_buttons(t, "图标")).find_first(fn(b) { b.rect.2 < 48.0 })).rect
+    let colour_last = mark_button(t, "pink")
+    let head_left = if s.1 { mark_word(t, "选择图标").0 } else { mark_word(t, "Willow").0 }
+    let last_in_row = cells[across - 1].rect
+    let dot_first_cx = colour_first.0 + colour_first.2 / 2.0
+    let dot_last_cx = colour_last.0 + colour_last.2 / 2.0
+    let cell_first_cx = cells[0].rect.0 + cells[0].rect.2 / 2.0
+    let cell_last_cx = last_in_row.0 + last_in_row.2 / 2.0
+    if !((dot_first_cx - cell_first_cx).abs() <= 0.5) { panic("assertion failed: first colour centre aligns with first icon centre: " + about) }
+    if !((dot_last_cx - cell_last_cx).abs() <= 0.5) { panic("assertion failed: last colour centre aligns with last icon centre: " + about) }
+    if !(colour_first.0 >= head_left + 1.5 && colour_first.0 <= head_left + 2.5) { panic("assertion failed: colour row tucked slightly inside head: " + about) }
     if !(collections::arr_iter(cells).all(fn(b) { b.selected == Some(b.label == "rocket") })) { panic("assertion failed at mark_pick_wbtest.mbt:166: " + about) }
-    // none the grid's first cell, not the mark's; a picture its own side, the third
     if !(cells[0].label == "不使用图标") { panic("assert_eq failed at mark_pick_wbtest.mbt:168: " + about) }
-    if !(cells[0].selected == Some(false)) { panic("assert_eq failed at mark_pick_wbtest.mbt:169: " + about) }
     if !(mark_word(t, "图片").0 > side.0) { panic("assertion failed at mark_pick_wbtest.mbt:170: " + about) }
     if !(t.find("上传图片") is Option::None) { panic("assertion failed at mark_pick_wbtest.mbt:171: " + about) }
     mark_press(t, "图片")
@@ -187,6 +210,7 @@ test "图标: on each screen the icons' side, its field, the colours with the ma
     if !(mark_cells(t).length() == 0) { panic("assert_eq failed at mark_pick_wbtest.mbt:175: \{about}: no grid") }
     if !(t.find("搜索图标") is Option::None) { panic("assertion failed at mark_pick_wbtest.mbt:176: \{about}: no field") }
     if !(mark_buttons(t, "red").length() == 0) { panic("assertion failed at mark_pick_wbtest.mbt:177: \{about}: no colours") }
+    if !(mark_buttons(t, "不使用图标").length() == 0) { panic("assertion failed: no picture clear button when mark is not a picture: " + about) }
     mark_close(t)
     if !(!sf::presenter_visible()) { panic("assertion failed at mark_pick_wbtest.mbt:179: \{about}: closed") }
     if !(run.set == []) { panic("assert_eq failed at mark_pick_wbtest.mbt:180") }
@@ -402,8 +426,8 @@ test "图标 and Emoji: the grid is the other side's, or what the words typed fi
     // (the emoji's first row the first of the grid, the icons gone; at rest where the colours were, as they go)
     let cells = mark_cells(t)
     if !(collections::arr_filter(cells, fn(b) { b.label != "不使用图标" && !station_emoji_has(b.label) }).length() == 0) { panic("assert_eq failed at mark_pick_wbtest.mbt:392: \{about}: the icons gone") }
-    // (none not picked there either: the mark is an icon)
-    if !(cells[0].selected == Some(false)) { panic("assert_eq failed at mark_pick_wbtest.mbt:394: \{about}: none") }
+    if !(cells[0].label == "不使用图标") { panic("assert_eq failed at mark_pick_wbtest.mbt:393: " + about) }
+    if !(collections::arr_iter(cells).all(fn(b) { b.selected == Some(false) })) { panic("assert_eq failed at mark_pick_wbtest.mbt:394: \{about}: none selected") }
     if !(collections::arr_iter(cells).all(fn(b) { b.rect.1 >= mark_button(t, "🖥️").1 - 0.5 })) { panic("assertion failed at mark_pick_wbtest.mbt:395: \{about}: from its top") }
     t.run_for(ui::move_most_ms)
     if !(mark_button(t, "🖥️").1 < top.1 - 30.0) { panic("assertion failed at mark_pick_wbtest.mbt:397: \{about}: \{{ let tup = mark_button(t, "🖥️"); repr_tuple([dmath::format_double_shortest(tup.0), dmath::format_double_shortest(tup.1), dmath::format_double_shortest(tup.2), dmath::format_double_shortest(tup.3)]) }} \{repr_tuple([dmath::format_double_shortest(top.0), dmath::format_double_shortest(top.1), dmath::format_double_shortest(top.2), dmath::format_double_shortest(top.3)])}") }
@@ -465,9 +489,9 @@ test "图标 with keys: Tab goes from the field to the colours, then the grid; E
     let from = collections::arr_search(order, "TextField 搜索图标").unwrap_or(-1)
     if !(from >= 0) { panic("assertion failed at mark_pick_wbtest.mbt:458: \{about}: \{repr_array(collections::arr_map(order, fn(x) { utf16::debug_quote(x) }))}") }
     if !(collections::array_slice_clamp(order, from + 1, from + 10) == ["Button 图标", "Button red", "Button orange", "Button amber", "Button green", "Button teal", "Button blue", "Button purple", "Button pink"]) { panic("assert_eq failed at mark_pick_wbtest.mbt:459: " + about) }
-    // (none the grid's first, then its icons)
-    if !(order[from + 10] == "Button 不使用图标") { panic("assert_eq failed at mark_pick_wbtest.mbt:465: " + about) }
     let first = mark_cells(t)[1].label
+    // (none the grid's first cell, right after the colours)
+    if !(order[from + 10] == "Button 不使用图标") { panic("assert_eq failed at mark_pick_wbtest.mbt:465: " + about) }
     // back to blue: Enter picks it, the focus staying there
     for _ in 0..<14 {
       if t.focused() is Some(f) && f.label == "blue" {
@@ -500,7 +524,7 @@ fn station_emoji_has(label : String) -> Bool {
 }
 
 ///|
-test "不使用图标: a mark with none has none's cell picked, the grid's first, on the icons' side and the emoji's" {
+test "不使用图标: a mark with none has the first cell picked on both sides; a picture mark can be cleared from the picture tab" {
   for s in mark_screens {
     let about = "platform \{s.0}, wide \{s.1}"
     let run = mark_open(platform=s.0, wide=s.1, emoji="", icon="")
@@ -509,14 +533,39 @@ test "不使用图标: a mark with none has none's cell picked, the grid's first
     mark_press(t, "Emoji")
     if !(collections::arr_map(collections::arr_filter(mark_cells(t), fn(b) { b.selected == Some(true) }), fn(b) { b.label }) == ["不使用图标"]) { panic("assert_eq failed at mark_pick_wbtest.mbt:506: " + about) }
     mark_close(t)
+    // a picture mark opens on the picture tab with the clear button under 更换图片
+    mark_again(run, name="Willow", icon="data:image/png;base64,iVBORw0KGgp4eXo=")
+    t.run_for(ui::move_most_ms)
+    t.click(.Button, label="不使用图标")
+    t.run_for(ui::move_most_ms)
+    if !(run.set == [("", "")]) { panic("assert_eq failed: clear from picture tab: " + about) }
+    if !(!sf::presenter_visible()) { panic("assertion failed: closed after clearing picture: " + about) }
   }
 }
 
 ///|
-test "图标: a station shown by its system's icon (the core's osIcon, given no mark) has none picked, its system's not" {
+test "图标: a station shown by its system's icon (the core's osIcon, given no mark) has 不使用图标 picked" {
   let t = settings_tester("station:ws1/st1", shows="settings-stations-os")
   t.click(.Button, label="图标")
   t.run_for(ui::move_most_ms)
   if !(collections::arr_map(collections::arr_filter(mark_cells(t), fn(b) { b.selected == Some(true) }), fn(b) { b.label }) == ["不使用图标"]) { panic("assert_eq failed at mark_pick_wbtest.mbt:516") }
   if !(collections::arr_iter(mark_cells(t)).all(fn(b) { b.label != "linux" || b.selected == Some(false) })) { panic("assertion failed at mark_pick_wbtest.mbt:517: expected true") }
+}
+
+///|
+test "图标 on a wide window: the dialog's close button ends on the line its title and controls end on, in both looks" {
+  for comma in [false, true] {
+    let about = "comma \{comma}"
+    let run = mark_open(platform=0, wide=true, comma=comma)
+    let t = run.t
+    let dialog = collections::opt_unwrap(t.query(.Dialog, label="选择图标")).rect
+    let title = mark_word(t, "选择图标")
+    // (the words' line at its end as far in as the title's at its start: the segments and the field run out to it)
+    let words_end = dialog.0 + dialog.2 - (title.0 - dialog.0)
+    let close = mark_button(t, "关闭")
+    if !(((close.0 + close.2) - words_end).abs() <= 1.0) { panic("close button's end \{close.0 + close.2} off the words' line \{words_end}: " + about) }
+    // (still on its title's line, not over it)
+    if !(close.1 < title.1 + title.3 && close.1 + close.3 > title.1) { panic("close button off the title's line: " + about) }
+    mark_close(t)
+  }
 }

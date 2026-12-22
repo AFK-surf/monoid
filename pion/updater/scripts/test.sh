@@ -219,6 +219,77 @@ if command -v node >/dev/null 2>&1 && [ -f "$ROOT/scripts/release-sign.ts" ]; th
   "$BIN" verify-manifest --manifest "$T3/station.json" --kind stillfail-station-release \
     --platform linux-x64 --current-build 300 --keys "$PUB_KEY" | grep -q '"build":301'
 
+  # 4c.1. Serve only public fixtures. Read the bound port from the server's first line.
+  (
+    plan="$work/station-plan"
+    mkdir -p "$plan/public/releases" "$plan/state"
+    env -u CI -u RELEASE_SIGNING_KEY_PQ RELEASE_SIGNING_KEY="$(cat "$T3/test-key.pem")" \
+      node "$ROOT/scripts/release-sign.ts" station "$plan/public/releases/station.json" \
+      --build 16801 --commit deadbeef1234 "linux-x64=$T3/dist/stillfail-mbui-301-x64-linux.tar.gz"
+    mkfifo "$plan/ready"
+    python3 -u -m http.server 0 --bind 127.0.0.1 --directory "$plan/public" > "$plan/ready" &
+    server_pid=$!
+    stop_plan_server() {
+      if [ "$server_pid" -gt 1 ]; then
+        kill "$server_pid" 2>/dev/null || true
+        wait "$server_pid" 2>/dev/null || true
+      fi
+    }
+    trap stop_plan_server EXIT
+    IFS= read -r ready < "$plan/ready"
+    [[ "$ready" =~ port[[:space:]]+([0-9]+) ]]
+    origin="http://127.0.0.1:${BASH_REMATCH[1]}"
+    STILLFAIL_RELEASE_KEYS="$PUB_KEY" NO_PROXY=127.0.0.1 no_proxy=127.0.0.1 \
+      python3 - "$BIN" "$origin" "$plan" "$ART_SHA" "$ART_SIZE" "$T1/state/state.json" <<'PY'
+import json, os, pathlib, subprocess, sys
+
+binary, origin, root, sha, size, state = sys.argv[1:]
+root = pathlib.Path(root)
+downloads = root / "nested/downloads"
+assert not downloads.exists()
+feed = root / "public/releases/station.json"
+signed = json.loads(feed.read_text())
+
+def run(*args, reject=False):
+    p = subprocess.run([binary, "station-plan", "--origin", origin + "///", "--platform", "linux-x64",
+                        "--work-dir", str(downloads), *args], capture_output=True, text=True)
+    assert downloads.is_dir(), downloads
+    assert not list(downloads.iterdir()), list(downloads.iterdir())
+    if reject:
+        assert p.returncode == 1 and not p.stdout and "station-plan: rejected: " in p.stderr, p
+        return p.stderr
+    assert p.returncode == 0 and p.stdout.endswith("\n") and len(p.stdout.splitlines()) == 1, p
+    return json.loads(p.stdout)
+
+script = str(root / 'install "station".sh')
+assert run("--current-build", "16800", "--script", script, "--lang", "zh") == {
+    "ok": True, "update": True, "kind": "stillfail-station-release", "version": "0.1.16801",
+    "build": 16801, "commit": "deadbeef1234", "platform": "linux-x64", "channel": "stable",
+    "origin": origin, "sha256": sha, "size": int(size), "nodeSha256": "0"*64, "keyId": signed["key"],
+    "script": script, "env": {"STILLFAIL_ORIGIN": origin, "STILLFAIL_CHANNEL": "stable",
+        "STILLFAIL_RELEASE_BUILD": "16801", "STILLFAIL_RELEASE_SHA256": sha,
+        "STILLFAIL_NODE_SHA256": "0"*64, "STILLFAIL_INSTALL_LANG": "zh"}}
+assert run("--current-build", "16801") == {"ok": True, "update": False, "reason": "up_to_date",
+    "channel": "stable", "platform": "linux-x64", "currentBuild": 16801}
+run("--bad-builds", "16801", reject=True)
+run("--keys", "", reject=True)
+sig = signed["signature"]
+(root / "public/bad.json").write_text(json.dumps(dict(signed, signature=("B" if sig[0] == "A" else "A") + sig[1:])))
+run("--feed-url", origin + "/bad.json", "--current-build", "16801", reject=True)
+run("--feed-url", origin + "/missing.json", reject=True)
+offline = run("--manifest", str(feed), "--channel", "beta", "--keys", os.environ["STILLFAIL_RELEASE_KEYS"])
+assert "script" not in offline and offline["env"]["STILLFAIL_INSTALL_LANG"] == "en" and offline["channel"] == "beta"
+saved = json.loads(pathlib.Path(state).read_text())
+saved["badBuilds"] = [16801]
+(root / "state/state.json").write_text(json.dumps(saved))
+run("--state-dir", str(root / "state"), "--bad-builds", "1", reject=True)
+with (root / "large.json").open("wb") as f:
+    f.truncate(16777217)
+assert "16 MiB" in run("--manifest", str(root / "large.json"), reject=True)
+PY
+  )
+  echo "E2E 4c.1 PASS: station-plan signed HTTP update, current, quarantine, tampering, trust, 404, cleanup and offline size limit"
+
   # Full chain with ZERO hand-written state.json and ZERO pre-created releases/301!
   "$BIN" launch-slot --root "$T3" --state-dir "$T3/state" --exe app --initial-build 300
   [ ! -d "$T3/releases/301" ]
@@ -704,7 +775,7 @@ EOF
   mkdir -p "$T17"
   cp -a "$T15/Old.app" "$T17/TargetGraceOk.app"
   cp -a "$T15/Target1.app" "$T17/NewGraceOk.app"
-  # Spawn a transient process inside TargetGraceOk.app that exits after ~0.4s (simulating MBUI_WINDOW_OF child)
+  # Spawn a transient process inside TargetGraceOk.app that exits after ~0.4s (simulating INVAR_WINDOW_OF child)
   cat > "$T17/transient.c" <<EOF
 #include <unistd.h>
 int main(void) { usleep(800000); return 0; }
@@ -867,7 +938,7 @@ if [ "$(uname -s)" = "Linux" ] && [ -f "$ROOT/pion/app/linux/install.sh" ]; then
   XDG_DATA_HOME="$XDG_TEST" sh "$T19/pkg201/install.sh" >/dev/null
   grep -q '"phase":"staged"' "$XDG_TEST/fail.still.mbui/updater/state.json"
   [ -d "$XDG_TEST/fail.still.mbui/releases/199" ]
-  grep -q 'export MBUI_APP_ID=' "$XDG_TEST/fail.still.mbui/app/stillfail"
+  grep -q 'export INVAR_APP_ID=' "$XDG_TEST/fail.still.mbui/app/stillfail"
   env -i PATH="$PATH" HOME="$HOME" "$XDG_TEST/fail.still.mbui/app/stillfail"
   grep -q '"phase":"committed"' "$XDG_TEST/fail.still.mbui/updater/state.json"
   grep -q '"currentBuild":201' "$XDG_TEST/fail.still.mbui/updater/state.json"

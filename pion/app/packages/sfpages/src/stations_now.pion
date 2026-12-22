@@ -141,6 +141,9 @@ fn share_poster_node(v : view::View, src : sfbase::Source, w : sfbase::Workspace
 fn share_stand(src : sfbase::Source) -> sfbase::LooksStand {
   let look = share_look(src)
   if !look.key.starts_with(senren_prefix) {
+    if !sfbase::share_face_carried_ready() {
+      return .LooksGoing(Option::None)
+    }
     return .LooksReady
   }
   match look_needs.get(look.key) {

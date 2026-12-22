@@ -1,3 +1,4 @@
+import "host_native"
 import "host_sessions"
 import "host_upkeep"
 import "json"
@@ -5,6 +6,7 @@ import "json"
 fn wire_process_watch_backfills(owners : Scope, resources : host_upkeep::ProcessWatchHandle) -> Unit {
   spawn(owners, fn() -> Unit { while resources.next_need_session_dir() { host_sessions::enqueue_session_directory() } })
   spawn(owners, fn() -> Unit { while resources.next_need_process_jobs() { host_sessions::enqueue_process_jobs() } })
+  spawn(owners, fn() -> Unit { while resources.next_need_sandbox_names() { host_sessions::enqueue_sandbox_names() } })
 }
 
 fn replace_field(j : json::JsonValue, key : String, value : json::JsonValue) -> json::JsonValue {
@@ -15,7 +17,7 @@ fn replace_field(j : json::JsonValue, key : String, value : json::JsonValue) -> 
 }
 
 fn read_object(w : World, path : String) -> Result[json::JsonValue,String] {
-  let text = fs_read(w,path)?
+  let text = host_native::station_text(w,path)?
   match json::parse(text)? { JObj(f) => Ok(obj(f)); _ => Err("expected an object in " + path) }
 }
 

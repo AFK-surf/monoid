@@ -332,6 +332,17 @@ pub fn dispatch_export_ask(exporter : Exporter, ask : js_json::JValue) -> Result
   }
 }
 
+/// What the export says to an ask answered: `{"id","answer","cpuMs"}`, and for a pass what it spent its time on and
+/// counted (`"diag"`, `PassDiag::json`) beside the answer, never in it: what the answer is stays as it was, and a reader
+/// that knows no `"diag"` passes it by (runner.ts `passDiagOf`; the Pion station's copies take `"answer"` alone).
+pub fn answer_envelope(id : String, answer : String, cpu_ms : String, diag : Option[String]) -> String {
+  let tail = match diag {
+    Some(d) => ",\"diag\":" + d + "}"
+    None => "}"
+  }
+  "{\"id\":" + id + ",\"answer\":" + answer + ",\"cpuMs\":" + cpu_ms + tail
+}
+
 /// `--builder replica-export --db <file> [--replica <dir>] [--data-dir <dir>] [--origin <id>] [--sep <sep>] ...`
 /// 1:1 aligned with `station/mb/src/reader/main.mbt:650-762,1130-1138`.
 pub fn run_replica_export(argv : Array[String], db : String) -> Int {
@@ -357,8 +368,14 @@ pub fn run_replica_export(argv : Array[String], db : String) -> Int {
   let transcript_pass_bytes = parse_int_flag(flag_first(argv, "--transcript-pass-bytes"), TRANSCRIPT_PASS_BYTES)
   let transcript_pass_deletes = parse_int_flag(flag_first(argv, "--transcript-pass-deletes"), TRANSCRIPT_PASS_DELETES)
   let chunk_gc_grace_ms = parse_double_flag(flag_first(argv, "--chunk-gc-grace-ms"), CHUNK_GC_GRACE_MS)
+  let chunk_cache_bytes = parse_double_flag(flag_first(argv, "--chunk-cache-bytes"), CHUNK_CACHE_MAX_BYTES)
+  let compact_after_ms = parse_double_flag(flag_first(argv, "--compact-after-ms"), COMPACT_AFTER_MS)
+  let compact_pending_max = parse_int_flag(flag_first(argv, "--compact-pending-max"), COMPACT_PENDING_MAX)
+  let full_transcript_sweep_ms = parse_double_flag(flag_first(argv, "--full-transcript-sweep-ms"), FULL_TRANSCRIPT_SWEEP_MS)
   let fold = !has_flag(argv, "--no-fold")
   let compact_heads = has_flag(argv, "--compact-heads")
+  let compact_disk_heads = has_flag(argv, "--compact-disk-heads")
+  let ipc_reuse_files = has_flag(argv, "--ipc-reuse-files")
   let test_faults = match flag_first(argv, "--test-faults") {
     Some(raw) => TestFaults::from_json(raw)
     None => None
@@ -383,8 +400,14 @@ pub fn run_replica_export(argv : Array[String], db : String) -> Int {
     transcript_pass_bytes=transcript_pass_bytes,
     transcript_pass_deletes=transcript_pass_deletes,
     chunk_gc_grace_ms=chunk_gc_grace_ms,
+    chunk_cache_bytes=chunk_cache_bytes,
+    compact_after_ms=compact_after_ms,
+    compact_pending_max=compact_pending_max,
+    full_transcript_sweep_ms=full_transcript_sweep_ms,
     fold=fold,
     compact_heads=compact_heads,
+    compact_disk_heads=compact_disk_heads,
+    ipc_reuse_files=ipc_reuse_files,
     test_faults=test_faults,
   ) {
     Ok(e) => e
@@ -423,14 +446,26 @@ pub fn run_replica_export(argv : Array[String], db : String) -> Int {
       host_shim::stop()
       return 0
     }
+    let cpu0 = sql_db::thread_cpu_ns()
     let answer = dispatch_export_ask(exporter, ask)
+    let cpu_ns = sql_db::thread_cpu_ns() - cpu0
     match answer {
       Ok(v) => {
-        let _ = client.say_line("{\"id\":" + js_json::stringify(jval_num(id)) + ",\"answer\":" + js_json::stringify(v) + "}")
+        let diag = if kind == "pass" {
+          Some(js_json::stringify(exporter.last_diag().json()))
+        } else if kind == "sources" {
+          Some("{\"steps\":" + exporter.last_sources_steps().to_string() + "}")
+        } else {
+          None
+        }
+        let _ = client.say_line(answer_envelope(js_json::stringify(jval_num(id)), js_json::stringify(v), sql_db::cpu_ms_text_of_ns(cpu_ns), diag))
       }
       Err(m) => {
         let failed = base_codec::json_stringify(
-          base_codec::json_obj([("id", sql_db::double_to_json(id)), ("error", base_codec::json_str(m))]),
+          sql_db::with_cpu_ms(
+            base_codec::json_obj([("id", sql_db::double_to_json(id)), ("error", base_codec::json_str(m))]),
+            sql_db::cpu_ms_of_ns(cpu_ns),
+          ),
         )
         let _ = client.say_line(failed)
       }
@@ -463,8 +498,10 @@ pub fn run_replica_restore(argv : Array[String], db : String, data : String) -> 
   0
 }
 
-/// `--builder replica-carry [--shell-dir <dir>] [--sep <sep>]`
-/// Reads ONLY the first stdin line; 1:1 aligned with `station/mb/src/reader/main.mbt:768-866`.
+/// `--builder replica-carry [--shell-dir <dir>] [--sep <sep>] [--keep-open]`
+/// Without `--keep-open`, reads ONLY the first stdin line and exits 0 (1:1 aligned with
+/// `station/mb/src/reader/main.mbt:768-866`); with `--keep-open`, serves sequential requests
+/// on one process until stdin EOF or stdout write failure.
 pub fn run_replica_carry(argv : Array[String]) -> Int {
   let shell_dir = match flag_first(argv, "--shell-dir") {
     Some(d) => d
@@ -474,29 +511,34 @@ pub fn run_replica_carry(argv : Array[String]) -> Int {
     Some(s) => s
     None => "/"
   }
+  let keep_open = has_flag(argv, "--keep-open")
   if !host_shim::start(shell_dir, true) {
     return 1
   }
   let client = builders_core::ShellClient::new()
-  let line = match client.next_line() {
-    Some(l) => l
-    None => {
-      host_shim::stop()
-      return 0
+  let mut write_failed = false
+  while true {
+    let line = match client.next_line() {
+      Some(l) => l
+      None => break
     }
-  }
-  let answer = handle_carry_line(client, sep, line)
-  match answer {
-    Ok(v) => {
-      let _ = client.say_line("{\"answer\":" + js_json::stringify(v) + "}")
+    let answer = handle_carry_line(client, sep, line)
+    let out = match answer {
+      Ok(v) => "{\"answer\":" + js_json::stringify(v) + "}"
+      Err(m) => base_codec::json_stringify(base_codec::json_obj([("error", base_codec::json_str(m))]))
     }
-    Err(m) => {
-      let failed = base_codec::json_stringify(base_codec::json_obj([("error", base_codec::json_str(m))]))
-      let _ = client.say_line(failed)
+    if !keep_open {
+      let _ = client.say_line(out)
+      break
     }
+    if !client.say_line(out) {
+      write_failed = true
+      break
+    }
+    host_shim::malloc_trim()
   }
   host_shim::stop()
-  0
+  if write_failed { 1 } else { 0 }
 }
 
 fn handle_carry_line(client : builders_core::ShellClient, sep : String, line : String) -> Result[js_json::JValue, String] {

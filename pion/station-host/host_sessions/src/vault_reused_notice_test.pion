@@ -8,7 +8,8 @@ import "sql_db"
 import "station_store"
 import "station_sys"
 
-test "parity(vault-mine): a use granted at once by its owner's approval says one line in its chat, no card, and tells the chat" {
+test "parity(vault-mine): a use granted at once by its owner's approval says one line in its chat, no card, and tells the chat" (w : World) {
+  station_sys::set_world(w)
   let path = "pion-vrn-" + host_shim::wall_ms().to_string() + "-" + clock_monotonic_us().to_string() + ".db"
   let db = match sql_db::Db::create(path) { Ok(d) => d; Err(e) => panic("create: " + e.message) }
   debug_assert(station_store::init_schema(db, 1).is_ok(), "init_schema")

@@ -78,7 +78,8 @@ fn rrp_drop_remote_run_indexes(db : sql_db::Db) -> Unit {
   )
 }
 
-test "remote-run-bounded parity: usage_history and usage_page_json_str bounded across 40 vs 2000 foreign workspace rows" {
+test "remote-run-bounded parity: usage_history and usage_page_json_str bounded across 40 vs 2000 foreign workspace rows" (w : World) {
+  host_shim::set_world(w)
   let foreign_counts : Array[Int] = [40, 2000]
   let hist_vm_seen : Array[Int] = []
   let since_vm_seen : Array[Int] = []
@@ -180,6 +181,7 @@ test "remote-run-bounded parity: usage_history and usage_page_json_str bounded a
     // 3. Observe remote_runs_since(viewer=A) directly for VM step invariance + EXPLAIN on captured SQL
     let since_rows = [0]
     let since_vm = [0]
+    let since_args : Array[Array[base_codec::Json]] = []
     let since_sql : Array[String] = []
     db.set_query_observer(
       Some(fn(sql : String, _params : Array[base_codec::Json], rows : Int, vm : Int) -> Unit {
@@ -187,6 +189,7 @@ test "remote-run-bounded parity: usage_history and usage_page_json_str bounded a
           since_rows[0] = since_rows[0] + rows
           since_vm[0] = since_vm[0] + vm
           since_sql.push(sql)
+          since_args.push(_params)
         }
       }),
     )
@@ -200,7 +203,7 @@ test "remote-run-bounded parity: usage_history and usage_page_json_str bounded a
     rrp_must(since_sql.length() == 1, "expected 1 captured remote_run_lookup SQL")
     since_vm_seen.push(since_vm[0])
 
-    let plan = rrp_explain(db, since_sql[0], [base_codec::json_str("A"), sql_db::int64_to_json(0L), sql_db::int64_to_json(100L), sql_db::int64_to_json(0L)])
+    let plan = rrp_explain(db, since_sql[0], since_args[0])
     let mut has_pk = false
     let mut has_scan = false
     for p in 0..<plan.length() {
@@ -239,7 +242,8 @@ test "remote-run-bounded parity: usage_history and usage_page_json_str bounded a
   let _ = station_sys::rmdir(dir)
 }
 
-test "remote-run-index parity: legacy 70-row bounded backfill survives concurrent old writes and restart" {
+test "remote-run-index parity: legacy 70-row bounded backfill survives concurrent old writes and restart" (w : World) {
+  host_shim::set_world(w)
   let dir = station_sys::tmpdir() + "/pion-rri-restart-" + host_shim::pid().to_string() + "-" + host_shim::wall_ms().to_string()
   rrp_must(station_sys::mkdir_p(dir), "mkdir_p temp dir")
   let path = dir + "/stillfail.db"
@@ -551,4 +555,68 @@ test "remote-run-index parity: recursive triggers OFF/ON randomized mutation fuz
     }
     db.close()
   }
+}
+
+fn rrp_compare_days(db : sql_db::Db, offset : Int64, viewer : Option[readops_local::Viewer]) -> (Int, Int) {
+  let lo = -86400000L
+  let hi = 86400000L
+  let args = [readops_local::i64_json(lo), readops_local::i64_json(hi), readops_local::i64_json(offset)]
+  let (sql, params) = match viewer {
+    None => ("SELECT MAX(at) AS at, session, COUNT(*) AS n FROM remote_run_by_time WHERE at >= ?1 AND at < ?2 GROUP BY strftime('%Y-%m-%d', (at + ?3 * 60000) / 1000.0, 'unixepoch'), session ORDER BY at, session", args)
+    Some(v) => (readops_usage::REMOTE_RUNS_OF_SQL, [base_codec::json_str(v.workspace), args[0], args[1], args[2]])
+  }
+  let expected : Array[base_codec::Json] = []
+  let old = plq_steps(db, fn() -> Unit {
+    let rows = match db.all(sql, params) { Ok(rs) => rs; Err(e) => panic(e.message) }
+    for r in rows {
+      let at = match sql_db::row_val(r, "at") { Num(n, _) => n; _ => panic("missing at") }
+      let run = [("at", base_codec::json_num(at)), ("session", sql_db::row_val(r, "session"))]
+      let n = int_column(r, "n")
+      if n > 1L { run.push(("count", base_codec::json_num(n.to_double()))) }
+      expected.push(base_codec::json_obj(run))
+    }
+  })
+  let steps = plq_steps(db, fn() -> Unit {
+    let got = match readops_usage::remote_runs_since(db, lo, hi, offset, viewer) {
+      Ok(j) => j
+      Err(e) => panic(readops_core::read_error_message(e))
+    }
+    rrp_must(base_codec::json_stringify(got) == base_codec::json_stringify(base_codec::json_arr(expected)), "day grouping at offset " + offset.to_string())
+  })
+  (old, steps)
+}
+
+test "remote-run stream: local midnight, BINARY ties and SQLite calendar edges" {
+  let db = ur_db()
+  let a = Some(readops_local::Viewer::{ workspace: "A", home: false })
+  for at in [-86400001L, -86400000L, -28800001L, -28800000L, -19800001L, -19800000L, -1L, 0L, 28799999L, 28800000L, 86400000L] {
+    rrp_run(db, "INSERT INTO remote_runs(job,at,session) VALUES(?1,?2,'remote:A:s:x|y')", [base_codec::json_str(at.to_string()), readops_local::i64_json(at)], "midnight")
+  }
+  rrp_exec(db, "INSERT INTO remote_runs(job,at,session) VALUES('z',0,'remote:A:s:😀'),('y',0,'remote:A:s:中'),('b',0,'remote:B:s:x'),('a',0,'remote:A:s:A')", "ties")
+  for viewer in [a, None] {
+    for offset in [-480L, 0L, 330L, 480L, 9223372036854775807L, -9223372036854775807L] {
+      let _ = rrp_compare_days(db, offset, viewer)
+    }
+  }
+  rrp_exec(db, "INSERT INTO remote_runs(job,at,session) VALUES('fraction',-0.25,'remote:A:s:f'),('f',0.75,'remote:A:s:f')", "fractional time")
+  for viewer in [a, None] { let _ = rrp_compare_days(db, 0L, viewer) }
+  db.close()
+}
+
+test "remote-run stream: primary key ranges without temporary trees and at least 60 percent fewer VM steps" {
+  let db = ur_db()
+  let lo = base_codec::json_int(0)
+  let hi = base_codec::json_int(5000)
+  let scoped = rrp_explain(db, readops_usage::REMOTE_RUNS_OF_RAW_SQL, [base_codec::json_str("A"), lo, hi]).join(" | ")
+  let all = rrp_explain(db, readops_usage::REMOTE_RUNS_ALL_RAW_SQL, [lo, hi]).join(" | ")
+  rrp_must(scoped.contains("PRIMARY KEY (ws=? AND at>? AND at<?)"), scoped)
+  rrp_must(all.contains("PRIMARY KEY (at>? AND at<?)"), all)
+  for plan in [scoped, all] {
+    rrp_must(!plan.contains("TEMP B-TREE") && !plan.contains("SCAN remote_run"), plan)
+  }
+  rrp_exec(db, "WITH RECURSIVE x(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM x WHERE i<5000) INSERT INTO remote_runs(job,at,session) SELECT 'j'||i,i,'remote:A:s:'||(i%37) FROM x", "5000 runs")
+  rrp_must(rrp_count(db, "SELECT COUNT(*) AS n FROM remote_run_lookup WHERE ws='A'") == 5000, "fixture size")
+  let (old, steps) = rrp_compare_days(db, 330L, Some(readops_local::Viewer::{ workspace: "A", home: false }))
+  rrp_must(steps > 0 && steps * 5 <= old * 2, "VM steps " + old.to_string() + " -> " + steps.to_string())
+  db.close()
 }

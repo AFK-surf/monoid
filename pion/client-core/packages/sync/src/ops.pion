@@ -238,6 +238,42 @@ fn p_has(params : base_codec::Json, name : String) -> Bool {
   }
 }
 
+/// The keys `targets` (`session.delete`'s plan: `[{station, keys}]`) gives `station`, in its order (`ops.ts`
+/// `ownSubchats`).
+fn own_subchats(targets : Option[base_codec::Json], station : String) -> Array[base_codec::Json] {
+  let out : Array[base_codec::Json] = []
+  match targets {
+    Some(base_codec::Json::Arr(groups)) => {
+      for g in groups {
+        match (base_codec::json_get(g, "station"), base_codec::json_get(g, "keys")) {
+          (Some(base_codec::Json::Str(st)), Some(base_codec::Json::Arr(keys))) if st == station => {
+            let is_later_hop = match base_codec::json_get(g, "hop") {
+              Some(base_codec::Json::Num(n, _)) => n > 0.0
+              _ => false
+            }
+            if is_later_hop { continue }
+            for k in keys {
+              match k {
+                base_codec::Json::Str(s) if s != "" => out.push(k)
+                base_codec::Json::Obj(_) => {
+                  match base_codec::json_get(k, "key") {
+                    Some(base_codec::Json::Str(s)) if s != "" => out.push(k)
+                    _ => ()
+                  }
+                }
+                _ => ()
+              }
+            }
+          }
+          _ => ()
+        }
+      }
+    }
+    _ => ()
+  }
+  out
+}
+
 fn p_get(params : base_codec::Json, name : String) -> Option[base_codec::Json] {
   base_codec::json_get(params, name)
 }
@@ -427,6 +463,40 @@ fn ops_session_request(op : String, params : base_codec::Json) -> OpResult {
       effect: OpEffect::Process(key_raw),
     })
   }
+  if op == "session.handoff" {
+    let station = match op_str(params, "station") { Ok(s) => s; Err(e) => return OpResult::Invalid(e) }
+    let key_enc = match p_at(params, "key") { Ok(s) => s; Err(e) => return OpResult::Invalid(e) }
+    return OpResult::Ok(OpRequest::{
+      target: OpTarget::Station(station),
+      method: "POST",
+      path: "/sessions/" + key_enc + "/handoff",
+      body: Some(p_pick(params, ["to", "unlockAuto", "resumeUnanswered"])),
+      fallback: None,
+      effect: OpEffect::Session(p_word(params, "key")),
+    })
+  }
+  if op == "session.unlockAuto" {
+    let station = match op_str(params, "station") { Ok(s) => s; Err(e) => return OpResult::Invalid(e) }
+    return OpResult::Ok(OpRequest::{
+      target: OpTarget::Station(station),
+      method: "POST",
+      path: "/sessions/unlock-auto",
+      body: Some(p_pick(params, ["keys", "all"])),
+      fallback: None,
+      effect: OpEffect::None,
+    })
+  }
+  if op == "session.handoffBatch" {
+    let station = match op_str(params, "station") { Ok(s) => s; Err(e) => return OpResult::Invalid(e) }
+    return OpResult::Ok(OpRequest::{
+      target: OpTarget::Station(station),
+      method: "POST",
+      path: "/sessions/handoff-batch",
+      body: Some(p_pick(params, ["keys", "to", "unlockAuto", "resumeUnanswered"])),
+      fallback: None,
+      effect: OpEffect::None,
+    })
+  }
   if op == "session.warm" {
     let station = match op_str(params, "station") { Ok(s) => s; Err(e) => return OpResult::Invalid(e) }
     let key_enc = match p_at(params, "key") { Ok(s) => s; Err(e) => return OpResult::Invalid(e) }
@@ -478,6 +548,26 @@ fn ops_session_request(op : String, params : base_codec::Json) -> OpResult {
     })
   }
   if op == "session.delete" {
+    // (with `cascade`, `cc_calls_session_delete.pion` asks every station, the others first: what goes here is its own
+    // station's part alone, the chat with what `targets` says of that station's sub-chats)
+    if p_bool(params, "cascade") {
+      let station = match op_str(params, "station") { Ok(s) => s; Err(e) => return OpResult::Invalid(e) }
+      let key = match op_str(params, "key") { Ok(s) => s; Err(e) => return OpResult::Invalid(e) }
+      let own = own_subchats(p_get(params, "targets"), station)
+      let body = if p_bool(params, "keptByPreview") {
+        base_codec::json_obj([("root", base_codec::json_str(key)), ("keepRoot", base_codec::json_bool(true)), ("subchats", base_codec::json_arr(own))])
+      } else {
+        base_codec::json_obj([("root", base_codec::json_str(key)), ("subchats", base_codec::json_arr(own))])
+      }
+      return OpResult::Ok(OpRequest::{
+        target: OpTarget::Station(station),
+        method: "POST",
+        path: "/sessions/delete",
+        body: Some(body),
+        fallback: None,
+        effect: OpEffect::Session(p_word(params, "key")),
+      })
+    }
     let station = match op_str(params, "station") { Ok(s) => s; Err(e) => return OpResult::Invalid(e) }
     let key_enc = match p_at(params, "key") { Ok(s) => s; Err(e) => return OpResult::Invalid(e) }
     return OpResult::Ok(OpRequest::{
@@ -487,6 +577,19 @@ fn ops_session_request(op : String, params : base_codec::Json) -> OpResult {
       body: None,
       fallback: None,
       effect: OpEffect::Session(p_word(params, "key")),
+    })
+  }
+  // (what deleting it would take with it: `cc_calls_session_delete.pion` walks the stations from this first ask)
+  if op == "session.deletePreview" {
+    let station = match op_str(params, "station") { Ok(s) => s; Err(e) => return OpResult::Invalid(e) }
+    let key = match op_str(params, "key") { Ok(s) => s; Err(e) => return OpResult::Invalid(e) }
+    return OpResult::Ok(OpRequest::{
+      target: OpTarget::Station(station),
+      method: "POST",
+      path: "/sessions/subchats",
+      body: Some(base_codec::json_obj([("keys", base_codec::json_arr([base_codec::json_str(key)]))])),
+      fallback: None,
+      effect: OpEffect::None,
     })
   }
   if op == "session.settings" {
@@ -506,7 +609,7 @@ fn ops_session_request(op : String, params : base_codec::Json) -> OpResult {
   }
   if op == "session.new" {
     let body = p_pick(params, [
-      "runtime", "profile", "profiles", "model", "effort", "fast", "speed", "tui", "context", "preset",
+      "runtime", "profile", "profiles", "model", "effort", "fast", "speed", "tui", "context", "preset", "folder",
     ])
     return make_station_op(params, "POST", "/sessions", Some(body), OpEffect::Session(None))
   }
@@ -613,12 +716,12 @@ fn ops_chat_request(op : String, params : base_codec::Json) -> OpResult {
   if op == "chat.pin" {
     let station = match op_str(params, "station") { Ok(s) => s; Err(e) => return OpResult::Invalid(e) }
     let sess_enc = match p_at(params, "session") { Ok(s) => s; Err(e) => return OpResult::Invalid(e) }
-    let method_name = if p_bool(params, "pinned") { "PUT" } else { "DELETE" }
+    let method_name = if p_bool(params, "pinned") || (!j_has(params,"pinned") && j_str(params,"folder") != "") { "PUT" } else { "DELETE" }
     return OpResult::Ok(OpRequest::{
       target: OpTarget::Station(station),
       method: method_name,
       path: "/sessions/" + sess_enc + "/pin",
-      body: None,
+      body: if method_name == "PUT" && base_codec::json_get(params,"folder").is_some() { Some(p_pick(params,["folder"])) } else { None },
       fallback: None,
       effect: OpEffect::Session(p_word(params, "session")),
     })
@@ -661,7 +764,8 @@ fn ops_chat_request(op : String, params : base_codec::Json) -> OpResult {
     return make_station_op(params, "POST", "/threads/" + th.to_string() + "/report", Some(body), OpEffect::None)
   }
   if op == "chats.archived" {
-    return make_station_op(params, "GET", "/chats?archived=1", None, OpEffect::None)
+    // (read a page at a time and answered as one list: `cc_archived_pages.pion`)
+    return make_station_op(params, "GET", ARCHIVED_FIRST_PAGE, None, OpEffect::None)
   }
   if op == "chat.forSession" {
     return make_station_op(params, "POST", "/threads", Some(p_pick(params, ["session"])), OpEffect::Thread(false))
@@ -716,13 +820,14 @@ fn ops_station_admin_request(op : String, params : base_codec::Json) -> OpResult
       effect: OpEffect::None,
     })
   }
-  if op == "job.stop" {
+  if op == "job.stop" || op == "job.pause" || op == "job.resume" || op == "job.trigger" {
     let station = match op_str(params, "station") { Ok(s) => s; Err(e) => return OpResult::Invalid(e) }
     let id_enc = match p_at(params, "id") { Ok(s) => s; Err(e) => return OpResult::Invalid(e) }
     return OpResult::Ok(OpRequest::{
       target: OpTarget::Station(station),
       method: "POST",
-      path: "/jobs/" + id_enc + "/stop",
+      // (a schedule paused, resumed or run now: POST /jobs/:id/pause|resume|trigger, routes/hub.ts)
+      path: "/jobs/" + id_enc + "/" + (match op { "job.pause" => "pause"; "job.resume" => "resume"; "job.trigger" => "trigger"; _ => "stop" }),
       body: None,
       fallback: None,
       effect: OpEffect::Job,
@@ -743,15 +848,27 @@ fn ops_station_admin_request(op : String, params : base_codec::Json) -> OpResult
   if op == "network.setCongestion" {
     return make_station_op(params, "PUT", "/network/settings", Some(p_pick(params, ["congestion"])), OpEffect::Overview)
   }
+  if op == "copies.compact" {
+    return make_station_op(params, "POST", "/copies/compact", Some(base_codec::json_obj([])), OpEffect::None)
+  }
   if op == "copies.setSettings" {
-    return make_station_op(params, "PUT", "/copies/settings", Some(p_pick(params, ["mode", "stations", "acceptOthers", "uploadMbps", "evictArchivedAfterDays", "s3"])), OpEffect::Overview)
+    let body = p_pick(params, ["mode", "stations", "acceptOthers", "includeAttachments", "includeTranscripts", "uploadMbps", "evictArchivedAfterDays", "s3", "forceRemovePending"])
+    let body = match p_word(params, "forceRemoveToken") {
+      Some(token) if token != "" => j_set_field(body, "forceRemoveToken", base_codec::json_str(token))
+      _ => body
+    }
+    let body = match p_word(params, "expectedS3Version") {
+      Some(version) if version != "" => j_set_field(body, "expectedS3Version", base_codec::json_str(version))
+      _ => body
+    }
+    return make_station_op(params, "PUT", "/copies/settings", Some(body), OpEffect::Overview)
   }
   if op == "copies.testS3" {
     return make_station_op(
       params,
       "POST",
       "/copies/s3/test",
-      Some(p_pick(params, ["id", "endpoint", "region", "bucket", "prefix", "forcePathStyle", "accessKeyId", "secretAccessKey", "encryptionKey"])),
+      Some(p_pick(params, ["id", "endpoint", "region", "bucket", "prefix", "forcePathStyle", "includeAttachments", "includeTranscripts", "accessKeyId", "secretAccessKey", "encryptionKey"])),
       OpEffect::None,
     )
   }
@@ -815,6 +932,12 @@ fn ops_station_admin_request(op : String, params : base_codec::Json) -> OpResult
     let body = p_pick_into([("from", base_codec::json_str(from))], params, ["module", "item", "all"])
     return make_station_op(params, "POST", "/move/back", Some(body), OpEffect::Move)
   }
+  if op == "move.pause" {
+    return make_station_op(params, "POST", "/move/pause", Some(base_codec::json_obj([])), OpEffect::Move)
+  }
+  if op == "move.resume" {
+    return make_station_op(params, "POST", "/move/resume", Some(base_codec::json_obj([])), OpEffect::Move)
+  }
   if op == "move.stop" {
     return make_station_op(params, "POST", "/move/stop", Some(base_codec::json_obj([])), OpEffect::Move)
   }
@@ -823,6 +946,9 @@ fn ops_station_admin_request(op : String, params : base_codec::Json) -> OpResult
   }
   if op == "station.interrupted" {
     return make_station_op(params, "GET", "/interrupted", None, OpEffect::None)
+  }
+  if op == "station.switchableChats" {
+    return make_station_op(params, "GET", "/switchable-chats", None, OpEffect::None)
   }
   if op == "station.resumeInterrupted" {
     let body = if p_has(params, "keys") { Some(p_pick(params, ["keys"])) } else { None }
@@ -833,7 +959,7 @@ fn ops_station_admin_request(op : String, params : base_codec::Json) -> OpResult
     return make_station_op(params, "POST", "/sessions/dismiss-interrupted", body, OpEffect::Overview)
   }
   if op == "context.setAfresh" {
-    return make_station_op(params, "PUT", "/context/settings", Some(p_pick(params, ["afreshWhenCold", "afreshAbove", "agyColdAfterHour"])), OpEffect::Overview)
+    return make_station_op(params, "PUT", "/context/settings", Some(p_pick(params, ["afreshWhenCold", "afreshAbove", "agyColdAfterHour", "afreshAfterCompactions"])), OpEffect::Overview)
   }
   if op == "diagnostics.setLogs" {
     return make_station_op(params, "PUT", "/diagnostics/settings", Some(p_pick(params, ["logs"])), OpEffect::Overview)
@@ -844,22 +970,10 @@ fn ops_station_admin_request(op : String, params : base_codec::Json) -> OpResult
   if op == "screenService.set" {
     return make_station_op(params, "PUT", "/screen-service", Some(p_pick(params, ["on"])), OpEffect::Overview)
   }
-  if op == "automaticDecisions.save" {
-    let body = match p_get(params, "input") { Some(v) => v; None => base_codec::json_obj([]) }
-    return make_station_op(params, "PUT", "/automatic-decisions", Some(body), OpEffect::Overview)
-  }
-  if op == "automaticDecisions.review" {
-    return make_station_op(params, "POST", "/automatic-decisions/review", Some(base_codec::json_obj([])), OpEffect::Overview)
-  }
-  if op == "automaticDecisions.policy" {
-    let body = match p_get(params, "input") { Some(v) => v; None => base_codec::json_obj([]) }
-    return make_station_op(params, "PUT", "/automatic-decisions/policy", Some(body), OpEffect::Overview)
-  }
-  if op == "automaticDecisions.refresh" {
-    return make_station_op(params, "POST", "/automatic-decisions/refresh", Some(base_codec::json_obj([])), OpEffect::Overview)
-  }
   if op == "archiving.save" {
-    return make_station_op(params, "PUT", "/archiving", Some(p_pick(params, ["days", "slackDays", "reviewed"])), OpEffect::Overview)
+    // (`reviewed: false` beside the days: a station from before refuses a save without it, and archives by no review)
+    let body = present::cj_with(p_pick(params, ["days", "slackDays"]), "reviewed", base_codec::json_bool(false))
+    return make_station_op(params, "PUT", "/archiving", Some(body), OpEffect::Overview)
   }
   if op == "autoChats.save" {
     return make_station_op(params, "PUT", "/auto-chats", Some(p_pick(params, ["enabled"])), OpEffect::Overview)
@@ -918,14 +1032,14 @@ pub fn ops_request(op : String, params : base_codec::Json) -> OpResult {
   if op.starts_with("chat.") || op.starts_with("chats.") {
     return ops_chat_request(op, params)
   }
-  if op.starts_with("workspace.") || op.starts_with("invitation.") || op.starts_with("loginSession.") || op.starts_with("account.") {
+  if op.starts_with("org.") || op.starts_with("workspace.") || op.starts_with("invitation.") || op.starts_with("loginSession.") || op.starts_with("account.") {
     return ops_cloud_request(op, params)
   }
   if op.starts_with("preset.") || op.starts_with("file.") || op.starts_with("link.") || op.starts_with("widget.") ||
-  op.starts_with("machineSessions.") || op.starts_with("profile.") || op.starts_with("skill.") || op.starts_with("login.") {
+  op == "local.give" || op.starts_with("machineSessions.") || op.starts_with("profile.") || op.starts_with("skill.") || op.starts_with("login.") {
     return ops_preset_profile_request(op, params)
   }
-  if op.starts_with("connect.") || op.starts_with("feishu.") || op.starts_with("weixin.") || op.starts_with("comma.") || op.starts_with("group.") || op.starts_with("slack.") {
+  if op.starts_with("connect.") || op.starts_with("feishu.") || op.starts_with("weixin.") || op.starts_with("telegram.") || op.starts_with("comma.") || op.starts_with("group.") || op.starts_with("slack.") {
     return ops_connect_request(op, params)
   }
   if op.starts_with("software.") || op.starts_with("drive.") || op.starts_with("machineLogin.") ||
@@ -933,18 +1047,6 @@ pub fn ops_request(op : String, params : base_codec::Json) -> OpResult {
     return ops_screen_drive_software_request(op, params)
   }
   ops_station_admin_request(op, params)
-}
-
-/// Real station HTTP request for `chat.send` (`POST /threads/<thread>/messages`, `station/sync.ts` `post`).
-pub fn chat_send_request(station : String, thread : Int, body : base_codec::Json) -> OpRequest {
-  OpRequest::{
-    target: OpTarget::Station(station),
-    method: "POST",
-    path: "/threads/" + thread.to_string() + "/messages",
-    body: Some(body),
-    fallback: None,
-    effect: OpEffect::Thread(false),
-  }
 }
 
 /// Real station HTTP request for `markRead` (`PUT /threads/<thread>/read`, `{ n }`, `station/sync.ts` `read`).

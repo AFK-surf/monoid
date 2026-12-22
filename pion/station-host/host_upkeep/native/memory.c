@@ -118,6 +118,34 @@ static FILE *open_ro_cloexec(const char *path) {
     return f;
 }
 
+// Compute macOS available memory in bytes from host_statistics64 counters.
+// On Apple Silicon, Metal/MLX wired shared buffers (`MTLResourceStorageModeShared`) are counted in both
+// `internal_page_count` and `wire_count`, so subtracting `(internal - purgeable + wire + compressor)` from
+// `hw_total` double-counts wired GPU memory and collapses available memory to 0 past 50% of RAM.
+// Summing the disjoint reclaimable pools directly (`(free - speculative) + external + purgeable`) matches
+// XNU's `vm_statistics64` accounting (`free_count` already includes `speculative_count`, and
+// `external_page_count` already includes `speculative_count`) without overlapping wired memory.
+int64_t upkeep_darwin_available_bytes(int64_t hw_total, int64_t page_size,
+                                      int64_t free_count, int64_t speculative_count,
+                                      int64_t external_page_count, int64_t purgeable_count) {
+    if (hw_total <= 0 || page_size <= 0) return 0;
+    uint64_t total_u = (uint64_t)hw_total;
+    uint64_t page_u = (uint64_t)page_size;
+    uint64_t free_u = free_count > 0 ? (uint64_t)free_count : 0ULL;
+    uint64_t spec_u = speculative_count > 0 ? (uint64_t)speculative_count : 0ULL;
+    uint64_t ext_u = external_page_count > 0 ? (uint64_t)external_page_count : 0ULL;
+    uint64_t purg_u = purgeable_count > 0 ? (uint64_t)purgeable_count : 0ULL;
+    uint64_t free_pages = free_u > spec_u ? (free_u - spec_u) : 0ULL;
+    uint64_t max_pages = total_u / page_u;
+    if (free_pages >= max_pages) return hw_total;
+    if (ext_u >= max_pages - free_pages) return hw_total;
+    uint64_t avail_pages = free_pages + ext_u;
+    if (purg_u >= max_pages - avail_pages) return hw_total;
+    avail_pages += purg_u;
+    uint64_t avail_b = avail_pages * page_u;
+    return (int64_t)(avail_b > total_u ? total_u : avail_b);
+}
+
 void upkeep_read_memory(const char *meminfo, const char *psi, int64_t *avail,
                         int64_t *total, double *full, double *some, double *anon_share) {
     char line[512];
@@ -147,13 +175,12 @@ void upkeep_read_memory(const char *meminfo, const char *psi, int64_t *avail,
             kern_return_t kr = host_statistics64(host, HOST_VM_INFO64, (host_info64_t)&vm, &count);
             mach_port_deallocate(mach_task_self(), host);
             if (kr == KERN_SUCCESS) {
-                int64_t used_pages = (int64_t)vm.internal_page_count - (int64_t)vm.purgeable_count
-                                   + (int64_t)vm.wire_count + (int64_t)vm.compressor_page_count;
-                if (used_pages < 0) used_pages = 0;
-                uint64_t used_b = (uint64_t)used_pages * (uint64_t)vm_page_size;
-                if (used_b > hw_total) used_b = hw_total;
+                int64_t avail_b = upkeep_darwin_available_bytes(
+                    (int64_t)hw_total, (int64_t)vm_page_size,
+                    (int64_t)vm.free_count, (int64_t)vm.speculative_count,
+                    (int64_t)vm.external_page_count, (int64_t)vm.purgeable_count);
                 *total = (int64_t)(hw_total / 1024ULL);
-                *avail = (int64_t)((hw_total - used_b) / 1024ULL);
+                *avail = avail_b / 1024LL;
             }
         }
     }

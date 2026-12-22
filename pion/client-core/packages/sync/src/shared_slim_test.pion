@@ -1,0 +1,206 @@
+import "base_codec"
+import "effect"
+import "protocol"
+import "sqlite_shell"
+
+fn slim_parent(last : Int, child : String, full : Bool) -> String {
+  let children = "[{\"session\":\"" + child + "\",\"led\":true}]"
+  let fields = if full { "\"opened\":" + children } else {
+    "\"openedCounts\":[1,0,0],\"openedDigest\":\"" + protocol::digest(nr_json(children)) + "\""
+  }
+  card_mend_old(last).replace("\"agents\":[]", fields)
+}
+
+fn slim_sub(c : ClientCore, id : Int, which : String) -> base_codec::Json {
+  let topic = if which == "sub" { "\"chatSubchats\",\"q\":\"\"" } else { "\"chat\",\"openedSummary\":" + which }
+  ch_topic(c, id, "{\"topic\":" + topic + ",\"station\":\"" + ch_st("st1") + "\",\"thread\":7}")
+}
+
+test "shared slim keeps full children until empty and accepts an equal digest after upgrade" {
+  let rt = effect::Runtime::new()
+  let remote = ChStation::new()
+  let (db, sh) = oe_db(rt)
+  let c = ac_core(rt, remote, db)
+  let sync = match c.station_sync(ch_st("st1")) { Some(s) => s; None => panic("sync") }
+  ch_must(sync.events.shared_sync_scope("lin@example.com", []).starts_with("v2\u{0}"), "separate saved ETags")
+  ac_put(c, slim_parent(9, "child", true))
+  ac_thread(c, "chat", 9, [oe_said(9, "claude", "ok")])
+  let _ = slim_sub(c, 1, "false")
+  ac_settle(c)
+  ch_must(remote.count("GET", CARD_READ) == 0, "legacy full")
+  ac_put(c, slim_parent(10, "child", false))
+  let _ = slim_sub(c, 2, "true")
+  ac_settle(c)
+  ch_must(card_mend_kept(c).contains("\"~openedDigest\"") && om_int(db, "SELECT count(*) FROM chat_opened") == 1, "preserved split")
+  ch_must(remote.count("GET", CARD_READ) == 0, "same children")
+  ac_put(c, card_mend_old(11).replace("\"agents\":[]", "\"openedCounts\":[0,0,0]"))
+  ch_must(om_int(db, "SELECT count(*) FROM chat_opened") == 0 && !card_mend_kept(c).contains("opened"), "cleared")
+  c.stop()
+  sh.dispose()
+}
+
+test "shared slim demand joins both chat modes and subchats without rolling back last" {
+  for first in ["true", "false", "sub"] {
+    let rt = effect::Runtime::new()
+    let remote = ChStation::new()
+    let (db, sh) = oe_db(rt)
+    let c = ac_core(rt, remote, db)
+    ac_put(c, slim_parent(9, "child", false))
+    ac_thread(c, "chat", 9, [oe_said(9, "claude", "ok")])
+    ac_settle(c)
+    ch_must(remote.count("GET", CARD_READ) == 0, "background")
+    let initial = slim_sub(c, 1, first)
+    ac_settle(c)
+    ch_must(remote.count("GET", CARD_READ) == 1, "one read " + first)
+    if first == "true" {
+      ch_must(c.opened_kept.summaries.length() == 0, "no empty summary cached")
+    }
+    if first == "sub" { ch_must(j_bool(initial, "reading"), "loading") }
+    let _ = slim_sub(c, 2, if first == "sub" { "true" } else { "sub" })
+    ac_put(c, slim_parent(10, "child", false))
+    ac_settle(c)
+    let before = card_mend_kept(c)
+    let _ = c.drain_pending_wire_events()
+    card_mend_reply(remote, slim_parent(9, "child", true))
+    let _ = rt.run_ready()
+    let sent = ac_tell_ids(c, [], [1, 2])
+    ch_must(sent.contains(1) && sent.contains(2), "both subscribers updated")
+    ch_must(before == card_mend_kept(c) && om_int(db, "SELECT count(*) FROM chat_opened") == 1, "children only")
+    ac_put(c, slim_parent(11, "child", false))
+    let _ = slim_sub(c, 3, first)
+    ac_settle(c)
+    ch_must(remote.count("GET", CARD_READ) == 1, "no reread")
+    ac_put(c, slim_parent(12, "next", false))
+    let _ = slim_sub(c, 4, first)
+    ac_settle(c)
+    ch_must(remote.count("GET", CARD_READ) == 2, "new digest")
+    c.stop()
+    sh.dispose()
+  }
+}
+
+test "shared slim backs off twice and settles failed targets" {
+  let rt = effect::Runtime::new()
+  let remote = ChStation::new()
+  let (db, sh) = oe_db(rt)
+  let c = ac_core(rt, remote, db)
+  ac_put(c, slim_parent(9, "child", false))
+  ac_thread(c, "chat", 9, [oe_said(9, "claude", "ok")])
+  let _ = slim_sub(c, 1, "true")
+  ac_settle(c)
+  for i in 0..<3 {
+    ch_must(remote.count("GET", CARD_READ) == i + 1, "attempt")
+    remote.answer("GET", CARD_READ, 503, "{}")
+    ac_settle(c)
+    rt.advance(if i == 0 { 249 } else { 499 })
+    ac_settle(c)
+    ch_must(remote.count("GET", CARD_READ) == i + 1, "backoff")
+    rt.advance(1)
+    ac_settle(c)
+  }
+  let _ = slim_sub(c, 2, "sub")
+  rt.advance(3000)
+  ac_settle(c)
+  ch_must(remote.count("GET", CARD_READ) == 3, "settled")
+  c.stop()
+  sh.dispose()
+}
+
+test "shared slim starts the other station's archive when the first children arrive" {
+  let rt = effect::Runtime::new()
+  let remote = ChStation::new()
+  let remote2 = ChStation::new()
+  let (db, sh) = oe_db(rt)
+  let c = ac_core(rt, remote, db)
+  c.attach_station_transport(ch_st("st2"), remote2.transport(), workspace=CH_WS)
+  c.note_station_link(ch_st("st2"), ConnectionState::Connected)
+  let children = "[{\"session\":\"child\",\"station\":\"st2\",\"led\":true}]"
+  let fields = "\"openedCounts\":[1,0,0],\"openedDigest\":\"" + protocol::digest(nr_json(children)) + "\""
+  ac_put(c, card_mend_old(9).replace("\"agents\":[]", fields))
+  ac_thread(c, "chat", 9, [oe_said(9, "claude", "ok")])
+  let _ = slim_sub(c, 1, "sub")
+  ac_settle(c)
+  ch_must(remote.count("GET", CARD_READ) == 1, "read the parent")
+  ch_must(remote2.count("GET", ARCHIVED_FIRST_PAGE) == 0, "no child station known yet")
+  let before = card_mend_kept(c)
+  card_mend_reply(remote, card_mend_old(9).replace("\"agents\":[]", "\"opened\":" + children))
+  ac_settle(c)
+  ch_must(om_int(db, "SELECT count(*) FROM chat_opened") == 1 && card_mend_kept(c) == before, "only children written")
+  ch_must(remote2.count("GET", ARCHIVED_FIRST_PAGE) == 1, "read the child station archive on first open")
+  c.stop()
+  sh.dispose()
+}
+
+test "shared slim defers stale child checks and drops abandoned reads" {
+  for mode in ["active", "leave", "stop"] {
+    let rt = effect::Runtime::new()
+    let remote = ChStation::new()
+    let (db, sh) = oe_db(rt)
+    let c = ac_core(rt, remote, db)
+    let k = c.opened_kept
+    let key = opened_raw_key(ch_st("st1"), "k1", 0)
+    ac_put(c, slim_parent(8, "old", true))
+    ac_put(c, slim_parent(9, "child", false))
+    ac_thread(c, "chat", 9, [oe_said(9, "claude", "ok")])
+    ac_settle(c)
+    let _ = slim_sub(c, 1, "true")
+    ch_must(k.pending_checks.contains(key) && k.raw_digests.length() == 0 && remote.count("GET", CARD_READ) == 0, "first frame")
+    if mode == "leave" { let _ = c.handle_request(protocol::CoreRequest::Unsubscribe(1L, false, false)) }
+    if mode != "stop" {
+      ac_settle(c)
+      ch_must(k.pending_checks.length() == 0, "check finished")
+      if mode == "leave" {
+        ch_must(k.raw_digests.length() == 0 && remote.count("GET", CARD_READ) == 0, "abandoned")
+      } else {
+        ch_must(k.raw_digests.contains(key) && remote.count("GET", CARD_READ) == 1, "stale")
+        card_mend_reply(remote, slim_parent(9, "child", true))
+        ac_settle(c)
+        ch_must(!k.fetches.contains(key), "verified reply releases old read")
+        let (_, xs) = match k.raw_base.get(key) { Some(v) => v; None => panic("missing base") }
+        let digest = match k.raw_digests.get(key) { Some(v) => v; None => panic("missing digest") }
+        ch_must(physical_equal(xs, digest.0) && digest.1 == protocol::digest(base_codec::json_arr(xs)) && j_str(xs[0], "session") == "child", "verified reply")
+        let _ = c.handle_request(protocol::CoreRequest::Unsubscribe(1L, false, false))
+        ac_put(c, card_mend_old(1).replace("k1", "other").replace("\"thread\":7", "\"thread\":8"))
+        ikb_run(c, "UPDATE chat SET unread = 0 WHERE thread = 8", [])
+        let _ = slim_sub(c, 2, "true")
+        ch_must(k.raw_rows.get(key) is Some(rows) && physical_equal(rows, xs) && !k.pending_checks.contains(key), "warm base")
+        ac_settle(c)
+        ch_must(k.raw_digests.get(key) is Some(now) && physical_equal(now, digest) && remote.count("GET", CARD_READ) == 1, "no recheck")
+      }
+    }
+    c.stop()
+    let _ = rt.run_ready()
+    ch_must(k.pending_checks.length() == 0 && remote.count("GET", CARD_READ) == (if mode == "active" { 1 } else { 0 }), "stop drops checks " + mode)
+    ch_must(rt.next_timer().is_none() && rt.root().running() == 0, "stop releases checks " + mode + " running=" + rt.root().running().to_string())
+    sh.dispose()
+  }
+}
+
+test "shared slim checks a warm digest again after direct deletion" {
+  let rt = effect::Runtime::new()
+  let remote = ChStation::new()
+  let (db, sh) = oe_db(rt)
+  let c = ac_core(rt, remote, db)
+  let st = ch_st("st1")
+  let k = c.opened_kept
+  let key = opened_raw_key(st, "k1", 0)
+  ac_put(c, slim_parent(8, "child", true))
+  ac_put(c, slim_parent(9, "child", false))
+  ac_thread(c, "chat", 9, [oe_said(9, "claude", "ok")])
+  let _ = slim_sub(c, 1, "true")
+  ac_settle(c)
+  let _ = c.handle_request(protocol::CoreRequest::Unsubscribe(1L, false, false))
+  let row = nr_json(card_mend_kept(c))
+  ikb_run(c, "DELETE FROM chat_opened", [])
+  ch_must(k.raw_rows.get(key) is Some(xs) && k.raw_digests.get(key) is Some((dxs, d)) && physical_equal(xs, dxs) && d == j_str(row, "~openedDigest"), "stale cache still matches")
+  c.schedule_chat_opened_check(st, row)
+  ch_must(k.pending_checks.contains(key), "direct delete invalidates fast path")
+  ac_settle(c)
+  ch_must(remote.count("GET", CARD_READ) == 0 && !k.pending_checks.contains(key), "no subscriber")
+  let _ = slim_sub(c, 2, "true")
+  ac_settle(c)
+  ch_must(remote.count("GET", CARD_READ) == 1, "repair deleted children")
+  c.stop()
+  let _ = rt.run_ready()
+  sh.dispose()
+}

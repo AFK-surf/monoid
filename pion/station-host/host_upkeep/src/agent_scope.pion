@@ -1,3 +1,4 @@
+import "host_native"
 import "host_runtime"
 import "station_jobs"
 import "station_sys"
@@ -42,8 +43,8 @@ pub fn agent_cgroup_on(w : World, data : String) -> Bool {
 
 /// Whether the config file at `path` says `agentCgroup` true: one missing, unreadable or not JSON says no.
 fn agent_cgroup_said(path : String) -> Bool {
-  match station_sys::read_file_strict_capped(path, 1048576L) {
-    Ok(b) => match base_codec::json_parse(b.to_string()) {
+  match host_native::station_snapshot(host_native::StationFile::Config, path, cap=1048576L) {
+    Ok(s) => match base_codec::json_parse(s.raw) {
       Ok(doc) => base_codec::json_get(doc, "agentCgroup") is Some(Bool(true))
       Err(_) => false
     }

@@ -3,6 +3,7 @@ import "builders_core"
 import "host_native"
 import "sql_db"
 import "station_sys"
+import "host_shim"
 
 // Track Phase3-Partial-MB-Part2 parity tests (mb-reader-* views/usage/shared-chats):
 // - station/test/mb-reader-profile-hours.test.ts
@@ -14,7 +15,8 @@ import "station_sys"
 // - station/test/mb-reader-shared-chats.test.ts
 
 // 24. station/test/mb-reader-profile-hours.test.ts
-test "mb2-reader-profile-hours: all 6 request shapes (empty/full/quota/spend+speed/cacheHours+Quarters/cache H-1), alphabetical ordering, and exact counts" {
+test "mb2-reader-profile-hours: all 6 request shapes (empty/full/quota/spend+speed/cacheHours+Quarters/cache H-1), alphabetical ordering, and exact counts" (w : World) {
+  host_shim::set_world(w)
   let db = mb_c_db()
   let dir = mb_c_tmp_dir("mb2-prof-hours")
   let h = 498900L
@@ -109,7 +111,8 @@ test "mb2-reader-profile-hours: all 6 request shapes (empty/full/quota/spend+spe
 }
 
 // 25. station/test/mb-reader-session-files.test.ts
-test "mb2-reader-session-files: all 7 transcriptFile variants (placed/elsewhere/ownhome/unwritten/unrecorded/fresh/missing) and 5 widgetState variants" {
+test "mb2-reader-session-files: all 7 transcriptFile variants (placed/elsewhere/ownhome/unwritten/unrecorded/fresh/missing) and 5 widgetState variants" (w : World) {
+  host_shim::set_world(w)
   let dir = mb_c_tmp_dir("mb2-sfiles")
   debug_assert(station_sys::mkdir_p(dir + "/transcripts/claude/-w-placed"), "mkdir placed")
   debug_assert(station_sys::mkdir_p(dir + "/transcripts/claude/-some-project"), "mkdir elsewhere")
@@ -150,7 +153,8 @@ test "mb2-reader-session-files: all 7 transcriptFile variants (placed/elsewhere/
 }
 
 // 26. station/test/mb-reader-sessions.test.ts
-test "mb2-reader-sessions: all 10 sessions (came/blank/gone/arriving), processes/names, connect/archived/viewer matrix, and malformed usage" {
+test "mb2-reader-sessions: all 10 sessions (came/blank/gone/arriving), processes/names, connect/archived/viewer matrix, and malformed usage" (w : World) {
+  host_shim::set_world(w)
   let db = mb_c_db()
   let dir = mb_c_tmp_dir("mb2-sessions")
   mb_c_write(dir + "/config.json", "{\"connects\":[{\"id\":\"team\",\"slack\":{\"botName\":\"Helper\",\"team\":{\"id\":\"T1\",\"name\":\"Team\"}}}]}")
@@ -186,7 +190,7 @@ test "mb2-reader-sessions: all 10 sessions (came/blank/gone/arriving), processes
   debug_assert(list_x == "[]" && list_arch.contains("\"archivedBy\":\"manual\""), "ws x empty & archived list")
   debug_assert(list_w.contains("\"from\":\"stB\"") && list_w.contains("\"key\":\"blank\"") && !list_w.contains("\"key\":\"gone\"") && !list_w.contains("\"key\":\"arriving\""), "came/blank included, gone/arriving excluded")
   let combined = all_out + list_w + list_arch
-  for sign in ["\"process\":\"running\"", "\"boundTo\":[\"team\",\"other\"]", "\"transcriptLength\":42", "\"usage\":{", "\"watch\":", "\"name\":\"Pat\"", "\"name\":\"Una\"", "\"profiles\":[\"cc\",\"cx\"]", "\"profiles\":[\"cc\"]", "\"contextActions\":[\"clear\"]", "\"fast\":true", "\"afresh\":false", "\"context\":200000", "\"cwd\":\"/w/sub\"", "\"pending\":1", "\"turns\":2", "\"archivedBy\":\"manual\"", "\"from\":\"stB\""] {
+  for sign in ["\"process\":\"running\"", "\"boundTo\":[\"team\",\"other\"]", "\"transcriptLength\":42", "\"usage\":{", "\"watch\":", "\"name\":\"Pat\"", "\"name\":\"Una\"", "\"profiles\":[\"cc\",\"cx\"]", "\"profiles\":[\"cc\"]", "\"contextActions\":[\"clear\",\"afresh\"]", "\"fast\":true", "\"afresh\":false", "\"context\":200000", "\"cwd\":\"/w/sub\"", "\"pending\":1", "\"turns\":2", "\"archivedBy\":\"manual\"", "\"from\":\"stB\""] {
     debug_assert(combined.contains(sign), "missing sign: " + sign)
   }
   // Malformed usage does not crash
@@ -198,7 +202,8 @@ test "mb2-reader-sessions: all 10 sessions (came/blank/gone/arriving), processes
 }
 
 // 27. station/test/mb-reader-threads.test.ts
-test "mb2-reader-threads: threads/thread/session views with opener, xshare, letters, unread, cc, channelName, 55 jobs, and invalid ids" {
+test "mb2-reader-threads: threads/thread/session views with opener, xshare, letters, unread, cc, channelName, 55 jobs, and invalid ids" (w : World) {
+  host_shim::set_world(w)
   let db = mb_c_db()
   let dir = mb_c_tmp_dir("mb2-threads")
   mb_c_write(dir + "/config.json", "{\"connects\":[{\"id\":\"team\",\"slack\":{\"botName\":\"Helper\",\"team\":{\"id\":\"T1\",\"name\":\"Team\"}}}]}")
@@ -245,7 +250,8 @@ test "mb2-reader-threads: threads/thread/session views with opener, xshare, lett
 }
 
 // 28. station/test/mb-reader-usage.test.ts
-test "mb2-reader-usage: usageTurns delivery attribution & ranges + usageCalls keyset paging, I64 bounds, subagent/fast, and ws isolation" {
+test "mb2-reader-usage: usageTurns delivery attribution & ranges + usageCalls keyset paging, I64 bounds, subagent/fast, and ws isolation" (w : World) {
+  host_shim::set_world(w)
   let db = mb_c_db()
   let dir = mb_c_tmp_dir("mb2-usage")
   mb2_tx(db, fn(tx : sql_db::Db) -> Unit {
@@ -377,7 +383,8 @@ test "mb2-reader-usage: usageTurns delivery attribution & ranges + usageCalls ke
 }
 
 // 29. station/test/mb-reader-usage-page.test.ts
-test "mb2-reader-usage-page: tz matrix, accounts-known, history, remoteFrom, outflowUsage, and since/incomplete mutations" {
+test "mb2-reader-usage-page: tz matrix, accounts-known, history, remoteFrom, outflowUsage, and since/incomplete mutations" (w : World) {
+  host_shim::set_world(w)
   let dir = mb_c_tmp_dir("mb2-usage-page")
   debug_assert(station_sys::mkdir_p(dir + "/move"), "mkdir move")
   mb_c_write(dir + "/config.json", "{\"profiles\":[{\"id\":\"cc\",\"name\":\"  Claude  \",\"runtime\":\"claude\",\"access\":{\"kind\":\"subscription\"}},{\"id\":\"cx\",\"name\":\"\",\"runtime\":\"codex\",\"access\":{\"kind\":\"subscription\"}},{\"id\":\"ds\",\"runtime\":\"dsh\",\"access\":{\"kind\":\"subscription\"}},{\"id\":\"go\",\"runtime\":\"codex\",\"access\":{\"kind\":\"opencode-go\",\"key\":\"k\"}},{\"id\":\"listed\",\"runtime\":\"grok\",\"access\":[]}],\"connects\":[{\"id\":\"team\",\"slack\":{\"team\":{\"id\":\"T1\",\"name\":\"Team\"}}},{\"id\":\"fs\",\"kind\":\"feishu\",\"feishu\":{\"tenant\":{\"name\":\"Co\"}}}]}")
@@ -414,7 +421,8 @@ test "mb2-reader-usage-page: tz matrix, accounts-known, history, remoteFrom, out
 }
 
 // 30. station/test/mb-reader-shared-chats.test.ts
-test "mb2-reader-shared-chats: sharedOf/sharedChats/chatMarks/chats/chatRows + apart/apart2 + personal Comma vs CFT mine attribution" {
+test "mb2-reader-shared-chats: sharedOf/sharedChats/chatMarks/chats/chatRows + apart/apart2 + personal Comma vs CFT mine attribution" (w : World) {
+  host_shim::set_world(w)
   // Part A: Personal Comma tasks vs CFT vs legacy mine attribution (Test 2 of mb-reader-shared-chats.test.ts)
   let dir = mb_c_tmp_dir("mb2-comma-mine")
   mb_c_write(dir + "/config.json", "{\"connects\":[{\"id\":\"comma@st1\",\"kind\":\"comma\",\"createdBy\":{\"id\":\"Alice@Example.com\",\"name\":\"Alice\"},\"comma\":{\"server\":\"https://salix.example.com\",\"product\":\"personal\"}},{\"id\":\"comma-cft\",\"kind\":\"comma\",\"createdBy\":{\"id\":\"admin@example.com\",\"name\":\"Admin\"},\"comma\":{\"server\":\"https://salix.example.com\",\"product\":\"cft\"}},{\"id\":\"comma-legacy\",\"kind\":\"comma\",\"createdBy\":{\"id\":\"legacy@example.com\",\"name\":\"Legacy\"},\"comma\":{\"server\":\"https://salix.example.com\"}}]}")

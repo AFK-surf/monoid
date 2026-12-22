@@ -6,7 +6,8 @@
 // goes without a moved workspace's state in hand (`handOver` as the TypeScript core answers it before its time; on a
 // moved chain answered as done; else refused as a change not allowed), the person's own lock's `confirmSigner`,
 // `restartOwn` and `forgetOwn` (`cc_personal_begin.pion`). A moved workspace's changes are said in this person's own
-// log (`cc_lock_moved_ops.pion` `call_lock_moved`: `disable`, `open`, `switchToMonoid`, `joinStation`, `renew`).
+// log (`cc_lock_moved_ops.pion` `call_lock_moved`: `disable`, `open`, `switchToMonoid`, `joinStation`, `renew`); one
+// taken back to a chain of its own by an owner's press (`returnToLinear`, `cc_lock_return_linear.pion`).
 // `removeDevice` is `cc_lock_remove.pion`'s: the vaults read first, the device taken out, and the vaults that held a
 // key for it keyed anew without it (`levelVaults`, `tookOut`).
 
@@ -20,9 +21,9 @@ import "protocol"
 /// The lock's calls answered here.
 pub fn is_lock_call_here(name : String) -> Bool {
   name == "lock.state" || name == "lock.dismiss" || name == "lock.pendingDismiss" || name == "lock.renew" ||
-  name == "lock.disable" || name == "lock.addStation" || name == "lock.toggle" || name == "lock.open" || name == "lock.joinStation" ||
+  name == "lock.disable" || name == "lock.addStation" || name == "lock.toggle" || name == "lock.open" || name == "lock.joinStation" || name == "lock.removeStation" ||
   name == "lock.handOver" || name == "lock.adoptNewRoot" || name == "lock.confirmSigner" || name == "lock.restartOwn" || name == "lock.forgetOwn" ||
-  name == "lock.switchToMonoid" || name == "lock.removeDevice" ||
+  name == "lock.switchToMonoid" || name == "lock.removeDevice" || name == "lock.returnToLinear" ||
   name == "lock.pair" || name == "lock.pairCode" || name == "lock.readyNewcomer" ||
   name == "lock.pairCancel" || name == "lockPrompt.deny" || name == "lockPrompt.hide" || name == "lockPrompt.state" ||
   name == "lockPrompt.approvePending" || name == "lockPrompt.dismissPending"
@@ -79,6 +80,11 @@ fn ClientCore::answer_once(self : ClientCore, start : ((protocol::CoreEvent) -> 
 
 /// A `lock.*` call (`run`).
 fn ClientCore::call_lock(self : ClientCore, req : protocol::CoreRequest, id : Int64, call_name : String, params : base_codec::Json) -> Option[protocol::CoreEvent] {
+  // (what it answers held as listed, so it is kept handled in 待处理 however soon after: `inbox_sys_prime`)
+  if call_name == "lockPrompt.approvePending" || call_name == "lockPrompt.deny" || call_name == "lockPrompt.hide" ||
+  call_name == "lockPrompt.dismissPending" {
+    self.inbox_sys_prime(call_name, params)
+  }
   // (on a new device showing this one's code, wherever the person is: no workspace of its own)
   if call_name.starts_with("lockPrompt.") {
     if self.membership.is_unauthenticated() || self.membership.is_session_invalidated() {
@@ -109,9 +115,10 @@ fn ClientCore::call_lock(self : ClientCore, req : protocol::CoreRequest, id : In
       if ws == self.workspace {
         self.sync.schedule_lock_refresh(self.rt)
       }
-      // (none held: read as `read` reads it, the stations then the cloud, its answer told as it lands)
-      if self.held_lock_of(ws).is_none() {
-        self.read_lock_k(ws, fn(_ : LockReadOut) -> Unit { () })
+      let refresh = base_codec::json_get(params, "refresh") is Some(base_codec::Json::Bool(true))
+      // (none held: read as `read` reads it; held with explicit `refresh: true`: event-driven guarded read, never on passive reads)
+      if self.held_lock_of(ws).is_none() || refresh {
+        self.refresh_lock_if_idle(ws, notify_obs=refresh)
       }
       let state_now = fn() -> Option[protocol::CoreEvent] {
         match self.evaluate_lock_topic(id, protocol::Topic::{ name: "lock", params: [("workspace", base_codec::json_str(ws))] }) {
@@ -262,6 +269,36 @@ fn ClientCore::call_lock(self : ClientCore, req : protocol::CoreRequest, id : In
       })
       return None
     }
+    // A moved workspace back on a chain of its own, by an owner's press (`cc_lock_return_linear.pion`).
+    "lock.returnToLinear" => {
+      let fence = self.personal_fence()
+      let epoch = self.account_epoch
+      self.personal_loaded_k(fence, fn() -> Unit {
+        match self.personal_unloaded(fence) {
+          Some(e) => {
+            self.reply_later(protocol::CoreEvent::Err(id, e))
+            return
+          }
+          None => ()
+        }
+        self.return_to_linear_k(ws, fn(r : Result[base_codec::Json, protocol::CoreError]) -> Unit {
+          if self.account_epoch != epoch {
+            self.reply_later(protocol::CoreEvent::Err(id, signed_out_error(self.lang)))
+            return
+          }
+          match r {
+            Ok(v) => {
+              if ws == self.workspace {
+                self.sync.schedule_lock_refresh(self.rt)
+              }
+              self.reply_later(protocol::CoreEvent::Ok(id, v, None))
+            }
+            Err(e) => self.reply_later(protocol::CoreEvent::Err(id, e))
+          }
+        })
+      })
+      return None
+    }
     // The person's own lock (`cc_personal_begin.pion`): this device's signer said on it (`confirmSigner`), begun anew
     // here as their only trusted device (`restartOwn`, 我的其它设备都不在了), or let go of for one begun anew elsewhere
     // (`forgetOwn`).
@@ -384,6 +421,50 @@ fn ClientCore::call_lock(self : ClientCore, req : protocol::CoreRequest, id : In
     // A station of the workspace from before taken in (`joinStation`, `cc_lock_open.pion`).
     "lock.joinStation" => {
       self.lock_join_station_k(fence, param("station"), fn(r : Result[base_codec::Json, protocol::CoreError]) -> Unit { self.lock_call_done(id, fence, r) })
+      None
+    }
+    // Remove a station from safe mode's roster without deleting it from the cloud (idempotent if already absent).
+    "lock.removeStation" => {
+      let station = param("station")
+      if station.length() == 0 {
+        return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "invalid_params", message: "station: expected a string" }))
+      }
+      let (cur_st, _) = match self.roster_managed(sub, ws) {
+        Ok(x) => x
+        Err(e) => return Some(protocol::CoreEvent::Err(id, e))
+      }
+      if cur_st.disabled {
+        return Some(protocol::CoreEvent::Err(id, lock_err("lock_not_signer", i18n::tr(self.lang, "core-misc.lock.notSigner"))))
+      }
+      if cur_st.stations.get(station).is_none() {
+        return Some(protocol::CoreEvent::Ok(id, base_codec::json_null(), None))
+      }
+      let body = form::Json::Obj([("key", form::Json::Str(station))])
+      self.ask_linear_k(ws, "station.remove", body, fn(asked : Result[Unit, protocol::CoreError]) -> Unit {
+        if self.account_epoch != fence.epoch {
+          self.reply_later(protocol::CoreEvent::Err(id, signed_out_error(self.lang)))
+          return
+        }
+        match asked {
+          Err(e) => {
+            self.reply_later(protocol::CoreEvent::Err(id, e))
+            return
+          }
+          Ok(_) => ()
+        }
+        match self.fence_broken(fence) {
+          Some(e) => {
+            self.reply_later(protocol::CoreEvent::Err(id, e))
+            return
+          }
+          None => ()
+        }
+        self.lock_append_k(fence, "station.remove", fn(_s : lock::LockState) -> Result[form::Json, protocol::CoreError] { Ok(body) }, [], fn(
+          r : Result[base_codec::Json, protocol::CoreError],
+        ) -> Unit {
+          self.lock_call_done(id, fence, r)
+        })
+      })
       None
     }
     // Moved nowhere: an owner's `settings` on the chain itself (`cc_lock_settings.pion`).

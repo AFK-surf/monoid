@@ -8,16 +8,48 @@ import "form"
 
 pub let max_filtered : Int = 200
 
+struct PoolIndex {
+  pool : Pool
+  member_set : Option[Map[String, Bool]]
+}
+
+fn build_pools_index(pools : Array[Pool]) -> Map[String, PoolIndex] {
+  let out : Map[String, PoolIndex] = Map::new()
+  let mut i = 0
+  while i < pools.length() {
+    let p = pools[i]
+    if !out.contains(p.name) {
+      let member_set : Option[Map[String, Bool]] = if p.has_members {
+        let m : Map[String, Bool] = Map::new()
+        let mut j = 0
+        while j < p.members.length() {
+          m.set(p.members[j], true)
+          j = j + 1
+        }
+        Some(m)
+      } else {
+        None
+      }
+      out.set(p.name, PoolIndex::{ pool: p, member_set: member_set })
+    }
+    i = i + 1
+  }
+  out
+}
+
 ///| What one decision works with, and the trace it writes as it goes.
 pub struct Ctx {
   policy : Policy
+  pools_by_name : Map[String, PoolIndex]
   req : Request
+  mut station_ranks : Option[Map[String, Int]]
   now : Double
   seed : String
   targets : Array[Target]
   accounts : Array[Account]
   swarm : form::Json
   hooks : PluginHooks
+  allowed_plugins : Option[Array[String]]
   filtered : Array[form::Json]
   mut truncated : Bool
   mut spill_any : Bool
@@ -93,48 +125,39 @@ pub fn Ctx::in_pool(self : Ctx, name : String, t : Target) -> Bool {
   if name == "" {
     return true
   }
-  let mut i = 0
-  while i < self.policy.pools.length() {
-    let p = self.policy.pools[i]
-    if p.name == name {
-      if p.has_members && !has_str(p.members, t.id) {
-        return false
-      }
-      match p.labels {
-        form::Json::Obj(e) => {
-          let mut j = 0
-          while j < e.length() {
-            match (e[j].1, target_label(t, e[j].0)) {
-              (form::Json::Str(want), Some(have)) => if want != have { return false }
-              _ => return false
-            }
-            j = j + 1
-          }
-        }
-        _ => ()
-      }
-      if p.expr != "" {
-        return match cel_holds(p.expr, [("target", t.raw), ("nowMs", form::Json::Num(self.now))]) {
-          Ok(b) => b
-          Err(_) => false
-        }
-      }
-      return true
-    }
-    i = i + 1
+  let idx = match self.pools_by_name.get(name) {
+    Some(x) => x
+    None => return false
   }
-  false
+  let p = idx.pool
+  match idx.member_set {
+    Some(members) => if !members.contains(t.id) { return false }
+    None => ()
+  }
+  match p.labels {
+    form::Json::Obj(e) => {
+      let mut j = 0
+      while j < e.length() {
+        match (e[j].1, target_label(t, e[j].0)) {
+          (form::Json::Str(want), Some(have)) => if want != have { return false }
+          _ => return false
+        }
+        j = j + 1
+      }
+    }
+    _ => ()
+  }
+  if p.expr != "" {
+    return match cel_holds(p.expr, [("target", t.raw), ("nowMs", form::Json::Num(self.now))]) {
+      Ok(b) => b
+      Err(_) => false
+    }
+  }
+  true
 }
 
 pub fn Ctx::has_pool(self : Ctx, name : String) -> Bool {
-  let mut i = 0
-  while i < self.policy.pools.length() {
-    if self.policy.pools[i].name == name {
-      return true
-    }
-    i = i + 1
-  }
-  false
+  self.pools_by_name.contains(name)
 }
 
 ///| The first live `NoSchedule` taint the tolerations do not cover (`NoBorrow`, which only borrowing obeys, aside).
@@ -222,8 +245,28 @@ fn model_refused(a : Account, model : String) -> Bool {
   a.models.length() > 0 && !has_str(a.models, model)
 }
 
+fn speed_refused(a : Account, speed : String, model : String) -> (String, String) {
+  if speed == "" { return pass() }
+  if speed == "standard" || speed == "fast" {
+    if a.runtime != "" && a.runtime != "claude" && a.runtime != "codex" {
+      return ("SPEED_UNSUPPORTED", a.id + " (" + a.runtime + ") does not support speed " + speed)
+    }
+    return pass()
+  }
+  if speed == "ultrafast" {
+    if a.runtime != "codex" || (model == "" && a.ultrafast_models.length() == 0) {
+      return ("SPEED_UNSUPPORTED", a.id + " does not support ultrafast")
+    }
+    if model != "" && !has_str(a.ultrafast_models, model) {
+      return ("SPEED_UNSUPPORTED", a.id + " does not support ultrafast for " + model)
+    }
+    return pass()
+  }
+  ("SPEED_UNSUPPORTED", a.id + " does not support speed " + speed)
+}
+
 ///| What keeps an account from any target, whatever its runtime: excluded by the request, its model not served
-///| (`model_refused`), an
+///| (`model_refused`), its speed unsupported, an
 ///| untolerated `NoSchedule` taint of its own, its circuit open, its quota spent, its global session cap reached
 ///| (`at_cap_blocks`: at the cap for a new session; otherwise only past it, for a session already counted), or
 ///| metered where the tier takes none.
@@ -234,6 +277,8 @@ pub fn Ctx::account_blocker(self : Ctx, a : Account, tier : Tier, tols : Array[T
   if self.req.model != "" && model_refused(a, self.req.model) {
     return ("MODEL_UNSUPPORTED", a.id + " does not serve " + self.req.model)
   }
+  let (code, detail) = speed_refused(a, self.req.speed, self.req.model)
+  if code != "" { return (code, detail) }
   match untolerated(a.taints, tols, self.now) {
     Some(x) => return ("TAINT_NOT_TOLERATED", a.id + " " + taint_label(x))
     None => ()
@@ -417,17 +462,18 @@ fn Ctx::sandbox_asked(self : Ctx, t : Target, pool : String) -> Bool {
   if t.id == self.req.explicit_station || jbool(self.req.require, "gpu", false) || labels {
     return true
   }
-  let mut i = 0
-  while pool != "" && i < self.policy.pools.length() {
-    let p = self.policy.pools[i]
-    if p.name == pool {
-      let named = match p.labels {
-        form::Json::Obj(e) => e.length() > 0
-        _ => false
+  if pool != "" {
+    match self.pools_by_name.get(pool) {
+      Some(idx) => {
+        let p = idx.pool
+        let named = match p.labels {
+          form::Json::Obj(e) => e.length() > 0
+          _ => false
+        }
+        return p.has_members || named || p.expr.contains("sandbox")
       }
-      return p.has_members || named || p.expr.contains("sandbox")
+      None => ()
     }
-    i = i + 1
   }
   false
 }

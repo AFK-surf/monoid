@@ -30,37 +30,115 @@ fn wrap_browser_h264_queue(capture : ScreenCapture, on_keyframe : () -> Unit) ->
   ScreenCapture::{ ..capture, next }
 }
 
-fn browser_h264(w : World, stop : host_runtime::CancelToken, data : String, assets : String, options : DesktopVideoOptions, start_rate : Int, capture : ScreenCapture, use : (ScreenCapture) -> Result[Unit,String]) -> Result[Unit,String] {
+fn wrap_browser_h264_fallback(
+  stop : host_runtime::CancelToken,
+  allow_jpeg : Bool,
+  capture : ScreenCapture,
+  encode_jpeg : (ScreenVideo, Bool) -> Result[ScreenVideo, String],
+  on_rate : (Int) -> Unit,
+  on_close : () -> Unit,
+  encode_keyframe : Option[() -> Result[ScreenVideo, String]] = None,
+  allow_first_fallback : Bool = true,
+  on_capture_error : Option[() -> Unit] = None,
+) -> ScreenCapture {
+  let mut fallen_back = false
+  let mut capture_failed = false
+  let mut pending_jpeg : Option[ScreenVideo] = None
+  let raw_next = fn(first : Bool, force : Bool) -> Result[Option[ScreenVideo], String] {
+    if force && !first {
+      if let Some(kf) = encode_keyframe {
+        return match kf() {
+          Ok(frame) => Ok(Some(frame))
+          Err(e) => Err(e)
+        }
+      }
+    }
+    match (capture.next)(first, force) {
+      Err(e) => {
+        capture_failed = true
+        if let Some(cb) = on_capture_error { cb() }
+        Err(e)
+      }
+      Ok(None) => Ok(None)
+      Ok(Some(jpeg)) => {
+        pending_jpeg = Some(jpeg)
+        match encode_jpeg(jpeg, force) {
+          Ok(frame) => {
+            pending_jpeg = None
+            Ok(Some(frame))
+          }
+          Err(e) => Err(e)
+        }
+      }
+    }
+  }
+  let queued = wrap_browser_h264_queue(ScreenCapture::{ ..capture, next: raw_next }, fn() { () })
+  let next = fn(first : Bool, force : Bool) -> Result[Option[ScreenVideo], String] {
+    if fallen_back { return (capture.next)(first, force) }
+    capture_failed = false
+    pending_jpeg = None
+    match (queued.next)(first, force) {
+      Ok(frame) => Ok(frame)
+      Err(e) => {
+        if !capture_failed && allow_jpeg && (!first || allow_first_fallback) && !host_runtime::cancelled(stop) {
+          fallen_back = true
+          on_close()
+          match pending_jpeg {
+            Some(jpeg) => {
+              pending_jpeg = None
+              Ok(Some(jpeg))
+            }
+            None => (capture.next)(first, true)
+          }
+        } else {
+          Err(e)
+        }
+      }
+    }
+  }
+  let rate = fn(bps : Int) -> Unit {
+    if !fallen_back { on_rate(bps) }
+  }
+  ScreenCapture::{ ..capture, next, rate: Some(rate) }
+}
+
+fn browser_h264(w : World, stop : host_runtime::CancelToken, data : String, assets : String, options : DesktopVideoOptions, start_rate : Int, capture : ScreenCapture, use : (ScreenCapture) -> Result[Unit,String], on_capture_error : Option[() -> Unit] = None) -> Result[Unit,String] {
+  let allow_jpeg = options.codecs.contains("jpeg")
+  let mut capture_failed = false
+  let report_capture_error = fn() -> Unit {
+    capture_failed = true
+    if let Some(cb) = on_capture_error { cb() }
+  }
   if station_sys::os_name() == "darwin" {
     if let Some(helper) = DesktopHelper::new(w,data,assets) {
       let mut encoded = false
       let native = browser_helper_encoder(w,stop,helper,options,start_rate,capture,fn(wrapped : ScreenCapture) -> Result[Unit,String] {
-        let queued = wrap_browser_h264_queue(wrapped, fn() { () })
-        let first = queued.first_picture()?
+        let first = wrapped.first_picture()?
         encoded = true
         let next = fn(first_frame : Bool, force : Bool) -> Result[Option[ScreenVideo],String] {
-          if first_frame { Ok(Some(first)) } else { (queued.next)(false,force) }
+          if first_frame { Ok(Some(first)) } else { (wrapped.next)(false,force) }
         }
-        use(ScreenCapture::{..queued,next})
-      })
-      if encoded { return native }
+        use(ScreenCapture::{..wrapped,next})
+      },on_capture_error=Some(report_capture_error))
+      if encoded || capture_failed { return native }
     }
   }
   let ffmpeg = BrowserFfmpeg::new(options,start_rate)
-  let raw_next = fn(first : Bool, force : Bool) -> Result[Option[ScreenVideo],String] {
-    match (capture.next)(first,force)? {
-      Some(jpeg) => Ok(Some(ffmpeg.encode(w,stop,jpeg,force)?))
-      None => Ok(None)
-    }
-  }
-  let rate = fn(bps : Int) -> Unit { ffmpeg.target_rate = browser_target_rate(bps) }
-  let queued = wrap_browser_h264_queue(ScreenCapture::{..capture,next:raw_next,rate:Some(rate)}, fn() { () })
-  let result = use(queued)
+  let wrapped = wrap_browser_h264_fallback(
+    stop,
+    allow_jpeg,
+    capture,
+    fn(jpeg, force) { ffmpeg.encode(w,stop,jpeg,force) },
+    fn(bps) { ffmpeg.target_rate = browser_target_rate(bps) },
+    fn() { ffmpeg.close(w) },
+    on_capture_error=Some(report_capture_error),
+  )
+  let result = use(wrapped)
   ffmpeg.close(w)
   result
 }
 
-fn browser_helper_encoder(w : World, stop : host_runtime::CancelToken, helper : DesktopHelper, options : DesktopVideoOptions, start_rate : Int, capture : ScreenCapture, use : (ScreenCapture) -> Result[Unit,String]) -> Result[Unit,String] {
+fn browser_helper_encoder(w : World, stop : host_runtime::CancelToken, helper : DesktopHelper, options : DesktopVideoOptions, start_rate : Int, capture : ScreenCapture, use : (ScreenCapture) -> Result[Unit,String], on_capture_error : Option[() -> Unit] = None) -> Result[Unit,String] {
   helper.ensure(w,stop)?
   let fields = [input_word("op","frames.encode"),input_word("token",helper_token(helper.data)?),input_word("codec","h264"),
     input_int("bitrate",start_rate),input_int("fps",browser_encoder_fps(options))]
@@ -70,23 +148,29 @@ fn browser_helper_encoder(w : World, stop : host_runtime::CancelToken, helper : 
       Some((1,raw)) => if station_common::json_bool_field(desktop_meta(raw)?,"ok") != Some(true) { return Err("still.fail Helper did not open an H.264 encoder") }
       _ => return Err("still.fail Helper did not open an H.264 encoder")
     }
-    let next = fn(first : Bool, force : Bool) -> Result[Option[ScreenVideo],String] {
-      if force && !first {
-        encoder.write(screen_packet(2,"{\"keyframe\":true}"))?
-        return Ok(Some(read_helper_picture(encoder,0L)?))
-      }
-      match (capture.next)(first,force)? {
-        Some(jpeg) => {
-          let payload = jpeg.payload.to_bytes()
-          let ts = (screen_u32(payload,1) << 32) | screen_u32(payload,5)
-          encoder.write(screen_packet(1,payload.slice(1,payload.length()).to_string()))?
-          Ok(Some(read_helper_picture(encoder,ts)?))
-        }
-        None => Ok(None)
-      }
+    let encode_jpeg = fn(jpeg : ScreenVideo, _force : Bool) -> Result[ScreenVideo,String] {
+      let payload = jpeg.payload.to_bytes()
+      let ts = (screen_u32(payload,1) << 32) | screen_u32(payload,5)
+      encoder.write(screen_packet(1,payload.slice(1,payload.length()).to_string()))?
+      read_helper_picture(encoder,ts)
     }
-    let rate = fn(bps : Int) -> Unit { let _ = encoder.write(screen_packet(2,"{\"bitrate\":"+bps.to_string()+"}")) }
-    use(ScreenCapture::{..capture,next,rate:Some(rate)})
+    let encode_keyframe = fn() -> Result[ScreenVideo,String] {
+      encoder.write(screen_packet(2,"{\"keyframe\":true}"))?
+      read_helper_picture(encoder,0L)
+    }
+    let on_rate = fn(bps : Int) -> Unit { let _ = encoder.write(screen_packet(2,"{\"bitrate\":"+bps.to_string()+"}")) }
+    let wrapped = wrap_browser_h264_fallback(
+      stop,
+      options.codecs.contains("jpeg"),
+      capture,
+      encode_jpeg,
+      on_rate,
+      fn() { encoder.close() },
+      encode_keyframe=Some(encode_keyframe),
+      allow_first_fallback=false,
+      on_capture_error=on_capture_error,
+    )
+    use(wrapped)
   })
 }
 

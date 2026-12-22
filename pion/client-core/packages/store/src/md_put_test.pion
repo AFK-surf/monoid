@@ -1,0 +1,33 @@
+import "base_codec"
+import "sql"
+
+test "Markdown size counts the encoded bytes and UTF-16 units including escapes" {
+  for j in [
+    base_codec::json_str("Hello 世界 😀\n\r\t\u{0}\u{8}\u{c}\"\\"),
+    base_codec::json_obj([("鍵\"", base_codec::json_arr([base_codec::json_int(-123), base_codec::Json::Bool(false), base_codec::Json::Null, base_codec::json_arr([]), base_codec::json_obj([]), base_codec::Json::Num(1.25, "1.25")]))]),
+  ] {
+    let s = base_codec::json_stringify(j)
+    let (bytes, units) = md_json_size_hint(j)
+    cold_open_must(bytes == s.length() && units == utf16_len(s), "encoded size")
+  }
+}
+
+test "a pending tree is serialized once on demand and discarded on clear" {
+  let db = unwrap_s(sql::Sql::open(FakeDb::new().shell, "acct"))
+  let md = MdStore::new(db, test_station())
+  let tree = base_codec::json_arr([base_codec::json_str("hello")])
+  md.put_prepared("x", "[]", "1", 1L)
+  md.put_prepared_tree("x", tree, "1", 2L)
+  match md.puts.get("x") {
+    Some(p) => {
+      cold_open_must(p.json.is_none() && md.read.get("x").is_none(), "pending only")
+      let expected = Some(base_codec::json_stringify(tree))
+      cold_open_must(md.get("x", 3L) == expected && p.json == expected, "resolved")
+    }
+    None => panic("no pending put")
+  }
+  md.put_prepared_tree("y", tree, "1", 4L, replaces=Some("x"))
+  cold_open_must(md.get("x", 5L).is_none(), "replaced")
+  md.clear()
+  cold_open_must(!md.pending() && md.get("y", 6L).is_none(), "cleared")
+}

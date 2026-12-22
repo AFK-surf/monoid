@@ -1,0 +1,748 @@
+// What a station's live bursts read again of what they themselves wrote, held across bursts in memory alone and let go
+// of with each write or rollback of its source (`table_generation`, the deferred commit's losses): the `chat` rows a
+// `chat-shared` writes over (`HotChatRows`) and the viewer's marks its rows are made with (`SharedMarksMemo`). Each is read where it is not held, as
+// it is read with none held, so a burst answers, tells and writes what it would of SQLite alone. Another station's
+// burst writes only its own rows and marks: where all its writes of `chat` or `shared_mark` are known as its own, what
+// is held here is carried over them (`advance_other_station`); a held row's opened flags are read again alone as
+// `chat_opened_named` is written (`HotChatRow.named_gen`).
+
+import "base_codec"
+import "sql"
+import "store"
+import "views"
+
+/// At most this many `chat` rows held a station (the first held let go of first).
+pub let HOT_CHAT_ROWS_MAX : Int = 64
+
+/// At most this many viewer's marks held a station (`kind:k`, found or not), let go of whole past it.
+pub let SHARED_MARKS_MEMO_MAX : Int = 256
+
+/// A `chat` row held as `upsert_chat_change_in_burst` reads it alone (none: read as not kept), and the `chat_row`
+/// generation its kept key was read or written at, and the `chat_opened_named` one its opened flags were (-1: not
+/// known, read again as it is taken).
+struct HotChatRow {
+  row : Option[ChatExistingRow]
+  kept_gen : Int64
+  named_gen : Int64
+}
+
+/// The `chat` rows a station's live bursts last read or wrote, as they stand while `chat` is written by nothing else
+/// (`stands`): by archived and id, at most `HOT_CHAT_ROWS_MAX`.
+struct HotChatRows {
+  rows : Map[String, HotChatRow]
+  order : Array[String]
+  // (the rows the burst under way tells, true till told: let go of for room after every other)
+  told : Map[String, Bool]
+  // (the database, the `chat` generation, the deferred commits lost and whether `chat_row` is kept, as they were
+  // when what is held was last read or written; `chat_opened_named` is followed by each row, as `chat_row` is)
+  mut db : Int
+  mut chat_gen : Int64
+  mut opened_db : Int
+  mut opened_station : String
+  mut opened_gen : Int64
+  mut opened_losses : Int64
+  mut opened_has : Bool
+  mut tag_gen : Int64
+  // OpenedText.written belongs to one database handle, both table generations and the rollback count.
+  // reset_state clears the wire slices and their write history together.
+  texts : OpenedTexts
+  // Only until the current transaction ends. settle accounts for our own writes.
+  mut burst : Option[ChatRowsKnown]
+  mut burst_kept : Int64
+  mut losses : Int64
+  mut kept : Bool
+  mut held : Bool
+}
+
+fn HotChatRows::new() -> HotChatRows {
+  HotChatRows::{ texts: OpenedTexts::new(), opened_db: -1, opened_station: "", opened_gen: -1L, opened_losses: -1L, opened_has: true, rows: Map::new(), order: [], told: Map::new(), db: -1, chat_gen: -1L, tag_gen: -1L, burst: None, burst_kept: -1L, losses: -1L, kept: false, held: false }
+}
+
+// A chat trigger can only delete targets. An empty station stays empty
+// across clear until a named write or a rollback invalidates the probe.
+fn HotChatRows::has_opened_named(self : HotChatRows, db : sql::Sql, station : String) -> Bool {
+  if !db.verified_tables.contains(store::CHAT_OPENED_NAMED) { return false }
+  if db.is_read_only() { return true }
+  let gen = db.table_generation(store::CHAT_OPENED_NAMED)
+  let losses = db.soon_rollback_count()
+  if self.opened_db == db.id && self.opened_station == station && self.opened_gen == gen && self.opened_losses == losses {
+    return self.opened_has
+  }
+  match store::row_typed(db, "SELECT 1 FROM chat_opened_named WHERE station = ? LIMIT 1", [sql::SqlParam::Text(station)], fn(_ : sql::SqlRow) -> Bool { true }) {
+    sql::SqlResult::Err(_) => true
+    sql::SqlResult::Ok(found) => {
+      self.opened_db = db.id
+      self.opened_station = station
+      self.opened_gen = gen
+      self.opened_losses = losses
+      self.opened_has = found.is_some()
+      self.opened_has
+    }
+  }
+}
+
+fn HotChatRows::clear(self : HotChatRows) -> Unit {
+  self.burst = None
+  self.rows.clear()
+  self.order.clear()
+  self.told.clear()
+  self.held = false
+}
+
+fn hot_key(archived : Int, id : String) -> String {
+  archived.to_string() + "\u{1}" + id
+}
+
+/// Whether what is held stands on `db` as it is now: else it is let go of.
+fn HotChatRows::stands(self : HotChatRows, db : sql::Sql) -> Bool {
+  let ok = self.held && self.db == db.id && self.losses == db.soon_rollback_count() &&
+  (!db.is_read_only() || self.burst.is_some()) && self.chat_gen == db.table_generation("chat") &&
+  self.tag_gen == db.table_generation("chat_tag") && self.kept == db.verified_tables.contains("chat_row")
+  if !ok { self.clear() }
+  ok
+}
+
+fn HotChatRows::mark(self : HotChatRows, db : sql::Sql) -> Unit {
+  self.db = db.id
+  self.tag_gen = db.table_generation("chat_tag")
+  self.chat_gen = db.table_generation("chat")
+  self.losses = db.soon_rollback_count()
+  self.kept = db.verified_tables.contains("chat_row")
+  self.held = !db.is_read_only()
+}
+
+fn HotChatRows::drop_id(self : HotChatRows, id : String) -> Unit {
+  for archived in [0, 1] {
+    let key = hot_key(archived, id)
+    if self.rows.contains(key) {
+      let _ = self.rows.remove(key)
+      let left : Array[String] = []
+      for k in self.order {
+        if k != key { left.push(k) }
+      }
+      self.order.clear()
+      for k in left { self.order.push(k) }
+    }
+  }
+}
+
+fn HotChatRows::put(self : HotChatRows, archived : Int, id : String, row : Option[ChatExistingRow], kept_gen : Int64, named_gen : Int64) -> Unit {
+  let key = hot_key(archived, id)
+  if !self.rows.contains(key) {
+    if self.order.length() >= HOT_CHAT_ROWS_MAX {
+      // (the first held of those the burst does not tell or told already; none where it is still to tell all held)
+      let mut at = -1
+      for i in 0..<self.order.length() {
+        if self.told.get(self.order[i]) != Some(true) {
+          at = i
+          break
+        }
+      }
+      if at < 0 { return }
+      let _ = self.rows.remove(self.order[at])
+      let left : Array[String] = []
+      for i in 0..<self.order.length() {
+        if i != at { left.push(self.order[i]) }
+      }
+      self.order.clear()
+      for k in left { self.order.push(k) }
+    }
+    self.order.push(key)
+  }
+  self.rows.set(key, HotChatRow::{ row, kept_gen, named_gen })
+}
+
+/// `chat` of `db` written from `before` to `after` by another station's burst alone (its writes all told, none of
+/// this station's rows, no statement naming no table: `take_rows_told`'s span), `chat_tag` written by none: what is
+/// held is carried to `after`. Anything else (held of another generation, a rollback since, a burst under way) carries
+/// nothing, and what is held is let go of as it is next looked at.
+fn HotChatRows::advance_other_station(self : HotChatRows, db : sql::Sql, before : Int64, after : Int64) -> Unit {
+  let chat_now = db.table_generation("chat")
+  let losses = db.soon_rollback_count()
+  if !db.is_read_only() && self.burst.is_none() && before < after && chat_now == after { self.texts.carry(db.id, true, "", before, after, losses) }
+  if self.held && self.burst.is_none() && self.db == db.id && self.losses == losses && self.chat_gen == before &&
+  before < after && chat_now == after && self.tag_gen == db.table_generation("chat_tag") &&
+  self.kept == db.verified_tables.contains("chat_row") {
+    self.chat_gen = after
+  }
+}
+
+/// A name no statement writes: its generation moves only as every table's does (a rollback, DDL, several statements
+/// at once, a target not read), never as one table is written.
+let ANY_TABLE : String = " any"
+
+/// Whether `id`'s row of `station`'s `chat` (session `session`) has an opened chat named by it and by its session,
+/// as `read_chat_alone` reads them (`opened_joins`): none where the station names none (`has_opened_named`).
+fn HotChatRows::opened_flags(self : HotChatRows, db : sql::Sql, station : String, id : String, session : Option[String]) -> sql::SqlResult[(Bool, Option[String])] {
+  if !self.has_opened_named(db, station) {
+    return sql::SqlResult::Ok((false, None))
+  }
+  let by_session = match session { Some(s) if s != id => Some(s); _ => None }
+  match store::row_typed(db, opened_flags_one, [sql::SqlParam::Text(station), sql::SqlParam::Text(id), match by_session { Some(s) => sql::SqlParam::Text(s); None => sql::SqlParam::Null }], fn(r : sql::SqlRow) -> (Bool, Bool) {
+    (r.col_int(0) != 0, r.col_int(1) != 0)
+  }) {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(found) => {
+      let (by_id, by_sess) = found.unwrap_or((false, false))
+      sql::SqlResult::Ok((by_id, if by_sess { by_session } else { None }))
+    }
+  }
+}
+
+/// Whether `read`'s old count columns read `chat_tag`.
+fn count_reads_tags(read : views::CountRead) -> Bool {
+  match read {
+    views::CountRead::Skip => false
+    views::CountRead::Flags(check) => check
+    views::CountRead::Project(check) => check
+    views::CountRead::Window(check) => check
+    views::CountRead::TagWindow => true
+  }
+}
+
+/// The row `upsert_chat_change_in_burst` would read alone of `chat` (`counted` its old count columns), where it is
+/// held (`Some(None)`: held as not kept; `None`: not held): its kept key read again (`chat_row` alone) where
+/// `chat_row` was written since.
+fn HotChatRows::take(self : HotChatRows, b : sql::Burst, station : String, archived : Int, id : String, counted : views::CountRead) -> sql::SqlResult[Option[Option[ChatExistingRow]]] {
+  if !self.stands(b.db) {
+    return sql::SqlResult::Ok(None)
+  }
+  match self.burst {
+    Some(_) if self.burst_kept != b.db.table_generation("chat_row") => self.burst = None
+    Some(k) if k.holds(archived, id) => {
+      let row = match k.take(archived, id) {
+        Some(r) if archived != 0 => Some(ChatExistingRow::{ ..r, kept_key: Some(""), kept_has_state: false, count_shape: -1, count_old: None })
+        other => other
+      }
+      return sql::SqlResult::Ok(Some(row))
+    }
+    _ => ()
+  }
+  let key = hot_key(archived, id)
+  let (held, kept_gen, named_gen) = match self.rows.get(key) {
+    Some(h) => match h.row {
+      Some(r) => (r, h.kept_gen, h.named_gen)
+      None => return sql::SqlResult::Ok(Some(None))
+    }
+    None => return sql::SqlResult::Ok(None)
+  }
+  let session = match held.target {
+    Some(t) if held.count_shape == count_shape(counted) => match t.session {
+      Some(s) => s
+      None => return sql::SqlResult::Ok(None)
+    }
+    _ => return sql::SqlResult::Ok(None)
+  }
+  let kept_now = b.db.table_generation("chat_row")
+  let named_now = b.db.table_generation(store::CHAT_OPENED_NAMED)
+  let kept_again = kept_gen != kept_now && archived == 0 && self.kept
+  // (an archived row reads no opened chat: `read_chat_alone`)
+  let named_again = named_gen != named_now && archived == 0
+  if !kept_again && !named_again {
+    return sql::SqlResult::Ok(Some(Some(held)))
+  }
+  let mut row = held
+  if kept_again {
+    // (as the row alone reads it: its kept key where one is kept, "" where none is)
+    match store::row_typed(b.db, "SELECT key, state IS NOT NULL FROM chat_row WHERE station = ? AND id = ?", [sql::SqlParam::Text(station), sql::SqlParam::Text(id)], fn(r : sql::SqlRow) -> (String, Bool) { (r.col_text(0), r.col_int(1) != 0) }) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(found) => {
+        let (key, has) = found.unwrap_or(("", false))
+        row = ChatExistingRow::{ ..row, kept_key: Some(key), kept_has_state: has }
+      }
+    }
+  }
+  if named_again {
+    // (its opened flags alone read again: its record is as held, whatever opened chats were written since)
+    match self.opened_flags(b.db, station, id, session) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok((by_id, by_sess)) => row = ChatExistingRow::{ ..row, opened_id_kept: by_id, opened_sess_kept: by_sess }
+    }
+  }
+  self.rows.set(key, HotChatRow::{ row: Some(row), kept_gen: if kept_again { kept_now } else { kept_gen }, named_gen: if named_again { named_now } else { named_gen } })
+  sql::SqlResult::Ok(Some(Some(row)))
+}
+
+/// After a put of `id` (archived `archived`): `chat_writes` statements of `chat` and `kept_writes` of `chat_row` were
+/// its own since `gens`, and `written` the row as it now stands (none: let go of). Anything else written of `chat`
+/// meanwhile lets go of all that is held; rows held of other chats keep what they were (the put wrote none of them).
+fn HotChatRows::settle(self : HotChatRows, db : sql::Sql, gens : (Int64, Int64, Int64, Int64), named_writes : Int, chat_writes : Int, kept_writes : Int, archived : Int, id : String, written : Option[ChatExistingRow]) -> Unit {
+  let chat_now = db.table_generation("chat")
+  let kept_now = db.table_generation("chat_row")
+  let named_now = db.table_generation(store::CHAT_OPENED_NAMED)
+  if db.table_generation("chat_tag") != gens.2 || chat_now != gens.0 + chat_writes.to_int64() || kept_now != gens.1 + kept_writes.to_int64() {
+    self.clear()
+    return
+  }
+  if db.is_read_only() {
+    if chat_writes != 0 || kept_writes != 0 { self.clear() }
+    return
+  }
+  // (held of before this put only where it stood as the put began: else none is, and this put's row starts it)
+  if !(self.held && self.chat_gen == gens.0 && self.tag_gen == gens.2 && self.db == db.id && self.losses == db.soon_rollback_count() && self.kept == db.verified_tables.contains("chat_row")) {
+    self.clear()
+  }
+  if self.burst.is_some() {
+    if self.burst_kept != gens.1 { self.burst = None } else { self.burst_kept = kept_now }
+  }
+  self.drop_id(id)
+  let key = hot_key(archived, id)
+  if self.told.contains(key) { self.told.set(key, false) }
+  // (its opened flags as its own writes left them, where those were all of `chat_opened_named` written meanwhile, and
+  // the others' carried over them as their kept keys are; read again as each is next taken where not)
+  let named_own = named_now == gens.3 + named_writes.to_int64()
+  if kept_writes > 0 || (named_writes > 0 && named_own) {
+    for key in self.order {
+      match self.rows.get(key) {
+        Some(h) => {
+          let kept_gen = if kept_writes > 0 && h.kept_gen == gens.1 { kept_now } else { h.kept_gen }
+          let named_gen = if named_writes > 0 && named_own && h.named_gen == gens.3 { named_now } else { h.named_gen }
+          self.rows.set(key, HotChatRow::{ row: h.row, kept_gen, named_gen })
+        }
+        None => ()
+      }
+    }
+  }
+  self.mark(db)
+  let named_gen = if named_own { named_now } else { -1L }
+  match written {
+    Some(row) => self.put(archived, id, Some(row), kept_now, named_gen)
+    None => ()
+  }
+}
+
+/// `old_count_typed` of a row as `upsert_chat_change_in_burst` wrote it, of its columns.
+fn count_old_written(
+  counted : views::CountRead,
+  old_tags : Option[String],
+  ord : Double,
+  pinned_at : Option[Int64],
+  project : Option[String],
+  thread : Option[Int64],
+  session : Option[String],
+  unread : Option[Int64],
+  mine : Int,
+  watched : Bool,
+  waiting : Bool,
+  made : ChatMadeCols,
+  state : Option[String],
+  running : Int,
+  asks : Int,
+  tone : Option[String],
+  last_active : Int64,
+) -> Option[views::ListCountRow] {
+  let width = match counted {
+    views::CountRead::Flags(_) => 1
+    views::CountRead::Project(_) => 3
+    views::CountRead::Window(_) | views::CountRead::TagWindow => 5
+    _ => return None
+  }
+  let run = state == Some("run")
+  Some(views::ListCountRow::{
+    ord, pinned_at,
+    project: if width > 1 { project } else { None },
+    thread: if width == 5 { thread } else { None },
+    session: if width == 5 { session } else { None },
+    unread: unread == Some(1L),
+    mine: mine == 1,
+    watched,
+    old_tags,
+    waiting,
+    hidden: made.hidden == 1L,
+    led: made.led != 0L,
+    run,
+    group_run: run || (state.is_none() && running == 1),
+    ask: asks == 1,
+    done: tone == Some("done"),
+    alert: tone == Some("alert"),
+    active: state.is_some() || asks == 1 || pinned_at.is_some() || (mine == 1 && unread == Some(1L)),
+    latest: if width == 1 { 0L } else { last_active },
+  })
+}
+
+/// The row `upsert_chat_change_in_burst` wrote (one statement of `sql_chat_upsert`, or `pick_targeted_chat_update`'s,
+/// over `existing`), as the row alone reads it after: every column as it was bound or as SQLite makes it of its JSON
+/// (`chat_made_cols`), `made` turned as both turn it, its JSON held parsed as `clean`, of which `raw` was made. None where what it reads cannot be told (`made` not a number,
+/// or the tag rows disagree with the record).
+fn chat_row_written(
+  existing : Option[ChatExistingRow],
+  id : String,
+  counted : views::CountRead,
+  merged : base_codec::Json,
+  raw : String,
+  ord : Double,
+  thread : Option[Int64],
+  session : Option[String],
+  client_key : Option[String],
+  last_active : Int64,
+  pinned_at : Option[Int64],
+  unread : Option[Int64],
+  mine : Int,
+  running : Int,
+  tone : Option[String],
+  asks : Int,
+  desk : Int,
+  state : Option[String],
+  watched : Bool,
+  waiting : Bool,
+  kept_key : Option[String],
+  kept_has_state : Bool,
+  clean : base_codec::Json,
+  opened : Option[OpenedWrites],
+) -> Option[ChatExistingRow] {
+  if kept_key.is_none() {
+    return None
+  }
+  // (`CASE made WHEN 8 THEN -8 ELSE 8 END`; a row put anew is made 8: `store::CHAT_MADE`)
+  let made : Int64 = match existing {
+    None => 8L
+    Some(r) => match r.target {
+      Some(t) => match t.made {
+        Some(Some(m)) => if m == 8L { -8L } else { 8L }
+        Some(None) => 8L
+        None => return None
+      }
+      None => return None
+    }
+  }
+  let d = chat_made_cols(merged)
+  let tags = if count_reads_tags(counted) {
+    let all = counted is views::CountRead::TagWindow
+    if !chat_tags_match(existing, counted) { return None }
+    Some(expected_chat_tags_json(merged, d.hidden == 1L, d.led != 0L, all))
+  } else { None }
+  let count_old = match counted {
+    views::CountRead::Skip => None
+    _ => match count_old_written(counted, tags, ord, pinned_at, d.project, thread, session, unread, mine, watched, waiting, d, state, running, asks, tone, last_active) {
+      Some(c) => Some(c)
+      None => return None
+    }
+  }
+  let mut opened_id_kept = false
+  let mut opened_sess_kept : Option[String] = None
+  match opened {
+    Some(w) => { for pair in w.rows {
+      if pair.0 == id { opened_id_kept = true } else { opened_sess_kept = Some(pair.0) }
+    } }
+    None => ()
+  }
+  Some(ChatExistingRow::{
+    opened_id_kept, opened_sess_kept,
+    ord, unread, mine, pinned_at, running, tone, asks, desk, json: raw, kept_key, kept_has_state,
+    count_shape: if count_old.is_some() { count_shape(counted) } else { -1 },
+    count_old,
+    target: Some(ChatTargetCols::{
+      ord: Some(Some(ord)),
+      unread: Some(unread),
+      mine: Some(Some(mine.to_int64())),
+      pinned_at: Some(pinned_at),
+      running: Some(Some(running.to_int64())),
+      tone: Some(tone),
+      asks: Some(Some(asks.to_int64())),
+      desk: Some(Some(desk.to_int64())),
+      made: Some(Some(made)),
+      thread: Some(thread),
+      session: Some(session),
+      client_key: Some(client_key),
+      last_active: Some(Some(last_active)),
+      state: Some(state),
+      watched: Some(Some(if watched { 1L } else { 0L })),
+      waiting: Some(Some(if waiting { 1L } else { 0L })),
+      hidden: Some(Some(d.hidden)),
+      led: Some(Some(d.led)),
+      title: Some(d.title),
+      archived_mark: Some(Some(d.archived_mark)),
+      archived_at: Some(d.archived_at),
+      project: Some(d.project),
+      origin_thread: Some(d.origin_thread),
+      tags_json: Some(d.tags_json),
+      agents_json: Some(d.agents_json),
+    }),
+    // (`raw` as it was made: what `prev_json` would parse of it)
+    parsed: Some(clean),
+    parse_tried: true,
+    fields: None,
+    fields_tried: false,
+  })
+}
+
+/// The viewer's marks of a station as `shared_mark` holds them (none: none held of that key), as they stand while
+/// `shared_mark` is written by nothing else: never what is shown at once over them (`shown_read_mark`).
+struct SharedMarksMemo {
+  marks : Map[String, Option[String]]
+  mut db : Int
+  mut gen : Int64
+  mut losses : Int64
+}
+
+fn SharedMarksMemo::new() -> SharedMarksMemo {
+  SharedMarksMemo::{ marks: Map::new(), db: -1, gen: -1L, losses: -1L }
+}
+
+fn SharedMarksMemo::clear(self : SharedMarksMemo) -> Unit {
+  self.marks.clear()
+  self.db = -1
+}
+
+/// `shared_mark` of `db` written from `before` to `after` by another station's burst alone (`mirror_in_tx`: every
+/// statement of it naming `shared_mark` alone, of that station's marks): what is held is carried to `after`. Held of
+/// another generation, or a rollback since, carries nothing.
+fn SharedMarksMemo::advance_other_station(self : SharedMarksMemo, db : sql::Sql, before : Int64, after : Int64) -> Unit {
+  if self.db == db.id && self.gen == before && before < after && self.losses == db.soon_rollback_count() && db.table_generation("shared_mark") == after {
+    self.gen = after
+  }
+}
+
+/// Whether what is held stands on `db` as it is now: else it is let go of, and holds from now.
+fn SharedMarksMemo::stands(self : SharedMarksMemo, db : sql::Sql) -> Bool {
+  if db.is_read_only() {
+    self.clear()
+    return false
+  }
+  if self.db == db.id && self.gen == db.table_generation("shared_mark") && self.losses == db.soon_rollback_count() {
+    return true
+  }
+  self.marks.clear()
+  self.db = db.id
+  self.gen = db.table_generation("shared_mark")
+  self.losses = db.soon_rollback_count()
+  true
+}
+
+/// `shared_marks_in_burst` of `pairs` (`[kind, k]`), those held answered from memory and only the rest read; what is
+/// read is held, found or not.
+fn marks_read_held(memo : SharedMarksMemo, b : sql::Burst, station : String, pairs : Array[base_codec::Json]) -> sql::SqlResult[Map[String, String]] {
+  if !memo.stands(b.db) {
+    return shared_marks_in_burst(b, station, keys=Some(pairs))
+  }
+  let found : Map[String, String] = Map::new()
+  let rest : Array[base_codec::Json] = []
+  let rest_keys : Array[String] = []
+  for pair in pairs {
+    let key = mark_pair_key(pair)
+    match memo.marks.get(key) {
+      Some(Some(v)) => found.set(key, v)
+      Some(None) => ()
+      None => {
+        rest.push(pair)
+        rest_keys.push(key)
+      }
+    }
+  }
+  if rest.length() == 0 {
+    return sql::SqlResult::Ok(found)
+  }
+  match shared_marks_in_burst(b, station, keys=Some(rest)) {
+    sql::SqlResult::Err(e) => {
+      memo.clear()
+      sql::SqlResult::Err(e)
+    }
+    sql::SqlResult::Ok(read) => {
+      // (what is read past room for it held not at all: those read are found all the same)
+      let keep = rest_keys.length() <= SHARED_MARKS_MEMO_MAX
+      if keep && memo.marks.length() + rest_keys.length() > SHARED_MARKS_MEMO_MAX {
+        memo.marks.clear()
+      }
+      for key in rest_keys {
+        let v = read.get(key)
+        match v {
+          Some(s) => found.set(key, s)
+          None => ()
+        }
+        if keep { memo.marks.set(key, v) }
+      }
+      sql::SqlResult::Ok(found)
+    }
+  }
+}
+
+/// What a live burst holds of its station let go of: a rollback, the viewer's marks read again or another database.
+fn StationReadings::clear_hot(self : StationReadings) -> Unit {
+  self.hot_chats.clear()
+  self.hot_sessions.clear()
+  self.marks_memo.clear()
+}
+
+/// The `shared` sync tag let go of via the DB-level `sync_tag` cache so other stations' writes never cause a repeat delete.
+fn StationEvents::drop_shared_tag_in_burst(self : StationEvents, b : sql::Burst) -> sql::SqlResult[Unit] {
+  write_sync_tag_in_burst(b, self.station, "shared", None, keep_soon=self.mirror.commit_timer.is_some())
+}
+
+// chat_tag_put deletes orphans on insert. chat_tag_set is conditional even
+// on a full upsert. A summary change can leave an orphan or a bad copied
+// column in place. Keep the row only if the previous projection was exact.
+fn chat_tags_match(existing : Option[ChatExistingRow], counted : views::CountRead) -> Bool {
+  guard existing is Some(r) else { return true }
+  guard r.old_count(counted) is Some(old) else { return false }
+  guard r.prev_fields() is Some(prev) else { return false }
+  guard r.target is Some(t) else { return false }
+  if t.tags_json != Some(chat_made_texts(base_codec::json_get(prev, "tags"), None)) { return false }
+  old.old_tags == Some(expected_chat_tags_json(prev, old.hidden, old.led, counted is views::CountRead::TagWindow))
+}
+
+// chat_tag_row orders ties by the remaining WITHOUT ROWID primary key
+// column, tag (BINARY). chat_tags_put_from inserts distinct nonempty texts.
+fn expected_chat_tags_json(row : base_codec::Json, hidden : Bool, led : Bool, all : Bool) -> String {
+  if !all && (hidden || led) { return "[]" }
+  guard base_codec::json_get(row, "tags") is Some(base_codec::Json::Arr(xs)) else { return "[]" }
+  let names : Map[String, Bool] = Map::new()
+  for x in xs {
+    match x {
+      base_codec::Json::Str(tag) if tag != "" => names.set(tag, true)
+      _ => ()
+    }
+  }
+  let sorted = names.keys()
+  sorted.sort()
+  let tags : Array[base_codec::Json] = []
+  for tag in sorted { tags.push(base_codec::json_str(tag)) }
+  base_codec::json_stringify(base_codec::json_arr(tags))
+}
+
+fn chat_archive_key(item : base_codec::Json) -> Int {
+  match base_codec::json_get(item, "archived") {
+    Some(base_codec::Json::Bool(true)) | Some(base_codec::Json::Obj(_)) => 1
+    Some(base_codec::Json::Num(v, _)) => if v != 0.0 { 1 } else { 0 }
+    _ => 0
+  }
+}
+
+fn burst_chunks(ids : Array[base_codec::Json]) -> Array[Array[base_codec::Json]] {
+  if ids.length() <= 200 { return [ids] }
+  let parts : Array[Array[base_codec::Json]] = []
+  for i in 0..<ids.length() {
+    if i % 200 == 0 { parts.push([]) }
+    parts[i / 200].push(ids[i])
+  }
+  parts
+}
+
+/// The rows of a station's `chat` a burst of rows will write, read before each burst (up to 200 ids per statement: the
+/// row each will be written over, by archived and id, `upsert_chat_change_in_burst`'s `existing`).
+struct ChatRowsKnown {
+  rows : Map[String, ChatExistingRow]
+  /// The archived and ids asked of it: each taken once, a second of one read as it then is.
+  asked : Map[String, Bool]
+}
+
+fn ChatRowsKnown::holds(self : ChatRowsKnown, archived : Int, id : String) -> Bool {
+  self.asked.contains(hot_key(archived, id))
+}
+
+/// Nothing held any more: each read as it then is (something else wrote the table meanwhile).
+fn ChatRowsKnown::forget(self : ChatRowsKnown) -> Unit {
+  self.asked.clear()
+  self.rows.clear()
+}
+
+fn ChatRowsKnown::take(self : ChatRowsKnown, archived : Int, id : String) -> Option[ChatExistingRow] {
+  let key = hot_key(archived, id)
+  let _ = self.asked.remove(key)
+  self.rows.get(key)
+}
+
+/// `items`' rows of `station`'s `chat`, read by id (`ChatRowsKnown`), each as `upsert_chat_change_in_burst`
+/// reads it alone.
+fn StationEvents::chat_rows_known_in_burst(self : StationEvents, b : sql::Burst, items : Array[base_codec::Json]) -> sql::SqlResult[ChatRowsKnown] {
+  let seen : Map[String, Bool] = Map::new()
+  let ids : Array[base_codec::Json] = []
+  let asked : Map[String, Bool] = Map::new()
+  for item in items {
+    let id = j_str(item, "id")
+    if id.length() == 0 { continue }
+    let archived = chat_archive_key(item)
+    asked.set(hot_key(archived, id), true)
+    if seen.contains(id) { continue }
+    seen.set(id, true)
+    ids.push(base_codec::json_str(id))
+  }
+  let rows : Map[String, ChatExistingRow] = Map::new()
+  if ids.length() == 0 {
+    return sql::SqlResult::Ok(ChatRowsKnown::{ rows, asked })
+  }
+  let station = self.station
+  let counted = self.old_columns()
+  let extra = count_columns(counted)
+  let kept = b.db.verified_tables.contains("chat_row")
+  let opened = self.rd.hot_chats.has_opened_named(b.db, station)
+  let read = if kept || opened {
+    "SELECT c.ord,c.unread,c.mine,c.pinned_at,c.running,c.tone,c.asks,c.desk,c.json," + (if kept { "CASE WHEN r.state IS NOT NULL THEN char(1) || r.key ELSE r.key END" } else { "NULL" }) + ",c.archived,c.id" + extra + chat_target_columns_c + (if opened { opened_flags } else { "" }) + " FROM chat c" + (if kept { " LEFT JOIN chat_row r ON r.station=c.station AND r.id=c.id" } else { "" }) + (if opened { opened_joins } else { "" }) + " WHERE c.station=?1 AND c.archived IN (0, 1) AND c.id IN (SELECT value FROM json_each(?2))"
+  } else {
+    "SELECT ord, unread, mine, pinned_at, running, tone, asks, desk, json, NULL, archived, id" + extra + chat_target_columns + (if extra == "" { " FROM chat" } else { " FROM chat c" }) + " WHERE station = ?1 AND archived IN (0, 1) AND id IN (SELECT value FROM json_each(?2))"
+  }
+  // (each as the row alone is read: with its kept key where it is listed and kept, `upsert_chat_change_in_burst`;
+  // its archived and id between its first columns and its count columns)
+  for chunk in burst_chunks(ids) {
+    match b.query_each(read, [sql::SqlParam::Text(station), sql::SqlParam::Text(base_codec::json_stringify(base_codec::json_arr(chunk)))], fn(r : sql::SqlRow) -> Bool {
+      let id = r.col_text(11)
+      rows.set(hot_key(r.col_int(10), id), read_chat_existing_row(r, id, counted, 0, 8, 9, 12, opened=opened))
+      true
+    }) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(_) => ()
+    }
+  }
+  sql::SqlResult::Ok(ChatRowsKnown::{ rows, asked })
+}
+
+/// Read cold rows before the first write. Only the bounded cache survives the transaction.
+fn StationEvents::hot_burst_begin(self : StationEvents, b : sql::Burst, told : Array[Option[ParsedSseEvent]], hold_shared : Bool) -> HeldMarksCache {
+  self.hot_sessions_burst_begin(b, told)
+  let held = HeldMarksCache::for_told(told)
+  held.memo = Some(self.rd.marks_memo)
+  if hold_shared || told.length() < 2 { return held }
+  let hot = self.rd.hot_chats
+  let _ = hot.stands(b.db)
+  hot.told.clear()
+  let cold : Array[base_codec::Json] = []
+  for item in told {
+    guard item is Some(e) else { continue }
+    if e.ev.name != "chat-shared" { continue }
+    guard e.payload is Some(p) else { continue }
+    let id = j_str(p, "id")
+    let archived = chat_archive_key(p)
+    let key = hot_key(archived, id)
+    if id == "" || hot.told.contains(key) { continue }
+    hot.told.set(key, true)
+    let shape = if archived == 0 { count_shape(self.old_columns()) } else { -1 }
+    match hot.rows.get(key) {
+      Some(h) => match h.row {
+        None => continue
+        Some(r) if r.count_shape == shape && r.target.is_some() => continue
+        _ => ()
+      }
+      None => ()
+    }
+    cold.push(p)
+  }
+  if cold.length() < 2 { return held }
+  match self.chat_rows_known_in_burst(b, cold) {
+    sql::SqlResult::Err(_) => hot.clear()
+    sql::SqlResult::Ok(known) => {
+      hot.mark(b.db)
+      let kept_gen = b.db.table_generation("chat_row")
+      let named_gen = b.db.table_generation(store::CHAT_OPENED_NAMED)
+      if hot.told.length() <= HOT_CHAT_ROWS_MAX && !b.db.is_read_only() {
+        for c in cold {
+          let id = j_str(c, "id")
+          if chat_archive_key(c) == 0 && !hot.told.contains(hot_key(1, id)) {
+            hot.put(0, id, known.take(0, id), kept_gen, named_gen)
+          }
+        }
+      }
+      if known.asked.length() > 0 {
+        hot.burst = Some(known)
+        hot.burst_kept = kept_gen
+        hot.held = true
+      }
+    }
+  }
+  held
+}
+
+fn StationReadings::end_hot_burst(self : StationReadings) -> Unit {
+  self.hot_chats.burst = None
+  self.hot_sessions.burst.clear()
+  self.hot_chats.told.clear()
+  self.hot_sessions.told.clear()
+}

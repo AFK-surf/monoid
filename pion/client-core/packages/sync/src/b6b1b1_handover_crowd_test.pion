@@ -187,7 +187,10 @@ fn CrowdStation::bring_log(self : CrowdStation, entries : Array[form::Json]) -> 
   if entries.length() == 0 {
     return
   }
-  let g = lw_hash(entries[0])
+  self.put_log(lw_hash(entries[0]), entries)
+}
+
+fn CrowdStation::put_log(self : CrowdStation, g : String, entries : Array[form::Json]) -> Unit {
   match self.logs.get(g) {
     Some(was) => if entries.length() >= was.length() { self.logs.set(g, entries.copy()) }
     None => self.logs.set(g, entries.copy())
@@ -348,7 +351,7 @@ fn CrowdStation::transport(self : CrowdStation) -> StationTransport {
         for g in self.logs.keys() {
           match self.logs.get(g) {
             Some(es) => if es.length() > 0 {
-              lhs.push(base_codec::json_arr([base_codec::json_str(g), base_codec::json_str(lw_hash(es[es.length() - 1]))]))
+              lhs.push(base_codec::json_arr([base_codec::json_str(g), base_codec::json_str(if es.length() == 1 { g } else { lw_hash(es[es.length() - 1]) })]))
             }
             None => ()
           }
@@ -483,9 +486,8 @@ fn CrowdCloud::wire(self : CrowdCloud, core : ClientCore) -> Unit {
       None => ""
     }
     if m == "POST" && p == "/v1/workspaces/" + LW_WS + "/lock" {
-      if raw.contains("\"cas\":true") {
-        self.cas_posts += 1
-      }
+      ho_must(!raw.contains("\"cas\""), "no workspace CAS flag")
+      self.cas_posts += 1
       let posted = lw_posted_entries(raw)
       if self.chain.length() == 0 {
         if posted.length() > 0 {
@@ -649,20 +651,48 @@ fn hc_member(sub : String, role_idx : Int, with_phone : Bool) -> CrowdMember {
       ("sign_key", lw_s(app_sign_id)),
     ])),
   ]))
+  let genesis = lw_hash(g)
   let log : Array[form::Json] = [g]
   if with_phone {
     let ph_key = b6b1_crowd_seed(14000 + role_idx)
     let ph_base = b6b1_crowd_seed(15000 + role_idx)
     let ph_sign = b6b1_crowd_seed(16000 + role_idx)
-    log.push(hc_entry_kp(pkp, pkey_id, "person:" + sub, 1, Some(lw_hash(g)), 1001.0, "device", form::Json::Obj([
+    log.push(hc_entry_kp(pkp, pkey_id, "person:" + sub, 1, Some(genesis), 1001.0, "device", form::Json::Obj([
       ("key", lw_s(ed25519_key_id(ph_key))),
       ("id", lw_s(lw_pub_hex(ph_base))),
       ("label", lw_s(sub + "'s phone")),
       ("sign_key", lw_s(ed25519_key_id(ph_sign))),
     ])))
   }
-  CrowdMember::{ sub, seed: pseed, app_id, app_sign, app_sign_id, app_sign_kp, log, genesis: lw_hash(g) }
+  CrowdMember::{ sub, seed: pseed, app_id, app_sign, app_sign_id, app_sign_kp, log, genesis }
 }
+
+// A crowd member is the same keys and log for the same index wherever it stands: each is signed once a test process
+// (with or without its phone) and every setup is handed copies, whose logs a test may add to.
+let HC_CROWD_PLAIN : Array[CrowdMember] = []
+let HC_CROWD_PHONES : Array[CrowdMember] = []
+
+fn hc_crowd_member(i : Int, with_phone : Bool) -> CrowdMember {
+  let made = if with_phone { HC_CROWD_PHONES } else { HC_CROWD_PLAIN }
+  for j in made.length()..<(i + 1) {
+    made.push(hc_member("m" + j.to_string(), 10 + j, with_phone))
+  }
+  let m = made[i]
+  CrowdMember::{
+    sub: m.sub,
+    seed: m.seed,
+    app_id: m.app_id,
+    app_sign: m.app_sign,
+    app_sign_id: m.app_sign_id,
+    app_sign_kp: m.app_sign_kp,
+    log: m.log.copy(),
+    genesis: m.genesis,
+  }
+}
+
+// The workspace chain a setup signs (its genesis and one `person` entry a member) is the same for the same crowd,
+// owner and stations: each is signed once a test process and every setup is handed a copy.
+let HC_CHAINS : Map[String, Array[form::Json]] = Map::new()
 
 fn hc_add_phone(m : CrowdMember, salt_idx : Int) -> Unit {
   let ph_key = b6b1_crowd_seed(17000 + salt_idx)
@@ -675,6 +705,69 @@ fn hc_add_phone(m : CrowdMember, salt_idx : Int) -> Unit {
     ("label", lw_s(m.sub + "'s extra phone")),
     ("sign_key", lw_s(ed25519_key_id(ph_sign))),
   ])))
+}
+
+fn hc_chain(
+  k : LwKeys,
+  g_me : String,
+  bob : CrowdMember,
+  xena : CrowdMember,
+  crowd : Array[CrowdMember],
+  st_a : String,
+  st_b : String,
+  st_c : Option[String],
+  bob_owner : Bool,
+) -> Array[form::Json] {
+  let members_j : Array[form::Json] = [
+    form::Json::Obj([("sub", lw_s("u-alice")), ("email", lw_s("alice@example.com")), ("role", lw_s("owner"))]),
+    form::Json::Obj([("sub", lw_s("r2")), ("email", lw_s("bob@example.com")), ("role", lw_s(if bob_owner { "owner" } else { "admin" }))]),
+    form::Json::Obj([("sub", lw_s("r3")), ("email", lw_s("xena@example.com")), ("role", lw_s("member"))]),
+  ]
+  let (a1_sign_kp, a1_sign_id) = hc_kp(k.a1_sign)
+  let devices_j : Array[form::Json] = [
+    form::Json::Obj([("id", lw_s(lw_pub_hex(k.a1_base))), ("sub", lw_s("u-alice")), ("kind", lw_s("app")), ("label", lw_s("s1's app")), ("sign_key", lw_s(a1_sign_id))]),
+    form::Json::Obj([("id", lw_s(bob.app_id)), ("sub", lw_s("r2")), ("kind", lw_s("app")), ("label", lw_s("r2's app")), ("sign_key", lw_s(bob.app_sign_id))]),
+    form::Json::Obj([("id", lw_s(xena.app_id)), ("sub", lw_s("r3")), ("kind", lw_s("app")), ("label", lw_s("r3's app")), ("sign_key", lw_s(xena.app_sign_id))]),
+  ]
+  for m in crowd {
+    members_j.push(form::Json::Obj([("sub", lw_s(m.sub)), ("email", lw_s(m.sub + "@example.com")), ("role", lw_s("member"))]))
+    devices_j.push(form::Json::Obj([("id", lw_s(m.app_id)), ("sub", lw_s(m.sub)), ("kind", lw_s("app")), ("label", lw_s(m.sub + "'s app")), ("sign_key", lw_s(m.app_sign_id))]))
+  }
+  let stations_j : Array[form::Json] = [
+    form::Json::Obj([("key", lw_s(st_a)), ("name", lw_s("studio 1"))]),
+    form::Json::Obj([("key", lw_s(st_b)), ("name", lw_s("studio 2"))]),
+  ]
+  match st_c {
+    Some(sc) => stations_j.push(form::Json::Obj([("key", lw_s(sc)), ("name", lw_s("studio 3"))]))
+    None => ()
+  }
+  let g0 = hc_entry_kp(a1_sign_kp, a1_sign_id, LW_WS, 0, None, 1000.0, "genesis", form::Json::Obj([
+    ("owner", lw_s("u-alice")),
+    ("origins", form::Json::Arr([lw_s("https://stillfail.test")])),
+    ("rp_id", lw_s("stillfail.test")),
+    ("cloud_keys", form::Json::Obj([])),
+    ("members", form::Json::Arr(members_j)),
+    ("devices", form::Json::Arr(devices_j)),
+    ("passkeys", form::Json::Arr([])),
+    ("stations", form::Json::Arr(stations_j)),
+    ("gateways", form::Json::Arr([])),
+  ]))
+  let chain : Array[form::Json] = [g0]
+  let append_bind = fn(kp : crypto::Ed25519KeyPair, key_id : String, sub : String, pg : String) -> Unit {
+    let last = chain[chain.length() - 1]
+    chain.push(hc_entry_kp(kp, key_id, LW_WS, chain.length(), Some(lw_hash(last)), 1001.0, "person", form::Json::Obj([
+      ("sub", lw_s(sub)),
+      ("person", lw_s(pg)),
+    ])))
+  }
+  append_bind(a1_sign_kp, a1_sign_id, "u-alice", g_me)
+  append_bind(bob.app_sign_kp, bob.app_sign_id, "r2", bob.genesis)
+  append_bind(xena.app_sign_kp, xena.app_sign_id, "r3", xena.genesis)
+  for m in crowd {
+    append_bind(m.app_sign_kp, m.app_sign_id, m.sub, m.genesis)
+  }
+
+  chain
 }
 
 fn hc_setup(
@@ -704,7 +797,7 @@ fn hc_setup(
   let xena = hc_member("r3", 2, false)
   let crowd : Array[CrowdMember] = []
   for i in 0..<crowd_n {
-    crowd.push(hc_member("m" + i.to_string(), 10 + i, crowd_phones))
+    crowd.push(hc_crowd_member(i, crowd_phones))
   }
   let st_a = CrowdStation::new(rt, mv_st(), "studio 1")
   let st_b = CrowdStation::new(rt, mv_st2(), "studio 2")
@@ -712,53 +805,14 @@ fn hc_setup(
   let st_c_id = lw_pub_hex(lw_seed(903))
   let st_c_opt = if third { Some(CrowdStation::new(rt, st_c_id, "studio 3")) } else { None }
 
-  let members_j : Array[form::Json] = [
-    form::Json::Obj([("sub", lw_s("u-alice")), ("email", lw_s("alice@example.com")), ("role", lw_s("owner"))]),
-    form::Json::Obj([("sub", lw_s("r2")), ("email", lw_s("bob@example.com")), ("role", lw_s(if bob_owner { "owner" } else { "admin" }))]),
-    form::Json::Obj([("sub", lw_s("r3")), ("email", lw_s("xena@example.com")), ("role", lw_s("member"))]),
-  ]
-  let (a1_sign_kp, a1_sign_id) = hc_kp(k.a1_sign)
-  let devices_j : Array[form::Json] = [
-    form::Json::Obj([("id", lw_s(lw_pub_hex(k.a1_base))), ("sub", lw_s("u-alice")), ("kind", lw_s("app")), ("label", lw_s("s1's app")), ("sign_key", lw_s(a1_sign_id))]),
-    form::Json::Obj([("id", lw_s(bob.app_id)), ("sub", lw_s("r2")), ("kind", lw_s("app")), ("label", lw_s("r2's app")), ("sign_key", lw_s(bob.app_sign_id))]),
-    form::Json::Obj([("id", lw_s(xena.app_id)), ("sub", lw_s("r3")), ("kind", lw_s("app")), ("label", lw_s("r3's app")), ("sign_key", lw_s(xena.app_sign_id))]),
-  ]
-  for m in crowd {
-    members_j.push(form::Json::Obj([("sub", lw_s(m.sub)), ("email", lw_s(m.sub + "@example.com")), ("role", lw_s("member"))]))
-    devices_j.push(form::Json::Obj([("id", lw_s(m.app_id)), ("sub", lw_s(m.sub)), ("kind", lw_s("app")), ("label", lw_s(m.sub + "'s app")), ("sign_key", lw_s(m.app_sign_id))]))
-  }
-  let stations_j : Array[form::Json] = [
-    form::Json::Obj([("key", lw_s(st_a.id)), ("name", lw_s("studio 1"))]),
-    form::Json::Obj([("key", lw_s(st_b.id)), ("name", lw_s("studio 2"))]),
-  ]
-  match st_c_opt {
-    Some(sc) => stations_j.push(form::Json::Obj([("key", lw_s(sc.id)), ("name", lw_s("studio 3"))]))
-    None => ()
-  }
-  let g0 = hc_entry_kp(a1_sign_kp, a1_sign_id, LW_WS, 0, None, 1000.0, "genesis", form::Json::Obj([
-    ("owner", lw_s("u-alice")),
-    ("origins", form::Json::Arr([lw_s("https://stillfail.test")])),
-    ("rp_id", lw_s("stillfail.test")),
-    ("cloud_keys", form::Json::Obj([])),
-    ("members", form::Json::Arr(members_j)),
-    ("devices", form::Json::Arr(devices_j)),
-    ("passkeys", form::Json::Arr([])),
-    ("stations", form::Json::Arr(stations_j)),
-    ("gateways", form::Json::Arr([])),
-  ]))
-  let chain : Array[form::Json] = [g0]
-  let append_bind = fn(kp : crypto::Ed25519KeyPair, key_id : String, sub : String, pg : String) -> Unit {
-    let last = chain[chain.length() - 1]
-    chain.push(hc_entry_kp(kp, key_id, LW_WS, chain.length(), Some(lw_hash(last)), 1001.0, "person", form::Json::Obj([
-      ("sub", lw_s(sub)),
-      ("person", lw_s(pg)),
-    ])))
-  }
-  append_bind(a1_sign_kp, a1_sign_id, "u-alice", g_me)
-  append_bind(bob.app_sign_kp, bob.app_sign_id, "r2", bob.genesis)
-  append_bind(xena.app_sign_kp, xena.app_sign_id, "r3", xena.genesis)
-  for m in crowd {
-    append_bind(m.app_sign_kp, m.app_sign_id, m.sub, m.genesis)
+  let chain_key = crowd_n.to_string() + (if crowd_phones { "/phones" } else { "/plain" }) + (if bob_owner { "/bob-owner" } else { "/bob-admin" }) + (if third { "/third" } else { "/two" })
+  let chain = match HC_CHAINS.get(chain_key) {
+    Some(c) => c.copy()
+    None => {
+      let c = hc_chain(k, g_me, bob, xena, crowd, st_a.id, st_b.id, match st_c_opt { Some(sc) => Some(sc.id); None => None }, bob_owner)
+      HC_CHAINS.set(chain_key, c.copy())
+      c
+    }
   }
 
   let all_sts : Array[CrowdStation] = [st_a, st_b]
@@ -768,11 +822,11 @@ fn hc_setup(
   }
   for s in all_sts {
     s.take_lock(chain)
-    s.bring_log([my_g])
-    s.bring_log(bob.log)
-    s.bring_log(xena.log)
+    s.put_log(g_me, [my_g])
+    s.put_log(bob.genesis, bob.log)
+    s.put_log(xena.genesis, xena.log)
     for m in crowd {
-      s.bring_log(m.log)
+      s.put_log(m.genesis, m.log)
     }
   }
 
@@ -944,6 +998,7 @@ test "b6b1b1 lock-handover-crowd [1]: 300-member moved workspace with phones on 
     Err(e) => panic(e)
   }
   ho_must(kept_logs == 299, "every member's log but own person's kept: " + kept_logs.to_string())
+  ho_reset()
 }
 
 test "b6b1b1 lock-handover-crowd [2]: 300 logs held back below LOGS_ANY_FROM_BUILD (9274), auto-moved at 9275" {
@@ -959,6 +1014,7 @@ test "b6b1b1 lock-handover-crowd [2]: 300 logs held back below LOGS_ANY_FROM_BUI
   ho_must(able.host.asked.length() == 0 && able.core.personal_pinned().length() == 1, "silent: nobody asked, nothing on own log")
   let diff = rm_d4_diff(before, hc_d4_core(able.core))
   ho_must(diff.length() == 0, "D4 matches pre-move chain: " + diff.join("; "))
+  ho_reset()
 }
 
 test "b6b1b1 lock-handover-crowd [3]: 300 logs waits for station missing heads, surfaces upgrade.lines, then moves once heads advertised" {
@@ -982,6 +1038,7 @@ test "b6b1b1 lock-handover-crowd [3]: 300 logs waits for station missing heads, 
   hc_read(w.rt, w.core)
   ho_must(w.a.moved_root() == Some(w.g_me) && w.b.moved_root() == Some(w.g_me), "moved once B says heads")
   ho_must(w.host.asked.length() == 0, "nobody asked")
+  ho_reset()
 }
 
 test "b6b1b1 lock-handover-crowd [4]: 20 members with station missing heads hands over at once without waiting" {
@@ -991,6 +1048,7 @@ test "b6b1b1 lock-handover-crowd [4]: 20 members with station missing heads hand
   ho_must(ho_state(w.core) == "-", "already moved, nothing held back: " + ho_state(w.core))
   ho_must(w.a.moved_root() == Some(w.g_me) && w.b.moved_root() == Some(w.g_me), "moved at A and B")
   ho_must(w.host.asked.length() == 0, "nobody asked")
+  ho_reset()
 }
 
 test "b6b1b1 lock-handover-crowd [5]: 100 members and 3 stations handed over automatically with full D4 parity" {
@@ -1006,6 +1064,7 @@ test "b6b1b1 lock-handover-crowd [5]: 100 members and 3 stations handed over aut
   ho_must(rm_d4_diff(before, hc_d4_s4(w.a.state4(now_s))).length() == 0, "A D4 matches")
   ho_must(rm_d4_diff(before, hc_d4_s4(w.b.state4(now_s))).length() == 0, "B D4 matches")
   ho_must(rm_d4_diff(before, hc_d4_s4(sc.state4(now_s))).length() == 0, "C D4 matches")
+  ho_reset()
 }
 
 // ── File 5: `lock-handover-crowd-reads.test.ts` ([1]-[2]) ───────────────────
@@ -1092,6 +1151,7 @@ test "b6b1b1 lock-handover-crowd-reads [1]: differential reads at N=50 and N=300
     let got_old = hc_lock_reads_of(w.a, fa, w.b, fb)
     ho_must(got_old == ["A GET /lock/heads", "B GET /lock/bodies", "B GET /lock/logs"], "B whole: " + got_old.join(" | "))
   }
+  ho_reset()
 }
 
 test "b6b1b1 lock-handover-crowd-reads [2]: short POST /lock/given does not stand, rereads on resumed SSE stream, then stands once whole" {
@@ -1142,4 +1202,5 @@ test "b6b1b1 lock-handover-crowd-reads [2]: short POST /lock/given does not stan
   w.rt.advance(200)
   let _ = w.rt.run_ready()
   ho_must(count_lock_gets(from_a) == 0, "standing read: zero GET /lock on resumed stream")
+  ho_reset()
 }

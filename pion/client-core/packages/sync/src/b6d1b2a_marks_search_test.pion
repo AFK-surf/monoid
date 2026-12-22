@@ -1,0 +1,920 @@
+// Chats, marks and searches on real SQLite (`b6d1b2a_harness_test.pion`): a message's Markdown tree kept as its time is
+// reworded, a chat row found by its session, a sub-chat search letting the station's go, a station the cloud takes out
+// forgetting what was kept of it (and nothing, where it cannot read what it keeps), a thread deleted told to its open
+// outline, the workspace marks read by key and kept as decisions, words and badges change, search's share action,
+// time words refreshed at the minute without a read, and a chat's opened sub-chats read once while its parent streams.
+
+import "base_codec"
+import "present"
+import "protocol"
+import "shell"
+import "store"
+
+fn b6m_ws(d : B6aDb, view : String) -> Unit {
+  d.put_workspace("ws", b6a_q(view))
+}
+
+test "rewording a message timestamp sends the Markdown tree already prepared for its text" {
+  let d = B6aDb::new("markdown-identity")
+  let _ = d.open()
+  let station = "ws/st"
+  let now = 1791288000000L
+  b6m_ws(d, "{'id':'ws','role':'owner','stations':[{'id':'st'}]}")
+  let c = B6aCore::new(d, "ws", station, start=Some(now))
+  c.entries(1, 1, [base_codec::json_obj([
+    ("thread", b6a_i(1)), ("n", b6a_i(1)), ("kind", b6a_s("message")), ("authorKind", b6a_s("agent")), ("ts", b6a_s("1")),
+    ("text", b6a_s("一段 **粗** 和 `code`\n\n- 一\n- 二")), ("at", b6a_l(now - 120000L)),
+  ])])
+  let topic = match protocol::parse_topic(b6a_q("{'topic':'chat','station':'ws/st','thread':1}")) {
+    Some(t) => t
+    None => panic("b6d1b2a: the chat topic")
+  }
+  let host = c.core.own_topic_host()
+  let first = match c.core.answer_chat_topic(1L, topic, host) {
+    Some(protocol::CoreEvent::Value(_, v, _)) => v
+    _ => panic("b6d1b2a: missing first chat page")
+  }
+  let later = TopicHost::{ ..host, now_ms: host.now_ms + 60000L }
+  let next = match c.core.answer_chat_topic(1L, topic, later) {
+    Some(protocol::CoreEvent::Value(_, v, _)) => v
+    _ => panic("b6d1b2a: missing second chat page")
+  }
+  let one = b6a_items(b6a_at(first, "messages"))
+  let two = b6a_items(b6a_at(next, "messages"))
+  b6a_must(one.length() == 1 && two.length() == 1, "one message on both pages")
+  b6a_must(present::cj_in(one[0], "md") && present::cj_in(two[0], "md"), "prepared Markdown on both")
+  b6a_must(physical_equal(b6a_at(one[0], "md"), b6a_at(two[0], "md")), "the same tree sent again")
+  b6a_must(!protocol::json_equal(one[0], two[0]), "the message reworded")
+  c.stop()
+  d.dispose()
+}
+
+test "a chat row follows its session even when the stored id differs" {
+  let d = B6aDb::new("named-chat")
+  let _ = d.open()
+  let station = "ws/st"
+  b6m_ws(d, "{'id':'ws','role':'owner','stations':[{'id':'st'}]}")
+  let row = fn(id : String, session : String, title : String) -> base_codec::Json {
+    b6a_q("{'id':'" + id + "','session':'" + session + "','title':'" + title + "','agents':[],'lastActiveAt':1}")
+  }
+  let first = present::cj_with(row("a", "session-a", "First"), "watch", b6a_s("malformed"))
+  let other = row("b", "session-b", "Second")
+  for chat in [first, other] {
+    let _ = d.raw.run("INSERT INTO chat(station,id,session,title,archived,ord,json) VALUES (?,?,?,?,0,1,?)", params=[
+      b6a_s(station), b6a_at(chat, "id"), b6a_at(chat, "session"), b6a_at(chat, "title"), b6a_s(b6a_json(chat)),
+    ])
+  }
+  let c = B6aCore::new(d, "ws", station)
+  let subscribe = fn(id : Int, session : String) -> base_codec::Json {
+    c.sub(id, base_codec::json_obj([("topic", b6a_s("chatRow")), ("station", b6a_s(station)), ("session", b6a_s(session))]))
+  }
+  let before = b6a_at(subscribe(21, "session-a"), "value")
+  b6a_must(b6a_text(b6a_at(before, "title")) == "First", "the first row")
+  b6a_must(!present::cj_in(before, "watch"), "a malformed optional field does not hide a valid chat row")
+  b6a_must(b6a_text(b6a_at(b6a_at(subscribe(22, "session-b"), "value"), "title")) == "Second", "the second row")
+  let none = subscribe(23, "session-c")
+  b6a_must(present::cj_in(none, "value") && present::cj_none(b6a_at(none, "value")), "no row yet: " + b6a_json(none))
+  let mark = d.ran.length()
+  c.snapshot([present::cj_with(first, "title", b6a_s("Changed")), row("c", "session-c", "Arrived")])
+  let observed : Array[String] = []
+  for r in d.reads_since(mark) {
+    if b6a_has_word(r.sql, "FROM chat") && r.sql.contains("session = ?") && r.params.length() > 0 {
+      observed.push(b6a_text(r.params[r.params.length() - 1]))
+    }
+  }
+  let frames = c.advance(0)
+  b6a_must(b6a_ids(frames) == [21, 23], "the rows of the sessions changed told: " + b6a_json(base_codec::json_arr(frames)))
+  b6a_must(b6a_text(b6a_at(b6a_apply(before, frames[0]), "title")) == "Changed", "changed")
+  b6a_must(b6a_text(b6a_at(b6a_apply(base_codec::json_null(), frames[1]), "title")) == "Arrived", "arrived")
+  b6a_must(observed.contains("session-a"), "session-a read: " + observed.join(","))
+  b6a_must(!observed.contains("session-b"), "session-b never read")
+  c.stop()
+  d.dispose()
+}
+
+test "a sub-chat search releases the station search when its last reader changes" {
+  let d = B6aDb::new("subchat-dependency")
+  let _ = d.open()
+  let station = "ws/st"
+  let parent = b6a_q("{'id':'parent','thread':1,'session':'parent','title':'Parent','agents':[]}")
+  let child = b6a_q("{'id':'child','thread':2,'session':'child','title':'Example child','agents':[]}")
+  b6m_ws(d, "{'id':'ws','role':'owner','stations':[{'id':'st'}]}")
+  let put = fn(row : base_codec::Json) -> Unit {
+    let _ = d.raw.run("INSERT OR REPLACE INTO chat(station,id,thread,session,archived,ord,json) VALUES (?,?,?,?,0,1,?)", params=[
+      b6a_s(station), b6a_at(row, "id"), b6a_at(row, "thread"), b6a_at(row, "session"), b6a_s(b6a_json(row)),
+    ])
+  }
+  put(present::cj_with(parent, "opened", b6a_q("[{'session':'child'}]")))
+  put(child)
+  let c = B6aCore::new(d, "ws", station)
+  let subscribe = b6a_q("{'topic':'chatSubchats','station':'ws/st','thread':1,'q':'Example'}")
+  b6a_must(b6a_eq(b6a_at(c.value(21, subscribe), "reading"), base_codec::json_bool(true)), "reading at first")
+  let mut value = c.value(22, subscribe)
+  value = b6a_follow(value, c.advance(200), 22)
+  c.unsub(21)
+  let search = b6a_q("{'topic':'stationSearch','station':'ws/st','q':'Example','kind':'chat,message','limit':200}")
+  b6a_must(b6a_json(c.value(31, search)) == "{}", "the station's search held for the sub-chats")
+  c.unsub(31)
+  c.snapshot([present::cj_with(parent, "opened", base_codec::json_arr([]))])
+  let updated = c.refresh("chatSubchats")
+  b6a_must(updated.length() == 1 && b6a_id(updated[0]) == 22, "the last reader told: " + b6a_json(base_codec::json_arr(updated)))
+  b6a_must(b6a_json(b6a_at(b6a_apply(value, updated[0]), "items")) == "[]", "no sub-chat left")
+  b6a_must(b6a_eq(b6a_at(c.sub(32, search), "waiting"), base_codec::json_bool(true)), "the station's search let go of")
+  c.stop()
+  d.dispose()
+}
+
+/// Each `thread` (and, where `entries`, its `entry`) of `addresses`, kept.
+fn b6m_threads(d : B6aDb, addresses : Array[String], title : String, last : Int, entries : Bool) -> Unit {
+  for addr in addresses {
+    let _ = d.raw.run("INSERT INTO thread(station,id,listed,last,json) VALUES (?,1,1," + last.to_string() + ",?)", params=[
+      b6a_s(addr), b6a_s("{\"id\":1,\"title\":\"" + title + "\",\"last\":" + last.to_string() + "}"),
+    ])
+    if entries {
+      let _ = d.raw.run("INSERT INTO entry(station,thread,n,json) VALUES (?,1,1,?)", params=[
+        b6a_s(addr), b6a_s("{\"n\":1,\"kind\":\"message\",\"authorKind\":\"person\",\"author\":\"lin@example.com\",\"text\":\"Kept message\",\"at\":1}"),
+      ])
+    }
+  }
+}
+
+fn b6m_roster(rev : Int, ids : Array[String]) -> base_codec::Json {
+  let list : Array[base_codec::Json] = []
+  for id in ids {
+    list.push(base_codec::json_obj([("id", b6a_s(id))]))
+  }
+  base_codec::json_obj([("id", b6a_s(B6P_WS)), ("role", b6a_s("owner")), ("rev", b6a_i(rev)), ("stations", base_codec::json_arr(list))])
+}
+
+fn b6m_err(r : Result[Array[base_codec::Json], String]) -> String {
+  match r {
+    Ok(frames) => panic("b6d1b2a: committed, not refused: " + b6a_json(base_codec::json_arr(frames)))
+    Err(e) => e
+  }
+}
+
+test "a cloud station removal refreshes only its active thread and log readers" {
+  let d = B6aDb::new("forgotten-station")
+  let _ = d.open()
+  let st = B6P_WS + "/maple"
+  let sibling = B6P_WS + "/oak"
+  d.put_me([B6P_WS])
+  d.put_workspace(B6P_WS, b6m_roster(1, ["maple", "oak"]))
+  b6m_threads(d, [st, sibling], "Example", 1, true)
+  let c = B6aCore::new(d, B6P_WS, st)
+  let ask = fn(id : Int, topic : String, station : String) -> base_codec::Json {
+    c.value(id, base_codec::json_obj([("topic", b6a_s(topic)), ("station", b6a_s(station)), ("thread", b6a_i(1))]))
+  }
+  let text = fn(v : base_codec::Json) -> String { b6a_text(b6a_at(b6a_ix(b6a_at(v, "messages"), 0), "text")) }
+  b6a_must(text(ask(11, "chat", st)) == "Kept message", "the station's chat")
+  b6a_must(!present::cj_none(ask(12, "chatOutline", st)), "its outline")
+  b6a_must(text(ask(13, "chat", sibling)) == "Kept message", "the sibling's chat")
+  d.raw.exec("CREATE TRIGGER prevent_entry_forget BEFORE DELETE ON entry BEGIN SELECT RAISE(ABORT, 'held'); END")
+  let refused = b6m_err(c.cloud_workspace(b6m_roster(2, ["oak"])))
+  b6a_must(refused.contains("held"), "the forgetting refused: " + refused)
+  b6a_must(d.raw.col("SELECT station FROM thread ORDER BY station") == b6a_json(base_codec::json_arr([b6a_s(st), b6a_s(sibling)])), "both threads kept")
+  b6a_must(c.advance(0).length() == 0, "nothing told")
+  d.raw.exec("DROP TRIGGER prevent_entry_forget")
+  let redirects = [
+    [b6a_s(st), b6a_s("chat:c-old"), b6a_s(sibling), b6a_i(1), b6a_i(2)],
+    [b6a_s(sibling), b6a_s("chat:c-middle"), b6a_s(sibling), b6a_i(2), b6a_i(3)],
+  ]
+  for r in redirects {
+    let _ = d.raw.run("INSERT INTO moved(station,session,there_station,thread,there) VALUES (?,?,?,?,?)", params=r)
+  }
+  let frames = b6a_res(c.cloud_workspace(b6m_roster(2, ["oak"])), "commit")
+  let told : Array[Int] = []
+  for id in b6a_ids(frames) {
+    if id > 0 {
+      told.push(id)
+    }
+  }
+  b6a_must(b6a_sorted(told) == [11, 12], "only its thread and log readers told: " + b6a_json(base_codec::json_arr(frames)))
+  b6a_must(d.raw.col("SELECT station FROM thread ORDER BY station") == b6a_json(base_codec::json_arr([b6a_s(sibling)])), "its threads forgotten")
+  b6a_must(d.raw.col("SELECT station FROM entry ORDER BY station") == b6a_json(base_codec::json_arr([b6a_s(sibling)])), "its entries forgotten")
+  let moved : Array[base_codec::Json] = []
+  for r in redirects {
+    moved.push(base_codec::json_arr(r))
+  }
+  b6a_must(b6a_json(base_codec::json_arr(d.raw.all("SELECT station,session,there_station,thread,there FROM moved ORDER BY station"))) == b6a_json(base_codec::json_arr(moved)), "the moves kept")
+  c.stop()
+  d.dispose()
+}
+
+test "a cloud roster forgets actual SQLite inventory and aborts if it cannot read it" {
+  let d = B6aDb::new("forgotten-station-inventory")
+  let _ = d.open()
+  let station = B6P_WS + "/oak"
+  let stale = B6P_WS + "/unlisted"
+  let other = B6P_WS + "0/elsewhere"
+  d.put_me([B6P_WS])
+  d.put_workspace(B6P_WS, b6m_roster(1, ["oak"]))
+  b6m_threads(d, [station, stale, other], "Stored", 0, false)
+  let c = B6aCore::new(d, B6P_WS, station, start=Some(60000L))
+  d.set_hook(fn(op : String, args : base_codec::Json, db : B6aSql) -> shell::AskResult {
+    let q = b6a_text(b6a_at(args, "sql"))
+    if op == "sql.all" && q.contains("WITH RECURSIVE station_inventory") && q.contains("FROM thread ") {
+      return shell::AskResult::Err(shell::ShellError::{ message: "inventory read failed" })
+    }
+    db.ask(op, args)
+  })
+  let refused = b6m_err(c.cloud_workspace(b6m_roster(2, ["oak"])))
+  b6a_must(refused.contains("inventory read failed"), "the commit aborted: " + refused)
+  d.clear_hook()
+  let rev = b6a_at(b6a_parse(b6a_text(b6a_ix(d.raw.all("SELECT json FROM workspace WHERE id=?", params=[b6a_s(B6P_WS)])[0], 0))), "rev")
+  b6a_must(b6a_num(rev) == 1.0, "the roster as it was")
+  let all = fn(xs : Array[String]) -> String {
+    let out : Array[base_codec::Json] = []
+    for x in xs {
+      out.push(b6a_s(x))
+    }
+    b6a_json(base_codec::json_arr(out))
+  }
+  b6a_must(d.raw.col("SELECT station FROM thread ORDER BY station") == all([station, stale, other]), "nothing forgotten")
+  let _ = b6a_res(c.cloud_workspace(b6m_roster(2, ["oak"])), "commit")
+  b6a_must(d.raw.col("SELECT station FROM thread ORDER BY station") == all([station, other]), "the unlisted station forgotten, another workspace's kept")
+  c.stop()
+  d.dispose()
+}
+
+test "a cloud station removal clears active station search results without touching the sibling" {
+  let d = B6aDb::new("forgotten-station-search")
+  let _ = d.open()
+  let station = B6P_WS + "/maple"
+  let sibling = B6P_WS + "/oak"
+  d.put_me([B6P_WS])
+  d.put_workspace(B6P_WS, b6m_roster(1, ["maple", "oak"]))
+  for addr in [station, sibling] {
+    d.put_overview(addr, b6a_q("{}"))
+  }
+  let c = B6aCore::new(d, B6P_WS, station, start=Some(60000L))
+  let addresses = [station, sibling]
+  for index in 0..<2 {
+    let addr = addresses[index]
+    c.station_replies(addr, B6P_WS, [("/search?q=example", base_codec::json_obj([("items", base_codec::json_arr([b6a_s(addr)]))]))])
+    let f = c.sub(31 + index, base_codec::json_obj([("topic", b6a_s("stationSearch")), ("station", b6a_s(addr)), ("q", b6a_s("example"))]))
+    b6a_must(b6a_eq(b6a_at(f, "waiting"), base_codec::json_bool(true)), "waiting at first: " + b6a_json(f))
+  }
+  let initial : Array[String] = []
+  for f in c.advance(150) {
+    if b6a_id(f) >= 31 {
+      initial.push(b6a_json(base_codec::json_arr([b6a_at(f, "id"), b6a_at(b6a_at(f, "value"), "items")])))
+    }
+  }
+  initial.sort()
+  let want = [
+    b6a_json(base_codec::json_arr([b6a_i(31), base_codec::json_arr([b6a_s(station)])])),
+    b6a_json(base_codec::json_arr([b6a_i(32), base_codec::json_arr([b6a_s(sibling)])])),
+  ]
+  b6a_must(initial == want, "each search answered: " + initial.join(" "))
+  let removed = b6a_res(c.cloud_workspace(b6m_roster(2, ["oak"])), "commit")
+  let cleared : Array[base_codec::Json] = []
+  for f in removed {
+    if b6a_id(f) == 31 || b6a_id(f) == 32 {
+      cleared.push(f)
+    }
+  }
+  b6a_must(b6a_ids(cleared) == [31], "the removed station's active search clears: " + b6a_json(base_codec::json_arr(cleared)))
+  let gone = cleared[0]
+  b6a_must(present::cj_true(gone, "waiting") || !present::cj_none(b6a_at(gone, "error")) || (present::cj_in(gone, "value") && present::cj_none(b6a_at(gone, "value"))), b6a_json(gone))
+  b6a_must(!b6a_ids(c.advance(150)).contains(31), "nothing more of it")
+  c.stop()
+  d.dispose()
+}
+
+test "a station deleting a thread tells its active outline without reading another thread" {
+  let d = B6aDb::new("removed-thread-outline")
+  let _ = d.open()
+  let station = "ws/st"
+  b6m_ws(d, "{'id':'ws','role':'owner','stations':[{'id':'st'}]}")
+  for thread in [1, 2] {
+    let t = thread.to_string()
+    let _ = d.raw.run("INSERT INTO thread(station,id,listed,last,json) VALUES (?,?,1,1,?)", params=[
+      b6a_s(station), b6a_i(thread), b6a_s("{\"id\":" + t + ",\"title\":\"Outline " + t + "\",\"last\":1}"),
+    ])
+    let _ = d.raw.run("INSERT INTO entry(station,thread,n,json) VALUES (?,?,1,?)", params=[
+      b6a_s(station), b6a_i(thread), b6a_s("{\"n\":1,\"kind\":\"message\",\"authorKind\":\"person\",\"author\":\"lin@example.com\",\"text\":\"Message " + t + "\",\"at\":1}"),
+    ])
+  }
+  let c = B6aCore::new(d, "ws", station)
+  for thread in [1, 2] {
+    let v = c.value(thread, base_codec::json_obj([("topic", b6a_s("chatOutline")), ("station", b6a_s(station)), ("thread", b6a_i(thread))]))
+    b6a_must(b6a_num(b6a_at(v, "held")) == 1.0, "one entry held")
+  }
+  let mark = d.ran.length()
+  let frames = c.station_event("thread-removed", b6a_q("{'id':1}"))
+  let said : Array[base_codec::Json] = []
+  for f in frames {
+    said.push(base_codec::json_arr([b6a_at(f, "id"), b6a_at(b6a_at(f, "error"), "code")]))
+  }
+  b6a_must(b6a_json(base_codec::json_arr(said)) == "[[1,\"http_404\"]]", "its outline told: " + b6a_json(base_codec::json_arr(frames)))
+  for r in d.reads_since(mark) {
+    let q = ascii_lower(r.sql)
+    if (b6a_has_word(q, "from entry") || b6a_has_word(q, "from thread")) && r.params.length() > 1 && b6a_eq(r.params[0], b6a_s(station)) {
+      b6a_must(!b6a_eq(r.params[1], b6a_i(2)), "thread 2 never read: " + r.sql)
+    }
+  }
+  b6a_must(d.raw.col("SELECT thread FROM entry ORDER BY thread") == "[2]", "thread 1's entries forgotten")
+  c.stop()
+  d.dispose()
+}
+
+/// A read of the marked rows among `reads`: its last parameter and the ids it gave.
+fn b6m_marked(reads : Array[B6aRan]) -> Array[(base_codec::Json, Array[String])] {
+  let out : Array[(base_codec::Json, Array[String])] = []
+  for r in reads {
+    if r.sql.contains("c.tone IS NOT NULL OR c.asks = 1") || r.sql.contains("tone IS NOT NULL OR asks = 1") {
+      let ids : Array[String] = []
+      for row in r.rows {
+        ids.push(b6a_text(b6a_ix(row, 0)))
+      }
+      out.push((if r.params.length() > 0 { r.params[r.params.length() - 1] } else { base_codec::json_null() }, ids))
+    }
+  }
+  out
+}
+
+fn b6m_marks_at(count : Int) -> Unit {
+  let d = B6aDb::new("marks-" + count.to_string())
+  let _ = d.open()
+  let station = "ws/st"
+  let sibling = "other/st"
+  d.put_me(["ws", "other"], named=true)
+  for ws in ["ws", "other"] {
+    d.put_workspace(ws, b6a_q("{'id':'" + ws + "','name':'" + ws + "','role':'owner','stations':[{'id':'st','name':'Studio'}]}"))
+  }
+  let input = fn(id : String, title : String, mine : Bool) -> base_codec::Json {
+    b6a_q("{'id':'" + id + "','title':'" + title + "','session':'" + id + "','mine':" + mine.to_string() + ",'unread':" + mine.to_string() + ",'agents':[],'lastActiveAt':60000}")
+  }
+  for address in [station, sibling] {
+    for i in 0..<count {
+      let row = input("row-" + i.to_string(), "Original", true)
+      let _ = d.raw.run("INSERT INTO chat(station,archived,id,ord,last_active,mine,unread,tone,json) VALUES (?,0,?,?,?,?,?,?,?)", params=[
+        b6a_s(address), b6a_at(row, "id"), b6a_i(i), b6a_i(60000), b6a_i(1), b6a_i(1), b6a_s("done"), b6a_s(b6a_json(row)),
+      ])
+    }
+  }
+  d.put_chat("unmarked", input("unmarked", "Original", false))
+  let c = B6aCore::new(d, "ws", station)
+  let subscribe = b6a_q("{'topic':'workspaceMarks'}")
+  let first = c.value(11, subscribe)
+  let n = count.to_string()
+  b6a_must(b6a_num(b6a_at(b6a_at(b6a_at(first, "workspaces"), "ws"), "unread")) == count.to_double(), n + ": ws's unread")
+  b6a_must(b6a_num(b6a_at(b6a_at(b6a_at(first, "workspaces"), "other"), "unread")) == count.to_double(), n + ": other's unread")
+  // (what the reads watched read of the marked rows, from `mark` on: each watched call's)
+  let reads : Array[(base_codec::Json, Array[String])] = []
+  let watch = fn(mark : Int) -> Unit {
+    for r in b6m_marked(d.reads_since(mark)) {
+      reads.push(r)
+    }
+  }
+  let refresh = fn() -> Array[base_codec::Json] {
+    let mark = d.ran.length()
+    let frames = c.refresh("workspaceMarks")
+    watch(mark)
+    frames
+  }
+  b6a_must(refresh().length() == 0, n + ": nothing told unchanged")
+  b6a_must(reads.length() == 0, n + ": an unchanged workspace reads no marked rows")
+  for state in ["offline", "reconnecting", "online"] {
+    let mark = d.ran.length()
+    c.link(station, state)
+    watch(mark)
+    b6a_must(refresh().length() == 0, n + ": nothing told as the link is " + state)
+  }
+  b6a_must(reads.length() == 0, n + ": link changes leave the marks alone")
+  let prefs = fn(params : base_codec::Json) -> Unit {
+    let mark = d.ran.length()
+    c.prefs(91, params)
+    watch(mark)
+  }
+  prefs(b6a_q("{'workspace':'other'}"))
+  b6a_must(refresh().length() == 0, n + ": nothing told on a switch")
+  b6a_must(reads.length() == 0, n + ": switching workspaces reads no marked rows")
+  prefs(b6a_q("{'workspace':'ws'}"))
+  c.snapshot([input("row-1", "Changed", true)])
+  let changed = refresh()
+  b6a_must(changed.length() == 1, n + ": one frame: " + b6a_json(base_codec::json_arr(changed)))
+  let value = b6a_apply(first, changed[0])
+  let wss = b6a_at(value, "workspaces")
+  b6a_must(b6a_text(b6a_at(b6a_find(b6a_at(b6a_at(wss, "ws"), "items"), "session", "row-1"), "title")) == "Changed", n + ": the row changed")
+  b6a_must(b6a_eq(b6a_at(b6a_at(wss, "other"), "items"), b6a_at(b6a_at(b6a_at(first, "workspaces"), "other"), "items")), n + ": the other workspace's as it was")
+  b6a_must(reads.length() == 1 && b6a_eq(reads[0].0, b6a_s(station)), n + ": its station's marked rows read alone")
+  b6a_must(reads[0].1 == ["row-1"], n + ": the changed row alone: " + reads[0].1.join(","))
+  reads.clear()
+  c.snapshot([input("unmarked", "Unmarked edit", false)])
+  b6a_must(refresh().length() == 0, n + ": nothing told of an unmarked row")
+  b6a_must(reads.length() == 0, n + ": an unmarked change reads no marked row")
+  reads.clear()
+  prefs(b6a_q("{'badgeKinds':{'done':false}}"))
+  let mark = d.ran.length()
+  let frames = b6a_of(c.advance(0), 11)
+  watch(mark)
+  b6a_must(frames.length() > 0, n + ": the held marks subscription receives the new badge preference")
+  // (workspace switches can already have queued full values for the same subscription)
+  let mut without_done = value
+  for f in frames {
+    without_done = b6a_apply(without_done, f)
+  }
+  b6a_must(b6a_num(b6a_at(without_done, "badge")) == 0.0, n + ": no badge")
+  b6a_must(b6a_eq(b6a_at(b6a_at(without_done, "badgeKinds"), "done"), base_codec::json_bool(false)), n + ": done left out")
+  b6a_must(reads.length() == 0, n + ": changing badge rules reuses the row parts")
+  c.stop()
+  d.dispose()
+}
+
+test "workspace marks read only the changed chat at both database sizes" {
+  for count in [40, 120] {
+    b6m_marks_at(count)
+  }
+}
+
+/// Each mark of the workspace `ws` as `[kind, session]`.
+/// `v[k]`, which must be an object, in an object.
+fn b6m_obj(v : base_codec::Json, k : String) -> base_codec::Json {
+  b6a_must(v is base_codec::Json::Obj(_), "b6d1b2a: no object holding " + k + ": " + b6a_json(v))
+  let o = b6a_at(v, k)
+  b6a_must(o is base_codec::Json::Obj(_), "b6d1b2a: " + k + " is no object: " + b6a_json(v))
+  o
+}
+
+/// `v[k]`, which must be a string, in an object.
+fn b6m_str(v : base_codec::Json, k : String) -> base_codec::Json {
+  b6a_must(v is base_codec::Json::Obj(_), "b6d1b2a: no object holding " + k + ": " + b6a_json(v))
+  let s = b6a_at(v, k)
+  b6a_must(s is base_codec::Json::Str(_), "b6d1b2a: " + k + " is no string: " + b6a_json(v))
+  s
+}
+
+/// `value` after a frame that must carry a keyed delta (the TypeScript tests' `applyKeyed(value, frame.delta)`).
+fn b6m_delta(value : base_codec::Json, frame : base_codec::Json) -> base_codec::Json {
+  match b6a_at(frame, "delta") {
+    base_codec::Json::Arr(ops) => protocol::apply_keyed(value, ops)
+    _ => panic("b6d1b2a: a frame without a delta: " + b6a_json(frame))
+  }
+}
+
+/// `s` with each run of spaces, tabs and line breaks one space.
+fn b6m_squash(s : String) -> String {
+  let out = StringBuilder::new()
+  let mut gap = false
+  for i in 0..<s.length() {
+    let c = s.code_unit_at(i)
+    if c == 32 || c == 9 || c == 10 || c == 13 {
+      gap = true
+    } else {
+      if gap {
+        out.write_string(" ")
+        gap = false
+      }
+      out.write_string(s.slice(i, i + 1))
+    }
+  }
+  if gap {
+    out.write_string(" ")
+  }
+  out.to_string()
+}
+
+fn b6m_items(v : base_codec::Json) -> String {
+  let out : Array[base_codec::Json] = []
+  for item in b6a_items(b6a_at(b6a_at(b6a_at(v, "workspaces"), "ws"), "items")) {
+    out.push(base_codec::json_arr([b6a_at(item, "kind"), b6a_at(item, "session")]))
+  }
+  b6a_json(base_codec::json_arr(out))
+}
+
+fn b6m_failure(v : base_codec::Json) -> String {
+  b6a_text(b6a_at(b6a_ix(b6a_at(b6a_at(b6a_at(v, "workspaces"), "ws"), "items"), 0), "failure"))
+}
+
+test "workspace marks keep a read decision and dismiss only the matching failure" {
+  let d = B6aDb::new("marks-decisions")
+  let _ = d.open()
+  let station = "ws/st"
+  b6m_ws(d, "{'id':'ws','name':'Example','role':'owner','stations':[{'id':'st','name':'Studio'}]}")
+  let c = B6aCore::new(d, "ws", station)
+  let chat = fn(id : String, thread : Int, extra : base_codec::Json) -> base_codec::Json {
+    present::cj_merge(b6a_q("{'id':'" + id + "','thread':" + thread.to_string() + ",'session':'" + id + "','title':'" + id + "','mine':true,'unread':true,'lastActiveAt':" + (120000 + thread).to_string() + ",'agents':[]}"), extra)
+  }
+  let decision = chat("waiting", 1, b6a_q("{'decision':{'seq':4,'card':{'type':'options','options':[{'label':'Continue'},{'label':'Stop'}],'assignee':'lin@example.com'},'message':{'seq':4,'authorKind':'agent','text':'Proceed?'}}}"))
+  let failed = fn(id : String, thread : Int, creator : String, ended : Int) -> base_codec::Json {
+    chat(id, thread, b6a_q("{'creator':{'email':'" + creator + "'},'agents':[{'key':'" + id + "','runtime':'claude','process':'cold','pending':0,'lastTurn':{'kind':'message','outcome':'failed','endedAt':" + ended.to_string() + "}}]}"))
+  }
+  let own = failed("own-failure", 2, "lin@example.com", 17)
+  // (a failure of a chat someone else started is no alert of theirs: read, it is listed nowhere; unread, it would be
+  // listed as any unread chat of theirs, decisions.ts attention)
+  c.snapshot([decision, own, present::cj_with(failed("peer-failure", 3, "other@example.com", 19), "unread", base_codec::json_bool(false))])
+  let subscribe = b6a_q("{'topic':'workspaceMarks'}")
+  let first = c.value(21, subscribe)
+  let want = "[[\"alert\",\"own-failure\"],[\"wait\",\"waiting\"]]"
+  b6a_must(b6m_items(first) == want, "an alert and a wait: " + b6m_items(first))
+  b6a_must(b6m_failure(first) == "ws/st/own-failure@17", "the failure: " + b6m_failure(first))
+  c.snapshot([present::cj_with(decision, "unread", base_codec::json_bool(false))])
+  let read = c.value(22, subscribe)
+  b6a_must(b6m_items(read) == want, "a decision read still waits: " + b6m_items(read))
+  b6a_must(b6a_num(b6a_at(read, "badge")) == 2.0, "two in the badge")
+  d.ran.clear()
+  c.prefs(11, b6a_q("{'failsGone':{'ws':['ws/st/own-failure@17']}}"))
+  let dismissed = c.value(23, subscribe)
+  b6a_must(b6m_items(dismissed) == "[[\"wait\",\"waiting\"]]", "the failure dismissed: " + b6m_items(dismissed))
+  b6a_must(b6a_num(b6a_at(dismissed, "badge")) == 1.0, "one in the badge")
+  for text in d.texts() {
+    let q = b6m_squash(text)
+    let each = q.index_of("FROM json_each")
+    let reads_chat = b6a_has_word(q, "FROM chat") || (each >= 0 && b6a_has_word(q.slice(each, q.length()), "JOIN chat"))
+    b6a_must(!reads_chat, "dismissing a failure reads no chat rows: " + q)
+  }
+  c.snapshot([failed("own-failure", 2, "lin@example.com", 22)])
+  let again = c.value(24, subscribe)
+  b6a_must(b6m_items(again) == want, "a failure again is an alert again: " + b6m_items(again))
+  b6a_must(b6m_failure(again) == "ws/st/own-failure@22", "the new failure: " + b6m_failure(again))
+  c.stop()
+  d.dispose()
+}
+
+test "choosing another language immediately updates the active workspace marks subscription" {
+  let d = B6aDb::new("marks-language")
+  let _ = d.open()
+  b6m_ws(d, "{'id':'ws','name':'Example','role':'owner','stations':[{'id':'st','name':'Studio'}]}")
+  let c = B6aCore::new(d, "ws", "ws/st")
+  c.prefs(10, b6a_q("{'language':'en'}"))
+  c.snapshot([b6a_q("{'id':'run','session':'run','title':'Example','mine':true,'unread':true,'agents':[]}")])
+  let first = c.value(1, b6a_q("{'topic':'workspaceMarks'}"))
+  let label = fn(v : base_codec::Json) -> base_codec::Json { b6a_at(b6a_at(b6a_at(v, "workspaces"), "ws"), "label") }
+  let session = fn(v : base_codec::Json) -> base_codec::Json { b6a_at(b6a_ix(b6a_at(b6a_at(b6a_at(v, "workspaces"), "ws"), "items"), 0), "session") }
+  b6a_must(label(first) is base_codec::Json::Str(_), "a label")
+  b6a_must(session(first) is base_codec::Json::Str(_), "a mark: " + b6a_json(first))
+  c.prefs(11, b6a_q("{'language':'zh'}"))
+  let frame = match b6a_frame(c.advance(0), 1) {
+    Some(f) => f
+    None => panic("b6d1b2a: changing language pushes to the original marks subscription")
+  }
+  let value = b6a_apply(first, frame)
+  b6a_must(!b6a_eq(label(value), label(first)), "the label in Chinese")
+  b6a_must(session(value) is base_codec::Json::Str(_), "a mark still: " + b6a_json(value))
+  b6a_must(b6a_eq(session(value), session(first)), "the same mark")
+  c.stop()
+  d.dispose()
+}
+
+test "the same stored chat can appear in search with a share action and in the sidebar without it" {
+  let d = B6aDb::new("search-shape")
+  let _ = d.open()
+  let station = "ws/st"
+  d.put_workspace("ws", b6a_q("{'id':'ws','role':'member','stations':[{'id':'st','name':'Studio'}]}"))
+  d.put_workspace("other", b6a_q("{'id':'other','role':'member','stations':[]}"))
+  d.put_me(["ws", "other"], role="member", named=true)
+  d.put_chat("run", b6a_q("{'session':'run','title':'Example','creator':{'id':'lin@example.com'},'agents':[{'runtime':'codex','agentText':'Codex','key':'test-session'}]}"))
+  d.put_chat("other-creator", b6a_q("{'session':'other-creator','title':'Example by another person','creator':{'id':'person-id','email':'lin@example.com'},'agents':[]}"))
+  let c = B6aCore::new(d, "ws", station)
+  let ask = fn(id : Int, topic : String) -> base_codec::Json {
+    c.value(id, present::cj_merge(b6a_q("{'scope':'ws'}"), b6a_q(topic)))
+  }
+  for i in 0..<2 {
+    let searched = b6a_at(ask(i * 2 + 1, "{'topic':'chatSearch','query':'Example'}"), "items")
+    let listed : Array[base_codec::Json] = []
+    for day in b6a_items(b6a_at(ask(i * 2 + 2, "{'topic':'chats'}"), "days")) {
+      for item in b6a_items(b6a_at(day, "items")) {
+        listed.push(item)
+      }
+    }
+    let search_all = b6a_at(ask(i + 5, "{'topic':'search','query':'Example'}"), "items")
+    for rows in [searched, search_all] {
+      let run = b6a_find(rows, "id", "run")
+      b6a_must(b6a_eq(b6a_at(run, "mayShare"), base_codec::json_bool(true)), "a member can share when the creator ID matches")
+      let other = b6a_find(rows, "id", "other-creator")
+      b6a_must(other is base_codec::Json::Obj(_), "the email-only chat listed: " + b6a_json(rows))
+      let may = match other {
+        base_codec::Json::Obj(fs) => {
+          let mut ok = true
+          for f in fs {
+            if f.0 == "mayShare" {
+              ok = match f.1 { base_codec::Json::Null => true; base_codec::Json::Bool(b) => !b; _ => false }
+            }
+          }
+          ok
+        }
+        _ => false
+      }
+      b6a_must(may, "an email-only match grants no share action: " + b6a_json(other))
+      b6a_must(b6a_json(b6a_at(run, "agents")) == "[{\"runtime\":\"codex\",\"agentText\":\"Codex\"}]", "the agents as rows show them: " + b6a_json(b6a_at(run, "agents")))
+    }
+    let listed_run = b6a_find(base_codec::json_arr(listed), "id", "run")
+    b6a_must(!present::cj_none(listed_run) && !present::cj_in(listed_run, "mayShare"), "the sidebar's row has no share action")
+    d.put_chat("another", b6a_q("{'session':'another','title':'Example too','agents':[]}"))
+  }
+  c.stop()
+  d.dispose()
+}
+
+test "subscribed peek cards refresh their time words from the last station reply" {
+  let d = B6aDb::new("peek-time")
+  let _ = d.open()
+  let station = "ws/st"
+  let now = 1791331100000L
+  let pull = "https://github.com/example/project/pull/1"
+  let run = "https://github.com/example/project/actions/runs/2"
+  let path = "example.txt"
+  b6m_ws(d, "{'id':'ws','name':'Example','role':'owner','stations':[{'id':'st','name':'Studio'}]}")
+  let c = B6aCore::new(d, "ws", station, start=Some(now))
+  c.prefs(10, b6a_q("{'language':'en'}"))
+  c.station_replies(station, "ws", [
+    ("/link-preview?url=https%3A%2F%2Fgithub.com%2Fexample%2Fproject%2Fpull%2F1", present::cj_with(b6a_q("{'kind':'github_pull_request','url':'" + pull + "','repository':'example/project','number':1,'title':'Review'}"), "updatedAt", b6a_l(now - 120000L))),
+    ("/link-preview?url=https%3A%2F%2Fgithub.com%2Fexample%2Fproject%2Factions%2Fruns%2F2", present::cj_with(b6a_q("{'kind':'github_actions_run','url':'" + run + "','repository':'example/project','number':2,'title':'Build'}"), "startedAt", b6a_l(now - 120000L))),
+    ("/sessions/key/peek?path=" + path, base_codec::json_obj([
+      ("path", b6a_s(path)), ("name", b6a_s(path)), ("size", b6a_i(20)), ("mtime", b6a_l(now - 36L * 3600000L)), ("type", b6a_s("text/plain")), ("kind", b6a_s("text")),
+    ])),
+  ])
+  let topics = [
+    b6a_q("{'topic':'linkPreview','station':'ws/st','url':'" + pull + "'}"),
+    b6a_q("{'topic':'linkPreview','station':'ws/st','url':'" + run + "'}"),
+    b6a_q("{'topic':'filePeek','station':'ws/st','key':'key','path':'" + path + "'}"),
+  ]
+  let ids = [21, 22, 23]
+  let values : Map[Int, base_codec::Json] = Map::new()
+  for i in 0..<3 {
+    let f = c.wire(base_codec::json_obj([("id", b6a_i(ids[i])), ("subscribe", topics[i]), ("keyed", base_codec::json_bool(false))]))
+    if !present::cj_none(b6a_at(f, "value")) {
+      values.set(b6a_id(f), b6a_at(f, "value"))
+    }
+  }
+  let advance = fn(ms : Int) -> Array[base_codec::Json] {
+    let out : Array[base_codec::Json] = []
+    for f in c.advance(ms) {
+      if ids.contains(b6a_id(f)) {
+        out.push(f)
+      }
+    }
+    out
+  }
+  for f in advance(0) {
+    if !present::cj_none(b6a_at(f, "value")) {
+      values.set(b6a_id(f), b6a_at(f, "value"))
+    }
+  }
+  let recent = values.get(21).unwrap_or(base_codec::json_null())
+  let running = values.get(22).unwrap_or(base_codec::json_null())
+  let older = values.get(23).unwrap_or(base_codec::json_null())
+  let ago = fn(v : base_codec::Json, k : String) -> base_codec::Json { b6m_str(b6m_obj(b6m_obj(v, "time"), k), "ago") }
+  let elapsed = fn(v : base_codec::Json) -> base_codec::Json { b6m_str(v, "elapsed") }
+  let _ = ago(recent, "updatedAt")
+  let _ = elapsed(running)
+  let _ = ago(older, "mtime")
+  // (a second past the minute, as the TypeScript core's clock ticks: store.ts `#tick`)
+  b6a_must(advance(40000).length() == 0, "nothing before the minute")
+  let minute = advance(1000)
+  b6a_must(b6a_sorted(b6a_ids(minute)) == [21, 22], "the minute's words: " + b6a_json(base_codec::json_arr(minute)))
+  let changed = fn(frame : Option[base_codec::Json], before : base_codec::Json) -> base_codec::Json {
+    match frame {
+      Some(f) => b6a_apply(before, f)
+      None => panic("b6d1b2a: no frame")
+    }
+  }
+  b6a_must(!b6a_eq(ago(changed(b6a_frame(minute, 21), recent), "updatedAt"), ago(recent, "updatedAt")), "the pull request's time moved")
+  b6a_must(!b6a_eq(elapsed(changed(b6a_frame(minute, 22), running)), elapsed(running)), "the run's elapsed moved")
+  let next_day = changed(b6a_frame(advance(60000), 23), older)
+  b6a_must(!b6a_eq(ago(next_day, "mtime"), ago(older, "mtime")), "the file's time moved at midnight")
+  c.prefs(14, b6a_q("{'language':'ja'}"))
+  let reworded = changed(b6a_frame(advance(0), 23), next_day)
+  b6a_must(!b6a_eq(ago(reworded, "mtime"), ago(next_day, "mtime")), "the file's time in Japanese")
+  c.stop()
+  d.dispose()
+}
+
+test "a subscribed search updates its recent chat's relative time at the minute" {
+  let d = B6aDb::new("search-time")
+  let _ = d.open()
+  let station = "ws/st"
+  b6m_ws(d, "{'id':'ws','role':'owner','stations':[{'id':'st','name':'Studio'}]}")
+  let now = 3 * 86400000 - 120000
+  let c = B6aCore::new(d, "ws", station, start=Some(now.to_int64()))
+  for one in [("old", 86400000 + 60000), ("recent", now - 120000)] {
+    let (id, time) = one
+    d.put_chat(id, base_codec::json_obj([("title", b6a_s(id)), ("session", b6a_s(id)), ("lastActiveAt", b6a_i(time)), ("agents", base_codec::json_arr([]))]))
+    let _ = d.raw.run("UPDATE chat SET last_active=? WHERE station=? AND id=?", params=[b6a_i(time), b6a_s(station), b6a_s(id)])
+  }
+  let first = c.wire(base_codec::json_obj([("id", b6a_i(10)), ("subscribe", b6a_q("{'topic':'search','scope':'ws','query':''}")), ("keyed", base_codec::json_bool(true))]))
+  let stamp = fn(v : base_codec::Json, id : String) -> base_codec::Json { b6m_obj(b6m_obj(b6a_find(b6a_at(v, "items"), "id", id), "time"), "lastActiveAt") }
+  let stamp_ago = fn(v : base_codec::Json, id : String) -> base_codec::Json { b6m_str(stamp(v, id), "ago") }
+  let mark = d.ran.length()
+  let mut ticks = 0
+  let tick = fn(value : base_codec::Json) -> base_codec::Json {
+    // (a second past the minute, as the TypeScript core's clock ticks: store.ts `#tick`)
+    let frames = c.advance(if ticks == 0 { 61000 } else { 60000 })
+    ticks += 1
+    b6a_must(d.reads_since(mark).length() == 0, "changing the clock never rereads the stored search results")
+    let frame = match b6a_frame(frames, 10) {
+      Some(f) => f
+      None => panic("b6d1b2a: the clock sends a search update")
+    }
+    b6m_delta(value, frame)
+  }
+  let before = b6a_at(first, "value")
+  let next = tick(before)
+  b6a_must(b6a_eq(stamp(next, "old"), stamp(before, "old")), "the old chat's time as it was")
+  b6a_must(!b6a_eq(stamp_ago(next, "recent"), stamp_ago(before, "recent")), "the recent chat's time moved")
+  let midnight = tick(next)
+  b6a_must(!b6a_eq(stamp_ago(midnight, "old"), stamp_ago(next, "old")), "the old chat's time moved at midnight")
+  c.unsub(10)
+  b6a_must(!b6a_ids(c.advance(60000)).contains(10), "nothing told once let go of")
+  c.stop()
+  d.dispose()
+}
+
+test "subscribed search messages and groups refresh their times without SQLite reads" {
+  let d = B6aDb::new("search-message-and-group-time")
+  let _ = d.open()
+  let station = "ws/st"
+  let now = 3 * 86400000 - 240000
+  let at = now - 120000
+  b6m_ws(d, "{'id':'ws','role':'owner','stations':[{'id':'st','name':'Studio'}]}")
+  d.put_chat("chat", b6a_q("{'title':'Stored chat','session':'chat','thread':1}"))
+  let _ = d.raw.run("UPDATE chat SET thread=1, last_active=? WHERE station=? AND id='chat'", params=[b6a_i(at), b6a_s(station)])
+  let _ = d.raw.run("INSERT INTO said(station,thread,seq,n,at,text) VALUES (?,1,1,1,?,'a needle')", params=[b6a_s(station), b6a_i(at)])
+  let c = B6aCore::new(d, "ws", station, start=Some(now.to_int64()))
+  c.station_replies(station, "ws", [
+    ("/search?q=needle&kinds=message&limit=50", b6a_q("{'groups':[]}")),
+    ("/search?q=needle&kinds=job&limit=50", b6a_q("{'groups':[{'kind':'job','hits':[{'key':'job-1','title':'needle','text':'a needle','at':" + at.to_string() + "}]}]}")),
+  ])
+  let topic = fn(kind : String) -> base_codec::Json { b6a_q("{'topic':'search','scope':'ws','kind':'" + kind + "','query':'needle'}") }
+  let current : Map[Int, base_codec::Json] = Map::new()
+  let take = fn(frames : Array[base_codec::Json]) -> Unit {
+    for f in frames {
+      let id = b6a_id(f)
+      if id != 10 && id != 11 {
+        continue
+      }
+      if present::cj_in(f, "delta") {
+        let was = match current.get(id) {
+          Some(v) => v
+          None => panic("b6d1b2a: a delta before any value: " + b6a_json(f))
+        }
+        current.set(id, b6m_delta(was, f))
+      } else if !present::cj_none(b6a_at(f, "value")) {
+        current.set(id, b6a_at(f, "value"))
+      }
+    }
+  }
+  let start = d.ran.length()
+  take([c.sub(10, topic("message")), c.sub(11, topic("job"))])
+  take(c.advance(150))
+  let message_time = fn(v : base_codec::Json) -> base_codec::Json { b6m_obj(b6m_obj(b6a_ix(b6a_at(v, "messages"), 0), "time"), "createdAt") }
+  let group_time = fn(v : base_codec::Json) -> base_codec::Json {
+    b6m_obj(b6m_obj(b6a_ix(b6a_at(b6a_ix(b6a_at(v, "groups"), 0), "items"), 0), "time"), "createdAt")
+  }
+  let held = fn(id : Int) -> base_codec::Json { current.get(id).unwrap_or(base_codec::json_null()) }
+  for read in d.reads_since(start) {
+    b6a_must(read.sql != store::sql_search_chat_thread() && read.sql != store::sql_search_chat_threads_last_active() && read.sql != store::sql_search_chat_threads(), "local messages already have their chat time")
+  }
+  let chat_time = fn(v : base_codec::Json) -> base_codec::Json {
+    b6m_obj(b6m_obj(b6m_obj(b6a_ix(b6a_at(v, "messages"), 0), "chat"), "time"), "lastActiveAt")
+  }
+  let first_chat = chat_time(held(10))
+  let first_message = message_time(held(10))
+  let first_group = group_time(held(11))
+  let mark = d.ran.length()
+  // (a second past each minute, as the TypeScript core's clock ticks: store.ts `#tick`)
+  for i in 0..<3 {
+    take(c.advance(if i == 0 { 61000 } else { 60000 }))
+  }
+  b6a_must(d.reads_since(mark).length() == 0, "minutes do not reread SQLite")
+  b6a_must(!b6a_eq(b6m_str(message_time(held(10)), "ago"), b6m_str(first_message, "ago")), "the held message ages: " + b6a_json(first_message))
+  b6a_must(!b6a_eq(b6m_str(group_time(held(11)), "ago"), b6m_str(first_group, "ago")), "the held group item ages: " + b6a_json(first_group))
+  let message = c.value(20, topic("message"))
+  let group = c.value(21, topic("job"))
+  b6a_must(!b6a_eq(first_chat, chat_time(held(10))), "the message chat ages")
+  b6a_must(b6a_json(chat_time(held(10))) == b6a_json(chat_time(message)), "the held chat time as asked anew")
+  b6a_must(b6a_eq(message_time(held(10)), message_time(message)), "the held message as asked anew")
+  b6a_must(b6a_eq(group_time(held(11)), group_time(group)), "the held group as asked anew")
+  c.stop()
+  d.dispose()
+}
+
+test "an empty search in a non-UTC zone does not reread SQLite at the minute" {
+  let d = B6aDb::new("empty-search-clock")
+  let _ = d.open()
+  b6m_ws(d, "{'id':'ws','name':'Example','role':'owner','stations':[{'id':'st'}]}")
+  let c = B6aCore::new(d, "ws", "ws/st", start=Some(1791288000000L), offset_min=540)
+  let first = c.value(1, b6a_q("{'topic':'chatSearch','scope':'ws','query':'absent'}"))
+  b6a_must(b6a_json(b6a_at(first, "items")) == "[]", "nothing found")
+  let mark = d.ran.length()
+  b6a_must(c.advance(120000).length() == 0, "nothing told")
+  b6a_must(d.reads_since(mark).length() == 0, "clock-only work is independent of empty SQLite result sets")
+  c.stop()
+  d.dispose()
+}
+
+fn b6m_moved_sql(q : String) -> Bool {
+  q.contains("WITH RECURSIVE opened_path(") || q.starts_with("SELECT station, session, there_station FROM moved WHERE station >= ''") || q == store::sql_moved_station_snapshots()
+}
+
+fn b6m_named_many_sql(q : String) -> Bool {
+  q.contains("AS req_id, c.ord, c.title, c.thread, c.archived_mark, c.mine FROM json_each(?1)")
+}
+
+fn b6m_opened_sql(q : String) -> Bool {
+  b6m_moved_sql(q) || b6m_named_many_sql(q) || q.contains("SELECT c.station, c.archived, c.id, c.json FROM json_each(?1)")
+}
+
+fn b6m_opened_title(v : base_codec::Json, session : String) -> String {
+  b6a_text(b6a_at(b6a_find(b6a_at(v, "opened"), "session", session), "title"))
+}
+
+test "chat #opened stays memoized across parent streaming and row updates on real SQLite, and invalidates on sub-chat edits" {
+  let d = B6aDb::new("chat-opened-memo-real")
+  let _ = d.open()
+  let station = B6P_WS + "/st"
+  let now = 1791288000000L
+  let opened : Array[base_codec::Json] = []
+  for i in 0..<10 {
+    opened.push(base_codec::json_obj([("station", b6a_s("st")), ("session", b6a_s("sub-" + i.to_string())), ("title", b6a_s("Raw " + i.to_string())), ("led", base_codec::json_bool(i % 2 == 0))]))
+  }
+  let parent_row = fn(k : Int) -> base_codec::Json {
+    base_codec::json_obj([
+      ("id", b6a_s("parent-0")), ("session", b6a_s("parent-0")), ("thread", b6a_i(7)), ("title", b6a_s("Lead")),
+      ("agents", b6a_q("[{'key':'parent-0','runtime':'claude','model':'claude-opus-5-5','process':'running'}]")),
+      ("last", base_codec::json_obj([("seq", b6a_i(k)), ("text", b6a_s("stream " + k.to_string()))])), ("unread", base_codec::json_bool(false)), ("mine", base_codec::json_bool(true)),
+      ("lastActiveAt", b6a_l(now + k.to_int64() * 100L)), ("opened", base_codec::json_arr(opened)),
+    ])
+  }
+  let sub_row = fn(i : Int, title : String, archived : Bool) -> base_codec::Json {
+    let agent : Array[(String, base_codec::Json)] = [("key", b6a_s("sub-" + i.to_string())), ("runtime", b6a_s("claude")), ("model", b6a_s("claude-opus-5-5"))]
+    if !archived {
+      agent.push(("process", b6a_s("running")))
+    }
+    let fields : Array[(String, base_codec::Json)] = [
+      ("id", b6a_s("sub-" + i.to_string())), ("session", b6a_s("sub-" + i.to_string())), ("thread", b6a_i((if archived { 200 } else { 100 }) + i)), ("title", b6a_s(title)),
+      ("agents", base_codec::json_arr([base_codec::json_obj(agent)])), ("unread", base_codec::json_bool(false)), ("mine", base_codec::json_bool(false)),
+      ("lastActiveAt", b6a_l(now - i.to_int64() * 1000L)),
+    ]
+    if archived {
+      fields.push(("archived", base_codec::json_bool(true)))
+      fields.push(("archivedAt", b6a_l(now - i.to_int64() * 1000L)))
+    }
+    base_codec::json_obj(fields)
+  }
+  d.put_me([B6P_WS])
+  d.put_workspace(B6P_WS, b6a_q("{'id':'" + B6P_WS + "','rev':1,'name':'Example','role':'owner','stations':[{'id':'st','name':'Studio'}]}"))
+  let thread = present::cj_with(b6a_q("{'id':7,'surface':'ember','channel':'EMBER','threadTs':'7.0','title':'Lead','home':'parent-0'}"), "createdAt", b6a_l(now - 10L))
+  let _ = d.raw.run("INSERT INTO thread(station,id,listed,last,json) VALUES (?,7,1,1,?)", params=[b6a_s(station), b6a_s(b6a_json(present::cj_with(thread, "last", b6a_i(1))))])
+  let c = B6aCore::new(d, B6P_WS, station, start=Some(now))
+  let chats = [parent_row(1)]
+  for i in 0..<5 {
+    chats.push(sub_row(i, "Active " + i.to_string(), false))
+  }
+  for i in 0..<5 {
+    chats.push(sub_row(i + 5, "Archived " + (i + 5).to_string(), true))
+  }
+  c.snapshot(chats)
+  let entry = fn(k : Int) -> base_codec::Json {
+    base_codec::json_obj([
+      ("thread", b6a_i(7)), ("n", b6a_i(k)), ("ts", b6a_s("7." + k.to_string())), ("kind", b6a_s("message")), ("authorKind", b6a_s("agent")),
+      ("text", b6a_s("stream " + k.to_string())), ("at", b6a_l(if k == 1 { now } else { now + k.to_int64() * 100L })),
+    ])
+  }
+  c.entries(7, 1, [entry(1)])
+  let init = d.ran.length()
+  let mut current = c.value(70, base_codec::json_obj([("topic", b6a_s("chat")), ("station", b6a_s(station)), ("thread", b6a_i(7))]))
+  b6a_must(b6a_items(b6a_at(current, "opened")).length() == 10, "ten opened")
+  b6a_must(b6m_opened_title(current, "sub-0") == "Active 0", "an active sub-chat's title")
+  b6a_must(b6a_text(b6a_at(b6a_find(b6a_at(current, "opened"), "session", "sub-0"), "stationName")) == "Studio", "its station's name")
+  b6a_must(b6m_opened_title(current, "sub-5") == "Archived 5", "an archived sub-chat's title")
+  let mut moved = false
+  let mut named = false
+  for r in d.reads_since(init) {
+    moved = moved || b6m_moved_sql(r.sql)
+    named = named || b6m_named_many_sql(r.sql)
+  }
+  b6a_must(moved, "initial open runs real SQLite moved_stations_for")
+  b6a_must(named, "initial open runs real SQLite chat_named_many")
+  let opened_reads = fn(mark : Int) -> Int {
+    let mut n = 0
+    for r in d.reads_since(mark) {
+      if b6m_opened_sql(r.sql) {
+        n += 1
+      }
+    }
+    n
+  }
+  let stream = d.ran.length()
+  for k in 2..<7 {
+    c.entries(7, k, [entry(k)])
+    c.snapshot([parent_row(k)])
+    current = b6a_follow(current, c.advance(0), 70)
+  }
+  b6a_must(opened_reads(stream) == 0, "streaming parent entries and row updates must run 0 #opened SQL queries on real SQLite")
+  b6a_must(b6a_items(b6a_at(current, "opened")).length() == 10, "ten opened still")
+  // (an active sub-chat's title changed: made again, on real SQLite)
+  let edit = d.ran.length()
+  c.snapshot([sub_row(0, "Active 0 renamed", false)])
+  current = b6a_follow(current, c.advance(0), 70)
+  b6a_must(opened_reads(edit) > 0, "active sub-chat edit must recompute #opened on real SQLite")
+  b6a_must(b6m_opened_title(current, "sub-0") == "Active 0 renamed", "the active sub-chat renamed")
+  // (an archived sub-chat's title changed: made again too)
+  c.snapshot([sub_row(5, "Archived 5 renamed", true)])
+  current = b6a_follow(current, c.advance(0), 70)
+  b6a_must(b6m_opened_title(current, "sub-5") == "Archived 5 renamed", "the archived sub-chat renamed")
+  c.stop()
+  d.dispose()
+}

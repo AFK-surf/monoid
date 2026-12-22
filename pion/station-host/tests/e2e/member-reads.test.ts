@@ -6,7 +6,7 @@
 // opened has its read indexes made once it can be. Under scripts/native.ts run (mesh runner), as
 // overview-workspaces.test.ts.
 import assert from "node:assert/strict";
-import { test } from "node:test";
+import { describe, test } from "node:test";
 import { join } from "node:path";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { randomBytes } from "node:crypto";
@@ -14,8 +14,8 @@ import { DatabaseSync } from "node:sqlite";
 import { loadAddon, type Connection } from "../../../../station/src/mesh/endpoint.ts";
 import { LineReader, makeGrantKeysAndSigner, openAdminConn, writeLine } from "./member-door.ts";
 import { stationDir, plane, launch, given, readJson, binOf, fresh, setupRetireHarness, skip } from "./fault-replica-retire-harness.ts";
-import { conformTy } from "../../../../client/core-ts/src/conform.ts";
-import { host as shownHost } from "../../../../client/core-ts/src/present.ts";
+import { conformTy } from "../../../../shared/conform.ts";
+import { shownHost } from "./core-shown.ts";
 
 setupRetireHarness();
 
@@ -32,6 +32,8 @@ async function ask(conn: Connection, method: string, path: string, headers: Reco
   return { status: head.status as number, headers: (head.headers ?? {}) as Record<string, string>, text, json: (() => { try { return JSON.parse(text); } catch { return null; } })() };
 }
 
+// Each case owns its station, data, grant keys and loopback ports. Keep restarts within a case serial.
+describe("member reads", { concurrency: 2 }, () => {
 test("a member reads their own workspace's chats, jobs and status on a fresh store, none of the other's; a keyed write is answered once", { skip, timeout: 60000 }, async () => {
   const { grantKeys, signMemberJwt } = makeGrantKeysAndSigner();
   const a = stationDir({
@@ -579,4 +581,5 @@ test("a new chat goes to the account running its model though its check failed, 
     db.close();
     await ep.close();
   }
+});
 });

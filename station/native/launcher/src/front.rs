@@ -92,7 +92,23 @@ pub const STREAMS: u64 = 8;
 /// 15: `iroh.bind` clears DSCP back to `0` on explicit `dscp: null` (`mark_with_dscp`).
 /// 16: official `rustls` `aws-lc-rs` hybrid post-quantum TLS 1.3 key exchange (`X25519MLKEM768` preferred, zero-HRR classical fallback) on all native iroh mesh and TLS sockets.
 /// 17: live routed-worker table updates across existing connections (`conn.routes`), application-level accept-ACK (`PIPE_ACK`) with bounded failover and shared cooldown so a wedged `--serve` listen queue fails open immediately.
-pub const GENERATION: u64 = 17;
+/// 18: the Pion runtime reuses slab pages after worker threads exit.
+/// 19: noq-proto drains unanswered client handshakes on local close (zzj3720/noq#7) so fixed-port rebind and shutdown do not stall on unreachable peers.
+/// 20: keeper 15s/60s transport, disabling QAD on keeper/scope/client endpoints, and zzj3720/iroh#39 (QAD observer preservation, per-relay exponential backoff, and classical X25519 TLS for QAD probes).
+/// 21: the Pion runtime supports cross-thread idle memory trimming and allocator diagnostics.
+/// 22: the Pion runtime bounds the slab remote-free pop and trims the most-full buckets first (slab3).
+/// 23: the Pion runtime releases free 8 KiB/OS subpages of pinned slab pages back to the kernel (slab4.1).
+/// 24: path selection keeps a pinned candidate against backups within its margin, probes only the stalled side, and
+/// leaves a slow live current path after two unanswered probes prove it loses.
+/// 25: QUIC primary path keep-alive relaxed from 1s/6s to 2s/6s (preserving ~6s blackhole failover) paired with
+/// 15s/45s slow Backup path timing to cut idle PING+ACK packet and byte overhead.
+/// 26: mesh scope and bootstrap endpoints home on every relay with a minimal net report and no portmapper, so they no
+/// longer dial every relay three times (HTTPS `/ping`) and ask the gateway over UPnP on each bind and network change.
+/// 27: screen_dgram bypasses RS parity on clean LAN, avoids zero-loss shard clones, and releases stream locks during pacing.
+/// 28: screen_dgram adds AVX2/SSSE3/NEON SIMD GF(256) FEC and backward-compatible packet-level NACK/RTX retransmission.
+/// 29: screen_dgram adds KIND_CAPS / KIND_POINTER 18-byte hover mouse datagram bypass with causal (epoch, seq) ordering.
+/// 30: swarm-discovery stops per-interface mDNS receivers and drops their UDP 5353 sockets on RemoveInterface so flapping VM bridges do not leak sockets.
+pub const GENERATION: u64 = 30;
 
 /// Metadata stamp of the program, so a timed-out `--version` probe is not run again for the same file within
 /// `PROBE_TIMEOUT_COOLDOWN` (a replaced file gets a new stamp and is probed at once).

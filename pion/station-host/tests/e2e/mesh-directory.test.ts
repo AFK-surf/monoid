@@ -53,8 +53,23 @@ function tool(port: number, token: string, name: string, args: object): Promise<
       const chunks: Buffer[] = [];
       res.on("data", (d) => chunks.push(d as Buffer));
       res.on("end", () => {
-        const j = JSON.parse(Buffer.concat(chunks).toString());
-        resolve({ text: (j.result?.content ?? []).map((c: any) => c.text ?? "").join("\n"), error: j.result?.isError === true });
+        const raw = Buffer.concat(chunks).toString();
+        if (res.statusCode !== 200) {
+          reject(new Error(`POST /mcp (${name}) failed with HTTP ${res.statusCode}: ${raw}`));
+          return;
+        }
+        let j: any;
+        try {
+          j = JSON.parse(raw);
+        } catch (err) {
+          reject(new Error(`POST /mcp (${name}) returned invalid JSON (HTTP ${res.statusCode}): ${raw}`, { cause: err }));
+          return;
+        }
+        if (j?.result == null) {
+          reject(new Error(`POST /mcp (${name}) missing result (HTTP ${res.statusCode}): ${raw}`));
+          return;
+        }
+        resolve({ text: (j.result.content ?? []).map((c: any) => c.text ?? "").join("\n"), error: j.result.isError === true });
       });
     });
     req.on("error", reject);
@@ -106,8 +121,9 @@ test("the mesh directory brought level between two hosts, a relay revoked throug
     await given("B takes A's relay record", () => rows(b.data, `SELECT body, signature FROM mesh_relay_records WHERE node='${relay}'`)[0], detail, 30_000);
     // An agent on B lists the workspace's relays (its own URLs and the registered mesh relays) and revokes R.
     const bdb = new DatabaseSync(join(b.data, "stillfail.db"), { timeout: 5000 });
+    const relayNow = Date.now();
     try {
-      bdb.prepare("INSERT INTO sessions(key,connect,scope,title,created_by,runtime,profile,workspace,token,created_at,last_active_at,ws) VALUES('relay-chat','chat','relay-chat','Relay chat','lin','claude','cc',?,'relay-token',1,1,'w1')").run(b.data);
+      bdb.prepare("INSERT INTO sessions(key,connect,scope,title,created_by,runtime,profile,workspace,token,created_at,last_active_at,ws) VALUES('relay-chat','chat','relay-chat','Relay chat','lin','claude','cc',?,'relay-token',?,?,'w1')").run(b.data, relayNow, relayNow);
     } finally { bdb.close(); }
     const listed = await tool(sb.door, "relay-token", "relays", { action: "list" });
     assert.equal(listed.error, false, listed.text);
@@ -129,8 +145,9 @@ test("the mesh directory brought level between two hosts, a relay revoked throug
 
     // Real `relays enroll` -> ENROLLMENT_ALPN one-use token redemption, replay rejection, and peer sync to B.
     const adb = new DatabaseSync(join(a.data, "stillfail.db"), { timeout: 5000 });
+    const enrollNow = Date.now();
     try {
-      adb.prepare("INSERT INTO sessions(key,connect,scope,title,created_by,runtime,profile,workspace,token,created_at,last_active_at,ws) VALUES('enroll-chat','chat','enroll-chat','Enroll chat','lin','claude','cc',?,'enroll-token',1,1,'w1')").run(a.data);
+      adb.prepare("INSERT INTO sessions(key,connect,scope,title,created_by,runtime,profile,workspace,token,created_at,last_active_at,ws) VALUES('enroll-chat','chat','enroll-chat','Enroll chat','lin','claude','cc',?,'enroll-token',?,?,'w1')").run(a.data, enrollNow, enrollNow);
     } finally { adb.close(); }
     const enrolledTool = await tool(sa.door, "enroll-token", "relays", { action: "enroll", name: "edge-enroll" });
     assert.equal(enrolledTool.error, false, enrolledTool.text + "\n" + detail());
@@ -216,10 +233,11 @@ test("the mesh directory brought level between two hosts, a relay revoked throug
         const closedPromise = watchConn.closed();
         const revWatch = await tool(sb.door, "relay-token", "relays", { action: "revoke", node: relayEp.id() });
         assert.equal(revWatch.error, false, revWatch.text + "\n" + detail());
+        let timer: ReturnType<typeof setTimeout> | undefined;
         await Promise.race([
           closedPromise,
-          new Promise((_, reject) => setTimeout(() => reject(new Error("watch connection did not close after revocation")), 10_000)),
-        ]);
+          new Promise((_, reject) => { timer = setTimeout(() => reject(new Error("watch connection did not close after revocation")), 10_000); }),
+        ]).finally(() => clearTimeout(timer));
       } finally {
         watchConn.close(0, "watch test done");
       }

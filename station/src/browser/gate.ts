@@ -90,8 +90,8 @@ export type GateParts = {
 /// What to do with a message: send these to Chrome, these back to the agent.
 export type Passed = { up: string[]; down: string[] };
 
-const error = (id: unknown, sessionId: unknown, message: string) =>
-  JSON.stringify({ id, ...(typeof sessionId === "string" ? { sessionId } : {}), error: { code: -32601, message } });
+const error = (id: unknown, sessionId: unknown, message: string, data?: unknown) =>
+  JSON.stringify({ id, ...(typeof sessionId === "string" ? { sessionId } : {}), error: { code: -32601, message, ...(data !== undefined ? { data } : {}) } });
 
 export class Gate {
   readonly #p: GateParts;
@@ -102,6 +102,10 @@ export class Gate {
   /// Target sessions of the agent's own targets, on this connection.
   readonly #sessions = new Set<string>();
   readonly #targets = new Map<string, string>();
+  /// Top-level page target owning each session (maps OOPIF iframe/worker child sessions back to their page targetId).
+  readonly #pageTargets = new Map<string, string>();
+  /// Top-level page target owning a child targetId (e.g. iframe targetId -> page targetId).
+  readonly #targetOwners = new Map<string, string>();
   /// Target sessions Chrome attached on its own to targets not the agent's: let go of, and nothing of them passed.
   readonly #foreign = new Set<string>();
   /// Window IDs returned by Browser.getWindowForTarget for this chat's own targets.
@@ -159,13 +163,14 @@ export class Gate {
       if (!this.#sessions.has(m.sessionId)) return { up: [], down: [error(m.id, m.sessionId, "No such session of this chat's.")] };
       if (m.method.startsWith("WebAuthn.")) return { up: [], down: [error(m.id, m.sessionId, `${m.method} is not for one chat's browser.`)] };
       const target = this.#targets.get(m.sessionId);
-      if (target && ACTING.has(m.method)) {
-        const refused = this.#p.act?.(target, m.method) ?? null;
-        if (refused !== null) return { up: [], down: [error(m.id, m.sessionId, refused)] };
+      const actTarget = this.#pageTargets.get(m.sessionId) ?? target;
+      if (actTarget && ACTING.has(m.method)) {
+        const refused = this.#p.act?.(actTarget, m.method) ?? null;
+        if (refused !== null) return { up: [], down: [error(m.id, m.sessionId, refused, "taken")] };
       }
-      if (target && typeof m.id === "number" && (m.method === "Page.navigate" || m.method === "Runtime.callFunctionOn" || (m.method === "Input.dispatchMouseEvent" && params.type === "mousePressed") || (m.method === "Input.dispatchKeyEvent" && params.type === "keyDown"))) {
+      if (actTarget && typeof m.id === "number" && (m.method === "Page.navigate" || m.method === "Runtime.callFunctionOn" || (m.method === "Input.dispatchMouseEvent" && params.type === "mousePressed") || (m.method === "Input.dispatchKeyEvent" && params.type === "keyDown"))) {
         this.#asked.set(`${m.sessionId}\0${m.id}`, (answer) => {
-          if (answer.error === undefined) this.#p.used?.(target, typeof params.url === "string" ? params.url : undefined);
+          if (answer.error === undefined) this.#p.used?.(actTarget, typeof params.url === "string" ? params.url : undefined);
           return null;
         });
       }
@@ -213,16 +218,24 @@ export class Gate {
         if (params.targetId === undefined && m.method !== "Target.attachToTarget" && m.method !== "Target.closeTarget") return { up: [JSON.stringify(m)], down: [] };
         if (!this.#target(params.targetId)) return no("No such target of this chat's.");
         if (m.method === "Target.closeTarget") {
-          const refused = this.#p.act?.(params.targetId, m.method) ?? null;
-          if (refused !== null) return no(refused);
+          const actTarget = this.#targetOwners.get(params.targetId) ?? params.targetId;
+          const refused = this.#p.act?.(actTarget, m.method) ?? null;
+          if (refused !== null) return { up: [], down: [error(m.id, sessionId, refused, "taken")] };
         }
-        if (m.method === "Target.attachToTarget") this.#asked.set(key, (a) => {
-          if (typeof a.result?.sessionId === "string") {
-            this.#sessions.add(a.result.sessionId);
-            this.#targets.set(a.result.sessionId, params.targetId);
-          }
-          return null;
-        });
+        if (m.method === "Target.attachToTarget") {
+          const ownerPage =
+            (sessionId !== undefined ? (this.#pageTargets.get(sessionId) ?? this.#targets.get(sessionId)) : undefined) ??
+            this.#targetOwners.get(params.targetId) ??
+            params.targetId;
+          this.#asked.set(key, (a) => {
+            if (typeof a.result?.sessionId === "string") {
+              this.#sessions.add(a.result.sessionId);
+              this.#targets.set(a.result.sessionId, params.targetId);
+              this.#pageTargets.set(a.result.sessionId, ownerPage);
+            }
+            return null;
+          });
+        }
         return { up: [JSON.stringify(m)], down: [] };
       case "own":
         if (typeof params.sessionId !== "string" || !this.#sessions.has(params.sessionId)) return no("No such session of this chat's.");
@@ -313,7 +326,15 @@ export class Gate {
     switch (m.method) {
       case "Target.attachedToTarget": {
         if (this.#target(p.targetInfo?.targetId, p.targetInfo)) {
-          if (typeof p.sessionId === "string") { this.#sessions.add(p.sessionId); this.#targets.set(p.sessionId, p.targetInfo.targetId); }
+          if (typeof p.sessionId === "string") {
+            const childTarget = p.targetInfo.targetId;
+            const parentOwner = typeof m.sessionId === "string" ? (this.#pageTargets.get(m.sessionId) ?? this.#targets.get(m.sessionId)) : undefined;
+            const ownerPage = parentOwner ?? this.#targetOwners.get(childTarget) ?? childTarget;
+            this.#sessions.add(p.sessionId);
+            this.#targets.set(p.sessionId, childTarget);
+            this.#pageTargets.set(p.sessionId, ownerPage);
+            if (ownerPage !== childTarget) this.#targetOwners.set(childTarget, ownerPage);
+          }
           return { up: [], down: [text] };
         }
         // Not the agent's: let go of at once (which lets it run on, if it waited for its debuggers), and never told.
@@ -331,6 +352,7 @@ export class Gate {
         if (m.method === "Target.detachedFromTarget" && typeof p.sessionId === "string") {
           this.#sessions.delete(p.sessionId);
           this.#targets.delete(p.sessionId);
+          this.#pageTargets.delete(p.sessionId);
           const prefix = `${p.sessionId}\0`;
           for (const k of this.#asked.keys()) if (k.startsWith(prefix)) this.#asked.delete(k);
         }
@@ -338,7 +360,10 @@ export class Gate {
       case "Target.targetDestroyed":
       case "Target.targetCrashed":
         if (!this.#mine.has(p.targetId)) return { up: [], down: [] };
-        if (m.method === "Target.targetDestroyed") this.#mine.delete(p.targetId);
+        if (m.method === "Target.targetDestroyed") {
+          this.#mine.delete(p.targetId);
+          this.#targetOwners.delete(p.targetId);
+        }
         return { up: [], down: [text] };
       default:
         return this.#target(p.targetInfo?.targetId, p.targetInfo) ? { up: [], down: [text] } : { up: [], down: [] };

@@ -12,7 +12,9 @@ use base64::Engine;
 use base64::engine::general_purpose::STANDARD as B64;
 use serde_json::{Value, json};
 
-const BIN: &str = env!("CARGO_BIN_EXE_stillfail-runner");
+fn bin() -> String {
+    std::env::var("STILLFAIL_RUNNER_TEST_BIN").unwrap_or_else(|_| env!("CARGO_BIN_EXE_stillfail-runner").into())
+}
 
 struct Terminal {
     dir: PathBuf,
@@ -31,7 +33,7 @@ impl Terminal {
     fn start(name: &str, size: &str, script: &str) -> Terminal {
         let dir = PathBuf::from(format!("/tmp/sfp-{}-{name}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
-        let mut child = Command::new(BIN)
+        let mut child = Command::new(bin())
             .args(["--dir", dir.to_str().unwrap(), "--id", "t", "--pty", size, "--", "/bin/sh", "-c", script])
             .stdout(Stdio::piped())
             .spawn()
@@ -168,7 +170,7 @@ fn its_screen_is_given_with_how_much_output_made_it() {
 fn a_program_on_pipes_is_no_terminal() {
     let dir = PathBuf::from(format!("/tmp/sfp-{}-pipes", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
-    let mut child = Command::new(BIN).args(["--dir", dir.to_str().unwrap(), "--id", "p", "--", "/bin/sh", "-c", "read x"]).stdout(Stdio::piped()).spawn().unwrap();
+    let mut child = Command::new(bin()).args(["--dir", dir.to_str().unwrap(), "--id", "p", "--", "/bin/sh", "-c", "read x"]).stdout(Stdio::piped()).spawn().unwrap();
     let mut line = String::new();
     BufReader::new(child.stdout.take().unwrap()).read_line(&mut line).unwrap();
     let info: Value = serde_json::from_str(&line).unwrap();
@@ -190,7 +192,7 @@ fn a_program_on_pipes_is_no_terminal() {
 #[test]
 fn relay_pty_runs_its_program_on_a_terminal_of_the_size_asked_on_the_runners_pipes() {
     // A prompt with no newline after it reaches the runner's stdout before anything is typed (a sign-in's waits there).
-    let mut child = Command::new(BIN)
+    let mut child = Command::new(bin())
         .args(["--relay-pty", "--size", "1000x40", "/bin/sh", "-c", "stty size; printf 'code: '; read x; echo GOT:$x"])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())

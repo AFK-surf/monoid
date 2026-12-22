@@ -1,0 +1,395 @@
+// Real SQLite (`sqlite_shell`) verification for Wave #131 (Rule 20 -> guarded upserts):
+// verifies all 6 rewritten writes (`chat_opened_named` x3, `chat_marks_row`, `chat_marks_sum`,
+// `chat_linked_meta`) skip unchanged replays (0 changes, 0 `total_changes()` / `wal_dirty_writes()`
+// growth, no spurious triggers) while updating identically on any column change including NULL<->Some.
+
+import "base_codec"
+import "effect"
+import "sql"
+import "sqlite_shell"
+import "store"
+
+fn r20_must(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("r20_opened_marks_upserts check failed: " + msg)
+  }
+}
+
+fn r20_int(db : sql::Sql, q : String) -> Int {
+  match db.all(q) {
+    sql::SqlResult::Ok(rows) => if rows.length() > 0 { sql::col_int(rows[0], 0) } else { -1 }
+    sql::SqlResult::Err(e) => panic("r20_opened_marks_upserts: " + q + ": " + e.message)
+  }
+}
+
+fn r20_opt_int(db : sql::Sql, q : String) -> Option[Int] {
+  match db.all(q) {
+    sql::SqlResult::Ok(rows) => if rows.length() > 0 {
+      match rows[0][0] {
+        base_codec::Json::Null => None
+        _ => Some(sql::col_int(rows[0], 0))
+      }
+    } else {
+      None
+    }
+    sql::SqlResult::Err(e) => panic("r20_opened_marks_upserts: " + q + ": " + e.message)
+  }
+}
+
+fn r20_total_changes(db : sql::Sql) -> Int {
+  r20_int(db, "SELECT total_changes()")
+}
+
+fn r20_run(db : sql::Sql, q : String, params : Array[base_codec::Json] = []) -> Int {
+  match db.run(q, params=params) {
+    sql::SqlResult::Ok(n) => n
+    sql::SqlResult::Err(e) => panic("r20_opened_marks_upserts: " + q + ": " + e.message)
+  }
+}
+
+fn r20_text(db : sql::Sql, q : String) -> String {
+  match db.all(q) {
+    sql::SqlResult::Ok(rows) => if rows.length() > 0 { sql::col_text(rows[0], 0) } else { "" }
+    sql::SqlResult::Err(e) => panic("r20_opened_marks_upserts: " + q + ": " + e.message)
+  }
+}
+
+fn r20_opt_text(db : sql::Sql, q : String) -> Option[String] {
+  match db.all(q) {
+    sql::SqlResult::Ok(rows) => if rows.length() > 0 {
+      match rows[0][0] {
+        base_codec::Json::Null => None
+        _ => Some(sql::col_text(rows[0], 0))
+      }
+    } else {
+      None
+    }
+    sql::SqlResult::Err(e) => panic("r20_opened_marks_upserts: " + q + ": " + e.message)
+  }
+}
+
+fn r20_in_burst(db : sql::Sql, f : (sql::Burst) -> sql::SqlResult[Int]) -> Int {
+  match sql::Burst::new(db).in_tx(f) {
+    sql::SqlResult::Ok(n) => n
+    sql::SqlResult::Err(e) => panic("r20_opened_marks_upserts burst: " + e.message)
+  }
+}
+
+test "r20 guarded upsert: rewrite_opened_named_id and rewrite_opened_named_session skip unchanged replays and fire only AFTER UPDATE on change" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let core = co_open(rt, s, "acct-r20-opened-write", 0)
+  let db = core.db
+  let st = "ws/r20"
+  // Seed a listed chat (id='c1', session='s1') so rewrite_opened_named_session's NOT EXISTS passes.
+  let _ = r20_run(db, "INSERT INTO chat(station,id,archived,ord,session,json) VALUES ('ws/r20','c1',0,1,'s1','{}')")
+  // Install audit triggers on chat_opened_named to prove no DELETE+INSERT double-fire happens on updates.
+  let _ = r20_run(db, "CREATE TABLE r20_trig_log (op TEXT NOT NULL)")
+  let _ = r20_run(db, "CREATE TRIGGER r20_trig_ins AFTER INSERT ON chat_opened_named BEGIN INSERT INTO r20_trig_log VALUES ('ins'); END")
+  let _ = r20_run(db, "CREATE TRIGGER r20_trig_upd AFTER UPDATE ON chat_opened_named BEGIN INSERT INTO r20_trig_log VALUES ('upd'); END")
+  let _ = r20_run(db, "CREATE TRIGGER r20_trig_del AFTER DELETE ON chat_opened_named BEGIN INSERT INTO r20_trig_log VALUES ('del'); END")
+  let trig_counts = fn() -> (Int, Int, Int) {
+    (
+      r20_int(db, "SELECT count(*) FROM r20_trig_log WHERE op='ins'"),
+      r20_int(db, "SELECT count(*) FROM r20_trig_log WHERE op='upd'"),
+      r20_int(db, "SELECT count(*) FROM r20_trig_log WHERE op='del'"),
+    )
+  }
+  let clear_trigs = fn() -> Unit {
+    let _ = r20_run(db, "DELETE FROM r20_trig_log")
+  }
+  // 1. rewrite_opened_named_id: first insert
+  let tc0 = r20_total_changes(db)
+  let w0 = db.wal_dirty_writes()
+  let c0 = r20_in_burst(db, fn(b) {
+    store::rewrite_opened_named_id(b, st, "c1", Some("Alpha"), Some(7L), 0, 1, "{\"~slim\":1,\"title\":\"Alpha\"}")
+  })
+  r20_must(c0 == 1, "id first insert changes=1")
+  r20_must(r20_total_changes(db) - tc0 == 2 && db.wal_dirty_writes() - w0 == 1L, "id first insert bumps total_changes (+row+audit) and wal")
+  r20_must(trig_counts() == (1, 0, 0), "id first insert fires only ins trigger")
+  clear_trigs()
+  // Plant a clean edge for (st, 'c1')
+  let _ = r20_run(db, "INSERT INTO chat_opened_edge(sub_station,sub_req_id,parent_station,parent_id,dirty) VALUES ('ws/r20','c1','ws/r20','p1',0)")
+  let edge_dirty = fn(req : String) -> Int {
+    r20_int(db, "SELECT dirty FROM chat_opened_edge WHERE sub_station='ws/r20' AND sub_req_id='" + req + "' AND parent_station='ws/r20' AND parent_id='p1'")
+  }
+  r20_must(edge_dirty("c1") == 0, "c1 edge starts clean")
+  // Identical replay: 0 changes, 0 wal_dirty_writes, 0 trigger firings, edge stays clean.
+  let tc1 = r20_total_changes(db)
+  let w1 = db.wal_dirty_writes()
+  let c1 = r20_in_burst(db, fn(b) {
+    store::rewrite_opened_named_id(b, st, "c1", Some("Alpha"), Some(7L), 0, 1, "{\"~slim\":1,\"title\":\"Alpha\"}")
+  })
+  r20_must(c1 == 0, "id identical replay changes=0")
+  r20_must(r20_total_changes(db) == tc1 && db.wal_dirty_writes() == w1, "id identical replay 0 total_changes and 0 wal writes")
+  r20_must(trig_counts() == (0, 0, 0), "id identical replay fires 0 triggers")
+  r20_must(edge_dirty("c1") == 0, "id identical replay keeps edge clean")
+  // Change title & thread (Some -> None): 1 change, AFTER UPDATE only (no del/ins), edge marked dirty.
+  let c2 = r20_in_burst(db, fn(b) {
+    store::rewrite_opened_named_id(b, st, "c1", Some("Beta"), None, 0, 1, "{\"~slim\":1,\"title\":\"Beta\"}")
+  })
+  r20_must(c2 == 1, "id title+thread change changes=1")
+  r20_must(trig_counts() == (0, 1, 0), "id change fires only upd trigger (no del+ins)")
+  r20_must(edge_dirty("c1") == 1, "id change marks edge dirty")
+  r20_must(r20_opt_text(db, "SELECT title FROM chat_opened_named WHERE station='ws/r20' AND req_id='c1'") == Some("Beta"), "c1 title updated")
+  r20_must(r20_opt_int(db, "SELECT thread FROM chat_opened_named WHERE station='ws/r20' AND req_id='c1'") == None, "c1 thread cleared to NULL")
+  clear_trigs()
+  // Replay with thread=None: 0 changes (NULL IS NOT NULL is false).
+  let _ = r20_run(db, "UPDATE chat_opened_edge SET dirty=0 WHERE sub_req_id='c1'")
+  let tc2 = r20_total_changes(db)
+  let w2 = db.wal_dirty_writes()
+  let c3 = r20_in_burst(db, fn(b) {
+    store::rewrite_opened_named_id(b, st, "c1", Some("Beta"), None, 0, 1, "{\"~slim\":1,\"title\":\"Beta\"}")
+  })
+  r20_must(c3 == 0 && r20_total_changes(db) == tc2 && db.wal_dirty_writes() == w2, "id NULL thread replay changes=0")
+  r20_must(trig_counts() == (0, 0, 0) && edge_dirty("c1") == 0, "id NULL thread replay fires 0 triggers and keeps edge clean")
+  // Change thread (None -> Some(9)): 1 change, only upd trigger.
+  let c4 = r20_in_burst(db, fn(b) {
+    store::rewrite_opened_named_id(b, st, "c1", Some("Beta"), Some(9L), 0, 1, "{\"~slim\":1,\"title\":\"Beta\"}")
+  })
+  r20_must(c4 == 1 && trig_counts() == (0, 1, 0) && edge_dirty("c1") == 1, "id thread None->Some updates via upd trigger")
+  r20_must(r20_opt_int(db, "SELECT thread FROM chat_opened_named WHERE station='ws/r20' AND req_id='c1'") == Some(9), "c1 thread updated to 9")
+  clear_trigs()
+  // Transition found=0 -> 1 via rewrite_opened_named_id
+  let _ = r20_run(db, "INSERT INTO chat_opened_named(station,req_id,found,archived,id,title,thread,archived_mark,mine,json) VALUES ('ws/r20','c_none',0,0,'',NULL,NULL,0,0,NULL)")
+  clear_trigs()
+  let _ = r20_run(db, "INSERT INTO chat_opened_edge(sub_station,sub_req_id,parent_station,parent_id,dirty) VALUES ('ws/r20','c_none','ws/r20','p1',0)")
+  let c5 = r20_in_burst(db, fn(b) {
+    store::rewrite_opened_named_id(b, st, "c_none", Some("FoundNow"), None, 0, 0, "{\"~slim\":1}")
+  })
+  r20_must(c5 == 1 && trig_counts() == (0, 1, 0) && edge_dirty("c_none") == 1, "found=0->1 updates via upd trigger")
+  r20_must(r20_int(db, "SELECT found FROM chat_opened_named WHERE station='ws/r20' AND req_id='c_none'") == 1, "c_none found=1")
+  clear_trigs()
+
+  // 2. rewrite_opened_named_session: first insert for req_sess='s1' -> cid='c1'
+  let w3 = db.wal_dirty_writes()
+  let s0 = r20_in_burst(db, fn(b) {
+    store::rewrite_opened_named_session(b, st, "s1", "c1", Some("SessTitle"), None, 0, 1, "{\"~slim\":1,\"s\":1}")
+  })
+  r20_must(s0 == 1 && db.wal_dirty_writes() - w3 == 1L && trig_counts() == (1, 0, 0), "session first insert changes=1")
+  clear_trigs()
+  let _ = r20_run(db, "INSERT INTO chat_opened_edge(sub_station,sub_req_id,parent_station,parent_id,dirty) VALUES ('ws/r20','s1','ws/r20','p1',0)")
+  // Identical replay: 0 changes, 0 wal writes, 0 triggers, edge clean.
+  let tc_s1 = r20_total_changes(db)
+  let w_s1 = db.wal_dirty_writes()
+  let s1 = r20_in_burst(db, fn(b) {
+    store::rewrite_opened_named_session(b, st, "s1", "c1", Some("SessTitle"), None, 0, 1, "{\"~slim\":1,\"s\":1}")
+  })
+  r20_must(s1 == 0 && r20_total_changes(db) == tc_s1 && db.wal_dirty_writes() == w_s1, "session identical replay changes=0")
+  r20_must(trig_counts() == (0, 0, 0) && edge_dirty("s1") == 0, "session identical replay 0 triggers and clean edge")
+  // Change slim_json & thread (None -> Some(11)): 1 change, only upd trigger, edge dirty.
+  let s2 = r20_in_burst(db, fn(b) {
+    store::rewrite_opened_named_session(b, st, "s1", "c1", Some("SessTitle"), Some(11L), 0, 1, "{\"~slim\":1,\"s\":2}")
+  })
+  r20_must(s2 == 1 && trig_counts() == (0, 1, 0) && edge_dirty("s1") == 1, "session change updates via upd trigger")
+  r20_must(r20_opt_int(db, "SELECT thread FROM chat_opened_named WHERE station='ws/r20' AND req_id='s1'") == Some(11), "s1 thread=11")
+  r20_must(r20_text(db, "SELECT json FROM chat_opened_named WHERE station='ws/r20' AND req_id='s1'") == "{\"~slim\":1,\"s\":2}", "s1 json updated")
+  // Conflict guard: if a chat exists with id = req_sess ('c1'), rewrite_opened_named_session skips writing.
+  clear_trigs()
+  let tc_s3 = r20_total_changes(db)
+  let s3 = r20_in_burst(db, fn(b) {
+    store::rewrite_opened_named_session(b, st, "c1", "other", Some("Blocked"), None, 0, 0, "{}")
+  })
+  r20_must(s3 == 0 && r20_total_changes(db) == tc_s3 && trig_counts() == (0, 0, 0), "session blocked when id=req_sess exists")
+  s.dispose()
+}
+
+test "r20 guarded upsert: sql_chat_opened_named_put_none skips unchanged replays and flips found=1 to found=0" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let core = co_open(rt, s, "acct-r20-put-none", 0)
+  let db = core.db
+  let st = "ws/r20"
+  let put_none = fn(req : String) -> Int {
+    let payload = base_codec::json_stringify(base_codec::json_arr([
+      base_codec::json_arr([base_codec::json_str(st), base_codec::json_str(req)]),
+    ]))
+    r20_run(db, store::sql_chat_opened_named_put_none(), params=[base_codec::json_str(payload)])
+  }
+  // First write for absent target inserts found=0 row.
+  let tc0 = r20_total_changes(db)
+  let w0 = db.wal_dirty_writes()
+  r20_must(put_none("missing-1") == 1, "put_none first insert changes=1")
+  r20_must(r20_total_changes(db) - tc0 == 1 && db.wal_dirty_writes() - w0 == 1L, "put_none first insert bumps total_changes and wal")
+  // Plant a clean edge for missing-1.
+  let _ = r20_run(db, "INSERT INTO chat_opened_edge(sub_station,sub_req_id,parent_station,parent_id,dirty) VALUES ('ws/r20','missing-1','ws/r20','p1',0)")
+  let dirty_of = fn(req : String) -> Int {
+    r20_int(db, "SELECT dirty FROM chat_opened_edge WHERE sub_station='ws/r20' AND sub_req_id='" + req + "' AND parent_station='ws/r20' AND parent_id='p1'")
+  }
+  // Second replay: 0 changes, 0 wal writes, edge stays clean.
+  let tc1 = r20_total_changes(db)
+  let w1 = db.wal_dirty_writes()
+  r20_must(put_none("missing-1") == 0, "put_none replay changes=0")
+  r20_must(r20_total_changes(db) == tc1 && db.wal_dirty_writes() == w1, "put_none replay 0 total_changes and 0 wal writes")
+  r20_must(dirty_of("missing-1") == 0, "put_none replay keeps edge clean")
+  // Existing found=1 row whose chat is absent: put_none flips it to found=0 and marks edge dirty.
+  let _ = r20_in_burst(db, fn(b) {
+    store::rewrite_opened_named_id(b, st, "gone-1", Some("OldTitle"), Some(5L), 1, 1, "{\"~slim\":1}")
+  })
+  let _ = r20_run(db, "INSERT INTO chat_opened_edge(sub_station,sub_req_id,parent_station,parent_id,dirty) VALUES ('ws/r20','gone-1','ws/r20','p1',0)")
+  r20_must(dirty_of("gone-1") == 0, "gone-1 edge starts clean")
+  let w2 = db.wal_dirty_writes()
+  r20_must(put_none("gone-1") == 1, "put_none flips found=1 to found=0 changes=1")
+  r20_must(db.wal_dirty_writes() - w2 == 1L, "put_none flip bumps wal")
+  r20_must(dirty_of("gone-1") == 1, "put_none flip marks edge dirty")
+  r20_must(r20_int(db, "SELECT found FROM chat_opened_named WHERE station='ws/r20' AND req_id='gone-1'") == 0, "gone-1 found=0")
+  r20_must(r20_text(db, "SELECT id FROM chat_opened_named WHERE station='ws/r20' AND req_id='gone-1'") == "", "gone-1 id=''")
+  r20_must(r20_opt_text(db, "SELECT title FROM chat_opened_named WHERE station='ws/r20' AND req_id='gone-1'") == None, "gone-1 title=NULL")
+  r20_must(r20_opt_int(db, "SELECT thread FROM chat_opened_named WHERE station='ws/r20' AND req_id='gone-1'") == None, "gone-1 thread=NULL")
+  r20_must(r20_opt_text(db, "SELECT json FROM chat_opened_named WHERE station='ws/r20' AND req_id='gone-1'") == None, "gone-1 json=NULL")
+  // Replaying put_none on gone-1 now produces 0 changes.
+  let tc2 = r20_total_changes(db)
+  let w3 = db.wal_dirty_writes()
+  r20_must(put_none("gone-1") == 0 && r20_total_changes(db) == tc2 && db.wal_dirty_writes() == w3, "put_none replay after flip changes=0")
+  s.dispose()
+}
+
+test "r20 guarded upsert: chat_marks_row and chat_marks_sum skip unchanged replays and update on any column change" {
+  let (db, s) = mbb_open("acct-r20-marks")
+  let st = "ws/r20"
+  // Ensure chat_marks index and chat_marks_sum verification state are loaded so MarksRowPending::flush writes chat_marks_sum too.
+  cmr_index(db)
+  // Seed a live marked chat so sql_chat_marks_row_put's EXISTS check succeeds.
+  let _ = r20_run(db, "INSERT INTO chat(station,id,archived,ord,session,tone,asks,led,json) VALUES ('ws/r20','m1',0,1,'ms1','need',0,0,'{\"id\":\"m1\"}')")
+  r20_must(store::marks_sum_ready(db).is_some(), "marks_sum_ready must return Some")
+  let flush_row = fn(at : Int64, unread : Option[Int64], slim : String) -> Int {
+    let p = store::MarksRowPending::new()
+    p.hold(db, st, "m1", at, unread, slim)
+    match p.flush(db) {
+      sql::SqlResult::Ok(n) => n
+      sql::SqlResult::Err(e) => panic("r20_opened_marks_upserts marks row flush: " + e.message)
+    }
+  }
+  // 1. chat_marks_row: first insert (unread = None)
+  let tc0 = r20_total_changes(db)
+  let w0 = db.wal_dirty_writes()
+  r20_must(flush_row(1000L, None, "{\"id\":\"m1\",\"v\":1}") == 1, "marks_row first insert changes=1")
+  r20_must(r20_total_changes(db) - tc0 == 1 && db.wal_dirty_writes() - w0 == 1L, "marks_row first insert bumps total_changes and wal")
+  // Identical replay (unread = None): 0 changes, 0 wal writes.
+  let tc1 = r20_total_changes(db)
+  let w1 = db.wal_dirty_writes()
+  r20_must(flush_row(1000L, None, "{\"id\":\"m1\",\"v\":1}") == 0, "marks_row identical NULL-unread replay changes=0")
+  r20_must(r20_total_changes(db) == tc1 && db.wal_dirty_writes() == w1, "marks_row replay 0 total_changes and 0 wal writes")
+  // unread None -> Some(3)
+  r20_must(flush_row(1000L, Some(3L), "{\"id\":\"m1\",\"v\":1}") == 1, "marks_row unread None->Some updates")
+  r20_must(r20_opt_int(db, "SELECT unread FROM chat_marks_row WHERE station='ws/r20' AND id='m1'") == Some(3), "marks_row unread=3")
+  // Identical replay with Some(3): 0 changes.
+  let tc2 = r20_total_changes(db)
+  let w2 = db.wal_dirty_writes()
+  r20_must(flush_row(1000L, Some(3L), "{\"id\":\"m1\",\"v\":1}") == 0, "marks_row Some(3) replay changes=0")
+  r20_must(r20_total_changes(db) == tc2 && db.wal_dirty_writes() == w2, "marks_row Some(3) replay 0 wal writes")
+  // unread Some(3) -> None
+  r20_must(flush_row(1000L, None, "{\"id\":\"m1\",\"v\":1}") == 1, "marks_row unread Some->None updates")
+  r20_must(r20_opt_int(db, "SELECT unread FROM chat_marks_row WHERE station='ws/r20' AND id='m1'") == None, "marks_row unread=NULL")
+  // Change last_active
+  r20_must(flush_row(2000L, None, "{\"id\":\"m1\",\"v\":1}") == 1, "marks_row last_active change updates")
+  r20_must(r20_int(db, "SELECT last_active FROM chat_marks_row WHERE station='ws/r20' AND id='m1'") == 2000, "marks_row last_active=2000")
+  // Change json
+  r20_must(flush_row(2000L, None, "{\"id\":\"m1\",\"v\":2}") == 1, "marks_row json change updates")
+  r20_must(r20_text(db, "SELECT json FROM chat_marks_row WHERE station='ws/r20' AND id='m1'") == "{\"id\":\"m1\",\"v\":2}", "marks_row json updated")
+
+  // 2. chat_marks_sum: first insert (may also install chat_marks_sum table + triggers in the same burst)
+  let flush_sum = fn(station : String, viewer : String, ver : Int, base : String) -> Unit {
+    let p = store::MarksRowPending::new()
+    p.hold_sum(db, station, viewer, ver, base)
+    match p.flush(db) {
+      sql::SqlResult::Ok(_) => ()
+      sql::SqlResult::Err(e) => panic("r20_opened_marks_upserts marks sum flush: " + e.message)
+    }
+  }
+  let tc_sum0 = r20_total_changes(db)
+  let w_sum0 = db.wal_dirty_writes()
+  flush_sum(st, "alice@example.com", 1, "{\"n\":1}")
+  r20_must(r20_total_changes(db) - tc_sum0 == 1 && db.wal_dirty_writes() > w_sum0, "marks_sum first insert changes=1")
+  // Second station insert after table is already installed: exact +1 total_changes and +1 wal_dirty_writes.
+  let tc_sum_b = r20_total_changes(db)
+  let w_sum_b = db.wal_dirty_writes()
+  flush_sum("ws/r20-b", "alice@example.com", 1, "{\"n\":1}")
+  r20_must(r20_total_changes(db) - tc_sum_b == 1 && db.wal_dirty_writes() - w_sum_b == 1L, "marks_sum steady-state insert changes=1 and wal=+1")
+  // Identical replay: 0 changes, 0 wal writes.
+  let tc_sum1 = r20_total_changes(db)
+  let w_sum1 = db.wal_dirty_writes()
+  flush_sum(st, "alice@example.com", 1, "{\"n\":1}")
+  r20_must(r20_total_changes(db) == tc_sum1 && db.wal_dirty_writes() == w_sum1, "marks_sum identical replay 0 changes and 0 wal writes")
+  // Change viewer
+  flush_sum(st, "bob@example.com", 1, "{\"n\":1}")
+  r20_must(r20_total_changes(db) - tc_sum1 == 1, "marks_sum viewer change updates")
+  r20_must(r20_text(db, "SELECT viewer FROM chat_marks_sum WHERE station='ws/r20'") == "bob@example.com", "marks_sum viewer updated")
+  // Change ver
+  let tc_sum2 = r20_total_changes(db)
+  flush_sum(st, "bob@example.com", 2, "{\"n\":1}")
+  r20_must(r20_total_changes(db) - tc_sum2 == 1, "marks_sum ver change updates")
+  r20_must(r20_int(db, "SELECT ver FROM chat_marks_sum WHERE station='ws/r20'") == 2, "marks_sum ver=2")
+  // Change base
+  let tc_sum3 = r20_total_changes(db)
+  flush_sum(st, "bob@example.com", 2, "{\"n\":2}")
+  r20_must(r20_total_changes(db) - tc_sum3 == 1, "marks_sum base change updates")
+  r20_must(r20_text(db, "SELECT base FROM chat_marks_sum WHERE station='ws/r20'") == "{\"n\":2}", "marks_sum base updated")
+  // Replay final sum: 0 changes, 0 wal writes.
+  let tc_sum4 = r20_total_changes(db)
+  let w_sum4 = db.wal_dirty_writes()
+  flush_sum(st, "bob@example.com", 2, "{\"n\":2}")
+  r20_must(r20_total_changes(db) == tc_sum4 && db.wal_dirty_writes() == w_sum4, "marks_sum final replay 0 changes and 0 wal writes")
+  s.dispose()
+}
+
+test "r20 guarded upsert: put_linked_meta_in_burst skips unchanged replays and updates on any column change" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let core = co_open(rt, s, "acct-r20-linked-meta", 0)
+  let db = core.db
+  let _ = store::ensure_chat_linked_meta(db)
+  let st = "ws/r20"
+  let put_lm = fn(req : String, m : store::ChatLinkedMeta) -> Int {
+    r20_in_burst(db, fn(b) { store::put_linked_meta_in_burst(b, st, req, m) })
+  }
+  let m1 = store::ChatLinkedMeta::archived_of("c1", Some("T1"), Some(42), "{\"~slim\":1,\"agents\":[]}", 1000L, provisional=true)
+  // First insert
+  let tc0 = r20_total_changes(db)
+  let w0 = db.wal_dirty_writes()
+  r20_must(put_lm("req-1", m1) == 1, "linked_meta first insert changes=1")
+  r20_must(r20_total_changes(db) - tc0 == 1 && db.wal_dirty_writes() - w0 == 1L, "linked_meta first insert bumps total_changes and wal")
+  // Identical replay: 0 changes, 0 wal writes.
+  let tc1 = r20_total_changes(db)
+  let w1 = db.wal_dirty_writes()
+  r20_must(put_lm("req-1", m1) == 0, "linked_meta identical replay changes=0")
+  r20_must(r20_total_changes(db) == tc1 && db.wal_dirty_writes() == w1, "linked_meta identical replay 0 total_changes and 0 wal writes")
+  // Change provisional true -> false
+  let m2 = store::ChatLinkedMeta::{ ..m1, provisional: false }
+  r20_must(put_lm("req-1", m2) == 1, "linked_meta provisional change updates")
+  r20_must(r20_int(db, "SELECT provisional FROM chat_linked_meta WHERE station='ws/r20' AND req_id='req-1'") == 0, "provisional=0")
+  // Change fetched_at
+  let m3 = store::ChatLinkedMeta::{ ..m2, fetched_at: 2000L }
+  r20_must(put_lm("req-1", m3) == 1, "linked_meta fetched_at change updates")
+  r20_must(r20_int(db, "SELECT fetched_at FROM chat_linked_meta WHERE station='ws/r20' AND req_id='req-1'") == 2000, "fetched_at=2000")
+  // Change title Some -> None
+  let m4 = store::ChatLinkedMeta::{ ..m3, title: None }
+  r20_must(put_lm("req-1", m4) == 1, "linked_meta title Some->None updates")
+  r20_must(r20_opt_text(db, "SELECT title FROM chat_linked_meta WHERE station='ws/r20' AND req_id='req-1'") == None, "title=NULL")
+  // Replay with title=None: 0 changes.
+  let tc2 = r20_total_changes(db)
+  let w2 = db.wal_dirty_writes()
+  r20_must(put_lm("req-1", m4) == 0 && r20_total_changes(db) == tc2 && db.wal_dirty_writes() == w2, "linked_meta NULL title replay changes=0")
+  // Change thread Some -> None
+  let m5 = store::ChatLinkedMeta::{ ..m4, thread: None }
+  r20_must(put_lm("req-1", m5) == 1, "linked_meta thread Some->None updates")
+  r20_must(r20_opt_int(db, "SELECT thread FROM chat_linked_meta WHERE station='ws/r20' AND req_id='req-1'") == None, "thread=NULL")
+  // Change json Some -> None
+  let m6 = store::ChatLinkedMeta::{ ..m5, json: None }
+  r20_must(put_lm("req-1", m6) == 1, "linked_meta json Some->None updates")
+  r20_must(r20_opt_text(db, "SELECT json FROM chat_linked_meta WHERE station='ws/r20' AND req_id='req-1'") == None, "json=NULL")
+  // Change json None -> Some, title None -> Some, thread None -> Some
+  let m7 = store::ChatLinkedMeta::{ ..m6, title: Some("T2"), thread: Some(99), json: Some("{\"~slim\":1}") }
+  r20_must(put_lm("req-1", m7) == 1, "linked_meta NULL->Some updates")
+  r20_must(r20_opt_text(db, "SELECT title FROM chat_linked_meta WHERE station='ws/r20' AND req_id='req-1'") == Some("T2"), "title=T2")
+  r20_must(r20_opt_int(db, "SELECT thread FROM chat_linked_meta WHERE station='ws/r20' AND req_id='req-1'") == Some(99), "thread=99")
+  r20_must(r20_opt_text(db, "SELECT json FROM chat_linked_meta WHERE station='ws/r20' AND req_id='req-1'") == Some("{\"~slim\":1}"), "json updated")
+  // Flip found=1 -> none_at(3000L) and replay none_at(3000L)
+  let m_none = store::ChatLinkedMeta::none_at(3000L)
+  r20_must(put_lm("req-1", m_none) == 1, "linked_meta flip to none_at updates")
+  r20_must(r20_int(db, "SELECT found FROM chat_linked_meta WHERE station='ws/r20' AND req_id='req-1'") == 0, "found=0")
+  let tc3 = r20_total_changes(db)
+  let w3 = db.wal_dirty_writes()
+  r20_must(put_lm("req-1", m_none) == 0 && r20_total_changes(db) == tc3 && db.wal_dirty_writes() == w3, "linked_meta none_at replay changes=0")
+  s.dispose()
+}

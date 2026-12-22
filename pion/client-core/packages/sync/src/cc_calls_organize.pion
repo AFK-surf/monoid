@@ -1,0 +1,546 @@
+// The one-step tidy's calls, 1:1 with `client/core-ts/src/views/projects.ts` (`organizeAsk`, `planOf`,
+// `organizeApply`, the `delete` case) and `client/core-ts/src/core/calls.ts`'s parsing of them:
+// `projects.organizePlan` (`POST /projects/organize-plan` with the chats in no folder and the folders kept here),
+// `projects.organizeApply` (the plan shown at once, then asked: the folders by `PUT /projects/info` `createOnly`, then a
+// station's moves in one `POST /threads/batch-classify`, none on a station from before, each refused or to a folder
+// no station made put back) and `project.delete` (`POST /projects/merge` into "", then `PUT /projects/info`
+// `delete`; `onlyIfEmpty`: kept where a chat here is in it or a station is not reached, else
+// `DELETE /projects/:name?onlyIfEmpty=true` alone).
+
+import "base_codec"
+import "i18n"
+import "present"
+import "protocol"
+import "sql"
+import "store"
+
+let ORGANIZE_CHATS_MOST : Int = 80
+let ORGANIZE_FOLDERS_MOST : Int = 200
+let ORGANIZE_NOTE_MOST : Int = 200
+let ORGANIZE_FOLDERS_BYTES : Int = 8000
+let ORGANIZE_BODY_MOST : Int = 19000
+
+fn is_organize_call(name : String) -> Bool {
+  name == "projects.organizePlan" || name == "projects.organizeApply" || name == "project.delete"
+}
+
+fn organize_str(v : base_codec::Json, k : String) -> String {
+  match base_codec::json_get(v, k) { Some(base_codec::Json::Str(s)) => s; _ => "" }
+}
+
+/// The workspace's folders as kept here (`choice:projectsInfo`), each with its note cut to ORGANIZE_NOTE_MOST.
+fn ClientCore::organize_folders(self : ClientCore, ws : String) -> Array[base_codec::Json] {
+  let out : Array[base_codec::Json] = []
+  match self.projects_pref(ws, "choice:projectsInfo") {
+    Some(base_codec::Json::Obj(fs)) => {
+      for kv in fs {
+        let (name, e) = kv
+        let note = present::js_slice16(organize_str(e, "note"), 0, ORGANIZE_NOTE_MOST)
+        out.push(base_codec::json_obj(if note != "" { [("name", base_codec::json_str(name)), ("note", base_codec::json_str(note))] } else { [("name", base_codec::json_str(name))] }))
+      }
+    }
+    _ => ()
+  }
+  out
+}
+
+/// `organizeAsk`: the workspace's chats the list shows first in no folder (`include_classified`: or in one no member
+/// put them in), at most ORGANIZE_CHATS_MOST (store's `sql_chat_organize`), each by its station's id, thread, title
+/// and tags.
+fn ClientCore::organize_chats(self : ClientCore, ws : String, include_classified : Bool, personal : Bool = false) -> Array[base_codec::Json] {
+  let stations : Array[String] = []
+  for st in self.choose_ws_stations(ws) {
+    let id = organize_str(st, "id")
+    let mode = organize_str(st, "mode")
+    if id != "" && mode != "tasks" && mode != "rig" && (!personal || (self.can_read_station(ws + "/" + id) && self.folders_enabled(ws + "/" + id))) { stations.push(ws + "/" + id) }
+  }
+  let out : Array[base_codec::Json] = []
+  let found = match store::query_chat_organize_rows(self.db, stations, include_classified, ORGANIZE_CHATS_MOST, personal~) {
+    sql::SqlResult::Ok(f) => f
+    sql::SqlResult::Err(_) => return out
+  }
+  for w in found {
+    let (station, _, raw_json) = w
+    let row = match base_codec::json_parse(raw_json) { base_codec::JsonParseResult::Ok(j) => j; _ => continue }
+    let thread = match base_codec::json_get(row, "thread") { Some(base_codec::Json::Num(n, _)) => n; _ => continue }
+    let title = organize_title(row)
+    let snippet = organize_snippet(row)
+    let at = station.index_of("/")
+    let fs : Array[(String, base_codec::Json)] = [
+      ("station", base_codec::json_str(if at >= 0 { station.slice(at + 1, station.length()) } else { station })),
+      ("thread", base_codec::json_num(thread)),
+      ("title", base_codec::json_str(title)),
+    ]
+    if snippet != "" { fs.push(("snippet", base_codec::json_str(snippet))) }
+    let tags : Array[base_codec::Json] = []
+    match base_codec::json_get(row, "tags") { Some(base_codec::Json::Arr(xs)) => { for x in xs { match x { base_codec::Json::Str(_) => tags.push(x); _ => () } } }; _ => () }
+    if tags.length() > 0 { fs.push(("tags", base_codec::json_arr(tags))) }
+    out.push(base_codec::json_obj(fs))
+  }
+  out
+}
+
+fn organize_bytes(j : base_codec::Json) -> Int { base_codec::json_stringify(j).to_bytes().length() }
+
+/// `organizeFitted`: a tidy's body held to what a station takes, room kept for its chats: its folders at most
+/// ORGANIZE_FOLDERS_MOST and ORGANIZE_FOLDERS_BYTES (the last let go of first), then its last chats let go of until the
+/// whole is at most ORGANIZE_BODY_MOST UTF-8 bytes as it is sent.
+fn organize_fitted(folders_in : Array[base_codec::Json], chats_in : Array[base_codec::Json]) -> base_codec::Json {
+  let folders : Array[base_codec::Json] = []
+  for f in folders_in { if folders.length() < ORGANIZE_FOLDERS_MOST { folders.push(f) } }
+  let chats : Array[base_codec::Json] = []
+  for c in chats_in { chats.push(c) }
+  let mut held = organize_bytes(base_codec::json_arr(folders))
+  while held > ORGANIZE_FOLDERS_BYTES && folders.length() > 0 {
+    held -= organize_bytes(folders[folders.length() - 1]) + (if folders.length() > 1 { 1 } else { 0 })
+    let _ = folders.pop()
+  }
+  let mut size = organize_bytes(base_codec::json_obj([("folders", base_codec::json_arr(folders)), ("chats", base_codec::json_arr(chats))]))
+  while size > ORGANIZE_BODY_MOST && chats.length() > 0 {
+    size -= organize_bytes(chats[chats.length() - 1]) + (if chats.length() > 1 { 1 } else { 0 })
+    let _ = chats.pop()
+  }
+  base_codec::json_obj([("folders", base_codec::json_arr(folders)), ("chats", base_codec::json_arr(chats))])
+}
+
+/// `organizeTitle`: its title, else as the station named its thread (its title, its title made for it, its first words).
+fn organize_title(row : base_codec::Json) -> String {
+  let named = base_codec::json_get(row, "named").unwrap_or(base_codec::Json::Null)
+  let thread = base_codec::json_get(named, "thread").unwrap_or(base_codec::Json::Null)
+  for t in [organize_str(row, "title"), organize_str(thread, "title"), organize_str(thread, "autoTitle"), organize_str(named, "firstText")] {
+    if t.trim() != "" { return t.trim() }
+  }
+  ""
+}
+
+/// `organizeSnippet`: what it last said, at most 160 characters.
+fn organize_snippet(row : base_codec::Json) -> String {
+  let last = organize_str(base_codec::json_get(row, "last").unwrap_or(base_codec::Json::Null), "text").trim()
+  present::js_slice16(last, 0, 160)
+}
+
+/// `planOf`: a station's plan, its moves by their station's address in `ws`, each called as the chat asked was.
+fn organize_plan_of(ws : String, res : base_codec::Json, asked : Array[base_codec::Json]) -> base_codec::Json {
+  let titles : Map[String, String] = Map::new()
+  for c in asked {
+    match base_codec::json_get(c, "thread") {
+      Some(base_codec::Json::Num(t, _)) => {
+        let k = organize_str(c, "station") + "\u{0}" + t.to_string()
+        if !titles.contains(k) { titles.set(k, organize_str(c, "title")) }
+      }
+      _ => ()
+    }
+  }
+  let folders : Array[base_codec::Json] = []
+  match base_codec::json_get(res, "newFolders") {
+    Some(base_codec::Json::Arr(xs)) => { for f in xs { match base_codec::json_get(f, "name") { Some(base_codec::Json::Str(_)) => folders.push(f); _ => () } } }
+    _ => ()
+  }
+  let moves : Array[base_codec::Json] = []
+  match base_codec::json_get(res, "moves") {
+    Some(base_codec::Json::Arr(xs)) => {
+      for m in xs {
+        match (base_codec::json_get(m, "station"), base_codec::json_get(m, "thread"), base_codec::json_get(m, "project")) {
+          (Some(base_codec::Json::Str(st)), Some(base_codec::Json::Num(n, r)), Some(base_codec::Json::Str(p))) =>
+          moves.push(base_codec::json_obj([("station", base_codec::json_str(ws + "/" + st)), ("thread", base_codec::Json::Num(n, r)), ("project", base_codec::json_str(p)), ("title", base_codec::json_str(titles.get(st + "\u{0}" + n.to_string()).unwrap_or("")))]))
+          _ => ()
+        }
+      }
+    }
+    _ => ()
+  }
+  base_codec::json_obj([("newFolders", base_codec::json_arr(folders)), ("moves", base_codec::json_arr(moves))])
+}
+
+/// One workspace ask (`askWorkspace`): a station that offers projects, another tried where one is from before the route.
+fn ClientCore::organize_ask_ws(self : ClientCore, ws : String, preferred : Option[String], method : String, path : String, body : base_codec::Json, k : (Result[(String, base_codec::Json), protocol::CoreError]) -> Unit) -> Unit {
+  self.projects_ask_step(ProjectsAsk::{ write: None, ws, preferred, method, path, body, k, tried: [], last: None })
+}
+
+/// The kept folders of `ws` with `name` put (a note given) or taken out (`note` None, `drop`).
+fn ClientCore::organize_keep_folder(self : ClientCore, ws : String, name : String, note : String, drop : Bool) -> Bool {
+  let made = self.organize_keep_folders(ws, [(name, note)], drop)
+  if made.length() == 0 { return false }
+  self.organize_folders_told(ws)
+  true
+}
+
+/// The kept folders of `ws` with each of `named` put (a note given) or taken out (`drop`), in one write: those that
+/// changed, nothing told yet (`organize_folders_told`).
+fn ClientCore::organize_keep_folders(self : ClientCore, ws : String, named : Array[(String, String)], drop : Bool) -> Array[String] {
+  let fs : Array[(String, base_codec::Json)] = []
+  let changed : Array[String] = []
+  match self.projects_pref(ws, "choice:projectsInfo") {
+    Some(base_codec::Json::Obj(xs)) => {
+      for kv in xs {
+        let mut gone = false
+        for n in named { if n.0 == kv.0 && drop { gone = true } }
+        if gone { changed.push(kv.0) } else { fs.push(kv) }
+      }
+    }
+    _ => ()
+  }
+  if !drop {
+    for n in named {
+      let mut had = false
+      for kv in fs { if kv.0 == n.0 { had = true } }
+      if had || changed.contains(n.0) { continue }
+      fs.push((n.0, base_codec::json_obj(if n.1 != "" { [("note", base_codec::json_str(n.1))] } else { [] })))
+      changed.push(n.0)
+    }
+  }
+  if changed.length() == 0 { return [] }
+  match store::put_workspace_pref(self.db, ws, "choice:projectsInfo", base_codec::json_stringify(base_codec::json_obj(fs))) {
+    sql::SqlResult::Ok(_) => changed
+    sql::SqlResult::Err(_) => []
+  }
+}
+
+/// The workspace's projects and grouped lists told what its folders are now, once.
+fn ClientCore::organize_folders_told(self : ClientCore, ws : String) -> Unit {
+  self.project_refresh(ws)
+  for pair in self.refresh_chats_subs(Some(ws), [], false) { self.emit_sub_out(pair.0, pair.1) }
+}
+
+/// What a plan applied comes to.
+struct OrganizeRun {
+  ws : String
+  epoch : Int64
+  folders : Array[(String, String)]
+  added : Array[String]
+  stations : Array[String]
+  // (each move: its thread, its folder, whether it is locked, where it must still be, its change shown)
+  moves : Map[String, Array[(Int64, String, Bool, Option[String], Int, ClassifyChange)]]
+  // (where an undo puts each back by hand in its folder: its `restoreOrder`, by station and thread; never sent)
+  restores : Map[String, views::RestoreOrder]
+  mut applied : Int
+  mut failed : Int
+  applied_moves : Array[base_codec::Json]
+  // (each applied move: where its station's rows say it already, taken as it said or later, `classify_taken`)
+  nows : Array[Option[String]]
+  created : Array[String]
+  // (as each was made: what undoing the tidy lets go of it only as, `project.delete`'s `ifUpdatedAt`)
+  versions : Array[(String, base_codec::Json)]
+  failed_folders : Array[String]
+  errors : Array[String]
+  done : (Result[base_codec::Json, protocol::CoreError]) -> Unit
+}
+
+fn ClientCore::organize_apply(self : ClientCore, ws : String, params : base_codec::Json, done : (Result[base_codec::Json, protocol::CoreError]) -> Unit) -> Unit {
+  let run = OrganizeRun::{ ws, epoch: self.account_epoch, folders: [], added: [], stations: [], moves: Map::new(), restores: Map::new(), applied: 0, failed: 0, applied_moves: [], nows: [], created: [], versions: [], failed_folders: [], errors: [], done }
+  match base_codec::json_get(params, "newFolders") {
+    Some(base_codec::Json::Arr(xs)) => {
+      for f in xs {
+        let name = organize_str(f, "name").trim()
+        if name == "" { continue }
+        let note = organize_str(f, "note")
+        run.folders.push((name, note))
+      }
+    }
+    _ => ()
+  }
+  // (the plan shown in one frame: its folders in one write, its moves each over its row, told once at the end)
+  for n in self.organize_keep_folders(ws, run.folders, false) { run.added.push(n) }
+  match base_codec::json_get(params, "moves") {
+    Some(base_codec::Json::Arr(xs)) => {
+      for m in xs {
+        let st = organize_str(m, "station")
+        let project = match base_codec::json_get(m, "project") { Some(base_codec::Json::Str(p)) => p; _ => continue }
+        let thread = match base_codec::json_get(m, "thread") { Some(base_codec::Json::Num(n, _)) => n.to_int64(); _ => continue }
+        if st == "" { continue }
+        let locked = match base_codec::json_get(m, "locked") { Some(base_codec::Json::Bool(b)) => b; _ => project != "" }
+        let expect = match base_codec::json_get(m, "expectProject") { Some(base_codec::Json::Str(e)) => Some(e); _ => None }
+        match base_codec::json_get(m, "restoreOrder") {
+          Some(r) => match views::restore_order_of(r) { Some(ro) => run.restores.set(st + "\u{1}" + thread.to_string(), ro); None => () }
+          None => ()
+        }
+        let (cid, change) = self.classify_show(st, thread, [("project", base_codec::json_str(project))], push=false, locked=locked)
+        match run.moves.get(st) {
+          Some(list) => list.push((thread, project, locked, expect, cid, change))
+          None => { run.stations.push(st); run.moves.set(st, [(thread, project, locked, expect, cid, change)]) }
+        }
+      }
+    }
+    _ => ()
+  }
+  if run.added.length() > 0 { self.organize_folders_told(ws) }
+  self.classify_push()
+  self.organize_folder_step(run, 0)
+}
+
+/// The folders asked, one after another (their names first, as the moves name them).
+fn ClientCore::organize_folder_step(self : ClientCore, run : OrganizeRun, i : Int) -> Unit {
+  if self.account_epoch != run.epoch { return }
+  if i >= run.folders.length() { return self.organize_held_back(run) }
+  let (name, note) = run.folders[i]
+  let fs : Array[(String, base_codec::Json)] = [("name", base_codec::json_str(name))]
+  if note != "" { fs.push(("note", base_codec::json_str(note))) }
+  // (made only where there is none, by its own route: a station from before refuses it, 404, rather than write over a
+  // folder's prompt, and is never asked by PUT instead)
+  self.organize_ask_ws(run.ws, None, "POST", "/projects/info", base_codec::json_obj(fs), fn(r : Result[(String, base_codec::Json), protocol::CoreError]) -> Unit {
+    let failed = match r {
+      Ok((_, res)) if base_codec::json_get(res, "created") is Some(base_codec::Json::Bool(true)) => {
+        run.created.push(name)
+        match base_codec::json_get(res, "updatedAt") {
+          Some(base_codec::Json::Num(d, r)) if d == d && d - d == 0.0 => run.versions.push((name, base_codec::Json::Num(d, r)))
+          _ => ()
+        }
+        None
+      }
+      Ok(_) => Some(i18n::tr(self.lang, "station.core.invalidReply"))
+      // (one there already: its prompt kept, its chats go in it)
+      Err(e) if e.code == "project_already_exists" => None
+      Err(e) => Some(e.message)
+    }
+    match failed {
+      None => ()
+      Some(why) => {
+        run.errors.push(why)
+        run.failed_folders.push(name)
+        // (a folder shown here no station made: taken back out)
+        if run.added.contains(name) { let _ = self.organize_keep_folder(run.ws, name, "", true) }
+      }
+    }
+    self.organize_folder_step(run, i + 1)
+  })
+}
+
+/// The moves to a folder no station made, never sent (a station would make it with no prompt): put back, failed.
+fn ClientCore::organize_held_back(self : ClientCore, run : OrganizeRun) -> Unit {
+  if run.failed_folders.length() > 0 {
+    for st in run.stations {
+      let kept : Array[(Int64, String, Bool, Option[String], Int, ClassifyChange)] = []
+      for m in run.moves.get(st).unwrap_or([]) {
+        if run.failed_folders.contains(m.1) {
+          self.classify_settle(m.4, m.5, false)
+          run.failed += 1
+        } else { kept.push(m) }
+      }
+      run.moves.set(st, kept)
+    }
+  }
+  self.organize_station_step(run, 0)
+}
+
+/// A move a station took, as it took it, and what it was before as the station read it (`said`, its `appliedItems`
+/// entry: none from a station that does not say): what undoing it puts back.
+fn organize_took(run : OrganizeRun, st : String, m : (Int64, String, Bool, Option[String], Int, ClassifyChange), said : Option[base_codec::Json], now : Option[String]) -> Unit {
+  run.applied += 1
+  run.nows.push(now)
+  let fs : Array[(String, base_codec::Json)] = [("station", base_codec::json_str(st)), ("thread", base_codec::json_int64(m.0)), ("project", base_codec::json_str(m.1)), ("locked", base_codec::json_bool(m.2))]
+  match said {
+    Some(one) => {
+      fs.push(("prevProject", base_codec::json_str(organize_str(one, "prevProject"))))
+      fs.push(("prevLocked", base_codec::json_bool(base_codec::json_get(one, "prevLocked") is Some(base_codec::Json::Bool(true)))))
+    }
+    None => ()
+  }
+  run.applied_moves.push(base_codec::json_obj(fs))
+}
+
+fn organize_names(xs : Array[String]) -> base_codec::Json {
+  let out : Array[base_codec::Json] = []
+  for x in xs { out.push(base_codec::json_str(x)) }
+  base_codec::json_arr(out)
+}
+
+/// A station's moves in one batch; one at a time where it is from before the route; refused, put back.
+fn ClientCore::organize_station_step(self : ClientCore, run : OrganizeRun, i : Int) -> Unit {
+  if self.account_epoch != run.epoch { return }
+  if i >= run.stations.length() {
+    for st in run.stations { if run.moves.get(st).unwrap_or([]).length() > 0 { self.fetch_projects_info(st) } }
+    // (each chat moved holds no place by hand in its folder before, but where an undo puts it back: and says where it
+    // was there, `prevOrder`)
+    let moved : Array[FolderMoved] = []
+    for k in 0..<run.applied_moves.length() {
+      let m = run.applied_moves[k]
+      let th = match base_codec::json_get(m, "thread") { Some(base_codec::Json::Num(n, _)) => n.to_int(); _ => -1 }
+      let st = organize_str(m, "station")
+      let asked = organize_str(m, "project")
+      // (its rows say it elsewhere already: there it goes, put back by hand only where it was asked)
+      let project = run.nows[k].unwrap_or(asked)
+      let restore = if project == asked { run.restores.get(st + "\u{1}" + th.to_string()) } else { None }
+      moved.push(FolderMoved::{ station: st, thread: th, project, prev_project: organize_str(m, "prevProject"), restore })
+    }
+    let prevs = self.folder_order_filed_all(run.ws, moved)
+    for i in 0..<prevs.length() {
+      match prevs[i] {
+        Some(p) => {
+          let fs : Array[(String, base_codec::Json)] = []
+          match run.applied_moves[i] { base_codec::Json::Obj(xs) => { for x in xs { fs.push(x) } }; _ => () }
+          fs.push(("prevOrder", p))
+          run.applied_moves[i] = base_codec::json_obj(fs)
+        }
+        None => ()
+      }
+    }
+    (run.done)(Ok(base_codec::json_obj([
+      ("applied", base_codec::json_int(run.applied)),
+      ("failed", base_codec::json_int(run.failed)),
+      ("appliedMoves", base_codec::json_arr(run.applied_moves)),
+      ("createdFolders", organize_names(run.created)),
+      ("createdFolderVersions", base_codec::json_obj(run.versions)),
+      ("failedFolders", organize_names(run.failed_folders)),
+      ("errors", organize_names(run.errors)),
+    ])))
+    return
+  }
+  let st = run.stations[i]
+  let list = run.moves.get(st).unwrap_or([])
+  if list.length() == 0 { return self.organize_station_step(run, i + 1) }
+  let items : Array[base_codec::Json] = []
+  for m in list {
+    let fs : Array[(String, base_codec::Json)] = [("thread", base_codec::json_int64(m.0)), ("project", base_codec::json_str(m.1)), ("locked", base_codec::json_bool(m.2))]
+    match m.3 { Some(e) => fs.push(("expectProject", base_codec::json_str(e))); None => () }
+    items.push(base_codec::json_obj(fs))
+  }
+  self.projects_ask_k(st, "POST", "/threads/batch-classify", base_codec::json_obj([("items", base_codec::json_arr(items))]), fn(r : Result[base_codec::Json, (protocol::CoreError, Int, base_codec::Json)]) -> Unit {
+    if self.account_epoch != run.epoch { return }
+    match r {
+      Ok(res) => {
+        let results = match base_codec::json_get(res, "results") { Some(base_codec::Json::Arr(xs)) => xs; _ => [] }
+        let said = match base_codec::json_get(res, "appliedItems") { Some(base_codec::Json::Arr(xs)) => xs; _ => [] }
+        let mut next = 0
+        for j in 0..<list.length() {
+          let one = if j < results.length() { results[j] } else { base_codec::json_null() }
+          let ok = match base_codec::json_get(one, "ok") { Some(base_codec::Json::Bool(true)) => true; _ => false }
+          if ok {
+            let now = self.classify_taken(list[j].4, list[j].5, project_rev_of(one))
+            organize_took(run, st, list[j], if next < said.length() { Some(said[next]) } else { None }, now)
+            next += 1
+          } else {
+            self.classify_settle(list[j].4, list[j].5, false)
+            run.failed += 1
+            let why = organize_str(one, "error")
+            if why != "" { run.errors.push(why) }
+          }
+        }
+        self.organize_station_step(run, i + 1)
+      }
+      Err((e, status, said)) => {
+        // (a station from before has no batch: none of its moves is made, nor asked one at a time, as none of them
+        // could be undone there)
+        for m in list { self.classify_settle(m.4, m.5, false) }
+        run.failed += list.length()
+        run.errors.push(if projects_before_route(status, said) { i18n::tr(self.lang, "core-misc.projects.oldStation") } else { e.message })
+        self.organize_station_step(run, i + 1)
+      }
+    }
+  })
+}
+
+/// One of the calls above: refused at once (`Some`), else answered later.
+fn ClientCore::call_organize(self : ClientCore, id : Int64, name : String, params : base_codec::Json) -> Option[protocol::CoreEvent] {
+  let missing = fn(field : String) -> Option[protocol::CoreEvent] {
+    Some(protocol::CoreEvent::Err(id, invalid_params(i18n::tr(self.lang, "core-misc.params.missing", [("field", field)]))))
+  }
+  let later = fn(r : Result[base_codec::Json, protocol::CoreError]) -> Unit {
+    match r {
+      Ok(v) => self.reply_later(protocol::CoreEvent::Ok(id, v, None))
+      Err(e) => self.reply_later(protocol::CoreEvent::Err(id, e))
+    }
+  }
+  let ws = match projects_text(params, "scope") { Some(s) if s != "" => s; _ => return missing("scope") }
+  let named = match projects_text(params, "station") { Some(s) if s != "" => Some(s); _ => None }
+  match name {
+    "projects.organizePlan" => {
+      let include = match base_codec::json_get(params, "includeClassified") { Some(base_codec::Json::Bool(true)) => true; _ => false }
+      // (fitted first: none left of its chats asks nothing)
+      let body = organize_fitted(self.organize_folders(ws), self.organize_chats(ws, include))
+      let chats = match base_codec::json_get(body, "chats") { Some(base_codec::Json::Arr(xs)) => xs; _ => [] }
+      if chats.length() == 0 {
+        return Some(protocol::CoreEvent::Ok(id, base_codec::json_obj([("newFolders", base_codec::json_arr([])), ("moves", base_codec::json_arr([]))]), None))
+      }
+      self.organize_ask_ws(ws, named, "POST", "/projects/organize-plan", body, fn(r : Result[(String, base_codec::Json), protocol::CoreError]) -> Unit {
+        match r { Ok((_, res)) => later(Ok(organize_plan_of(ws, res, chats))); Err(e) => later(Err(e)) }
+      })
+      None
+    }
+    "projects.organizeApply" => {
+      match base_codec::json_get(params, "moves") { Some(base_codec::Json::Arr(_)) => (); _ => return missing("moves") }
+      match base_codec::json_get(params, "newFolders") { None | Some(base_codec::Json::Arr(_)) => (); _ => return missing("moves") }
+      self.organize_apply(ws, params, later)
+      None
+    }
+    "project.delete" => {
+      let pname = match projects_text(params, "name") { Some(s) if s != "" => s; _ => return missing("name") }
+      let only_if_empty = base_codec::json_get(params, "onlyIfEmpty") is Some(base_codec::Json::Bool(true))
+      let kept = base_codec::json_obj([("ok", base_codec::json_bool(false)), ("notEmpty", base_codec::json_bool(true))])
+      // (`onlyIfEmpty`: only a folder no chat of the workspace is in, listed or archived: kept where one here is in it,
+      // or where the workspace has more than one station)
+      if only_if_empty && self.organize_folder_kept(ws, pname) { return Some(protocol::CoreEvent::Ok(id, kept, None)) }
+      // (`ifUpdatedAt`: let go of only as it was then, as a tidy made it, never one edited since by another device)
+      let as_of = match base_codec::json_get(params, "ifUpdatedAt") {
+        Some(base_codec::Json::Num(d, r)) if d == d && d - d == 0.0 => "&ifUpdatedAt=" + base_codec::json_stringify(base_codec::Json::Num(d, r))
+        _ => ""
+      }
+      let st = match self.projects_pick(ws, named) {
+        Ok(xs) if xs.length() > 0 => xs[0]
+        Ok(_) => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "offline", message: i18n::tr(self.lang, "core-misc.projects.noStation") }))
+        Err(e) => return Some(protocol::CoreEvent::Err(id, e))
+      }
+      // (then its station's to say)
+      if only_if_empty {
+        self.organize_ask_ws(ws, Some(st), "DELETE", "/projects/" + encode_uri_component(pname) + "?onlyIfEmpty=true" + as_of, base_codec::json_null(), fn(r : Result[(String, base_codec::Json), protocol::CoreError]) -> Unit {
+          match r {
+            Ok((at, res)) => {
+              let _ = self.organize_keep_folder(ws, pname, "", true)
+              self.folder_order_dropped(ws, pname)
+              self.fetch_projects_info(at)
+              later(Ok(res))
+            }
+            Err(e) if e.code == "project_not_empty" => later(Ok(kept))
+            Err(e) if e.code == "project_modified" => later(Ok(base_codec::json_obj([("ok", base_codec::json_bool(false)), ("notEmpty", base_codec::json_bool(false)), ("modified", base_codec::json_bool(true))])))
+            Err(e) => later(Err(e))
+          }
+        })
+        return None
+      }
+      // (its chats put back in none, then its prompt and name taken out of PROJECTS.jsonl)
+      self.projects_ask_k(st, "POST", "/projects/merge", base_codec::json_obj([("from", base_codec::json_str(pname)), ("to", base_codec::json_str(""))]), fn(merged : Result[base_codec::Json, (protocol::CoreError, Int, base_codec::Json)]) -> Unit {
+        match merged {
+          Err((e, _, said)) if !organize_unknown_project(said) => { later(Err(e)); return }
+          _ => ()
+        }
+        self.organize_ask_ws(ws, Some(st), "PUT", "/projects/info", base_codec::json_obj([("name", base_codec::json_str(pname)), ("delete", base_codec::json_bool(true))]), fn(r : Result[(String, base_codec::Json), protocol::CoreError]) -> Unit {
+          match r {
+            Ok((at, res)) => {
+              let _ = self.organize_keep_folder(ws, pname, "", true)
+              self.folder_order_dropped(ws, pname)
+              self.fetch_projects_info(at)
+              later(Ok(res))
+            }
+            Err(e) => later(Err(e))
+          }
+        })
+      })
+      None
+    }
+    _ => Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "unknown_call", message: name }))
+  }
+}
+
+/// A merge refused for a folder no chat is in (`station.refused.project.unknown`, by its code): taken out all the same.
+fn organize_unknown_project(said : base_codec::Json) -> Bool {
+  match valid_error_code(said) {
+    Some(c) => organize_str(c, "key") == "station.refused.project.unknown"
+    None => false
+  }
+}
+
+/// `project.delete` `onlyIfEmpty` kept here: the workspace has more than one station, none of which speaks for the
+/// others' chats, or a chat of its station is in folder `name` (listed or archived: store's `folder_used`).
+fn ClientCore::organize_folder_kept(self : ClientCore, ws : String, name : String) -> Bool {
+  let stations : Array[String] = []
+  for st in self.choose_ws_stations(ws) {
+    let id = organize_str(st, "id")
+    let mode = organize_str(st, "mode")
+    if id != "" && mode != "tasks" && mode != "rig" { stations.push(ws + "/" + id) }
+  }
+  if stations.length() > 1 { return true }
+  match store::folder_used(self.db, stations, name) {
+    sql::SqlResult::Ok(used) => used
+    // (what is kept here that cannot be read is never read as none)
+    sql::SqlResult::Err(_) => true
+  }
+}

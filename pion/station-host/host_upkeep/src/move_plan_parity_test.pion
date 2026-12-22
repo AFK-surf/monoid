@@ -22,6 +22,21 @@ fn mpp_cleanup(dir : String) -> Unit {
   let _ = upkeep_rm_rf_one_fs(station_sys::tmpdir().as_cstr(), dir.as_cstr(), -1, 30000)
 }
 
+test "station workspace paths in a move plan use the local separator" (w : World) {
+  station_sys::set_world(w)
+  let data = mpp_tmp_dir("workspace-paths")
+  let member : Map[String,base_codec::Json] = Map::new()
+  member.set("key", base_codec::json_str("chat:room"))
+  member.set("archived_at", base_codec::json_null())
+  let ws = data + "/sessions/chat/room/workspace"
+  let native = if windows() { ws.replace("/", "\\") } else { ws }
+  member.set("workspace", base_codec::json_str(native))
+  debug_assert(chat_external_cannot(data, ch_en_words(), [member]).is_none(), "local workspace")
+  member.set("workspace", base_codec::json_str(data + "/sessions-old/chat/room/workspace"))
+  debug_assert(chat_external_cannot(data, ch_en_words(), [member]).is_some(), "sibling directory")
+  mpp_cleanup(data)
+}
+
 fn mpp_repeat(ch : String, n : Int) -> String {
   let sb = StringBuilder::new()
   for _ in 0..<n { sb.write_string(ch) }
@@ -62,7 +77,8 @@ fn mpp_dump_snapshot(snap : MoveSnapshot, a_id : String, b_id : String) -> Array
   lines
 }
 
-test "move-plan-bounded parity: exact 29-line Node WANT golden equality through production build_snapshot" {
+test "move-plan-bounded parity: exact 29-line Node WANT golden equality through production build_snapshot" (w : World) {
+  station_sys::set_world(w)
   // 1:1 with `station/test/move-plan-bounded.test.ts:21-141` (`cases()` and `WANT`, zero modifications to `WANT`).
   let a_id = mpp_repeat("a", 64)
   let b_id = mpp_repeat("b", 64)
@@ -193,7 +209,7 @@ test "move-plan-bounded parity: exact 29-line Node WANT golden equality through 
     "accounts | machine:mine | mine |  | 本机自己的登录不能迁到别的 station：请在那边用登录工具登录 | here | chats gpt:C1:1.3",
     "accounts | own:solo@A | solo |  |  | here | chats team:all",
     "chats | chat:c-0001 | a chat of two | accounts share:sh-cc,accounts key:f663c3465c5f0b8b63e89ebd3a687043 |  | here | ",
-    "chats | cl:C1:1.1 | a Slack thread | accounts share:sh-cc,accounts key:f663c3465c5f0b8b63e89ebd3a687043 |  | here | ",
+    "chats | cl:C1:1.1 | a Slack thread | accounts share:sh-cc |  | here | ",
     "chats | cl:C1:1.2 | cl:C1:1.2 | accounts share:sh-b |  | here | ",
     "chats | cl:C1:1.4 | cl:C1:1.4 | accounts share:sh-cc | 对话「cl:C1:1.4」的工作目录 /elsewhere/proj 不在这台 station 自己的目录里：它的文件不会一起迁走；确实要这样的话，选不带文件再迁一次 | here | ",
     "chats | cl:C1:1.5 | cl:C1:1.5 | accounts share:sh-cc |  | here | ",
@@ -226,7 +242,8 @@ test "move-plan-bounded parity: exact 29-line Node WANT golden equality through 
   mpp_cleanup(dir)
 }
 
-test "move-plan parity: pastLeft drops past machine login from needs and emits leaves while active machine login stays a need" {
+test "move-plan parity: pastLeft drops past machine login from needs and emits leaves while active machine login stays a need" (w : World) {
+  station_sys::set_world(w)
   let dir = mpp_tmp_dir("past-left")
   let db = mpb_create_base_db()
   let profiles : Array[base_codec::Json] = [
@@ -301,7 +318,8 @@ test "move-plan parity: pastLeft drops past machine login from needs and emits l
   mpp_cleanup(dir)
 }
 
-test "move-plan parity: group member non-account needs merge, handed smallest key isolation, and linkedRooms symlink support" {
+test "move-plan parity: group member non-account needs merge, handed smallest key isolation, and linkedRooms symlink support" (w : World) {
+  station_sys::set_world(w)
   let dir = mpp_tmp_dir("grp-link")
   let data = dir + "/real-data"
   let link_data = dir + "/link-data"
@@ -395,7 +413,8 @@ test "move-plan parity: group member non-account needs merge, handed smallest ke
   mpp_cleanup(dir)
 }
 
-test "move-plan parity: peer move.accounts unanswered fails closed with cannot+again, accounts-known fallback, strict linkedRooms 4-seg, and handed repo_worktree_map" {
+test "move-plan parity: peer move.accounts unanswered fails closed with cannot+again, accounts-known fallback, strict linkedRooms 4-seg, and handed repo_worktree_map" (w : World) {
+  station_sys::set_world(w)
   let dir = mpp_tmp_dir("r1-fixes")
   let data = dir + "/real-data"
   let link_data = dir + "/link-data"

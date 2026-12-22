@@ -10,6 +10,7 @@ import "sql_db"
 import "station_jobs"
 import "station_store"
 import "station_sys"
+import "host_shim"
 
 fn d2_eqp_text(db : sql_db::Db, sql : String, args : Array[base_codec::Json]) -> String {
   let rows = match db.all("EXPLAIN QUERY PLAN " + sql, args) {
@@ -175,7 +176,8 @@ test "domain2(profile-hours-bounded): vm_steps invariance old=100 vs 1000 across
   db2.close()
 }
 
-test "domain2(profile-quota-hours): pace_spend_scopes, spend weight, and real keep_usage_at 193-hour retention + no-window skip" {
+test "domain2(profile-quota-hours): pace_spend_scopes, spend weight, and real keep_usage_at 193-hour retention + no-window skip" (w : World) {
+  host_shim::set_world(w)
   // Spend weights (opus=20, fast=40, unknown=6.1).
   debug_assert(pace_spend_weight(None, "claude-opus-5-5", 0L, 0L, 1000000L, 0L, 0L, 0L) == 20.0, "opus output 1M == 20")
   debug_assert(pace_spend_weight(None, "claude-opus-5-5", 1L, 0L, 1000000L, 0L, 0L, 0L) == 40.0, "opus fast output 1M == 40")
@@ -224,6 +226,8 @@ test "domain2(profile-quota-hours): pace_spend_scopes, spend weight, and real ke
     turn: "t-pqh",
     thread_id: 1L,
     trigger_ts: "", opening: false,
+    direct_ack: 0,
+    compact: false,
   })
   let tokens = TokenQuotas::new()
   let tok_fn = fn(id : String) -> Option[String] { if id == "cc" { Some(tok_cc) } else { None } }
@@ -352,7 +356,8 @@ test "domain2(outflow-index): zero-usage-read install/step batches of 2 and prod
   debug_assert(seek_vms[1] < 200 && seek_vms[1] <= seek_vms[0] + 60, "5000 tied rows cursor seek bounded: 50=" + seek_vms[0].to_string() + " 5000=" + seek_vms[1].to_string())
 }
 
-test "domain2(stats-reads): usage fields, outflow_chats attention/pagination/no-unread/no-pending/no-scan, thread_people PK plans, and outflow_messages" {
+test "domain2(stats-reads): usage fields, outflow_chats attention/pagination/no-unread/no-pending/no-scan, thread_people PK plans, and outflow_messages" (w : World) {
+  host_shim::set_world(w)
   let root = lrm_tmp_dir("d2-stats-reads")
   debug_assert(host_native::acquire_shell(root), "acquire_shell")
   debug_assert(station_sys::write_file_atomic(root + "/config.json", "{\"connects\":[{\"id\":\"fs\",\"kind\":\"feishu\",\"feishu\":{}}]}".to_bytes()), "write config.json")
@@ -389,7 +394,7 @@ test "domain2(stats-reads): usage fields, outflow_chats attention/pagination/no-
 
   let client = builders_core::ShellClient::new()
   let state = readops_core::ReaderState::new(client, "/")
-  // 1. outflow_usage: all 14 keys, cost > 0, Feishu people, other-ws isolation, 31-day cap.
+  // 1. outflow_usage: all 14 keys, cost > 0, Feishu people, other-ws isolation, 32-day cap.
   let u_home = match readops_usage::outflow_usage(db, state, root, base_codec::json_obj([
     ("args", base_codec::json_obj([("lang", base_codec::json_str("en")), ("from", base_codec::json_num(86400000.0)), ("to", base_codec::json_num(172800000.0)), ("tz", base_codec::json_int(0))])),
   ])) { Ok(j) => j; Err(e) => panic(readops_core::read_error_message(e)) }
@@ -406,7 +411,7 @@ test "domain2(stats-reads): usage fields, outflow_chats attention/pagination/no-
   let u_other = match readops_usage::outflow_usage(db, state, root, base_codec::json_obj([
     ("args", base_codec::json_obj([("lang", base_codec::json_str("en")), ("from", base_codec::json_num(0.0)), ("to", base_codec::json_num(31536000000.0)), ("tz", base_codec::json_int(0)), ("ws", base_codec::json_obj([("workspace", base_codec::json_str("other-ws")), ("home", base_codec::json_bool(false))]))])),
   ])) { Ok(j) => j; Err(e) => panic(readops_core::read_error_message(e)) }
-  debug_assert(base_codec::json_eq(prop(u_other, "to"), base_codec::json_num(2678400000.0)), "31-day span cap")
+  debug_assert(base_codec::json_eq(prop(u_other, "to"), base_codec::json_num(2764800000.0)), "32-day span cap")
   let u_other_rows = match prop(u_other, "rows") { Arr(xs) => xs; _ => panic("other rows") }
   debug_assert(u_other_rows.length() == 1 && field(u_other_rows[0], "person") == "bob@x", "other-ws isolated")
 
@@ -543,7 +548,8 @@ test "domain2(stats-reads): usage fields, outflow_chats attention/pagination/no-
   lrm_rm_dir(root)
 }
 
-test "parity(stats-reads): peerRead outflow.read overrides forged ws, serves outflowChats/outflowUsage, rejects unknown op & missing ws" {
+test "parity(stats-reads): peerRead outflow.read overrides forged ws, serves outflowChats/outflowUsage, rejects unknown op & missing ws" (w : World) {
+  host_shim::set_world(w)
   let root = lrm_tmp_dir("p-stats-peer-read")
   debug_assert(host_native::acquire_shell(root), "acquire_shell")
   debug_assert(station_sys::mkdir_p(root + "/mesh"), "mkdir mesh")

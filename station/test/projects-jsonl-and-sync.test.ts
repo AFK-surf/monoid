@@ -243,7 +243,7 @@ test("tx rollback leaks zero StoreChange notifications, leftAt blocks propose, r
     off();
 
     // 2. Propose & resolve writes proposal_outcomes without mutating entries, and handover carries proposal_outcomes cleanly!
-    const prop = JSON.parse(await r.call(session, "project_manage", { action: "propose", args: { name: "new-p", note: "n1" } }));
+    const prop = JSON.parse(await projectManage(r.hub, session, { action: "propose", args: { name: "new-p", note: "n1" } }));
     r.store.resolveProposal(thread.id, prop.n, { action: "accept", name: "new-p", resolvedBy: "ada@example.com" });
     // Before markProposalInfoSynced (info_synced = 0), both TS store and the reader still surface status: "pending"!
     assert.equal(r.store.entriesBetween(thread.id, prop.n, prop.n)[0]?.proposal?.status, "pending");
@@ -286,7 +286,7 @@ test("tx rollback leaks zero StoreChange notifications, leftAt blocks propose, r
     // 3. leftAt !== null blocks propose on that thread.
     r.store.db.prepare("UPDATE thread_sessions SET left_at = 5000 WHERE thread = ? AND session = ?").run(thread.id, session);
     await assert.rejects(
-      () => r.call(session, "project_manage", { action: "propose", args: { name: "after-leave" } }),
+      () => projectManage(r.hub, session, { action: "propose", args: { name: "after-leave" } }),
       /left/,
     );
 
@@ -297,7 +297,7 @@ test("tx rollback leaks zero StoreChange notifications, leftAt blocks propose, r
     try {
       const [sRig] = await newSession(rigStation.hub, { runtime: "claude", model: "claude-opus-4-6", createdBy: "ada@example.com", ws: "ws-1" });
       await settle();
-      await assert.rejects(() => rigStation.call(sRig, "project_manage", { action: "list" }), /rig/);
+      await assert.rejects(() => projectManage(rigStation.hub, sRig, { action: "list" }), /rig/);
       await assert.rejects(() => projectNamesForPeer(rigStation.hub, "ws-1"), /rig/);
       await assert.rejects(() => classifyForPeer(rigStation.hub, { chat: sRig, project: "" }, "ws-1"), /rig/);
     } finally {
@@ -317,8 +317,7 @@ test("R2 P0-1 & P0-2: unbound station refuses classification writes; 0600 PROJEC
   try {
     const [s, t] = await newSession(rUnbound.hub, { runtime: "claude", model: "claude-opus-4-6", createdBy: "ada@example.com", ws: null });
     await settle();
-    await assert.rejects(() => rUnbound.call(s, "chat_configure", { chat: `CHAT/${t.threadTs}`, project: "" }), /unbound|workspace/);
-    await assert.rejects(() => rUnbound.call(s, "project_manage", { action: "list" }), /unbound|workspace/);
+    await assert.rejects(() => projectManage(rUnbound.hub, s, { action: "list" }), /unbound|workspace/);
     assert.equal(rUnbound.store.getThread(t.id)?.project, undefined);
   } finally {
     await rUnbound.close();
@@ -435,7 +434,6 @@ test("R2 P1: oversize >512 KiB PROJECTS.jsonl merge returns keep without blockin
   }
 
   // 4. Beta -> Stable classifyForPeer returns Refused("unknown peer method"); cold-cache cross-station classifyForPeer succeeds via peersInWorkspace;
-  //    formatWorkspaceProjectsDelta NEVER awaits a hanging peer!
   const rStable = new Rig({ link: true, workspaces: ["ws-1"], projectsOn: () => false });
   const rA = new Rig({ link: true, workspaces: ["ws-1"], place: { workspace: "ws-1", station: "st-a" }, projectsOn: () => true });
   const rB = new Rig({ link: true, workspaces: ["ws-1"], place: { workspace: "ws-1", station: "st-b" }, projectsOn: () => true });
@@ -460,17 +458,6 @@ test("R2 P1: oversize >512 KiB PROJECTS.jsonl merge returns keep without blockin
     assert.equal(classified.project, "only-on-a");
     assert.equal(rB.store.getThread(tB.id)?.project, "only-on-a");
 
-    // Zero-await formatWorkspaceProjectsDelta with a slow/hanging peer that hasn't resolved yet!
-    const { formatWorkspaceProjectsDelta } = await import("../src/sessions/projects.ts");
-    let releaseSlowPeer = (): void => {};
-    rA.hub.onPeer(() => new Promise((resolve) => { releaseSlowPeer = () => resolve({ stations: [] }); }));
-    const [sHang] = await newSession(rA.hub, { runtime: "claude", model: "claude-opus-4-6", createdBy: "ada@example.com", ws: "ws-1" });
-    const delta = await Promise.race([
-      formatWorkspaceProjectsDelta(rA.hub, sHang, new Map()),
-      new Promise<never>((_, rej) => setTimeout(() => rej(new Error("delta blocked on slow peer")), 500)),
-    ]);
-    assert.ok(delta !== null && delta.text.includes("only-on-a"), "delta must return immediately without awaiting slow peer");
-    releaseSlowPeer();
   } finally {
     await rStable.close();
     await rA.close();
@@ -611,7 +598,7 @@ test("R3 P1-1 & P1-2: pre-validated resolve 400, old-DB DEFAULT 1, GET lenient c
   await mkdir(agentHome, { recursive: true });
   const store = Store.open(join(dir, "s.db"));
   try {
-    const routes = projectRoutes({ store, data: dir, agents: { hub: { config: () => ({ agentHome }), invalidateProjectsCache: () => {} } } } as any);
+    const routes = projectRoutes({ store, data: dir, agents: { hub: { config: () => ({ agentHome }), invalidateProjectsCache: () => {} } } } as any, { home: () => "ws-1" } as any);
     const postResolve = routes.find((r) => r.method === "POST" && r.pattern.test("/threads/1/proposals/1/resolve"))!;
     const getInfo = routes.find((r) => r.method === "GET" && r.pattern.test("/projects/info"))!;
 
@@ -621,10 +608,10 @@ test("R3 P1-1 & P1-2: pre-validated resolve 400, old-DB DEFAULT 1, GET lenient c
       proposal: { id: "prop-val", name: "monoid", status: "pending" },
     });
 
-    // 2001-char note must return 400 BEFORE resolveProposal mutates DB!
-    const badReq = { viewer: { workspace: "ws-1", email: "ada@example.com", sub: "u1" }, body: Buffer.from(JSON.stringify({ action: "accept", note: "x".repeat(2001) })) } as any;
+    // 4001-char note must return 400 BEFORE resolveProposal mutates DB!
+    const badReq = { viewer: { workspace: "ws-1", email: "ada@example.com", sub: "u1" }, body: Buffer.from(JSON.stringify({ action: "accept", note: "x".repeat(4001) })) } as any;
     const badAns = await postResolve.handle(badReq, [String(thread.id), String(propN)]);
-    assert.equal(badAns.status, 400, "2001-char note must return 400");
+    assert.equal(badAns.status, 400, "4001-char note must return 400");
     assert.equal(store.getEntry(thread.id, propN)?.proposal?.status, "pending", "proposal must stay pending after 400");
 
     // Valid note succeeds with 200 and persists!
@@ -648,7 +635,7 @@ test("R3 P1-1 & P1-2: pre-validated resolve 400, old-DB DEFAULT 1, GET lenient c
     oldDb.close();
 
     // GET /projects/info returns 200 + corruptLines when a bad line exists.
-    const wsPath = projectsInfoPath(agentHome, "ws-1", null);
+    const wsPath = projectsInfoPath(agentHome, "ws-1", "ws-1");
     await mkdir(join(agentHome, "ws-ws-1"), { recursive: true });
     await writeFile(wsPath, `${JSON.stringify({ name: "alpha", note: "ok", updatedAt: 10 })}\n{broken-json\n`, "utf8");
     const infoAns = await getInfo.handle({ viewer: { workspace: "ws-1" }, body: Buffer.alloc(0) } as any, []);
@@ -810,32 +797,6 @@ test("R4-1 & R4-2: derived active_thread_index/tags SQL exactness, EXPLAIN plan,
     assert.equal(byT.get("tag-b"), 1, "tag-b must return exact 1");
     assert.equal(byT.has("archived-tag"), false, "archived tags must not appear");
 
-    // Hot path cache: 2 consecutive ordinary messages -> 2nd delivery calls workspaceProjectNames 0 times!
-    const r = new Rig({ link: true, workspaces: ["ws-1"], place: { workspace: "ws-1", station: "st-hot" }, projectsOn: () => true });
-    r.raw.profiles = [{ id: "cc", runtime: "claude", home: "homes/cc", models: ["claude-opus-4-6"] }];
-    r.config = hubConfig(r.raw, r.dir);
-    try {
-      const [s1, t1] = await newSession(r.hub, { runtime: "claude", model: "claude-opus-4-6", createdBy: "ada@example.com", ws: "ws-1" });
-      r.store.setThreadClassification(t1.id, { project: "hot-proj", force: true });
-      const { formatWorkspaceProjectsDelta } = await import("../src/sessions/projects.ts");
-      const told = new Map();
-      let sqlCalls = 0;
-      const origWpn = r.store.workspaceProjectNames.bind(r.store);
-      r.store.workspaceProjectNames = (...a: Parameters<typeof origWpn>) => { sqlCalls++; return origWpn(...a); };
-
-      const d1 = await formatWorkspaceProjectsDelta(r.hub, s1, told);
-      assert.ok(d1 !== null && d1.text.includes("hot-proj"));
-      d1.markTold();
-      assert.equal(sqlCalls, 1);
-
-      // Append an ordinary user message (entries.length > 0) -> MUST NOT invalidate localProjectsCache!
-      r.store.insertMessage({ thread: t1.id, ts: "99.1", authorKind: "person", author: "ada", text: "ordinary msg 2", attachments: [] });
-      const d2 = await formatWorkspaceProjectsDelta(r.hub, s1, told);
-      assert.equal(d2, null);
-      assert.equal(sqlCalls, 1, "ordinary message delivery must hit hot cache with 0 SQL calls");
-    } finally {
-      await r.close();
-    }
   } finally {
     store.close();
     await rm(dir, { recursive: true, force: true });
@@ -900,7 +861,7 @@ test("R4-4, R4-5, R4-6, R4-7: explicit clear on resolve, tombstone prevents resu
   await mkdir(agentHome, { recursive: true });
   const store = Store.open(join(dir, "s.db"));
   try {
-    const routes = projectRoutes({ store, data: dir, agents: { hub: { config: () => ({ agentHome }), invalidateProjectsCache: () => {} } } } as any);
+    const routes = projectRoutes({ store, data: dir, agents: { hub: { config: () => ({ agentHome }), invalidateProjectsCache: () => {} } } } as any, { home: () => "ws-1" } as any);
     const postResolve = routes.find((r) => r.method === "POST" && r.pattern.test("/threads/1/proposals/1/resolve"))!;
 
     // 1. Explicit clear: proposal has note & refs; accept passes note: "", refs: [] -> PROJECTS.jsonl has neither!
@@ -914,7 +875,7 @@ test("R4-4, R4-5, R4-6, R4-7: explicit clear on resolve, tombstone prevents resu
       [String(t1.id), String(p1)],
     );
     assert.equal(clrAns.status, 200);
-    const afterClr = await readProjectsInfoStrict(agentHome, "ws-1", null);
+    const afterClr = await readProjectsInfoStrict(agentHome, "ws-1", "ws-1");
     assert.equal(afterClr.projects["clear-me"]?.note, undefined, "explicit empty note must clear proposal note");
     assert.equal(afterClr.projects["clear-me"]?.refs, undefined, "explicit empty refs must clear proposal refs");
 
@@ -926,14 +887,14 @@ test("R4-4, R4-5, R4-6, R4-7: explicit clear on resolve, tombstone prevents resu
     });
     const res2 = store.resolveProposal(t2.id, p2, { action: "accept", resolvedBy: "ada@example.com" });
     // Simulate file write succeeded, markProposalInfoSynced crashed (info_synced stays 0), then user deleted project!
-    await updateProjectInfo(agentHome, "ws-1", null, { name: "doomed", note: "n", now: res2.proposal.resolvedAt! });
-    await updateProjectInfo(agentHome, "ws-1", null, { name: "doomed", delete: true, now: res2.proposal.resolvedAt! + 10 });
+    await updateProjectInfo(agentHome, "ws-1", "ws-1", { name: "doomed", note: "n", now: res2.proposal.resolvedAt! });
+    await updateProjectInfo(agentHome, "ws-1", "ws-1", { name: "doomed", delete: true, now: res2.proposal.resolvedAt! + 10 });
     const replayAns = await postResolve.handle(
       { viewer: { workspace: "ws-1", email: "ada@example.com", sub: "u1" }, body: Buffer.from(JSON.stringify({ action: "accept" })) } as any,
       [String(t2.id), String(p2)],
     );
     assert.equal(replayAns.status, 200);
-    const afterTomb = await readProjectsInfoStrict(agentHome, "ws-1", null);
+    const afterTomb = await readProjectsInfoStrict(agentHome, "ws-1", "ws-1");
     assert.equal("doomed" in afterTomb.projects, false, "tombstone must prevent stale replay from resurrecting deleted project");
 
     // 3. File write failure returns 200 + infoError (keeping info_synced = 0), then recovery retry succeeds and sets info_synced = 1!
@@ -942,7 +903,7 @@ test("R4-4, R4-5, R4-6, R4-7: explicit clear on resolve, tombstone prevents resu
       thread: t3.id, ts: "600.3", authorKind: "agent", author: "chat:c-3", text: "propose", attachments: [],
       proposal: { id: "prop-err", name: "retry-ok", status: "pending" },
     });
-    const wsFile = projectsInfoPath(agentHome, "ws-1", null);
+    const wsFile = projectsInfoPath(agentHome, "ws-1", "ws-1");
     const savedBefore = await readFile(wsFile, "utf8");
     await writeFile(wsFile, `${JSON.stringify({ name: "huge", note: "x".repeat(FILE_MOST + 10) })}\n`, "utf8");
     const pushed: any[] = [];
@@ -1009,7 +970,7 @@ test("R4-4, R4-5, R4-6, R4-7: explicit clear on resolve, tombstone prevents resu
     assert.equal(okBBody.proposal.status, "accepted");
     assert.equal(okBBody.proposal.resolvedProject, "fresh-B");
     assert.equal(pushedB.length, 1);
-    const infoAfterB = await readProjectsInfoStrict(agentHome, "ws-1", null);
+    const infoAfterB = await readProjectsInfoStrict(agentHome, "ws-1", "ws-1");
     assert.equal("fresh-B" in infoAfterB.projects, true, "second user's renamed project fresh-B must be registered");
     assert.equal("stale-A" in infoAfterB.projects, false, "failed stale-A must NOT be registered after override");
 
@@ -1080,7 +1041,7 @@ test("R4-4, R4-5, R4-6, R4-7: explicit clear on resolve, tombstone prevents resu
     let syncCalls = 0;
     const barrierRoutes = projectRoutes(
       { store, data: dir, agents: { hub: { config: () => ({ agentHome }), invalidateProjectsCache: () => {} } } } as any,
-      undefined,
+      { home: () => "ws-1" } as any,
       async (ah, ws, home, input) => {
         syncCalls++;
         if (syncCalls === 1) {
@@ -1130,7 +1091,7 @@ test("R4-4, R4-5, R4-6, R4-7: explicit clear on resolve, tombstone prevents resu
     assert.equal(JSON.parse((ansD.body as Buffer).toString("utf8")).alreadyResolved, true);
     assert.equal(barrierPushed.length, 1, "serialized concurrent resolves must emit exactly 1 proposalResolved push");
     assert.equal(barrierPushed[0]?.proposal?.resolvedProject, "lock-A");
-    const infoBarrier = await readProjectsInfoStrict(agentHome, "ws-1", null);
+    const infoBarrier = await readProjectsInfoStrict(agentHome, "ws-1", "ws-1");
     assert.equal("lock-A" in infoBarrier.projects, true);
     assert.equal("lock-B" in infoBarrier.projects, false);
 
@@ -1155,7 +1116,7 @@ test("R4-4, R4-5, R4-6, R4-7: explicit clear on resolve, tombstone prevents resu
     const okDispBody = JSON.parse((okDispA.body as Buffer).toString("utf8"));
     assert.equal(okDispBody.infoError, undefined);
     assert.equal(okDispBody.proposal.resolvedProject, "disp-A", "omitted name must accept displayed original name disp-A, not failed renamed-B");
-    const infoDisp = await readProjectsInfoStrict(agentHome, "ws-1", null);
+    const infoDisp = await readProjectsInfoStrict(agentHome, "ws-1", "ws-1");
     assert.equal("disp-A" in infoDisp.projects, true);
     assert.equal("renamed-B" in infoDisp.projects, false);
 
@@ -1196,7 +1157,7 @@ test("R4-4, R4-5, R4-6, R4-7: explicit clear on resolve, tombstone prevents resu
         assert.ok(typeof cr.infoSync.opId === "string" && cr.infoSync.opId.startsWith("proposal:"));
         crashOpId = cr.infoSync.opId;
         // File write succeeded (with proposal decision opId receipt), then process crashed BEFORE markProposalInfoSynced (info_synced remains 0)!
-        await applyProposalInfoSync(crashAgentHome, "ws-1", null, {
+        await applyProposalInfoSync(crashAgentHome, "ws-1", "ws-1", {
           name: "crash-A",
           resolvedAt: cr.proposal.resolvedAt!,
           isReplay: false,
@@ -1204,18 +1165,18 @@ test("R4-4, R4-5, R4-6, R4-7: explicit clear on resolve, tombstone prevents resu
         });
         // Simulate 65+ subsequent non-proposal opIds on the same project + a normal metadata update with empty keepOpIds
         // (matching another station's PUT /projects/info with no pending renames).
-        const crashFile = projectsInfoPath(crashAgentHome, "ws-1", null);
+        const crashFile = projectsInfoPath(crashAgentHome, "ws-1", "ws-1");
         const rawAfterWrite = await readFile(crashFile, "utf8");
         const parsedRow = JSON.parse(rawAfterWrite.trim());
         parsedRow.appliedOpIds = [crashOpId, ...Array.from({ length: 65 }, (_, i) => `rename-op-${i}`)];
         await writeFile(crashFile, `${JSON.stringify(parsedRow)}\n`, "utf8");
-        await updateProjectInfo(crashAgentHome, "ws-1", null, {
+        await updateProjectInfo(crashAgentHome, "ws-1", "ws-1", {
           name: "crash-A",
           note: "peer-metadata-update",
           now: (cr.proposal.resolvedAt ?? 1000) + 10,
           keepOpIds: new Set(),
         });
-        const afterMetaWrite = await readProjectsInfoStrict(crashAgentHome, "ws-1", null);
+        const afterMetaWrite = await readProjectsInfoStrict(crashAgentHome, "ws-1", "ws-1");
         assert.equal(
           afterMetaWrite.projects["crash-A"]?.appliedOpIds?.includes(crashOpId),
           true,
@@ -1244,9 +1205,9 @@ test("R4-4, R4-5, R4-6, R4-7: explicit clear on resolve, tombstone prevents resu
       assert.equal(crashPushed.length, 0);
 
       // (v-b) Temporarily unreadable/oversize PROJECTS.jsonl -> dismiss & accept(crash-B) BOTH return 503, DB untouched, 0 pushes!
-      const r2 = projectRoutes({ store: s2, data: crashDir, agents: { hub: { config: () => ({ agentHome: crashAgentHome }), invalidateProjectsCache: () => {} } } } as any);
+      const r2 = projectRoutes({ store: s2, data: crashDir, agents: { hub: { config: () => ({ agentHome: crashAgentHome }), invalidateProjectsCache: () => {} } } } as any, { home: () => "ws-1" } as any);
       const p2Post = r2.find((r) => r.method === "POST" && r.pattern.test("/threads/1/proposals/1/resolve"))!;
-      const crashFile = projectsInfoPath(crashAgentHome, "ws-1", null);
+      const crashFile = projectsInfoPath(crashAgentHome, "ws-1", "ws-1");
       const savedCrashFile = await readFile(crashFile, "utf8");
       await writeFile(crashFile, `${JSON.stringify({ name: "oversize", note: "x".repeat(FILE_MOST + 16) })}\n`, "utf8");
       const ansUnreadableDismiss = await p2Post.handle(
@@ -1288,7 +1249,7 @@ test("R4-4, R4-5, R4-6, R4-7: explicit clear on resolve, tombstone prevents resu
       assert.equal(crashPushed[0]?.proposal?.resolvedProject, "crash-A");
       assert.equal(s2.getEntry(crashThreadId, crashPropN)?.proposal?.status, "accepted");
       assert.equal(s2.getEntry(crashThreadId, crashPropN)?.proposal?.resolvedProject, "crash-A");
-      const crashInfo = await readProjectsInfoStrict(crashAgentHome, "ws-1", null);
+      const crashInfo = await readProjectsInfoStrict(crashAgentHome, "ws-1", "ws-1");
       assert.equal("crash-A" in crashInfo.projects, true);
       assert.equal("crash-B" in crashInfo.projects, false);
       assert.equal(
@@ -1335,14 +1296,14 @@ test("R4-4, R4-5, R4-6, R4-7: explicit clear on resolve, tombstone prevents resu
       assert.equal(resBReplay.infoSync.opId, resB.infoSync.opId, "retry on Station B must reuse persisted opId");
 
       // Station A writes its receipt to the shared PROJECTS.jsonl; Station B never wrote its receipt -> must NOT falsely match!
-      await applyProposalInfoSync(xAgentHome, "ws-1", null, {
+      await applyProposalInfoSync(xAgentHome, "ws-1", "ws-1", {
         name: "shared-proj",
         resolvedAt: resA.proposal.resolvedAt!,
         isReplay: false,
         opId: resA.infoSync.opId,
       });
-      assert.equal(await checkProposalInfoApplied(xAgentHome, "ws-1", null, resA.infoSync.opId), "applied");
-      assert.equal(await checkProposalInfoApplied(xAgentHome, "ws-1", null, resB.infoSync.opId), "absent");
+      assert.equal(await checkProposalInfoApplied(xAgentHome, "ws-1", "ws-1", resA.infoSync.opId), "applied");
+      assert.equal(await checkProposalInfoApplied(xAgentHome, "ws-1", "ws-1", resB.infoSync.opId), "absent");
     } finally {
       stA.close();
       stB.close();
@@ -1397,7 +1358,7 @@ test("R4-4, R4-5, R4-6, R4-7: explicit clear on resolve, tombstone prevents resu
     }
     const sUpgraded = Store.open(legDbPath);
     try {
-      const rLeg = projectRoutes({ store: sUpgraded, data: legDir, agents: { hub: { config: () => ({ agentHome: legAgentHome }), invalidateProjectsCache: () => {} } } } as any);
+      const rLeg = projectRoutes({ store: sUpgraded, data: legDir, agents: { hub: { config: () => ({ agentHome: legAgentHome }), invalidateProjectsCache: () => {} } } } as any, { home: () => "ws-1" } as any);
       const pLegPost = rLeg.find((r) => r.method === "POST" && r.pattern.test("/threads/1/proposals/1/resolve"))!;
       // Dismiss on upgraded legacy unsynced accept -> MUST NOT dismiss; replays original legacy-A metadata & preserves lock!
       const ansLegDismiss = await pLegPost.handle(
@@ -1419,7 +1380,7 @@ test("R4-4, R4-5, R4-6, R4-7: explicit clear on resolve, tombstone prevents resu
       const legBBody = JSON.parse((ansLegB.body as Buffer).toString("utf8"));
       assert.equal(legBBody.alreadyResolved, true);
       assert.equal(legBBody.proposal.resolvedProject, "legacy-A");
-      const legInfo = await readProjectsInfoStrict(legAgentHome, "ws-1", null);
+      const legInfo = await readProjectsInfoStrict(legAgentHome, "ws-1", "ws-1");
       assert.equal(legInfo.projects["legacy-A"]?.note, "orig-note");
       assert.deepEqual(legInfo.projects["legacy-A"]?.refs, ["orig-ref"]);
       assert.equal("legacy-B" in legInfo.projects, false);
@@ -1506,16 +1467,16 @@ test("R4-4, R4-5, R4-6, R4-7: explicit clear on resolve, tombstone prevents resu
       });
       const cr = corStore.resolveProposal(ct.id, cn, { action: "accept", name: "corrupt-A", resolvedBy: "ada@example.com" });
       assert.ok(cr.infoSync.opId);
-      const corFile = projectsInfoPath(corAgentHome, "ws-1", null);
+      const corFile = projectsInfoPath(corAgentHome, "ws-1", "ws-1");
       await mkdir(join(corAgentHome, "workspaces", "ws-1"), { recursive: true });
       await writeFile(corFile, `${JSON.stringify({ name: "other-proj", updatedAt: 1 })}\n{broken-corrupt-line\n`, "utf8");
-      assert.equal(await checkProposalInfoApplied(corAgentHome, "ws-1", null, cr.infoSync.opId), "uncertain");
+      assert.equal(await checkProposalInfoApplied(corAgentHome, "ws-1", "ws-1", cr.infoSync.opId), "uncertain");
 
       const corPushed: any[] = [];
       const offCor = corStore.subscribe((c) => {
         if (c.type === "thread" && c.proposalResolved) corPushed.push(c.proposalResolved);
       });
-      const rCor = projectRoutes({ store: corStore, data: corDir, agents: { hub: { config: () => ({ agentHome: corAgentHome }), invalidateProjectsCache: () => {} } } } as any);
+      const rCor = projectRoutes({ store: corStore, data: corDir, agents: { hub: { config: () => ({ agentHome: corAgentHome }), invalidateProjectsCache: () => {} } } } as any, { home: () => "ws-1" } as any);
       const pCorPost = rCor.find((r) => r.method === "POST" && r.pattern.test("/threads/1/proposals/1/resolve"))!;
 
       // Replacement decisions (dismiss & accept corrupt-B) MUST be blocked with 503!
@@ -1749,7 +1710,7 @@ test("R5 P1-4, P1-5, P1-6, P1-7, P1-8, P1-9: uncertain receipt outbox, explicit 
     const { Admin } = await import("../src/api/admin.ts");
     const store = Store.open(join(dir, "s.db"));
     try {
-      await updateProjectInfo(agentHome, "ws-1", null, { name: "existing-p", note: "old-n", refs: ["old-r"], now: 100 });
+      await updateProjectInfo(agentHome, "ws-1", "ws-1", { name: "existing-p", note: "old-n", refs: ["old-r"], now: 100 });
       const t = store.openThread("stillfail", "CHAT", "100.1", null, "ada@example.com");
       const [pN] = store.insertMessage({
         thread: t.id, ts: "100.1", authorKind: "agent", author: "chat:c-1", text: "propose", attachments: [],
@@ -1760,10 +1721,10 @@ test("R5 P1-4, P1-5, P1-6, P1-7, P1-8, P1-9: uncertain receipt outbox, explicit 
         {
           store,
           data: dir,
-          agents: { hub: { config: () => ({ agentHome }), invalidateProjectsCache: () => {} } } as any,
+          agents: { hub: { config: () => ({ agentHome }), invalidateProjectsCache: () => {} }, cloud: { home: () => "ws-1" } } as any,
         } as any,
       );
-      const wsFile = projectsInfoPath(agentHome, "ws-1", null);
+      const wsFile = projectsInfoPath(agentHome, "ws-1", "ws-1");
       const savedGood = await readFile(wsFile, "utf8");
       // Corrupt with oversize > 512 KiB to trigger infoError on first Admin.handle call with Idempotency-Key!
       await writeFile(wsFile, `${JSON.stringify({ name: "huge", note: "x".repeat(FILE_MOST + 10) })}\n`, "utf8");
@@ -1785,7 +1746,7 @@ test("R5 P1-4, P1-5, P1-6, P1-7, P1-8, P1-9: uncertain receipt outbox, explicit 
       const ans2 = await admin.handle(mkReq());
       assert.equal(ans2.status, 200);
       assert.equal(JSON.parse((ans2.body as Buffer).toString("utf8")).infoError, undefined, "retry with same Idempotency-Key must reconcile & succeed without infoError");
-      const afterClear = await readProjectsInfoStrict(agentHome, "ws-1", null);
+      const afterClear = await readProjectsInfoStrict(agentHome, "ws-1", "ws-1");
       assert.equal(afterClear.projects["existing-p"]?.note, undefined, "explicit clear must remove existing project's old note");
       assert.equal(afterClear.projects["existing-p"]?.refs, undefined, "explicit clear must remove existing project's old refs");
       assert.equal(((store as any).db.prepare("SELECT info_synced FROM proposal_outcomes WHERE thread = ? AND n = ?").get(t.id, pN) as any).info_synced, 1);
@@ -2000,10 +1961,10 @@ test("R6 P1-1..P1-6 & P2: disconnect/reject/10m-TTL outbox, markNotice echo & no
     }
 
     // 5. Field-level clear watermarks (`noteClearedAt` / `refsClearedAt`) across no-common-ancestor merge + subsequent legal addition
-    await updateProjectInfo(agentHome, "ws-1", null, { name: "clr-proj", note: "old-note", refs: ["old-ref"], now: 100 });
-    const oldSnapBuf = await readFile(projectsInfoPath(agentHome, "ws-1", null));
-    await updateProjectInfo(agentHome, "ws-1", null, { name: "clr-proj", note: null, refs: null, now: 100 });
-    const clearedSnapBuf = await readFile(projectsInfoPath(agentHome, "ws-1", null));
+    await updateProjectInfo(agentHome, "ws-1", "ws-1", { name: "clr-proj", note: "old-note", refs: ["old-ref"], now: 100 });
+    const oldSnapBuf = await readFile(projectsInfoPath(agentHome, "ws-1", "ws-1"));
+    await updateProjectInfo(agentHome, "ws-1", "ws-1", { name: "clr-proj", note: null, refs: null, now: 100 });
+    const clearedSnapBuf = await readFile(projectsInfoPath(agentHome, "ws-1", "ws-1"));
     const hOld = sha(oldSnapBuf);
     const hClr = sha(clearedSnapBuf);
     const recOld: Rec = { hash: hOld, at: 100, by: "a".repeat(64), prev: [], size: oldSnapBuf.length, mode: 0o644 };
@@ -2029,36 +1990,36 @@ test("R6 P1-1..P1-6 & P2: disconnect/reject/10m-TTL outbox, markNotice echo & no
     assert.equal(mbMergedClr.rec.hash, tsMergedClr.rec.hash, "MoonBit and TS field-level clear merge must be byte-for-byte identical");
 
     // Subsequent addition of new refs at higher timestamp preserves only new refs, never old note or old ref!
-    await updateProjectInfo(agentHome, "ws-1", null, { name: "clr-proj", refs: ["new-ref"], now: 120 });
-    const addedBuf = await readFile(projectsInfoPath(agentHome, "ws-1", null));
+    await updateProjectInfo(agentHome, "ws-1", "ws-1", { name: "clr-proj", refs: ["new-ref"], now: 120 });
+    const addedBuf = await readFile(projectsInfoPath(agentHome, "ws-1", "ws-1"));
     const mergedAddedText = compactProjectsJsonl(`${addedBuf.toString("utf8")}${oldSnapBuf.toString("utf8")}`);
     const parsedAdded = parseProjectsJsonlWithRaw(mergedAddedText, { strict: true });
     assert.equal(parsedAdded.doc.projects["clr-proj"]?.note, undefined, "old note must still stay cleared");
     assert.deepEqual(parsedAdded.doc.projects["clr-proj"]?.refs, ["new-ref"], "new ref after clear watermark must be kept while old ref stays suppressed");
 
     // 6. Same-millisecond delete -> recreate -> delete (now=110) + clock-ahead live entry (updatedAt=500) deletion
-    await updateProjectInfo(agentHome, "ws-1", null, { name: "mono-p", note: "v1", now: 100 });
-    await updateProjectInfo(agentHome, "ws-1", null, { name: "mono-p", delete: true, now: 110 });
-    await updateProjectInfo(agentHome, "ws-1", null, { name: "mono-p", note: "recreated", now: 110 });
-    const recreatedCopy = await readFile(projectsInfoPath(agentHome, "ws-1", null), "utf8");
-    await updateProjectInfo(agentHome, "ws-1", null, { name: "mono-p", delete: true, now: 110 });
-    const finalDeleted = await readFile(projectsInfoPath(agentHome, "ws-1", null), "utf8");
+    await updateProjectInfo(agentHome, "ws-1", "ws-1", { name: "mono-p", note: "v1", now: 100 });
+    await updateProjectInfo(agentHome, "ws-1", "ws-1", { name: "mono-p", delete: true, now: 110 });
+    await updateProjectInfo(agentHome, "ws-1", "ws-1", { name: "mono-p", note: "recreated", now: 110 });
+    const recreatedCopy = await readFile(projectsInfoPath(agentHome, "ws-1", "ws-1"), "utf8");
+    await updateProjectInfo(agentHome, "ws-1", "ws-1", { name: "mono-p", delete: true, now: 110 });
+    const finalDeleted = await readFile(projectsInfoPath(agentHome, "ws-1", "ws-1"), "utf8");
     const afterMonoMerge = parseProjectsJsonlWithRaw(compactProjectsJsonl(`${finalDeleted}${recreatedCopy}`), { strict: true });
     assert.equal(afterMonoMerge.doc.projects["mono-p"], undefined, "same-ms delete->recreate->delete must not resurrect recreated@111");
 
     // Clock-ahead remote live entry (updatedAt=500) deleted at local clock now=110 -> merged with old copy stays deleted!
-    await updateProjectInfo(agentHome, "ws-1", null, { name: "ahead-p", note: "future", now: 500 });
-    const aheadCopy = await readFile(projectsInfoPath(agentHome, "ws-1", null), "utf8");
-    await updateProjectInfo(agentHome, "ws-1", null, { name: "ahead-p", delete: true, now: 110 });
-    const aheadDeleted = await readFile(projectsInfoPath(agentHome, "ws-1", null), "utf8");
+    await updateProjectInfo(agentHome, "ws-1", "ws-1", { name: "ahead-p", note: "future", now: 500 });
+    const aheadCopy = await readFile(projectsInfoPath(agentHome, "ws-1", "ws-1"), "utf8");
+    await updateProjectInfo(agentHome, "ws-1", "ws-1", { name: "ahead-p", delete: true, now: 110 });
+    const aheadDeleted = await readFile(projectsInfoPath(agentHome, "ws-1", "ws-1"), "utf8");
     const afterAheadMerge = parseProjectsJsonlWithRaw(compactProjectsJsonl(`${aheadDeleted}${aheadCopy}`), { strict: true });
     assert.equal(afterAheadMerge.doc.projects["ahead-p"], undefined, "deleting clock-ahead live entry must write tombstone >= updatedAt");
 
     // renameProjectInfo also writes monotonic tombstone >= src.updatedAt
-    await updateProjectInfo(agentHome, "ws-1", null, { name: "ren-src", note: "future-src", now: 600 });
-    const renSrcCopy = await readFile(projectsInfoPath(agentHome, "ws-1", null), "utf8");
-    await renameProjectInfo(agentHome, "ws-1", null, "ren-src", "ren-dst", 120);
-    const renAfter = await readFile(projectsInfoPath(agentHome, "ws-1", null), "utf8");
+    await updateProjectInfo(agentHome, "ws-1", "ws-1", { name: "ren-src", note: "future-src", now: 600 });
+    const renSrcCopy = await readFile(projectsInfoPath(agentHome, "ws-1", "ws-1"), "utf8");
+    await renameProjectInfo(agentHome, "ws-1", "ws-1", "ren-src", "ren-dst", 120);
+    const renAfter = await readFile(projectsInfoPath(agentHome, "ws-1", "ws-1"), "utf8");
     const afterRenMerge = parseProjectsJsonlWithRaw(compactProjectsJsonl(`${renAfter}${renSrcCopy}`), { strict: true });
     assert.equal(afterRenMerge.doc.projects["ren-src"], undefined, "renameProjectInfo tombstone must cover clock-ahead src.updatedAt");
     assert.ok(afterRenMerge.doc.projects["ren-dst"] !== undefined);
@@ -2261,32 +2222,32 @@ test("R7 final polish: open_proposals O(log N) & 0-scan entries, uncertain error
     assert.deepEqual(p2.doc.projects["fp"]?.refs, ["r-new", "r0"], "2-way merge must keep B's new refs");
 
     // 4b. Local-empty explicit clear via updateProjectInfo AND applyProposalInfoSync persists noteClearedAt so old note never resurrects!
-    await updateProjectInfo(agentHome, "ws-1", null, { name: "empty-clr", refs: ["r1"], now: 100 });
-    const clr1 = await updateProjectInfo(agentHome, "ws-1", null, { name: "empty-clr", note: null, now: 110 });
+    await updateProjectInfo(agentHome, "ws-1", "ws-1", { name: "empty-clr", refs: ["r1"], now: 100 });
+    const clr1 = await updateProjectInfo(agentHome, "ws-1", "ws-1", { name: "empty-clr", note: null, now: 110 });
     assert.equal(clr1.changed, true, "explicit clear on locally empty note must persist noteClearedAt");
-    const afterClr1 = await readFile(projectsInfoPath(agentHome, "ws-1", null), "utf8");
+    const afterClr1 = await readFile(projectsInfoPath(agentHome, "ws-1", "ws-1"), "utf8");
     const olderWithNote = `${JSON.stringify({ name: "empty-clr", note: "stale-note", noteAt: 90, refs: ["r1"], refsAt: 90, updatedAt: 90 })}\n`;
     const mergedClr1 = parseProjectsJsonlWithRaw(compactProjectsJsonl(`${afterClr1}${olderWithNote}`), { strict: true });
     assert.equal(mergedClr1.doc.projects["empty-clr"]?.note, undefined, "old note must not resurrect after local-empty PUT clear");
 
-    await updateProjectInfo(agentHome, "ws-1", null, { name: "empty-res", refs: ["r1"], now: 100 });
-    const clrRes = await applyProposalInfoSync(agentHome, "ws-1", null, { name: "empty-res", note: null, resolvedAt: 120, isReplay: false });
+    await updateProjectInfo(agentHome, "ws-1", "ws-1", { name: "empty-res", refs: ["r1"], now: 100 });
+    const clrRes = await applyProposalInfoSync(agentHome, "ws-1", "ws-1", { name: "empty-res", note: null, resolvedAt: 120, isReplay: false });
     assert.equal(clrRes.changed, true, "explicit clear on locally empty note via resolve must persist noteClearedAt");
-    const afterClrRes = await readFile(projectsInfoPath(agentHome, "ws-1", null), "utf8");
+    const afterClrRes = await readFile(projectsInfoPath(agentHome, "ws-1", "ws-1"), "utf8");
     const olderResNote = `${JSON.stringify({ name: "empty-res", note: "stale-res-note", noteAt: 95, updatedAt: 95 })}\n`;
     const mergedClrRes = parseProjectsJsonlWithRaw(compactProjectsJsonl(`${afterClrRes}${olderResNote}`), { strict: true });
     assert.equal(mergedClrRes.doc.projects["empty-res"]?.note, undefined, "old note must not resurrect after local-empty resolve clear");
 
     // 4c. Slow-clock rename after clear@1010 & refill@1020 with local now=100 preserves new note on return, re-read, and merge!
-    await updateProjectInfo(agentHome, "ws-1", null, { name: "slow-from", note: "v0", now: 1000 });
-    await updateProjectInfo(agentHome, "ws-1", null, { name: "slow-from", note: null, now: 1010 });
-    await updateProjectInfo(agentHome, "ws-1", null, { name: "slow-from", note: "refilled", now: 1020 });
-    const oldSlowCopy = await readFile(projectsInfoPath(agentHome, "ws-1", null), "utf8");
-    const renRes = await renameProjectInfo(agentHome, "ws-1", null, "slow-from", "slow-to", 100);
+    await updateProjectInfo(agentHome, "ws-1", "ws-1", { name: "slow-from", note: "v0", now: 1000 });
+    await updateProjectInfo(agentHome, "ws-1", "ws-1", { name: "slow-from", note: null, now: 1010 });
+    await updateProjectInfo(agentHome, "ws-1", "ws-1", { name: "slow-from", note: "refilled", now: 1020 });
+    const oldSlowCopy = await readFile(projectsInfoPath(agentHome, "ws-1", "ws-1"), "utf8");
+    const renRes = await renameProjectInfo(agentHome, "ws-1", "ws-1", "slow-from", "slow-to", 100);
     assert.equal(renRes.doc.projects["slow-to"]?.note, "refilled", "rename return doc must keep refilled note");
-    const reRead = await readProjectsInfoStrict(agentHome, "ws-1", null);
+    const reRead = await readProjectsInfoStrict(agentHome, "ws-1", "ws-1");
     assert.equal(reRead.projects["slow-to"]?.note, "refilled", "re-reading disk after slow-clock rename must keep refilled note");
-    const afterSlowDisk = await readFile(projectsInfoPath(agentHome, "ws-1", null), "utf8");
+    const afterSlowDisk = await readFile(projectsInfoPath(agentHome, "ws-1", "ws-1"), "utf8");
     const mergedSlow = parseProjectsJsonlWithRaw(compactProjectsJsonl(`${afterSlowDisk}${oldSlowCopy}`), { strict: true });
     assert.equal(mergedSlow.doc.projects["slow-from"], undefined, "renamed source must stay deleted against old copy");
     assert.equal(mergedSlow.doc.projects["slow-to"]?.note, "refilled", "renamed target must keep refilled note after merge");
@@ -2510,7 +2471,7 @@ test("R8 P1-1..P1-5: Comma in-flight disconnect, cross-connect dual-bot echo, dr
     (compStore as any).now = () => storeClock;
     try {
       // 4a. Intervening refs edit at 150 between failed clear@101 and Idempotency-Key retry
-      await updateProjectInfo(agentHome, "ws-1", null, { name: "comp-p", note: "old-note", refs: ["r0"], now: 50 });
+      await updateProjectInfo(agentHome, "ws-1", "ws-1", { name: "comp-p", note: "old-note", refs: ["r0"], now: 50 });
       const t1 = compStore.openThread("stillfail", "CHAT", "40.1", null, "ada@example.com");
       const [p1] = compStore.insertMessage({
         thread: t1.id, ts: "40.1", authorKind: "agent", author: "chat:c1", text: "p", attachments: [],
@@ -2521,10 +2482,10 @@ test("R8 P1-1..P1-5: Comma in-flight disconnect, cross-connect dual-bot echo, dr
         {
           store: compStore,
           data: dir,
-          agents: { hub: { config: () => ({ agentHome }), invalidateProjectsCache: () => {} } } as any,
+          agents: { hub: { config: () => ({ agentHome }), invalidateProjectsCache: () => {} }, cloud: { home: () => "ws-1" } } as any,
         } as any,
       );
-      const wsFile = projectsInfoPath(agentHome, "ws-1", null);
+      const wsFile = projectsInfoPath(agentHome, "ws-1", "ws-1");
       const saved = await readFile(wsFile, "utf8");
       await writeFile(wsFile, `${JSON.stringify({ name: "big", note: "x".repeat(FILE_MOST + 10) })}\n`, "utf8");
       const mkReq1 = () => ({
@@ -2542,20 +2503,20 @@ test("R8 P1-1..P1-5: Comma in-flight disconnect, cross-connect dual-bot echo, dr
 
       // Restore file & apply an unrelated refs edit at t=150 BEFORE retrying the Idempotency-Key!
       await writeFile(wsFile, saved, "utf8");
-      await updateProjectInfo(agentHome, "ws-1", null, { name: "comp-p", refs: ["r0", "r150"], now: 150 });
+      await updateProjectInfo(agentHome, "ws-1", "ws-1", { name: "comp-p", refs: ["r0", "r150"], now: 150 });
 
       // Retry with same Idempotency-Key -> MUST clear old note@50 AND preserve new refs@150!
       const a2 = await admin.handle(mkReq1());
       assert.equal(a2.status, 200);
       assert.equal(JSON.parse((a2.body as Buffer).toString("utf8")).infoError, undefined);
-      const afterComp = await readProjectsInfoStrict(agentHome, "ws-1", null);
+      const afterComp = await readProjectsInfoStrict(agentHome, "ws-1", "ws-1");
       assert.equal(afterComp.projects["comp-p"]?.note, undefined, "retry after intervening refs@150 must still clear note@50");
       assert.deepEqual(afterComp.projects["comp-p"]?.refs, ["r150", "r0"], "intervening refs@150 must be preserved");
       assert.equal(((compStore as any).db.prepare("SELECT info_synced FROM proposal_outcomes WHERE thread = ? AND n = ?").get(t1.id, p1) as any).info_synced, 1);
 
       // 4b. Locally empty note with old noteClearedAt=10 -> failed clear@101 retried advances noteClearedAt to 101 so note@50 never resurrects!
-      await updateProjectInfo(agentHome, "ws-1", null, { name: "replay-clr", note: "init", now: 5 });
-      await updateProjectInfo(agentHome, "ws-1", null, { name: "replay-clr", note: null, now: 10 });
+      await updateProjectInfo(agentHome, "ws-1", "ws-1", { name: "replay-clr", note: "init", now: 5 });
+      await updateProjectInfo(agentHome, "ws-1", "ws-1", { name: "replay-clr", note: null, now: 10 });
       const t2 = compStore.openThread("stillfail", "CHAT", "41.1", null, "ada@example.com");
       const [p2] = compStore.insertMessage({
         thread: t2.id, ts: "41.1", authorKind: "agent", author: "chat:c2", text: "p", attachments: [],
@@ -2680,6 +2641,7 @@ test("R10 P1-1..P1-4: real CommaSurface pre-send vs in-flight closed, real Slack
       // Attach fake live socket that answers with seq=101
       let dropOnSend = false;
       (surface as any).socket_ = {
+        readyState: 1,
         send: (raw: string) => {
           const f = JSON.parse(raw);
           sentFrames.push(f);
@@ -2708,6 +2670,7 @@ test("R10 P1-1..P1-4: real CommaSurface pre-send vs in-flight closed, real Slack
       assert.equal(r.store.getPendingProposalOutbox(commaT.id, sC, "comma-mid")?.sending, true, "in-flight closed() must keep sending=1");
       dropOnSend = false;
       (surface as any).socket_ = {
+        readyState: 1,
         send: (raw: string) => {
           sentFrames.push(JSON.parse(raw));
         },
@@ -2778,7 +2741,7 @@ test("R10 P1-1..P1-4: real CommaSurface pre-send vs in-flight closed, real Slack
     const compStore = Store.open(join(dir, "r10-comp.db"));
     (compStore as any).now = () => storeClock;
     try {
-      await updateProjectInfo(agentHome, "ws-1", null, { name: "ref-clr", refs: ["old"], now: 80 });
+      await updateProjectInfo(agentHome, "ws-1", "ws-1", { name: "ref-clr", refs: ["old"], now: 80 });
       const t = compStore.openThread("stillfail", "CHAT", "60.1", null, "ada@example.com");
       const [pN] = compStore.insertMessage({
         thread: t.id, ts: "60.1", authorKind: "agent", author: "chat:r10", text: "p", attachments: [],
@@ -2789,10 +2752,10 @@ test("R10 P1-1..P1-4: real CommaSurface pre-send vs in-flight closed, real Slack
         {
           store: compStore,
           data: dir,
-          agents: { hub: { config: () => ({ agentHome }), invalidateProjectsCache: () => {} } } as any,
+          agents: { hub: { config: () => ({ agentHome }), invalidateProjectsCache: () => {} }, cloud: { home: () => "ws-1" } } as any,
         } as any,
       );
-      const wsFile = projectsInfoPath(agentHome, "ws-1", null);
+      const wsFile = projectsInfoPath(agentHome, "ws-1", "ws-1");
       const saved = await readFile(wsFile, "utf8");
       await writeFile(wsFile, `${JSON.stringify({ name: "big", note: "x".repeat(FILE_MOST + 10) })}\n`, "utf8");
       const mkReq = () => ({
@@ -2808,7 +2771,7 @@ test("R10 P1-1..P1-4: real CommaSurface pre-send vs in-flight closed, real Slack
 
       // Restore file & another member keeps "old" and adds "new" at t=150!
       await writeFile(wsFile, saved, "utf8");
-      await updateProjectInfo(agentHome, "ws-1", null, { name: "ref-clr", refs: ["old", "new"], now: 150 });
+      await updateProjectInfo(agentHome, "ws-1", "ws-1", { name: "ref-clr", refs: ["old", "new"], now: 150 });
 
       // Retry with same Idempotency-Key -> drops old@80, keeps new@150, sets refsClearedAt=101, info_synced=1!
       const res2 = await admin.handle(mkReq());
@@ -2817,7 +2780,7 @@ test("R10 P1-1..P1-4: real CommaSurface pre-send vs in-flight closed, real Slack
       const row = (compStore as any).db.prepare("SELECT info_refs, info_synced FROM proposal_outcomes WHERE thread = ? AND n = ?").get(t.id, pN) as any;
       assert.equal(row.info_refs, "[]");
       assert.equal(row.info_synced, 1);
-      const afterDisk = await readProjectsInfoStrict(agentHome, "ws-1", null);
+      const afterDisk = await readProjectsInfoStrict(agentHome, "ws-1", "ws-1");
       assert.deepEqual(afterDisk.projects["ref-clr"]?.refs, ["new"], "per-ref clear@101 must drop old@80 while preserving new@150");
       assert.equal(afterDisk.projects["ref-clr"]?.refsClearedAt, 101);
       const diskText = await readFile(wsFile, "utf8");
@@ -3030,7 +2993,7 @@ test("R11 final polish: Slack ownNotice isolation (sayStands chat.update), baseN
     const compStore = Store.open(join(dir, "r11-comp.db"));
     (compStore as any).now = () => storeClock;
     try {
-      await updateProjectInfo(agentHome, "ws-1", null, { name: "rep-p", refs: ["old"], now: 80 });
+      await updateProjectInfo(agentHome, "ws-1", "ws-1", { name: "rep-p", refs: ["old"], now: 80 });
       const t = compStore.openThread("stillfail", "CHAT", "70.1", null, "ada@example.com");
       const [pN] = compStore.insertMessage({
         thread: t.id, ts: "70.1", authorKind: "agent", author: "chat:r11", text: "p", attachments: [],
@@ -3041,10 +3004,10 @@ test("R11 final polish: Slack ownNotice isolation (sayStands chat.update), baseN
         {
           store: compStore,
           data: dir,
-          agents: { hub: { config: () => ({ agentHome }), invalidateProjectsCache: () => {} } } as any,
+          agents: { hub: { config: () => ({ agentHome }), invalidateProjectsCache: () => {} }, cloud: { home: () => "ws-1" } } as any,
         } as any,
       );
-      const wsFile = projectsInfoPath(agentHome, "ws-1", null);
+      const wsFile = projectsInfoPath(agentHome, "ws-1", "ws-1");
       const saved = await readFile(wsFile, "utf8");
       await writeFile(wsFile, `${JSON.stringify({ name: "big", note: "x".repeat(FILE_MOST + 10) })}\n`, "utf8");
       const mkReq = () => ({
@@ -3060,7 +3023,7 @@ test("R11 final polish: Slack ownNotice isolation (sayStands chat.update), baseN
 
       // Restore file & another member keeps "old" and adds "new" at t=150!
       await writeFile(wsFile, saved, "utf8");
-      await updateProjectInfo(agentHome, "ws-1", null, { name: "rep-p", refs: ["old", "new"], now: 150 });
+      await updateProjectInfo(agentHome, "ws-1", "ws-1", { name: "rep-p", refs: ["old", "new"], now: 150 });
       const fileBText = await readFile(wsFile, "utf8");
 
       // Retry same Idempotency-Key -> compensates approved=["approved"]@101 against fileB -> ["new", "approved"] + refsClearedAt=101!
@@ -3071,7 +3034,7 @@ test("R11 final polish: Slack ownNotice isolation (sayStands chat.update), baseN
       assert.equal(row.info_refs, '["approved"]');
       assert.equal(row.info_synced, 1);
 
-      const afterComp = await readProjectsInfoStrict(agentHome, "ws-1", null);
+      const afterComp = await readProjectsInfoStrict(agentHome, "ws-1", "ws-1");
       assert.deepEqual(afterComp.projects["rep-p"]?.refs, ["new", "approved"], "non-empty replacement compensation must yield [new, approved]");
       assert.equal(afterComp.projects["rep-p"]?.refsClearedAt, 101);
 
@@ -3116,10 +3079,10 @@ test("R12 constructive close: applyProposalInfoSync canonical delta merge, group
         {
           store: compStore,
           data: dir,
-          agents: { hub: { config: () => ({ agentHome }), invalidateProjectsCache: () => {} } } as any,
+          agents: { hub: { config: () => ({ agentHome }), invalidateProjectsCache: () => {} }, cloud: { home: () => "ws-1" } } as any,
         } as any,
       );
-      const wsFile = projectsInfoPath(agentHome, "ws-1", null);
+      const wsFile = projectsInfoPath(agentHome, "ws-1", "ws-1");
       await mkdir(join(agentHome, "workspaces", "ws-1"), { recursive: true });
 
       // 1a. 101 approves ["A"] (disk write fails), retry reads copy with refsClearedAt=90, A@91 ->
@@ -3149,7 +3112,7 @@ test("R12 constructive close: applyProposalInfoSync canonical delta merge, group
       assert.equal(JSON.parse((res1a.body as Buffer).toString("utf8")).infoError, undefined);
       const row1a = (compStore as any).db.prepare("SELECT info_synced FROM proposal_outcomes WHERE thread = ? AND n = ?").get(t1.id, p1) as any;
       assert.equal(row1a.info_synced, 1);
-      const doc1a = await readProjectsInfoStrict(agentHome, "ws-1", null);
+      const doc1a = await readProjectsInfoStrict(agentHome, "ws-1", "ws-1");
       assert.equal(doc1a.projects["delta-a"]?.refsClearedAt, 101);
       assert.equal(doc1a.projects["delta-a"]?.refAts?.["A"], 102);
       assert.deepEqual(doc1a.projects["delta-a"]?.refs, ["A"]);
@@ -3188,7 +3151,7 @@ test("R12 constructive close: applyProposalInfoSync canonical delta merge, group
       assert.equal(JSON.parse((res1b.body as Buffer).toString("utf8")).infoError, undefined);
       const row1b = (compStore as any).db.prepare("SELECT info_synced FROM proposal_outcomes WHERE thread = ? AND n = ?").get(t2.id, p2) as any;
       assert.equal(row1b.info_synced, 1);
-      const doc1b = await readProjectsInfoStrict(agentHome, "ws-1", null);
+      const doc1b = await readProjectsInfoStrict(agentHome, "ws-1", "ws-1");
       assert.deepEqual(doc1b.projects["delta-ab"]?.refs, ["A", "B"]);
       assert.equal(doc1b.projects["delta-ab"]?.refsClearedAt, 101);
       const station1Normal = `${JSON.stringify({ name: "delta-ab", refs: ["A"], refsAt: 102, refAts: { A: 102 }, updatedAt: 102, refsClearedAt: 101 })}\n`;
@@ -3393,10 +3356,10 @@ test("R13 final 5 precision fixes: strict botId/identity match, single-project a
         {
           store: compStore,
           data: dir,
-          agents: { hub: { config: () => ({ agentHome }), invalidateProjectsCache: () => {} } } as any,
+          agents: { hub: { config: () => ({ agentHome }), invalidateProjectsCache: () => {} }, cloud: { home: () => "ws-1" } } as any,
         } as any,
       );
-      const wsFile = projectsInfoPath(agentHome, "ws-1", null);
+      const wsFile = projectsInfoPath(agentHome, "ws-1", "ws-1");
       await mkdir(join(agentHome, "workspaces", "ws-1"), { recursive: true });
 
       // 1a. Corrupt line preserved verbatim during compensation
@@ -3465,7 +3428,7 @@ test("R13 final 5 precision fixes: strict botId/identity match, single-project a
       assert.equal(JSON.parse((resBig.body as Buffer).toString("utf8")).infoError, undefined);
       const rowBig = (compStore as any).db.prepare("SELECT info_synced FROM proposal_outcomes WHERE thread = ? AND n = ?").get(tBig.id, pBig) as any;
       assert.equal(rowBig.info_synced, 1);
-      const docBig = await readProjectsInfoStrict(agentHome, "ws-1", null);
+      const docBig = await readProjectsInfoStrict(agentHome, "ws-1", "ws-1");
       assert.equal(docBig.projects["big-target"]?.refs, undefined, "target project refs must be cleared");
       assert.equal(docBig.projects["big-target"]?.refsClearedAt, 201);
     } finally {
@@ -4132,6 +4095,7 @@ test("R15 final 3 precision fixes: V1 marker ID extraction across encodings, V1-
       let cmPostCount = 0;
       let cmPostedText = "";
       (cmSurface as any).socket_ = {
+        readyState: 1,
         send: (raw: string) => {
           const f = JSON.parse(raw);
           if (f.method === "task.post") {

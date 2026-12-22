@@ -71,6 +71,8 @@ test "vault decisions are coded by their words, this host's own words included" 
   want_vault("vault_refused", "a grant is signed by a vault member's device in the lock", "vault.deviceNotAdmitted")
   want_vault("vault_refused", "a cross-workspace grant is signed by its owner's device in the lock", "vault.deviceNotAdmitted")
   want_vault("vault_refused", "secrets now go into the encrypted vault", "vault.nowEncrypted")
+  // (a handover gate reuses the published `station.refused.station.stopping`)
+  want_vault("vault_handover", "the previous station has not finished handing over", "station.stopping")
 }
 
 test "request refusals are coded by their words" {
@@ -84,7 +86,7 @@ test "request refusals are coded by their words" {
   for t in yours { want_vault("vault_refused", t, "request.notYours") }
 }
 
-test "words no key names, and PR 3's, have no code" {
+test "words no key names have no code" {
   let none = [
     ("vault_not_admin", "only the workspace's owners and admins write, change or delete an item open to the workspace"),
     ("vault_refused", "the request is pending"),
@@ -99,6 +101,7 @@ test "words no key names, and PR 3's, have no code" {
     ("vault_not_member", "another words of this code"),
     ("vault_not_member", "only workspace members may request to join"),
     ("lock_changed", "another words of this code"),
+    ("vault_handover", "another words of this code"),
     ("vault_refused", "ask for a new request"),
     ("vault_refused", "something else entirely"),
     ("vault_invalid", "a workspace vault is signed by a workspace owner or admin in the lock"),

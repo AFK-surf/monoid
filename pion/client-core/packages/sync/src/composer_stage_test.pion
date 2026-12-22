@@ -237,9 +237,11 @@ test "a new chat's drive file waits with its draft and is staged where its messa
   let station = ch_st("st1")
   let key = "new:" + station
   core.note_station_link(station, ConnectionState::Connected)
+  let before_stage = crv_of("empty", core.composers.value(key))
   let _ = cg_ref_add(core, 1, key, station, "n1", "file", ",\"drive\":{\"root\":\"home\",\"path\":\"a.txt\"}")
   let _ = rt.run_ready()
   cg_must(st.count("POST", "/drive/stage") == 0 && cg_file(core, key, "n1").waits, "waits with its draft")
+  cg_must(crv_of("waiting", core.composers.value(key)).1 == before_stage.1 + 1, "only adding the file advances content")
   let got = cg_uploaded(core, station, [("n1", "report.pdf")], false)
   let _ = rt.run_ready()
   cg_must(st.count("POST", "/drive/stage") == 1, "staged as its message names its station")

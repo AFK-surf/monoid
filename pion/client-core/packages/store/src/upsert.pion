@@ -1,0 +1,92 @@
+// One write of a keyed row that writes nothing where the row already holds the same values: `INSERT … ON CONFLICT(keys)
+// DO UPDATE SET … WHERE <col> IS NOT excluded.<col> OR …` (`IS NOT`, so a `NULL` column compares as a value). An
+// `INSERT OR REPLACE` deletes and writes the whole row again, every page of its overflow chain and every index, even
+// where nothing moved. Never for a table whose `BEFORE INSERT` trigger takes back what a replaced row counted (`entry`,
+// `md_kept`): an update in place would count it twice.
+
+/// The guarded upsert of `rows` rows of `keys` then `cols` into `table`, each bound by a plain `?` in that order.
+/// With no `cols`, a row already kept is left as it is (`DO NOTHING`). The names go into the SQL as they are: pass only
+/// fixed names of the schema, never anything read or received; the caller keeps `rows` times the names within SQLite's
+/// bound parameters.
+pub fn sql_guarded_upsert(table : String, keys : Array[String], cols : Array[String], rows : Int = 1) -> String {
+  if rows < 1 { panic("sql_guarded_upsert: no row of " + table) }
+  let (head, tail) = sql_guarded_upsert_parts(table, keys, cols)
+  let names = keys.length() + cols.length()
+  let sb = StringBuilder::new()
+  sb.write_string(head)
+  for r in 0..<rows {
+    if r > 0 { sb.write_string(", ") }
+    sb.write_string("(")
+    for i in 0..<names {
+      if i > 0 { sb.write_string(", ") }
+      sb.write_string("?")
+    }
+    sb.write_string(")")
+  }
+  sb.write_string(tail)
+  sb.to_string()
+}
+
+/// SQL around a batch's comma-separated values. Pass only fixed schema names, as for sql_guarded_upsert.
+pub fn sql_guarded_upsert_parts(table : String, keys : Array[String], cols : Array[String]) -> (String, String) {
+  if table == "" { panic("sql_guarded_upsert: no table") }
+  if keys.length() < 1 { panic("sql_guarded_upsert: no key of " + table) }
+  for name in keys { if name == "" { panic("sql_guarded_upsert: an empty key of " + table) } }
+  for name in cols { if name == "" { panic("sql_guarded_upsert: an empty column of " + table) } }
+  let head = StringBuilder::new()
+  head.write_string("INSERT INTO ")
+  head.write_string(table)
+  head.write_string(" (")
+  let names = keys.length() + cols.length()
+  for i in 0..<names {
+    if i > 0 { head.write_string(", ") }
+    head.write_string(if i < keys.length() { keys[i] } else { cols[i - keys.length()] })
+  }
+  head.write_string(") VALUES ")
+  let sb = StringBuilder::new()
+  sb.write_string(" ON CONFLICT(")
+  for i in 0..<keys.length() {
+    if i > 0 { sb.write_string(", ") }
+    sb.write_string(keys[i])
+  }
+  if cols.length() == 0 {
+    sb.write_string(") DO NOTHING")
+    return (head.to_string(), sb.to_string())
+  }
+  sb.write_string(") DO UPDATE SET ")
+  for i in 0..<cols.length() {
+    if i > 0 { sb.write_string(", ") }
+    sb.write_string(cols[i])
+    sb.write_string(" = excluded.")
+    sb.write_string(cols[i])
+  }
+  sb.write_string(" WHERE ")
+  for i in 0..<cols.length() {
+    if i > 0 { sb.write_string(" OR ") }
+    sb.write_string(table)
+    sb.write_string(".")
+    sb.write_string(cols[i])
+    sb.write_string(" IS NOT excluded.")
+    sb.write_string(cols[i])
+  }
+  (head.to_string(), sb.to_string())
+}
+
+let SHARED_MARK_PUT : String = sql_guarded_upsert("shared_mark", ["station", "kind", "k"], ["v"])
+
+let SYNC_TAG_PUT : String = sql_guarded_upsert("sync_tag", ["station", "kind"], ["etag", "scope"])
+
+/// A viewer mark kept (`station`, `kind`, `k`, `v`).
+pub fn sql_shared_mark_put() -> String {
+  SHARED_MARK_PUT
+}
+
+/// `n` viewer marks kept in one statement, four parameters each.
+pub fn sql_shared_mark_put_many(n : Int) -> String {
+  if n == 1 { SHARED_MARK_PUT } else { sql_guarded_upsert("shared_mark", ["station", "kind", "k"], ["v"], rows=n) }
+}
+
+/// A validator kept (`station`, `kind`, `etag`, `scope`).
+pub fn sql_sync_tag_put() -> String {
+  SYNC_TAG_PUT
+}

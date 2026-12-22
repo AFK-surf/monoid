@@ -1,0 +1,404 @@
+// A transcript read a part at a time (`text.open`, `text.next`, `text.close`; station/src/usage/counter.ts
+// `readFrom`, search/sources.ts `mentions`): the file as long as it was when opened, or its `.zst` (every frame, the
+// seek table passed over) when the file is not there. Each part is decoded as Buffer.toString("utf8") does: `lines`
+// whole lines of at most about 8 MiB (a last line without its end left out), else every byte in pieces cut where a
+// character ends. Readers live in one table any thread may use, each used under its lock.
+
+import "base_codec"
+import "fs"
+
+/// How much of a file a part holds at most, past a line's end (counter.ts CHUNK).
+pub let TEXT_PART : Int = 8388608
+
+let ZSTD_PIECE : Int = 262144
+
+/// The most a reader holds (a line longer is refused): its buffer's length stays an `Int`.
+let TEXT_MOST : Int = 1610612736
+
+struct TextReader {
+  file : fs::File
+  /// Bytes still to read of a plain file (its size when opened); -1 for a `.zst`.
+  mut left : Int64
+  /// The zstd stream a `.zst` is taken apart by, -1 for a plain file.
+  zid : Int64
+  /// Read and not given yet: `buf[start..end]`.
+  mut buf : Bytes
+  mut start : Int
+  mut end : Int
+  lines : Bool
+  mut done : Bool
+  /// The stream has more of what it was last given (taken a part of `TEXT_PART` at a time).
+  mut more : Bool
+  /// A part would have held more than `most` (its buffer let go then).
+  mut too_long : Bool
+  /// The most it holds (`TEXT_MOST`).
+  most : Int
+  /// Its file closed (by `text.close` or a stop).
+  mut closed : Bool
+}
+
+/// A reader in the table: its own lock (`io`), held while it reads, so the table's never waits on a disk or the
+/// shell; `users` reading it now and `removed` once let go (by `text.close` or a stop), both kept under the table's
+/// lock. Whoever leaves it last once removed (the one letting it go, or the last reader) closes it, once.
+struct TextSlot {
+  io : Mutex[TextReader]
+  mut users : Int
+  mut removed : Bool
+}
+
+let TEXTS : Mutex[Map[Int64, TextSlot]] = Mutex::new(Map::new())
+
+/// The most a reader opened now holds (`TEXT_MOST`; lowered only by tests).
+let TEXT_MOST_NOW : AtomicInt = AtomicInt::new(1610612736)
+
+let NEXT_TEXT : AtomicInt = AtomicInt::new(1)
+
+fn TextReader::held(self : TextReader) -> Int {
+  self.end - self.start
+}
+
+/// Room for `need` more bytes after `end`; false (the reader done, too long) where it would pass `TEXT_MOST`.
+fn TextReader::room(self : TextReader, need : Int) -> Bool {
+  let held = self.held()
+  if need < 0 || held.to_int64() + need.to_int64() > self.most.to_int64() {
+    self.too_long = true
+    self.done = true
+    self.buf = Bytes::new(0)
+    self.start = 0
+    self.end = 0
+    return false
+  }
+  if self.end.to_int64() + need.to_int64() <= self.buf.length().to_int64() {
+    return true
+  }
+  if held + need <= self.buf.length() && self.start > 0 {
+    self.buf.blit_to(self.buf, self.start, 0, held)
+  } else {
+    let mut cap64 = if self.buf.length() < 65536 { 65536L } else { self.buf.length().to_int64() }
+    while cap64 < (held + need).to_int64() {
+      cap64 = cap64 * 2L
+    }
+    let cap = if cap64 > self.most.to_int64() { self.most } else { cap64.to_int() }
+    let grown = Bytes::new(cap)
+    if held > 0 {
+      self.buf.blit_to(grown, self.start, 0, held)
+    }
+    self.buf = grown
+  }
+  self.start = 0
+  self.end = held
+  true
+}
+
+fn TextReader::fill(self : TextReader, w : World, z : Codec, want : Int) -> Unit {
+  while !self.done && self.held() < want {
+    let more = if want - self.held() > 65536 { want - self.held() } else { 65536 }
+    if self.zid < 0L {
+      if self.left <= 0L {
+        self.done = true
+        break
+      }
+      let n = if self.left < more.to_int64() { self.left.to_int() } else { more }
+      if !self.room(n) {
+        break
+      }
+      match fs::read_into(w, self.file, self.buf, self.end, n) {
+        Ok(got) => if got <= 0 {
+          self.done = true
+        } else {
+          self.end = self.end + got
+          self.left = self.left - got.to_int64()
+        }
+        Err(_) => self.done = true
+      }
+    } else {
+      // (what a piece holds is taken a part at a time, never more than `TEXT_PART` at once)
+      let input = if self.more {
+        Bytes::new(0)
+      } else {
+        let piece = Bytes::new(ZSTD_PIECE)
+        let got = match fs::read_into(w, self.file, piece, 0, ZSTD_PIECE) {
+          Ok(n) => n
+          Err(_) => 0
+        }
+        if got <= 0 {
+          self.done = true
+          break
+        }
+        if got == ZSTD_PIECE { piece } else { piece.slice(0, got) }
+      }
+      match (z.push)(self.zid, input) {
+        Ok((out, more)) => {
+          self.more = more
+          if out.length() > 0 {
+            if !self.room(out.length()) {
+              break
+            }
+            out.blit_to(self.buf, 0, self.end, out.length())
+            self.end = self.end + out.length()
+          }
+        }
+        Err(_) => self.done = true
+      }
+    }
+  }
+}
+
+fn TextReader::find_nl(self : TextReader, from : Int, to : Int) -> Int {
+  let mut i = from
+  while i < to {
+    if self.buf[i].to_int() == 10 {
+      return i
+    }
+    i = i + 1
+  }
+  -1
+}
+
+fn TextReader::take(self : TextReader, n : Int) -> String {
+  let s = lossy_range(self.buf, self.start, self.start + n)
+  self.start = self.start + n
+  if self.start == self.end {
+    self.start = 0
+    self.end = 0
+  }
+  s
+}
+
+fn TextReader::next(self : TextReader, w : World, z : Codec) -> Option[String] {
+  self.fill(w, z, TEXT_PART)
+  if self.lines {
+    // (a part ends at the last line end in its window, else at the first after it, as counter.ts `partsOf`)
+    let window = if self.held() < TEXT_PART { self.held() } else { TEXT_PART }
+    let mut cut = -1
+    let mut i = self.start + window - 1
+    while i >= self.start {
+      if self.buf[i].to_int() == 10 {
+        cut = i - self.start
+        break
+      }
+      i = i - 1
+    }
+    // (bytes before `scanned` hold no line end, so a line longer than a part is looked through once)
+    let mut scanned = window
+    while cut < 0 {
+      let at = self.find_nl(self.start + scanned, self.end)
+      if at >= 0 {
+        cut = at - self.start
+        break
+      }
+      scanned = self.held()
+      if self.done {
+        return None
+      }
+      self.fill(w, z, self.held() + TEXT_PART)
+    }
+    return Some(self.take(cut + 1))
+  }
+  let held = self.held()
+  if held == 0 {
+    return None
+  }
+  // (a piece ends where a character does, but at the end)
+  let mut end = if held < TEXT_PART { held } else { TEXT_PART }
+  if end < held || !self.done {
+    let b = self.buf
+    let s = self.start
+    let mut back = 0
+    while back < 3 && end > back && (b[s + end - 1 - back].to_int() & 0xC0) == 0x80 {
+      back = back + 1
+    }
+    if end > back && (b[s + end - 1 - back].to_int() & 0xFF) >= 0xC0 {
+      let lead = b[s + end - 1 - back].to_int() & 0xFF
+      let len = if lead >= 0xF0 { 4 } else if lead >= 0xE0 { 3 } else { 2 }
+      if back + 1 < len {
+        end = end - (back + 1)
+      }
+    }
+  }
+  if end == 0 {
+    end = held
+  }
+  Some(self.take(end))
+}
+
+/// The next part (none at the end), or why there is none: a line longer than the reader may hold.
+fn TextReader::next_part(self : TextReader, w : World, z : Codec) -> Result[Option[String], String] {
+  let part = self.next(w, z)
+  if self.too_long {
+    return Err("a line of more than " + self.most.to_string() + " bytes")
+  }
+  Ok(part)
+}
+
+fn new_reader(f : fs::File, left : Int64, zid : Int64, lines : Bool) -> TextReader {
+  TextReader::{
+    file: f,
+    left,
+    zid,
+    buf: Bytes::new(0),
+    start: 0,
+    end: 0,
+    lines,
+    done: false,
+    more: false,
+    too_long: false,
+    most: TEXT_MOST_NOW.load(),
+    closed: false,
+  }
+}
+
+/// A reader of `path` (or its `.zst`): {id}; null where neither opens; refused where the shell it would use stopped.
+pub fn op_text_open(w : World, z : Codec, a : base_codec::Json) -> Result[base_codec::Json, String] {
+  let path = str_of(a, "path")?
+  let lines = bool_or(a, "lines", false)
+  let reader = match fs::open_read(w, path) {
+    Ok(f) => {
+      let size = match fs::file_metadata(w, f) {
+        Ok(m) => m.size
+        Err(_) => 0L
+      }
+      new_reader(f, size, -1L, lines)
+    }
+    Err(_) =>
+    match fs::open_read(w, path + ".zst") {
+      Ok(f) =>
+      match (z.open)() {
+        Ok(zid) => new_reader(f, -1L, zid, lines)
+        Err(_) => {
+          let _ = fs::close(w, f)
+          return Ok(base_codec::Json::Null)
+        }
+      }
+      Err(_) => return Ok(base_codec::Json::Null)
+    }
+  }
+  let id = NEXT_TEXT.fetch_add(1).to_int64()
+  let file = reader.file
+  let zid = reader.zid
+  let io = Mutex::new(reader)
+  let kept = TEXTS.with_lock(fn(m : Map[Int64, TextSlot]) -> Bool {
+    // (a reader of a shell that stopped meanwhile is never put in the table the next shell's run reads)
+    if !(z.alive)() {
+      return false
+    }
+    m.set(id, TextSlot::{ io, users: 0, removed: false })
+    true
+  })
+  if !kept {
+    let _ = fs::close(w, file)
+    if zid >= 0L {
+      (z.close)(zid)
+    }
+    return Err(STOPPED)
+  }
+  Ok(base_codec::json_obj([("id", jint(id))]))
+}
+
+fn id_of(a : base_codec::Json) -> Result[Int64, String] {
+  match u64_of(a, "id") {
+    Some(id) => Ok(id)
+    None => Err("missing id")
+  }
+}
+
+/// A reader's file closed and its zstd stream let go, once.
+fn close_reader(w : World, z : Codec, io : Mutex[TextReader]) -> Unit {
+  let zid = io.with_lock(fn(r : TextReader) -> Int64 {
+    if r.closed {
+      return -1L
+    }
+    r.closed = true
+    r.buf = Bytes::new(0)
+    let _ = fs::close(w, r.file)
+    r.zid
+  })
+  if zid >= 0L {
+    (z.close)(zid)
+  }
+}
+
+/// The next part, null at the end; refused for a line longer than a reader holds.
+pub fn op_text_next(w : World, z : Codec, a : base_codec::Json) -> Result[base_codec::Json, String] {
+  let id = id_of(a)?
+  let io = TEXTS.with_lock(fn(m : Map[Int64, TextSlot]) -> Option[Mutex[TextReader]] {
+    match m.get(id) {
+      Some(slot) => if slot.removed {
+        None
+      } else {
+        slot.users = slot.users + 1
+        Some(slot.io)
+      }
+      None => None
+    }
+  })
+  let reader = match io {
+    Some(r) => r
+    None => return Err("no reader " + id.to_string())
+  }
+  let part = reader.with_lock(fn(r : TextReader) -> Result[Option[String], String] {
+    if r.closed {
+      return Err(STOPPED)
+    }
+    r.next_part(w, z)
+  })
+  let last = TEXTS.with_lock(fn(m : Map[Int64, TextSlot]) -> Bool {
+    match m.get(id) {
+      Some(slot) => {
+        slot.users = slot.users - 1
+        let last = slot.removed && slot.users == 0
+        if last {
+          let _ = m.remove(id)
+        }
+        last
+      }
+      None => false
+    }
+  })
+  // (let go while it read: this reader, the last to leave it, closes it)
+  if last {
+    close_reader(w, z, reader)
+  }
+  match part? {
+    Some(s) => Ok(jstr(s))
+    None => Ok(base_codec::Json::Null)
+  }
+}
+
+/// Lets go of reader `id`: closed now if no one reads it, else by its last reader as it leaves; never waited for.
+fn let_go(w : World, z : Codec, id : Int64) -> Unit {
+  let io = TEXTS.with_lock(fn(m : Map[Int64, TextSlot]) -> Option[Mutex[TextReader]] {
+    match m.get(id) {
+      Some(slot) => {
+        if slot.removed {
+          return None
+        }
+        slot.removed = true
+        if slot.users == 0 {
+          let _ = m.remove(id)
+          return Some(slot.io)
+        }
+        None
+      }
+      None => None
+    }
+  })
+  match io {
+    Some(r) => close_reader(w, z, r)
+    None => ()
+  }
+}
+
+/// A reader let go.
+pub fn op_text_close(w : World, z : Codec, a : base_codec::Json) -> Result[base_codec::Json, String] {
+  let_go(w, z, id_of(a)?)
+  Ok(base_codec::Json::Null)
+}
+
+/// Every reader let go (a shell stopping), never waiting on one being read: that one is closed by its last reader.
+pub fn close_all_texts(w : World, z : Codec) -> Unit {
+  let ids = TEXTS.with_lock(fn(m : Map[Int64, TextSlot]) -> ImmArray[Int64] { m.keys().to_imm() })
+  for i in 0..<ids.length() {
+    let_go(w, z, ids[i])
+  }
+}

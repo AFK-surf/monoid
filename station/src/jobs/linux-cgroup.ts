@@ -110,16 +110,17 @@ export function scopeArgv(systemdRun: string, limits: MemoryLimits, sliced = fal
 /// was killed (SIGKILL: its OOM kill takes the whole scope, the job's shell too, so nothing else says it), then the
 /// fence's argv. The scope's first shell writes the marker and execs the job's shell: no marker after systemd-run means
 /// it never ran there, and runs here instead. Where the job's shell ended without writing its exit file (the scope
-/// killed), this one writes it as the shell would (moved into place whole), so a station that took the job up after a
-/// restart reads how it ended rather than starting it again. (A stop or the machine's restart ends this shell too: it
-/// writes nothing then, and a job gone without a word still runs again.)
+/// killed by OOM SIGKILL), this one writes it as the shell would (moved into place whole), so a station that took the
+/// job up after a restart reads how it ended rather than starting it again. A SIGTERM (143, e.g. systemd stopping the
+/// user slice during machine reboot) does not synthesize an exit file so the job restarts after reboot. (A stop or the
+/// machine's restart ends this shell too: it writes nothing then, and a job gone without a word still runs again.)
 export const FENCE = [
   `{ echo ${JOB_OOM_SCORE} >/proc/self/oom_score_adj; } 2>/dev/null`,
   `n=$0 c=$1 e=$2 l=$3 i=$4 m=$5 k=$6`,
   `shift 6`,
   `"$@" /bin/sh -c ': >"$0" && exec "$@"' "$m" /bin/sh -c "$i" "$n" "$c" "$e" "$l"`,
   `code=$?`,
-  `if [ -e "$m" ]; then rm -f "$m"; if [ ! -e "$e" ]; then if [ "$code" = 137 ]; then printf '%s\\n' "$k" >>"$l"; fi; printf '%s' "$code" >"$e.tmp" && mv -f "$e.tmp" "$e"; fi; exit "$code"; fi`,
+  `if [ -e "$m" ]; then rm -f "$m"; if [ ! -e "$e" ] && [ "$code" != 143 ]; then if [ "$code" = 137 ]; then printf '%s\\n' "$k" >>"$l"; fi; printf '%s' "$code" >"$e.tmp" && mv -f "$e.tmp" "$e"; fi; exit "$code"; fi`,
   `exec /bin/sh -c "$i" "$n" "$c" "$e" "$l"`,
 ].join("\n");
 

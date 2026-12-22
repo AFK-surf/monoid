@@ -1,0 +1,469 @@
+// Single source of truth for client Hub routing, peer TrustMode port, and Contract C failure classification.
+// Consolidates the previously scattered client route rules (`hub_iroh_only`, `hub_may_dial_p2p`, `hub_only_reads`,
+// `hub_can_fallback`, `hub_fallback_code`, `wake_intent`, `hub_events_path`) into one declarative table and one
+// routing decision function (`hub_decide_route`).
+import "base_codec"
+import "effect"
+
+/// Why the Hub could not carry a request, as `CoreError` / `HUB_FALLBACK_HEADER` codes (`hub-wire.ts`).
+pub let HUB_FALLBACK_DOWN : String = "hub_down"
+pub let HUB_FALLBACK_OFFLINE : String = "station_offline"
+
+/// Peer trust & transport isolation mode for a workspace, independent of any transport wrapper.
+pub enum TrustMode {
+  /// Personal workspace locked or in safe/unconfirmed mode: zero Hub business relay frames in or out.
+  PersonalLocked
+  /// Enterprise org workspace using Hub-only transport: HTTP, SSE, `duplex_k`, and `screen_k` all route via Hub
+  /// with cancellation and credit backpressure; no P2P fallback. Cross-workspace access still forces iroh.
+  EnterpriseHubOnly
+  /// Standard Hub-eligible unlocked workspace: Hub carries eligible routes (including `duplex_k` / `screen_k`),
+  /// direct iroh/P2P carries iroh-only routes and allowed fallbacks.
+  Hybrid
+}
+
+pub fn TrustMode::may_use_hub(self : TrustMode) -> Bool {
+  match self {
+    TrustMode::PersonalLocked => false
+    TrustMode::EnterpriseHubOnly | TrustMode::Hybrid => true
+  }
+}
+
+pub fn TrustMode::hub_only(self : TrustMode) -> Bool {
+  match self {
+    TrustMode::EnterpriseHubOnly => true
+    TrustMode::PersonalLocked | TrustMode::Hybrid => false
+  }
+}
+
+pub fn TrustMode::allow_p2p_fallback(self : TrustMode) -> Bool {
+  match self {
+    TrustMode::EnterpriseHubOnly => false
+    TrustMode::PersonalLocked | TrustMode::Hybrid => true
+  }
+}
+
+pub fn TrustMode::label(self : TrustMode) -> String {
+  match self {
+    TrustMode::PersonalLocked => "personal_locked"
+    TrustMode::EnterpriseHubOnly => "enterprise_hub_only"
+    TrustMode::Hybrid => "hybrid"
+  }
+}
+
+/// Peer `TrustMode` port bound beside `Transport` (no wrapper nesting).
+/// Gates outgoing routing and invalidates late callbacks after lock transitions or account switches.
+pub struct TrustPort {
+  pub workspace : String
+  pub station : String
+  pub eligible : () -> Bool
+  pub mode : () -> TrustMode
+  pub hub_workspace : () -> String
+  pub account_epoch : () -> Int64
+  pub force_cross_workspace : () -> Bool
+}
+
+pub fn TrustPort::new(
+  workspace : String,
+  station : String,
+  eligible : () -> Bool,
+  mode : () -> TrustMode = fn() -> TrustMode { TrustMode::Hybrid },
+  hub_workspace : Option[() -> String] = None,
+  account_epoch : Option[() -> Int64] = None,
+  force_cross_workspace : Option[() -> Bool] = None,
+) -> TrustPort {
+  TrustPort::{
+    workspace,
+    station,
+    eligible,
+    mode,
+    hub_workspace: match hub_workspace {
+      Some(f) => f
+      None => fn() -> String { workspace }
+    },
+    account_epoch: match account_epoch {
+      Some(f) => f
+      None => fn() -> Int64 { 0L }
+    },
+    force_cross_workspace: match force_cross_workspace {
+      Some(f) => f
+      None => fn() -> Bool { false }
+    },
+  }
+}
+
+/// Effective trust mode right now: policy (`self.mode`) is evaluated separately from runtime eligibility
+/// so `EnterpriseHubOnly` NEVER downgrades to `PersonalLocked` / P2P when `!eligible()` (P1-4).
+pub fn TrustPort::effective_mode(self : TrustPort) -> TrustMode {
+  let m = (self.mode)()
+  if m.hub_only() {
+    TrustMode::EnterpriseHubOnly
+  } else if !self.eligible() {
+    TrustMode::PersonalLocked
+  } else {
+    m
+  }
+}
+
+/// Runtime Hub eligibility (independent of trust policy).
+pub fn TrustPort::hub_eligible(self : TrustPort) -> Bool {
+  self.eligible()
+}
+
+/// Whether targeting `req_workspace` crosses outside the Hub route's workspace boundary.
+/// Cross-workspace requests MUST go over direct iroh, never tunneling over another workspace's Hub link.
+pub fn TrustPort::is_cross_workspace(self : TrustPort, req_workspace : String) -> Bool {
+  let hw = (self.hub_workspace)()
+  (self.force_cross_workspace)() || (req_workspace != "" && req_workspace != self.workspace) || (hw != "" && hw != self.workspace)
+}
+
+/// Whether a callback started at `start_epoch` is still allowed to deliver or mutate state.
+pub fn TrustPort::still_valid(self : TrustPort, start_epoch : Int64) -> Bool {
+  self.eligible() && (self.account_epoch)() == start_epoch && self.effective_mode().may_use_hub()
+}
+
+/// Normalized route path without query string or `/admin/api` prefix.
+pub fn hub_route(path : String) -> String {
+  let no_query = path.split("?")[0]
+  if no_query.starts_with("/admin/api/") { no_query.slice(10, no_query.length()) } else { no_query }
+}
+
+pub fn hub_query_has(path : String, name : String) -> Bool {
+  let at = path.index_of("?")
+  if at < 0 {
+    return false
+  }
+  for pair in path.slice(at + 1, path.length()).split("&") {
+    if pair == name || pair.starts_with(name + "=") {
+      return true
+    }
+  }
+  false
+}
+
+/// Ensure Hub `/events` requests carry `noping=1` (Hub liveness replaces per-stream pings).
+pub fn hub_events_path(path : String) -> String {
+  if hub_route(path) != "/events" {
+    return path
+  }
+  let at = path.index_of("?")
+  if at < 0 {
+    return path + "?noping=1"
+  }
+  let keys : Array[String] = []
+  for pair in path.slice(at + 1, path.length()).split("&") {
+    if pair != "" && pair != "noping" && !pair.starts_with("noping=") {
+      keys.push(pair)
+    }
+  }
+  keys.push("noping=1")
+  path.slice(0, at) + "?" + keys.join("&")
+}
+
+/// How one SSOT route entry matches a normalized path.
+pub enum HubRouteMatch {
+  Exact(String)
+  Prefix(String)
+}
+
+/// Traffic class in the single SSOT route table.
+pub enum HubRouteClass {
+  /// Event stream (`/events`): Hub SSE priority lane with `noping=1`.
+  Events
+  /// Direct iroh/P2P only in `Hybrid` mode (device-proved, lock, adb, leaf, bulk drive, preview sockets).
+  IrohOnly
+  /// Device-proved vault writes: direct iroh/P2P for non-GET/HEAD writes, Hub-eligible for reads.
+  IrohOnlyWrite
+}
+
+pub struct HubRouteRule {
+  pub matcher : HubRouteMatch
+  pub class : HubRouteClass
+  pub note : String
+}
+
+/// The single SSOT client route table.
+/// Every routing, P2P-dial, wake-intent, and fallback decision derives from this table.
+pub let HUB_ROUTE_RULES : Array[HubRouteRule] = [
+  HubRouteRule::{ matcher: HubRouteMatch::Exact("/events"), class: HubRouteClass::Events, note: "sse-events" },
+  HubRouteRule::{ matcher: HubRouteMatch::Exact("/adb"), class: HubRouteClass::IrohOnly, note: "head-adb" },
+  HubRouteRule::{ matcher: HubRouteMatch::Exact("/lock"), class: HubRouteClass::IrohOnly, note: "workspace-lock" },
+  HubRouteRule::{ matcher: HubRouteMatch::Prefix("/lock/"), class: HubRouteClass::IrohOnly, note: "workspace-lock-sub" },
+  HubRouteRule::{ matcher: HubRouteMatch::Prefix("/mesh/leaf"), class: HubRouteClass::IrohOnly, note: "mesh-leaf" },
+  HubRouteRule::{ matcher: HubRouteMatch::Exact("/drive/read"), class: HubRouteClass::IrohOnly, note: "bulk-drive-read" },
+  HubRouteRule::{ matcher: HubRouteMatch::Exact("/drive/upload"), class: HubRouteClass::IrohOnly, note: "bulk-drive-upload" },
+  HubRouteRule::{ matcher: HubRouteMatch::Prefix("/preview/"), class: HubRouteClass::IrohOnly, note: "preview-stream" },
+  HubRouteRule::{ matcher: HubRouteMatch::Exact("/vault/boxes"), class: HubRouteClass::IrohOnlyWrite, note: "vault-device-write" },
+  HubRouteRule::{ matcher: HubRouteMatch::Exact("/vault/asks"), class: HubRouteClass::IrohOnlyWrite, note: "vault-device-write" },
+  HubRouteRule::{ matcher: HubRouteMatch::Exact("/vault/joins"), class: HubRouteClass::IrohOnlyWrite, note: "vault-device-write" },
+  HubRouteRule::{ matcher: HubRouteMatch::Exact("/vault/joins/dismiss"), class: HubRouteClass::IrohOnlyWrite, note: "vault-device-write" },
+]
+
+fn hub_rule_matches(rule : HubRouteRule, route : String) -> Bool {
+  match rule.matcher {
+    HubRouteMatch::Exact(p) => route == p
+    HubRouteMatch::Prefix(p) => route.starts_with(p)
+  }
+}
+
+pub fn hub_route_rule_for(path : String) -> Option[HubRouteRule] {
+  let route = hub_route(path)
+  for rule in HUB_ROUTE_RULES {
+    if hub_rule_matches(rule, route) {
+      return Some(rule)
+    }
+  }
+  None
+}
+
+fn hub_is_read_method(method_name : String) -> Bool {
+  let m = se_ascii_lower(method_name)
+  m == "get" || m == "head"
+}
+
+fn hub_is_write_verb(method_name : String) -> Bool {
+  let m = se_ascii_lower(method_name)
+  m != "" && m != "get" && m != "head"
+}
+
+fn hub_has_bulk_header(headers : Array[(String, String)]) -> Bool {
+  for pair in headers {
+    let name = se_ascii_lower(pair.0)
+    if name == BULK_HEADER || name == BULK_LANE_HEADER {
+      return true
+    }
+  }
+  false
+}
+
+fn hub_bypass_reason(headers : Array[(String, String)]) -> Option[String] {
+  for h in headers {
+    if se_ascii_lower(h.0) == HUB_BYPASS_HEADER {
+      return Some(if h.1.length() > 0 && h.1 != "1" { h.1 } else { HUB_TIMEOUT })
+    }
+  }
+  None
+}
+
+/// Whether a route goes on P2P/iroh alone under `Hybrid` mode, derived from `HUB_ROUTE_RULES`.
+pub fn hub_iroh_only(path : String, headers : Array[(String, String)], method_name~ : String = "") -> Bool {
+  match hub_route_rule_for(path) {
+    Some(rule) => match rule.class {
+      HubRouteClass::IrohOnly => return true
+      HubRouteClass::IrohOnlyWrite => if hub_is_write_verb(method_name) { return true }
+      HubRouteClass::Events => ()
+    }
+    None => ()
+  }
+  hub_has_bulk_header(headers)
+}
+
+/// Whether a request only reads (`GET`, `HEAD`, or marked `stillfail-reads`).
+pub fn hub_only_reads(method_name : String, headers : Array[(String, String)]) -> Bool {
+  hub_is_read_method(method_name) || header_said(headers, "stillfail-reads").is_some()
+}
+
+/// Whether a request that goes on P2P alone may dial a P2P link to a station the Hub carries (`hub-wire.ts`
+/// `mayDialP2p`): writes, bulk transfers, wake requests, and explicit `stillfail-p2p-dial` reads.
+pub fn hub_may_dial_p2p(method_name : String, headers : Array[(String, String)]) -> Bool {
+  if !hub_is_read_method(method_name) {
+    return true
+  }
+  for pair in headers {
+    let name = se_ascii_lower(pair.0)
+    if name == P2P_DIAL_HEADER || name == WAKE_HEADER || name == BULK_HEADER || name == BULK_LANE_HEADER {
+      return true
+    }
+  }
+  false
+}
+
+/// Mark writes (except read receipts on `/threads/<id>/read`) with `WAKE_HEADER` for Hub wake intent.
+pub fn wake_intent(method_name : String, path : String, headers : Array[(String, String)]) -> Array[(String, String)] {
+  if header_said(headers, WAKE_HEADER).is_some() { return headers }
+  let m = se_ascii_lower(method_name)
+  let writes = header_said(headers, "idempotency-key").is_some() ||
+  (m != "get" && m != "head" && m != "options" && header_said(headers, "stillfail-reads").is_none())
+  let route = hub_route(path)
+  let parts = route.split("/")
+  // Opening a cached chat can produce a read receipt.
+  let receipt = parts.length() == 4 && parts[1] == "threads" && parts[3] == "read"
+  if !writes || receipt { return headers }
+  let out : Array[(String, String)] = [(WAKE_HEADER, "1")]
+  for h in headers { out.push(h) }
+  out
+}
+
+/// Outcome of the single SSOT routing decision (`hub_decide_route`).
+pub enum HubRouteTarget {
+  /// Route over Hub `streams-v1`; `Bool` is `allow_p2p_fallback` (`false` in `EnterpriseHubOnly`).
+  Hub(Bool)
+  /// Route over direct iroh/P2P with reason (`"cross_workspace"`, `"personal_locked"`, `"duplex_unnegotiated"`, `"iroh_only"`, `"bypass"`).
+  Iroh(String)
+  /// Cannot be routed over Hub or P2P (e.g. `EnterpriseHubOnly` full-duplex when Hub lacks `duplex-v1`).
+  Unsupported(String)
+}
+
+/// Single real routing decision used for HTTP, SSE, `duplex_k`, and `screen_k`.
+pub fn hub_decide_route(
+  mode : TrustMode,
+  cross_workspace : Bool,
+  path : String,
+  headers : Array[(String, String)],
+  method_name~ : String = "",
+  sse~ : Bool = false,
+  duplex~ : Bool = false,
+  hub_duplex_cap~ : Bool = false,
+  known_sleeping~ : Bool = false,
+) -> HubRouteTarget {
+  // 1. Cross-workspace access ALWAYS goes over direct iroh (never tunnels over another workspace's Hub link).
+  if cross_workspace {
+    return HubRouteTarget::Iroh("cross_workspace")
+  }
+  // 2. Personal locked / safe / ineligible workspace: zero Hub business relay frames in or out.
+  if !mode.may_use_hub() {
+    return HubRouteTarget::Iroh("personal_locked")
+  }
+  // 3. Enterprise Hub-only: HTTP, SSE, duplex_k, and screen_k ALL go over Hub with NO P2P fallback.
+  //    Fail fast with typed `Unsupported` when full-duplex is requested on a Hub lacking `duplex-v1`.
+  if mode.hub_only() {
+    if duplex && !hub_duplex_cap {
+      return HubRouteTarget::Unsupported("duplex_unnegotiated")
+    }
+    return HubRouteTarget::Hub(false)
+  }
+  // 4. Hybrid mode: unnegotiated full-duplex streams stay on direct iroh (avoids 30s hang on legacy Stations).
+  if duplex && !hub_duplex_cap {
+    return HubRouteTarget::Iroh("duplex_unnegotiated")
+  }
+  // 5. Hybrid mode follows the SSOT route table.
+  if hub_iroh_only(path, headers, method_name=method_name) {
+    return HubRouteTarget::Iroh("iroh_only")
+  }
+  // P2-5: never bypass a Hub-carried sleeping station (would fail silently instead of waking via Hub).
+  if !known_sleeping && (sse || hub_is_read_method(method_name)) && hub_bypass_reason(headers).is_some() {
+    return HubRouteTarget::Iroh("bypass")
+  }
+  HubRouteTarget::Hub(true)
+}
+
+/// Contract C structured failure classification.
+/// Never guesses English error text for retries, fallbacks, or `too_large`.
+pub enum HubFailureKind {
+  /// Structured `code == "too_large"` only.
+  TooLarge
+  /// Known transport failure mapped to its fallback code.
+  Transport(String)
+  /// Missing `code` or unknown error/message: ordinary non-retryable failure.
+  Other
+}
+
+/// Classify a structured wire error `code` (message text is strictly ignored per Contract C; P2-8).
+pub fn hub_classify_failure_code(code : String, message~ : String = "") -> HubFailureKind {
+  let _ = message
+  match code {
+    "too_large" => HubFailureKind::TooLarge
+    HUB_UNAVAILABLE => HubFailureKind::Transport(HUB_FALLBACK_DOWN)
+    "hub_rst:1" => HubFailureKind::Transport(HUB_FALLBACK_OFFLINE)
+    "hub_rst:4" => HubFailureKind::Transport("workspace_locked")
+    "hub_rst:6" => HubFailureKind::Transport("unsupported")
+    HUB_TIMEOUT => HubFailureKind::Transport(HUB_TIMEOUT)
+    _ => HubFailureKind::Other
+  }
+}
+
+/// Extract structured `HubFailureKind` from an `effect::Exit[Unit]`.
+pub fn hub_failure_kind(ex : effect::Exit[Unit]) -> HubFailureKind {
+  match ex {
+    effect::Exit::Failed(effect::EffectError::Custom(code)) => hub_classify_failure_code(code)
+    _ => HubFailureKind::Other
+  }
+}
+
+/// The fallback code for why the Hub could not carry a request.
+pub fn hub_fallback_code(ex : effect::Exit[Unit]) -> String {
+  match hub_failure_kind(ex) {
+    HubFailureKind::Transport(code) => code
+    HubFailureKind::TooLarge => "too_large"
+    HubFailureKind::Other => HUB_FALLBACK_DOWN
+  }
+}
+
+/// `headers` carrying why the Hub handed the request to the P2P link (`HUB_FALLBACK_HEADER`).
+pub fn hub_fell_back(headers : Array[(String, String)], code : String) -> Array[(String, String)] {
+  let out = hub_fallback_stripped(headers)
+  out.push((HUB_FALLBACK_HEADER, code))
+  out
+}
+
+/// Contract C fallback gate:
+/// - `EnterpriseHubOnly` (`allow_p2p_fallback == false`) never falls back to P2P.
+/// - `TooLarge` and `Other` (including missing code or unknown English text) never retry or fall back.
+/// - Written non-idempotent requests (`started == true`, not GET/HEAD, no `idempotency-key`) are never replayed.
+pub fn hub_failure_may_fallback(
+  kind : HubFailureKind,
+  started : Bool,
+  exposed : Bool,
+  method_name : String,
+  headers : Array[(String, String)],
+  buffered : Bool,
+  allow_p2p_fallback : Bool,
+) -> Bool {
+  if !allow_p2p_fallback {
+    return false
+  }
+  let read = hub_is_read_method(method_name)
+  if exposed && !(buffered && read) {
+    return false
+  }
+  match kind {
+    HubFailureKind::Transport(code) => {
+      if code == "workspace_locked" || code == "unsupported" {
+        return true
+      }
+      if code != HUB_FALLBACK_DOWN && code != HUB_FALLBACK_OFFLINE && code != HUB_TIMEOUT {
+        return false
+      }
+      // A disconnection with a non-idempotent write in flight can hide a committed response.
+      !started || read || header_said(headers, "idempotency-key").is_some()
+    }
+    HubFailureKind::TooLarge | HubFailureKind::Other => false
+  }
+}
+
+struct HubRequest {
+  workspace : String
+  station : String
+  method_name : String
+  path : String
+  headers : Array[(String, String)]
+  trace : Option[(String) -> String]
+  body : Bytes
+  sse : Bool
+  body_idle_ms : Int
+  buffered : Bool
+}
+
+fn HubRequest::headers_now(req : HubRequest) -> Array[(String, String)] {
+  match station_headers_at_send(req.headers, req.trace) {
+    Some(at_send) => at_send()
+    None => req.headers
+  }
+}
+
+fn hub_can_fallback(
+  ex : effect::Exit[Unit],
+  started : Bool,
+  exposed : Bool,
+  req : HubRequest,
+  allow_p2p_fallback~ : Bool = true,
+) -> Bool {
+  hub_failure_may_fallback(
+    hub_failure_kind(ex),
+    started,
+    exposed,
+    req.method_name,
+    req.headers,
+    req.buffered,
+    allow_p2p_fallback,
+  )
+}

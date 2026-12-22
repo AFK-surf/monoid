@@ -174,7 +174,3 @@ pub fn ClientCore::entry_window_numbers(self : ClientCore, st : String, th : Int
 fn ClientCore::entry_numbers(self : ClientCore, st : String, th : Int) -> Array[Int] {
   self.entry_window_numbers(st, th, -1, 2147483647, true)
 }
-
-fn ClientCore::session_numbers(self : ClientCore, st : String, key : String) -> Array[Int] {
-  self.log_numbers_between(st, base_codec::json_str(key), false, -1, 2147483647, true)
-}

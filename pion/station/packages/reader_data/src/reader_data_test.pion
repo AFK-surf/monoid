@@ -8,7 +8,7 @@ fn assert(cond : Bool) -> Unit {
   }
 }
 
-test "reader_data: moved covers all 55 moved ops and excludes checkpoint/unknown" {
+test "reader_data: moved covers all 54 moved ops and excludes checkpoint/unknown" {
   let expected : Array[String] = [
     "job",
     "jobLog",
@@ -27,7 +27,6 @@ test "reader_data: moved covers all 55 moved ops and excludes checkpoint/unknown
     "machineSessions",
     "machineSession",
     "sessionsAtWork",
-    "policyChecks",
     "recentConnectPeople",
     "usageTurns",
     "usageCalls",
@@ -66,7 +65,7 @@ test "reader_data: moved covers all 55 moved ops and excludes checkpoint/unknown
     "internalProfileHours",
     "changed",
   ]
-  assert(expected.length() == 55)
+  assert(expected.length() == 54)
   for i in 0..<expected.length() {
     assert(moved(expected[i]))
   }
@@ -119,4 +118,69 @@ test "reader_data: classify_ask rejects invalid JSON, lone surrogates, missing o
     AskKind::Meter(base_codec::Json::Num(n, _), false, false) => assert(n == 6.0)
     _ => panic("expected meter with no flags")
   }
+}
+
+test "data headers keep the fast frame and report slow reads at exactly 200 ms" {
+  assert(
+    base_codec::json_stringify(data_ready()) ==
+    "{\"ready\":{\"loadedMs\":0,\"openedMs\":0,\"slowUs\":200000}}",
+  )
+  let id = base_codec::json_int(7)
+  let ok = Answer::OkText(id, "", Some("session"), true, Some("tag"))
+  let refused = Answer::ErrStatus(id, 500, "failed")
+  let code = base_codec::json_obj([("key", base_codec::json_str("gone"))])
+  let coded = Answer::ErrCoded(id, 404, "gone", code)
+  let header = fn(ans : Answer, sql : String, elapsed : Int64, cpu : Int64, attach : Int64) -> String {
+    base_codec::json_stringify(data_header(ans, 0, sql, elapsed, cpu, attach))
+  }
+  let success = "{\"id\":7,\"prepareUpJobs\":\"session\",\"prepareWorkspaceUpJobs\":true,\"etag\":\"tag\""
+  let failure = "{\"id\":7,\"status\":500,\"error\":\"failed\""
+  let with_code = "{\"id\":7,\"status\":404,\"error\":\"gone\",\"errorCode\":{\"key\":\"gone\"}"
+  assert(header(ok, "", 199999L, 9L, 4L) == success + ",\"bytes\":0}")
+  assert(header(refused, "", 199999L, 9L, 4L) == failure + "}")
+  assert(header(coded, "", 199999L, 9L, 4L) == with_code + "}")
+  let times = ",\"readerUs\":200000,\"readerCpuUs\":9,\"attachUs\":4"
+  assert(header(ok, "stmt", 200000L, 9L, 4L) == success + ",\"sql\":\"stmt\"" + times + ",\"bytes\":0}")
+  assert(header(refused, "", 200000L, 9L, 4L) == failure + times + "}")
+  assert(header(coded, "", 200000L, -1L, -1L) == with_code + ",\"readerUs\":200000}")
+}
+
+test "data reads and checkpoints use only the connection still held for that operation" {
+  let read = classify_ask("{\"id\":1,\"op\":\"threadList\"}")
+  let checkpoint = classify_ask("{\"id\":2,\"op\":\"checkpoint\",\"args\":{\"hard\":true}}")
+  let reading = Some(1)
+  let writer = Some(2)
+  assert(data_connection(read, reading, writer) == reading)
+  assert(data_connection(checkpoint, reading, writer) == writer)
+  assert(data_connection(read, None, writer).is_none())
+  assert(data_connection(checkpoint, reading, None).is_none())
+  assert(data_connection(classify_ask("{}"), reading, writer).is_none())
+  assert(data_connection(classify_ask("{\"op\":\"meter\"}"), reading, writer).is_none())
+}
+
+test "reader_data: changed_inner_args forwards outer now when inner omits or nulls it" {
+  let parse = fn(s : String) -> base_codec::Json {
+    match base_codec::json_parse(s) {
+      Ok(j) => j
+      Err(e) => panic("parse fixture: " + e)
+    }
+  }
+  let forwarded = changed_inner_args(parse("{\"op\":\"sharedChats\",\"now\":1797200000000,\"args\":{\"viewer\":{\"email\":\"lin@example.com\"},\"slim\":true}}"))
+  assert(base_codec::json_stringify(forwarded) == "{\"viewer\":{\"email\":\"lin@example.com\"},\"slim\":true,\"now\":1797200000000}")
+  let replaced_null = changed_inner_args(parse("{\"op\":\"sharedChats\",\"now\":42,\"args\":{\"slim\":true,\"now\":null}}"))
+  assert(base_codec::json_stringify(replaced_null) == "{\"slim\":true,\"now\":42}")
+  let kept_inner = changed_inner_args(parse("{\"op\":\"sharedChats\",\"now\":99,\"args\":{\"now\":12,\"slim\":true}}"))
+  assert(base_codec::json_stringify(kept_inner) == "{\"now\":12,\"slim\":true}")
+  let from_null = changed_inner_args(parse("{\"op\":\"sharedChats\",\"now\":77,\"args\":null}"))
+  assert(base_codec::json_stringify(from_null) == "{\"now\":77}")
+  let omitted_outer = changed_inner_args(parse("{\"op\":\"sharedChats\",\"args\":{\"slim\":true}}"))
+  assert(base_codec::json_stringify(omitted_outer) == "{\"slim\":true}")
+  let null_outer_obj = changed_inner_args(parse("{\"op\":\"sharedChats\",\"now\":null,\"args\":{\"slim\":true}}"))
+  assert(base_codec::json_stringify(null_outer_obj) == "{\"slim\":true}")
+  let null_outer_null_inner = changed_inner_args(parse("{\"op\":\"sharedChats\",\"now\":null,\"args\":null}"))
+  assert(base_codec::json_stringify(null_outer_null_inner) == "null")
+  let arr_inner = changed_inner_args(parse("{\"op\":\"sharedChats\",\"now\":55,\"args\":[1,2]}"))
+  assert(base_codec::json_stringify(arr_inner) == "[1,2]")
+  let scalar_inner = changed_inner_args(parse("{\"op\":\"sharedChats\",\"now\":55,\"args\":\"raw\"}"))
+  assert(base_codec::json_stringify(scalar_inner) == "\"raw\"")
 }

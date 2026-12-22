@@ -88,14 +88,14 @@ test("GET and PUT /preset-projects validate, merge, persist, and notify only on 
       routes,
       makeReq("PUT", "/preset-projects", {
         presetProjects: {
-          "p-1": { project: "monoid", rev: 1, at: 100 },
+          "p-1": { project: null, folder: "mine", rev: 1, at: 100 },
           "p-2": { project: "", rev: 1, at: 100 },
         },
       }),
     );
     assert.equal(p1.status, 200);
     const p1Map = JSON.parse(p1.body.toString("utf8")).presetProjects;
-    assert.deepEqual(p1Map["p-1"], { project: "monoid", rev: 1, at: 100 });
+    assert.deepEqual(p1Map["p-1"], { project: null, folder: "mine", rev: 1, at: 100 });
     assert.deepEqual(p1Map["p-2"], { project: "", rev: 1, at: 100 });
     assert.deepEqual(told, [["ws-1", "u1"]]);
 
@@ -103,7 +103,7 @@ test("GET and PUT /preset-projects validate, merge, persist, and notify only on 
     const p2 = await dispatch(
       routes,
       makeReq("PUT", "/preset-projects", {
-        presetProjects: { "p-1": { project: "monoid", rev: 1, at: 100 } },
+        presetProjects: { "p-1": { project: null, folder: "mine", rev: 1, at: 100 } },
       }),
     );
     assert.equal(p2.status, 200);
@@ -149,6 +149,19 @@ test("newSession applies carried preset_projects preference when projects featur
       }),
     );
 
+    const personal = await f.hub.presets.add(ws, { name: "Personal", dirs: [], instructions: "" }, "alice@example.com", sub);
+    const id = "p_559aead08264";
+    f.hub.store.putUserFolders(ws, sub, "alice@example.com", {
+      folders: { [id]: { id, name: "A", rev: 1, updatedAt: 100 } }, migratedFromProjects: { rev: 1, at: 100 },
+    });
+    const kept = JSON.parse(f.hub.store.presetProjects(ws, sub)!);
+    f.hub.store.putPresetProjects(ws, sub, JSON.stringify({ ...kept, [personal.id]: { project: null, folder: id, rev: 1, at: 100 } }));
+    const [personalKey, personalThread] = await newSession(f.hub, {
+      runtime: "claude", model: "claude-opus-4-6", createdBy: "alice@example.com", createdBySub: sub, ws, preset: personal.id,
+    });
+    assert.equal(personalThread.project, undefined);
+    assert.equal(f.hub.store.initialFolder(personalKey)?.id, id);
+
     // 1. Named project preference -> applied unlocked
     const [, t1] = await newSession(f.hub, {
       runtime: "claude",
@@ -160,6 +173,16 @@ test("newSession applies carried preset_projects preference when projects featur
     });
     assert.equal(t1.project, "monoid");
     assert.ok(!t1.projectLocked);
+
+    const [key, manual] = await newSession(f.hub, {
+      runtime: "claude", model: "claude-opus-4-6", createdBy: "alice@example.com",
+      createdBySub: sub, ws, preset: preset.id, autoProject: false,
+    });
+    assert.equal(manual.project, undefined);
+    assert.ok(!manual.projectLocked);
+    assert.equal(f.hub.store.sessionAutoProject(key), false);
+    assert.equal(f.hub.store.setThreadClassification(manual.id, { project: "monoid" }).thread.project, "monoid");
+    assert.equal(f.hub.store.sessionAutoProject(key), false);
 
     // 2. Explicit cross-project ("") preference -> applied unlocked
     const [, t2] = await newSession(f.hub, {
@@ -195,7 +218,8 @@ test("newSession applies carried preset_projects preference when projects featur
       project: "invar",
     });
     assert.equal(t4.project, "invar");
-    assert.ok(!t4.projectLocked);
+    // (named by its opener: kept from agents, unlike a preset's default above)
+    assert.equal(t4.projectLocked, true);
   } finally {
     await f.close();
   }
@@ -212,7 +236,7 @@ test("POST /projects/rename and /projects/merge update local threads and PROJECT
       store: f.hub.store,
       agents: { hub: f.hub } as any,
       data: f.dir,
-    } as any);
+    } as any, { home: () => ws } as any);
 
     // Rename alpha -> gamma
     const r1 = await dispatch(routes, makeReq("POST", "/projects/rename", { from: "alpha", to: "gamma" }, { workspace: ws }));
@@ -287,7 +311,7 @@ test("newSession rejects invalid project before creating orphan session or pollu
 test("POST /projects/rename returns 403 when projects feature is disabled", async () => {
   const f = withModels(new Rig({ link: true, workspaces: ["ws-1"], projectsOn: () => false }));
   try {
-    const routes = projectRoutes({ store: f.hub.store, agents: { hub: f.hub } as any, data: f.dir } as any);
+    const routes = projectRoutes({ store: f.hub.store, agents: { hub: f.hub } as any, data: f.dir } as any, { home: () => "ws-1" } as any);
     const res = await dispatch(routes, makeReq("POST", "/projects/rename", { from: "a", to: "b" }, { workspace: "ws-1" }));
     assert.equal(res.status, 403);
   } finally {
@@ -300,7 +324,7 @@ test("R3 Node Station regressions: project named 'disabled' -> 404 (not 403), pe
   const f = withModels(new Rig({ link: true, workspaces: ["ws-1"], projectsOn: () => true }));
   try {
     const ws = "ws-1";
-    const routes = projectRoutes({ store: f.hub.store, agents: { hub: f.hub } as any, data: f.dir } as any);
+    const routes = projectRoutes({ store: f.hub.store, agents: { hub: f.hub } as any, data: f.dir } as any, { home: () => "ws-1" } as any);
 
     // 1. Project literally named "disabled" is unknown -> 404, never misclassified as 403!
     const rDisabled = await dispatch(routes, makeReq("POST", "/projects/rename", { from: "disabled", to: "other" }, { workspace: ws }));
@@ -375,7 +399,7 @@ test("R4 Node Station regressions: shared preset callerSub (Bob), offline peer 5
     const openedRec = f.hub.store.openedWith("", bobParentKey, "bob-child", "");
     assert.ok(openedRec, "opened record must exist for bob-child");
     const childThread = f.hub.store.homeChat(openedRec.child);
-    assert.equal(childThread?.project, "BobProject", "shared preset must use caller Bob's preset_projects, never Alice's");
+    assert.equal(childThread?.project, undefined, "agent children never inherit private preset bindings");
 
     // 2. Item 8a & 8b: Offline peer blocks rename with 503 (local untouched); partial peer failure returns 200+noCache and retry continues; other->to still 409
     const [, tSrc] = await newSession(f.hub, { runtime: "claude", model: "claude-opus-4-6", createdBy: "alice@example.com", ws, project: "srcProj" });
@@ -397,7 +421,7 @@ test("R4 Node Station regressions: shared preset callerSub (Bob), offline peer 5
       return {};
     };
 
-    const routes = projectRoutes({ store: f.hub.store, agents: { hub: f.hub } as any, data: f.dir } as any);
+    const routes = projectRoutes({ store: f.hub.store, agents: { hub: f.hub } as any, data: f.dir } as any, { home: () => "ws-1" } as any);
 
     // 8a. Peer offline -> 503 and local DB untouched
     const r503 = await dispatch(routes, makeReq("POST", "/projects/rename", { from: "srcProj", to: "dstProj" }, { workspace: ws }));
@@ -463,7 +487,7 @@ test("R5 Node Station regressions: offline peer classify 404 vs rename 503, #tx 
   const f = withModels(new Rig({ link: true, workspaces: ["ws-1"], projectsOn: () => true }));
   try {
     const ws = "ws-1";
-    const routes = projectRoutes({ store: f.hub.store, agents: { hub: f.hub } as any, data: f.dir } as any);
+    const routes = projectRoutes({ store: f.hub.store, agents: { hub: f.hub } as any, data: f.dir } as any, { home: () => "ws-1" } as any);
     const ppRoutes = presetProjectRoutes({ kept: f.hub.store, told: () => {} });
 
     // 1. Item 1: Offline peer -> classifyChat on unknown project returns 404 with propose hint (NOT 503), while rename returns 503
@@ -566,7 +590,7 @@ test("R5 Node Station regressions: offline peer classify 404 vs rename 503, #tx 
     assert.equal(f.hub.store.sessionCreatorSub(kAliceLeg), null);
     await chatCreate(f.hub, kAliceLeg, { key: "alice-leg-child", for: "person", preset: alicePreset.id, text: "hi" });
     const aliceChild = f.hub.store.openedWith("", kAliceLeg, "alice-leg-child", "")!;
-    assert.equal(f.hub.store.homeChat(aliceChild.child)?.project, "Mine", "legacy Alice session must recover own preset.owner preference");
+    assert.equal(f.hub.store.homeChat(aliceChild.child)?.project, undefined, "even an owned preset cannot classify an agent child");
 
     // 4b. Bob's pre-upgrade session (created_by_sub = NULL) using Alice's shared preset:
     //     - Before Bob has any session with created_by_sub: unresolvable -> stays undefined (NEVER leaks Alice's "Mine"!)
@@ -580,7 +604,7 @@ test("R5 Node Station regressions: offline peer classify 404 vs rename 503, #tx 
     await newSession(f.hub, { runtime: "claude", model: "claude-opus-4-6", createdBy: "bob-leg@example.com", createdBySub: "u-bob-leg", ws });
     await chatCreate(f.hub, kBobLeg1, { key: "bob-leg-res", for: "person", preset: alicePreset.id, text: "hi" });
     const bobChildRes = f.hub.store.openedWith("", kBobLeg1, "bob-leg-res", "")!;
-    assert.equal(f.hub.store.homeChat(bobChildRes.child)?.project, "BobOwn", "legacy Bob with unique email->sub must get BobOwn");
+    assert.equal(f.hub.store.homeChat(bobChildRes.child)?.project, undefined, "agent creation never resolves private preset bindings");
 
     assert.equal(typeof renameOrMergeProject, "function");
   } finally {
@@ -597,7 +621,7 @@ test("R6 Node Station regressions: atomic rename rollback, pending_info/pending_
   const peerRig = withModels(new Rig({ link: true, workspaces: ["ws-1"], projectsOn: () => true }));
   try {
     const ws = "ws-1";
-    const routes = projectRoutes({ store: f.hub.store, agents: { hub: f.hub } as any, data: f.dir } as any);
+    const routes = projectRoutes({ store: f.hub.store, agents: { hub: f.hub } as any, data: f.dir } as any, { home: () => "ws-1" } as any);
     const ppRoutes = presetProjectRoutes({ kept: f.hub.store, told: () => {} });
     const reqWithKey = (path: string, body: unknown, idemKey?: string) => {
       const r = makeReq("POST", path, body, { workspace: ws });
@@ -752,7 +776,7 @@ test("R7 Node Station final regressions: preset_projects rollback, pending_info 
   const peerRig = withModels(new Rig({ link: true, workspaces: ["ws-1"], projectsOn: () => true }));
   try {
     const ws = "ws-1";
-    const routes = projectRoutes({ store: f.hub.store, agents: { hub: f.hub } as any, data: f.dir } as any);
+    const routes = projectRoutes({ store: f.hub.store, agents: { hub: f.hub } as any, data: f.dir } as any, { home: () => "ws-1" } as any);
     const peerPpRoutes = presetProjectRoutes({ kept: peerRig.hub.store, told: () => {} });
     const reqWithKey = (path: string, body: unknown, idemKey?: string) => {
       const r = makeReq("POST", path, body, { workspace: ws });
@@ -893,7 +917,7 @@ test("R7 Node Station final regressions: preset_projects rollback, pending_info 
     const [, tBid2Peer] = await newSession(peerRig.hub, { runtime: "claude", model: "claude-opus-4-6", createdBy: "alice@example.com", ws, project: "BidSecond" });
     const [, tBid1Peer] = await newSession(peerRig.hub, { runtime: "claude", model: "claude-opus-4-6", createdBy: "alice@example.com", ws, project: "BidFirst" });
     const [, tBid2Coord] = await newSession(f.hub, { runtime: "claude", model: "claude-opus-4-6", createdBy: "alice@example.com", ws, project: "BidSecond" });
-    const peerRoutes = projectRoutes({ store: peerRig.hub.store, agents: { hub: peerRig.hub } as any, data: peerRig.dir } as any);
+    const peerRoutes = projectRoutes({ store: peerRig.hub.store, agents: { hub: peerRig.hub } as any, data: peerRig.dir } as any, { home: () => "ws-1" } as any);
     (f.hub as any).peersInWorkspace = () => async (station: string, req: any) => {
       if (station === "" && req.method === "peers") return { stations: [{ id: "peer-2", name: "Peer 2", online: true }] };
       if (req.method === "projects.names") return { exists: false };
@@ -990,7 +1014,7 @@ test("R8 Node Station final 4 micro-fixes: info-only concurrent X->Z vs Y->Z, mo
   const peerRig = withModels(new Rig({ link: true, workspaces: ["ws-1"], projectsOn: () => true }));
   try {
     const ws = "ws-1";
-    const routes = projectRoutes({ store: f.hub.store, agents: { hub: f.hub } as any, data: f.dir } as any);
+    const routes = projectRoutes({ store: f.hub.store, agents: { hub: f.hub } as any, data: f.dir } as any, { home: () => "ws-1" } as any);
     const ppRoutes = presetProjectRoutes({ kept: f.hub.store, told: () => {} });
     const reqWithKey = (path: string, body: unknown, idemKey?: string) => {
       const r = makeReq("POST", path, body, { workspace: ws });
@@ -1142,7 +1166,7 @@ test("R9 Node Station final 5 closure regressions: B->C then A->B watermark stay
   const peerRig = withModels(new Rig({ link: true, workspaces: ["ws-1"], projectsOn: () => true }));
   try {
     const ws = "ws-1";
-    const routes = projectRoutes({ store: f.hub.store, agents: { hub: f.hub } as any, data: f.dir } as any);
+    const routes = projectRoutes({ store: f.hub.store, agents: { hub: f.hub } as any, data: f.dir } as any, { home: () => "ws-1" } as any);
     const ppRoutes = presetProjectRoutes({ kept: f.hub.store, told: () => {} });
     const reqWithKey = (path: string, body: unknown, idemKey?: string) => {
       const r = makeReq("POST", path, body, { workspace: ws });
@@ -1299,7 +1323,7 @@ test("R10 Node Station final 3 closure regressions: late A->B after C->D & B->C 
   const peerRig = withModels(new Rig({ link: true, workspaces: ["ws-1"], projectsOn: () => true }));
   try {
     const ws = "ws-1";
-    const routes = projectRoutes({ store: f.hub.store, agents: { hub: f.hub } as any, data: f.dir } as any);
+    const routes = projectRoutes({ store: f.hub.store, agents: { hub: f.hub } as any, data: f.dir } as any, { home: () => "ws-1" } as any);
     const ppRoutes = presetProjectRoutes({ kept: f.hub.store, told: () => {} });
     const peerPpRoutes = presetProjectRoutes({ kept: peerRig.hub.store, told: () => {} });
     const reqWithKey = (path: string, body: unknown, idemKey?: string) => {
@@ -1414,7 +1438,7 @@ test("R11 Node Station root-cause closure regressions: same-ms A->B->C->D with C
   const peerDelayed = withModels(new Rig({ link: true, workspaces: ["ws-1"], projectsOn: () => true }));
   try {
     const ws = "ws-1";
-    const routes = projectRoutes({ store: f.hub.store, agents: { hub: f.hub } as any, data: f.dir } as any);
+    const routes = projectRoutes({ store: f.hub.store, agents: { hub: f.hub } as any, data: f.dir } as any, { home: () => "ws-1" } as any);
     const ppRoutes = presetProjectRoutes({ kept: f.hub.store, told: () => {} });
     const peerEmptyPpRoutes = presetProjectRoutes({ kept: peerEmpty.hub.store, told: () => {} });
     const peerDelayedPpRoutes = presetProjectRoutes({ kept: peerDelayed.hub.store, told: () => {} });
@@ -1573,7 +1597,7 @@ test("R12 Node Station exact state-machine regressions: repeated same-ms PUT inf
   const peerRig = withModels(new Rig({ link: true, workspaces: ["ws-1"], projectsOn: () => true }));
   try {
     const ws = "ws-1";
-    const routes = projectRoutes({ store: f.hub.store, agents: { hub: f.hub } as any, data: f.dir } as any);
+    const routes = projectRoutes({ store: f.hub.store, agents: { hub: f.hub } as any, data: f.dir } as any, { home: () => "ws-1" } as any);
     const ppRoutes = presetProjectRoutes({ kept: f.hub.store, told: () => {} });
     const reqWithKey = (path: string, body: unknown, idemKey?: string) => {
       const r = makeReq("POST", path, body, { workspace: ws });
@@ -1722,7 +1746,7 @@ test("R13 Node Station final closure regressions: atomic PROJECTS.jsonl appliedO
   const peerEmpty = withModels(new Rig({ link: true, workspaces: ["ws-1"], projectsOn: () => true }));
   try {
     const ws = "ws-1";
-    const routes = projectRoutes({ store: f.hub.store, agents: { hub: f.hub } as any, data: f.dir } as any);
+    const routes = projectRoutes({ store: f.hub.store, agents: { hub: f.hub } as any, data: f.dir } as any, { home: () => "ws-1" } as any);
     const ppRoutes = presetProjectRoutes({ kept: f.hub.store, told: () => {} });
     const peerEmptyPpRoutes = presetProjectRoutes({ kept: peerEmpty.hub.store, told: () => {} });
     const reqWithKey = (path: string, body: unknown, idemKey?: string) => {
@@ -1775,7 +1799,7 @@ test("R13 Node Station final closure regressions: atomic PROJECTS.jsonl appliedO
       // Recreate CrashA and write "fresh" note before retry
       await newSession(fCrash.hub, { runtime: "claude", model: "claude-opus-4-6", createdBy: "alice@example.com", ws, project: "CrashA" });
       await updateProjectInfo(fCrash.hub.config().agentHome, ws, fCrash.hub.homeWorkspace(), { name: "CrashA", note: "fresh", now: crashAt + 100 });
-      const crashRoutes = projectRoutes({ store: fCrash.hub.store, agents: { hub: fCrash.hub } as any, data: fCrash.dir } as any);
+      const crashRoutes = projectRoutes({ store: fCrash.hub.store, agents: { hub: fCrash.hub } as any, data: fCrash.dir } as any, { home: () => "ws-1" } as any);
       const rCrashRetry = await dispatch(crashRoutes, reqWithKey("/projects/rename", { from: "CrashA", to: "CrashB" }, "ik-r13-crash"));
       assert.equal(rCrashRetry.status, 200);
       assert.equal(JSON.parse(rCrashRetry.body.toString("utf8")).infoError, undefined);
@@ -1900,7 +1924,7 @@ test("R14 Node Station ultimate closure regressions: tombstone/18-chain pinned a
   const peerRig = withModels(new Rig({ link: true, workspaces: ["ws-1"], projectsOn: () => true }));
   try {
     const ws = "ws-1";
-    const routes = projectRoutes({ store: f.hub.store, agents: { hub: f.hub } as any, data: f.dir } as any);
+    const routes = projectRoutes({ store: f.hub.store, agents: { hub: f.hub } as any, data: f.dir } as any, { home: () => "ws-1" } as any);
     const ppRoutes = presetProjectRoutes({
       kept: f.hub.store,
       told: () => {},
@@ -2117,7 +2141,7 @@ test("R15 Node Station final 4 closure regressions: concurrent PUT /preset-proje
   const peerRig = withModels(new Rig({ link: true, workspaces: ["ws-1"], projectsOn: () => true }));
   try {
     const ws = "ws-1";
-    const routes = projectRoutes({ store: f.hub.store, agents: { hub: f.hub } as any, data: f.dir } as any);
+    const routes = projectRoutes({ store: f.hub.store, agents: { hub: f.hub } as any, data: f.dir } as any, { home: () => "ws-1" } as any);
     const peerPpRoutes = presetProjectRoutes({
       kept: peerRig.hub.store,
       told: () => {},
@@ -2293,7 +2317,7 @@ test("R16 Node Station final wallAt-strict closure regressions: multi-rename sam
   const peerRig = withModels(new Rig({ link: true, workspaces: ["ws-1"], projectsOn: () => true }));
   try {
     const ws = "ws-1";
-    const routes = projectRoutes({ store: f.hub.store, agents: { hub: f.hub } as any, data: f.dir } as any);
+    const routes = projectRoutes({ store: f.hub.store, agents: { hub: f.hub } as any, data: f.dir } as any, { home: () => "ws-1" } as any);
     const ppRoutes = presetProjectRoutes({
       kept: f.hub.store,
       told: () => {},
@@ -2427,7 +2451,7 @@ test("R17 Node Station orthogonal entry.at vs entry.ren closure regressions: int
   const peerB = withModels(new Rig({ link: true, workspaces: ["ws-1"], projectsOn: () => true }));
   try {
     const ws = "ws-1";
-    const routes = projectRoutes({ store: f.hub.store, agents: { hub: f.hub } as any, data: f.dir } as any);
+    const routes = projectRoutes({ store: f.hub.store, agents: { hub: f.hub } as any, data: f.dir } as any, { home: () => "ws-1" } as any);
     const ppRoutes = presetProjectRoutes({
       kept: f.hub.store,
       told: () => {},
@@ -2532,7 +2556,7 @@ test("R18 Astra R17 edge regression: carried snapshot with ren watermark {Zulu, 
   const peerRig = withModels(new Rig({ link: true, workspaces: ["ws-1"], projectsOn: () => true }));
   try {
     const ws = "ws-1";
-    const routes = projectRoutes({ store: f.hub.store, agents: { hub: f.hub } as any, data: f.dir } as any);
+    const routes = projectRoutes({ store: f.hub.store, agents: { hub: f.hub } as any, data: f.dir } as any, { home: () => "ws-1" } as any);
     const ppRoutes = presetProjectRoutes({
       kept: f.hub.store,
       told: () => {},

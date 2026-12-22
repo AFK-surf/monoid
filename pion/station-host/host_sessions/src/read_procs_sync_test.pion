@@ -1,0 +1,120 @@
+import "base_codec"
+import "host_runtime"
+import "sql_db"
+import "station_sys"
+
+test "read process snapshot clears running immediately when a turn ends or warm runner closes" (w : World) {
+  station_sys::set_world(w)
+  let (dir, db, base, engine) = nr_setup("read-procs-sync")
+  debug_assert(read_indexes(db).is_ok(), "read indexes")
+  let sp = StatusProcesses::new()
+  let owner = TurnOwner::{ ..base, status_procs: Some(sp) }
+  let gen = register_read_status_procs(dir, sp)
+
+  fo_seed_session(db, "s1", "agy", "ag", 0, "NULL", "gemini")
+  debug_assert(db.exec("INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(1,'s1','ember',1)").is_ok(), "thread")
+
+  let read_process = fn(op : String) -> String {
+    let rep = answer_read_at_with_cancel(
+      ReadConn::of(db),
+      dir,
+      Map::new(),
+      "zh",
+      op,
+      [("key", base_codec::json_str("s1")), ("viewer", base_codec::json_obj([("workspace", base_codec::json_str("ws1"))]))],
+      2000L,
+      host_runtime::CancelToken::new(),
+    )
+    debug_assert(rep.status == 200, op + ": " + rep.body.to_string())
+    rep.body.to_string()
+  }
+
+  let made : Result[host_runtime::Mailbox[WarmTurn], String] = host_runtime::Mailbox::new(1)
+  let box = match made { Ok(m) => m; Err(e) => panic(e) }
+  let stop = host_runtime::CancelToken::new()
+  owner.warm.set("s1", WarmRunner::{ id: "r1", stamp: "st1", signature: "sig", box, stop, leave: host_runtime::CancelToken::new(), joined: Channel::new(1), told: Channel::new(1), idle_at: 0L, holding_background: false, no_local_tools: false, lease: None })
+
+  // 1. Warm session finishes a declared all_done turn: read_inner must already be "warm" (never stale "running")
+  //    during on_finished and immediately after actor_handle_ended_with before any main-loop tick runs.
+  r2_seed_turn(db, "s1", "t1", "ag", "message", 1000L)
+  debug_assert(db.run("UPDATE turns SET declared='all_done' WHERE id='t1'", []).is_ok(), "declare t1")
+  owner.active.set("s1", r2_make_run("ag", "t1", ["ag"]))
+  sync_owner_read_procs(owner)
+  debug_assert(read_processes_for(dir)[0] == ("s1", "running"), "running before end")
+  debug_assert(read_process("summary").contains("\"process\":\"running\""), "summary running before end")
+
+  let mut saw_warm_in_callback = false
+  let _ = actor_handle_ended_with(
+    Some(w),
+    None,
+    engine,
+    db,
+    owner,
+    "s1",
+    "t1",
+    None,
+    dir,
+    1500L,
+    1500L,
+    on_finished=fn() -> Unit {
+      let snap = read_processes_for(dir)
+      if snap.length() == 1 && snap[0] == ("s1", "warm") {
+        saw_warm_in_callback = true
+      }
+    },
+  )
+  debug_assert(saw_warm_in_callback, "read_inner must clear running before on_finished")
+  debug_assert(read_processes_for(dir)[0] == ("s1", "warm"), "read_inner warm right after turn end")
+  let sum1 = read_process("summary")
+  let chats1 = read_process("chats")
+  debug_assert(sum1.contains("\"process\":\"warm\"") && !sum1.contains("\"process\":\"running\""), "summary after warm end: " + sum1)
+  debug_assert(chats1.contains("\"process\":\"warm\"") && !chats1.contains("\"process\":\"running\""), "chats after warm end: " + chats1)
+
+  // 2. Warm runner exits: read_inner drops warm -> cold immediately without waiting for main-loop tick.
+  handle_warm_closed(owner, "s1", "st1", false)
+  debug_assert(read_processes_for(dir).length() == 0, "read_inner empty after warm close")
+  debug_assert(read_process("summary").contains("\"process\":\"cold\""), "summary cold after warm close")
+
+  // 3. Cold session stopped by user: read_inner clears running before on_stopping fires.
+  r2_seed_turn(db, "s1", "t2", "ag", "message", 2000L)
+  owner.active.set("s1", r2_make_run("ag", "t2", ["ag"]))
+  owner.stopping.set("s1", "t2")
+  sync_owner_read_procs(owner)
+  debug_assert(read_processes_for(dir)[0] == ("s1", "running"), "running before stop")
+
+  let mut saw_cold_in_stopping = false
+  let _ = actor_handle_ended_with(
+    Some(w),
+    None,
+    engine,
+    db,
+    owner,
+    "s1",
+    "t2",
+    Some("agent stopped"),
+    dir,
+    2500L,
+    2500L,
+    on_stopping=fn(_run : Running) -> Unit {
+      if read_processes_for(dir).length() == 0 {
+        saw_cold_in_stopping = true
+      }
+    },
+  )
+  debug_assert(saw_cold_in_stopping, "read_inner must clear running before on_stopping")
+  debug_assert(read_process("summary").contains("\"process\":\"cold\""), "summary cold after stop")
+
+  // 4. Compaction turn ending: read_inner clears running before finish_compaction/on_finished runs.
+  owner.active.set("s1", cnt_compacting("cmp-1"))
+  sync_owner_read_procs(owner)
+  debug_assert(read_processes_for(dir)[0] == ("s1", "running"), "running during compaction")
+  let _ = actor_handle_ended_with(Some(w), None, engine, db, owner, "s1", "cmp-1", None, dir, 3000L, 3000L)
+  debug_assert(read_processes_for(dir).length() == 0, "read_inner empty after compaction end")
+  debug_assert(read_process("summary").contains("\"process\":\"cold\""), "summary cold after compaction")
+
+  unregister_read_status_procs(dir, gen)
+  box.release(w)
+  engine.close()
+  db.close()
+  nce_rm(dir)
+}

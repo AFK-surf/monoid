@@ -1,0 +1,219 @@
+import "base_codec"
+
+// A person's ask to wake a serverless station (`client.wake {asleep}`, wake_asleep.pion): one the Hub keeps asleep,
+// never asked anything since it slept, is woken by the Hub in the slot that holds its workspace, and the ask answered
+// once the wake ends: up (the station tried again), refused, or failed. What else the wake tries again stays a wake of
+// every station.
+
+fn retry_wake_hub(stations : String) -> (Harness, RuntimeSession) {
+  let h = Harness::new(hub_key=true)
+  let sess = signed_in_session(h)
+  read_me(h, sess)
+  let me = me_json("u-a", [IT_WS1])
+  rsm_answer_me(h, me.slice(0, me.length() - 1) + ",\"hub_url\":\"" + retry_wake_url + "\"}")
+  answer_workspace(h, IT_WS1, [])
+  retry_wake_dialled(h, stations)
+  (h, sess)
+}
+
+let retry_wake_url : String = "ws://localhost:8000/v1/hub/ws"
+
+/// The Hub socket dialled (its grant, its open, its welcome, the workspace's roster `stations`), as a sign-in dials
+/// it or a person's retry redials it.
+fn retry_wake_dialled(h : Harness, stations : String) -> Unit {
+  let url = retry_wake_url
+  guard h.take_fetch(IT_ORIGIN + "/v1/hub/token") is Some(grant) else { panic("no Hub grant requested") }
+  h.reply(grant, 200, "{\"hub_url\":\"" + url + "\",\"client_id\":\"test\",\"token\":\"grant\",\"workspaces\":[\"" + IT_WS1 + "\"]}")
+  let open = take_hub_ws_call(h, "ws.open", url=url)
+  h.sh.answer(open.id, base_codec::json_obj([("id", base_codec::json_int(17))]))
+  hub_ws_reply(h, "{\"type\":\"challenge\",\"nonce\":\"nonce\"}")
+  let hello = take_hub_ws_call(h, "ws.send")
+  h.sh.answer(hello.id, base_codec::json_obj([]))
+  hub_ws_reply(h, "{\"type\":\"welcome\",\"caps\":[\"streams-v1\",\"client-wake\"]}")
+  let roster = hub_ws_sent(h, "client.stations")
+  hub_ws_reply(h, "{\"type\":\"client.stations.ok\",\"id\":\"" + roster + "\",\"workspace\":\"" + IT_WS1 + "\",\"stations\":" + stations + "}")
+}
+
+/// The `client.wake` frames sent to the Hub for station `station` not taken yet: each answered as sent, its id kept.
+fn retry_wakes_sent(h : Harness, station : String) -> Array[String] {
+  let _ = h.rt.run_ready()
+  let ids : Array[String] = []
+  for call in h.held {
+    if call.taken || call.op != "ws.send" {
+      continue
+    }
+    guard base_codec::json_get(call.args, "text") is Some(base_codec::Json::Str(text)) else { continue }
+    guard base_codec::json_parse(text) is base_codec::JsonParseResult::Ok(frame) else { continue }
+    if base_codec::json_get(frame, "type") is Some(base_codec::Json::Str("client.wake")) &&
+    base_codec::json_get(frame, "station") is Some(base_codec::Json::Str(s)) &&
+    s == station {
+      guard base_codec::json_get(frame, "id") is Some(base_codec::Json::Str(id)) else { continue }
+      call.taken = true
+      h.sh.answer(call.id, base_codec::json_obj([]))
+      ids.push(id)
+    }
+  }
+  let _ = h.rt.run_ready()
+  ids
+}
+
+let retry_wake_asleep : String = "[{\"station\":\"st1\",\"status\":\"sleeping\",\"mode\":\"serverless\"}]"
+
+/// Call `id` asks to wake st1; the retry it is lets go of the Hub socket and dials it again (the wake goes on the new
+/// one): the Hub's wake frames sent for it.
+fn retry_wake_asked(h : Harness, sess : RuntimeSession, id : Int) -> Array[String] {
+  send(h, sess, "{\"id\":" + id.to_string() + ",\"call\":\"client.wake\",\"params\":{\"away\":0,\"network\":true,\"retry\":true,\"asleep\":\"" + IT_WS1 + "/st1\"}}")
+  let _ = take_hub_ws_call(h, "ws.close")
+  let _ = take_hub_ws_call(h, "ws.next")
+  retry_wake_dialled(h, retry_wake_asleep)
+  retry_wakes_sent(h, "st1")
+}
+
+/// Whether call `id` was answered `ok`, or `error`.
+fn retry_wake_answered(id : Int, how : String) -> Bool {
+  emitted("\"id\":" + id.to_string() + ",\"" + how + "\"") == 1
+}
+
+fn retry_wake_unanswered(id : Int) -> Bool {
+  emitted("\"id\":" + id.to_string() + ",\"ok\"") == 0 && emitted("\"id\":" + id.to_string() + ",\"error\"") == 0
+}
+
+test "a person's ask to wake a serverless station asleep is answered once the Hub says it is up, the station tried again" {
+  let (h, sess) = retry_wake_hub(retry_wake_asleep)
+  let wakes = sess.wakes
+  let sent = retry_wake_asked(h, sess, 90)
+  runtime_integration_must(sent.length() == 1, "the Hub asked to wake the station")
+  runtime_integration_must(sess.wakes == wakes + 1, "the wake asked, once")
+  runtime_integration_must(retry_wake_unanswered(90), "the ask under way while the Hub wakes the station")
+  hub_ws_reply(h, "{\"type\":\"client.wake.ok\",\"id\":\"" + sent[0] + "\",\"status\":\"online\"}")
+  runtime_integration_must(retry_wake_answered(90, "ok"), "the ask answered once the station is up")
+  runtime_integration_must(sess.wakes == wakes + 2, "the station tried again once the Hub says it is up")
+  clear_hub_pool(sess)
+  let _ = h.rt.run_ready()
+}
+
+test "a Hub wait that ends with the station still starting asks the Hub again" {
+  let (h, sess) = retry_wake_hub(retry_wake_asleep)
+  let first = retry_wake_asked(h, sess, 93)
+  runtime_integration_must(first.length() == 1, "the Hub asked to wake the station")
+  hub_ws_reply(h, "{\"type\":\"client.wake.err\",\"id\":\"" + first[0] + "\",\"code\":\"timeout\",\"error\":\"station did not wake in time\"}")
+  let again = retry_wakes_sent(h, "st1")
+  runtime_integration_must(again.length() == 1, "the Hub asked again")
+  runtime_integration_must(retry_wake_unanswered(93), "the ask still under way")
+  hub_ws_reply(h, "{\"type\":\"client.wake.ok\",\"id\":\"" + again[0] + "\",\"status\":\"online\"}")
+  runtime_integration_must(retry_wake_answered(93, "ok"), "the ask answered once the station is up")
+  clear_hub_pool(sess)
+  let _ = h.rt.run_ready()
+}
+
+test "a station still starting after twelve Hub waits is asked after again, as the Hub waits till its own deadline" {
+  let (h, sess) = retry_wake_hub(retry_wake_asleep)
+  let mut sent = retry_wake_asked(h, sess, 91)
+  let mut asks = 1
+  while sent.length() == 1 && asks <= 12 {
+    hub_ws_reply(h, "{\"type\":\"client.wake.err\",\"id\":\"" + sent[0] + "\",\"code\":\"timeout\",\"error\":\"station did not wake in time\"}")
+    sent = retry_wakes_sent(h, "st1")
+    asks += 1
+  }
+  runtime_integration_must(sent.length() == 1 && asks == 13, "asked the Hub again after twelve waits")
+  runtime_integration_must(retry_wake_unanswered(91), "the ask still under way")
+  hub_ws_reply(h, "{\"type\":\"client.wake.ok\",\"id\":\"" + sent[0] + "\",\"status\":\"online\"}")
+  runtime_integration_must(retry_wake_answered(91, "ok"), "the ask answered once the station is up")
+  clear_hub_pool(sess)
+  let _ = h.rt.run_ready()
+}
+
+test "a station not up after the most asks of the Hub fails the ask" {
+  let (h, sess) = retry_wake_hub(retry_wake_asleep)
+  let mut sent = retry_wake_asked(h, sess, 94)
+  let mut asks = 0
+  while sent.length() == 1 && asks < WAKE_ASLEEP_ASKS + 2 {
+    asks += 1
+    hub_ws_reply(h, "{\"type\":\"client.wake.err\",\"id\":\"" + sent[0] + "\",\"code\":\"timeout\",\"error\":\"station did not wake in time\"}")
+    sent = retry_wakes_sent(h, "st1")
+  }
+  runtime_integration_must(asks == WAKE_ASLEEP_ASKS, "the Hub asked " + WAKE_ASLEEP_ASKS.to_string() + " times at most, not " + asks.to_string())
+  runtime_integration_must(retry_wake_answered(94, "error") && emitted("station_wake_failed") >= 1, "the ask failed")
+  clear_hub_pool(sess)
+  let _ = h.rt.run_ready()
+}
+
+test "a Hub socket lost while it waits on the wake asks the Hub again on a new one" {
+  let (h, sess) = retry_wake_hub(retry_wake_asleep)
+  let first = retry_wake_asked(h, sess, 98)
+  runtime_integration_must(first.length() == 1, "the Hub asked to wake the station")
+  hub_ws_reply(h, "not a frame")
+  let _ = take_hub_ws_call(h, "ws.close")
+  retry_wake_dialled(h, retry_wake_asleep)
+  let again = retry_wakes_sent(h, "st1")
+  runtime_integration_must(again.length() == 1, "the Hub asked again on the new socket")
+  runtime_integration_must(retry_wake_unanswered(98), "the ask still under way")
+  hub_ws_reply(h, "{\"type\":\"client.wake.ok\",\"id\":\"" + again[0] + "\",\"status\":\"online\"}")
+  runtime_integration_must(retry_wake_answered(98, "ok"), "the ask answered once the station is up")
+  clear_hub_pool(sess)
+  let _ = h.rt.run_ready()
+}
+
+test "a wake the Hub refuses fails the ask with the refusal, the station not tried again" {
+  let (h, sess) = retry_wake_hub(retry_wake_asleep)
+  let wakes = sess.wakes
+  let sent = retry_wake_asked(h, sess, 92)
+  runtime_integration_must(sent.length() == 1, "the Hub asked to wake the station")
+  hub_ws_reply(h, "{\"type\":\"client.wake.err\",\"id\":\"" + sent[0] + "\",\"code\":\"forbidden\",\"error\":\"wake requires write access to the workspace\"}")
+  runtime_integration_must(retry_wake_answered(92, "error") && emitted("station_wake_forbidden") >= 1, "the ask refused")
+  runtime_integration_must(retry_wakes_sent(h, "st1").length() == 0, "a refused wake not asked again")
+  runtime_integration_must(sess.wakes == wakes + 1, "no try after a refused wake")
+  clear_hub_pool(sess)
+  let _ = h.rt.run_ready()
+}
+
+test "a wake the Hub fails fails the ask, not asked again" {
+  let (h, sess) = retry_wake_hub(retry_wake_asleep)
+  let sent = retry_wake_asked(h, sess, 95)
+  hub_ws_reply(h, "{\"type\":\"client.wake.err\",\"id\":\"" + sent[0] + "\",\"code\":\"wake_failed\",\"error\":\"station failed to wake\"}")
+  runtime_integration_must(retry_wake_answered(95, "error") && emitted("station_wake_failed") >= 1, "the ask failed")
+  runtime_integration_must(retry_wakes_sent(h, "st1").length() == 0, "a failed wake not asked again")
+  clear_hub_pool(sess)
+  let _ = h.rt.run_ready()
+}
+
+test "a second ask while the station wakes joins the first, both answered as it ends" {
+  let (h, sess) = retry_wake_hub(retry_wake_asleep)
+  let first = retry_wake_asked(h, sess, 96)
+  runtime_integration_must(first.length() == 1, "the Hub asked to wake the station")
+  // (the second retry lets go of the socket the first wake waits on: asked again on the new one)
+  let again = retry_wake_asked(h, sess, 97)
+  runtime_integration_must(again.length() == 1, "one wake asked of the Hub for both")
+  runtime_integration_must(retry_wake_unanswered(96) && retry_wake_unanswered(97), "both under way")
+  hub_ws_reply(h, "{\"type\":\"client.wake.ok\",\"id\":\"" + again[0] + "\",\"status\":\"online\"}")
+  runtime_integration_must(retry_wake_answered(96, "ok") && retry_wake_answered(97, "ok"), "both answered once the station is up")
+  clear_hub_pool(sess)
+  let _ = h.rt.run_ready()
+}
+
+test "the slot holding the workspace wakes its station when told the ask as other slots are" {
+  let (h, sess) = retry_wake_hub(retry_wake_asleep)
+  // (as `tell_other_slots` tells each slot beside the primary: no device of its own; this slot the one that holds it)
+  sess.asleep_calls.set(IT_WS1 + "/st1", AsleepCall::{ ids: [], owner: sess, running: false })
+  runtime_wake(sess, wake_of(h.rt.now(), base_codec::json_obj([("retry", base_codec::json_bool(true)), ("asleep", base_codec::json_str(IT_WS1 + "/st1"))])), device=false)
+  let _ = take_hub_ws_call(h, "ws.close")
+  let _ = take_hub_ws_call(h, "ws.next")
+  retry_wake_dialled(h, retry_wake_asleep)
+  runtime_integration_must(retry_wakes_sent(h, "st1").length() == 1, "the Hub asked to wake the station")
+  clear_hub_pool(sess)
+  let _ = h.rt.run_ready()
+}
+
+test "a retry of every station wakes no serverless station asleep, answered at once" {
+  let (h, sess) = retry_wake_hub(retry_wake_asleep)
+  send(h, sess, "{\"id\":91,\"call\":\"client.wake\",\"params\":{\"away\":0,\"network\":true,\"retry\":true}}")
+  runtime_integration_must(retry_wake_answered(91, "ok"), "answered at once")
+  runtime_integration_must(retry_wakes_sent(h, "st1").length() == 0, "no wake asked of the Hub")
+  clear_hub_pool(sess)
+  let _ = h.rt.run_ready()
+}
+
+test "an ask to wake a serverless station keeps the wake one of every station" {
+  let wake = wake_of(0L, base_codec::json_obj([("retry", base_codec::json_bool(true)), ("asleep", base_codec::json_str("ws/st1"))]))
+  runtime_integration_must(wake.station == "" && wake.asleep == "ws/st1" && wake.retry, "every station tried again, one woken")
+}

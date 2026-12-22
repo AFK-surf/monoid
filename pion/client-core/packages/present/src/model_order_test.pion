@@ -1,0 +1,46 @@
+// Claude family model ordering: Opus leads over Sonnet, Haiku and Fable, so new chats without a saved choice default to Opus rather than Fable.
+
+import "base_codec"
+
+fn mot_must(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("model_order_test: " + msg)
+  }
+}
+
+test "Claude family order puts Opus first and Fable after Haiku" {
+  let raw : Array[String] = [
+    "claude-fable-5-2",
+    "claude-haiku-5-5",
+    "claude-sonnet-5-5",
+    "claude-opus-5-5",
+    "gpt-6.2-astra",
+  ]
+  let sorted = sort_model_order(raw, "zh")
+  let want : Array[String] = [
+    "claude-opus-5-5",
+    "claude-sonnet-5-5",
+    "claude-haiku-5-5",
+    "claude-fable-5-2",
+    "gpt-6.2-astra",
+  ]
+  mot_must(sorted == want, "expected Opus, Sonnet, Haiku, Fable, GPT; got " + sorted.join(", "))
+  mot_must(compare_model_order("claude-opus-5-5", "claude-fable-5-2", "zh") < 0, "Opus ranks ahead of Fable")
+}
+
+test "resolve_choice defaults to Opus instead of Fable when no preference is saved" {
+  let overview = match base_codec::json_parse("{\"profiles\":[{\"id\":\"cc\",\"runtimes\":[\"claude\"],\"models\":[\"claude-fable-5-2\",\"claude-sonnet-5-5\",\"claude-opus-5-5\",\"claude-haiku-5-5\"]}]}") {
+    base_codec::JsonParseResult::Ok(j) => j
+    base_codec::JsonParseResult::Err(e) => panic("bad json: " + e)
+  }
+  let options = station_models(overview, 0L, "zh")
+  mot_must(options.length() == 4, "expected 4 options")
+  mot_must(cj_string(options[0], "model") == Some("claude-opus-5-5"), "first option is Opus 5.5")
+  mot_must(cj_string(options[3], "model") == Some("claude-fable-5-2"), "last Claude option is Fable 5.2")
+  let resolved = resolve_choice(options, base_codec::json_obj([]), "zh")
+  let picked = match resolved.entry {
+    Some(e) => cj_string(e, "model")
+    None => None
+  }
+  mot_must(picked == Some("claude-opus-5-5"), "empty choice resolves to Opus 5.5")
+}

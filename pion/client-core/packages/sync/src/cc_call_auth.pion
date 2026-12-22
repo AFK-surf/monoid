@@ -137,6 +137,29 @@ fn ClientCore::ca_view_bound(self : ClientCore, kind : String, params : base_cod
   }
 }
 
+/// The kind of view (`screen`, `terminal`, `farview`) a call bound to a view opened here sends on, by its `view`
+/// (`call_screen`, `call_terminal_*`, `call_farview_send`); none for every other call, a station's own screen or terminal
+/// operation (`screen.close`, `terminal.end`, …) and the calls that open a view among them. The one list both
+/// `call_auth_target` and `holds_call_view` (`core_runtime`'s routing to the slot holding the view) read.
+fn view_bound_call_kind(name : String) -> Option[String] {
+  match name {
+    "screen.ack" | "screen.keyframe" | "screen.sound" | "screen.bounds" | "screen.look" | "screen.input" | "screen.clipboard" | "screen.control" | "screen.micOn" | "screen.mic" =>
+    Some("screen")
+    "terminal.input" | "terminal.resize" | "terminal.take" => Some("terminal")
+    "farview.send" => Some("farview")
+    _ => None
+  }
+}
+
+/// Whether a view-bound call (`view_bound_call_kind`) is a protected write: all but a screen's acknowledgements and
+/// what it asks of its stream (`screen.ack`, `keyframe`, `sound`, `bounds`, `look`).
+fn view_bound_call_writes(name : String) -> Bool {
+  match name {
+    "screen.ack" | "screen.keyframe" | "screen.sound" | "screen.bounds" | "screen.look" => false
+    _ => true
+  }
+}
+
 fn ClientCore::ca_bound_target(self : ClientCore, protected_write : Bool, kind : String, params : base_codec::Json) -> CallAuthTarget {
   match self.ca_view_bound(kind, params) {
     Some((ws, gen)) => CallAuthTarget::{ ..call_target(protected_write, Some(ws)), view_auth_gen: Some(gen) }
@@ -227,10 +250,14 @@ pub fn ClientCore::call_auth_target(self : ClientCore, name : String, params : b
   }
   // (a workspace's plugins: every `plugin.*` call but an ask read and a module read writes, held to the workspace it names:
   // `views/plugins.ts`)
-  if name == "plugin.setEnabled" || name == "plugin.uninstall" || name == "plugin.resignHead" || name == "plugin.clearQuarantine" || name == "plugin.approveInstall" || name == "plugin.rejectInstall" {
+  if name == "plugin.setEnabled" || name == "plugin.uninstall" || name == "plugin.resignHead" || name == "plugin.clearQuarantine" || name == "plugin.approveInstall" || name == "plugin.rejectInstall" || name == "plugin.stt.start" || name == "plugin.stt.audio" || name == "plugin.stt.end" || name == "plugin.stt.device.start" || name == "plugin.stt.device.audio" || name == "plugin.stt.device.end" {
     return call_target(true, Some(ca_str(params, "workspace").unwrap_or("")))
   }
-  if name == "plugin.inspectAsk" || name == "plugin.module" {
+  // (this person's keys of a plugin on this device: held to the workspace it names, the status a read)
+  if name == "plugin.stt.device.setSecret" || name == "plugin.stt.device.clearSecret" {
+    return call_target(true, Some(ca_str(params, "workspace").unwrap_or("")))
+  }
+  if name == "plugin.inspectAsk" || name == "plugin.module" || name == "plugin.stt.device.secretStatus" {
     return call_target(false, Some(ca_str(params, "workspace").unwrap_or("")))
   }
   if name == "auth.signOut" || name == "auth.deleteAccount" {
@@ -242,7 +269,7 @@ pub fn ClientCore::call_auth_target(self : ClientCore, name : String, params : b
   }
   match name {
     // (the calls of a kind of their own that an operation of the same name would otherwise be: `parseCall` first)
-    "workspace.renameStation" | "workspace.connectL4es" | "workspace.finishL4es" | "workspace.deleteL4es" | "workspace.addServerless" | "workspace.deleteServerless" | "workspace.setRelays" | "workspace.setWay" | "preset.add" | "preset.put" | "preset.delete" | "preset.copy" | "widget.state" | "widget.setState" =>
+    "workspace.renameStation" | "workspace.connectL4es" | "workspace.finishL4es" | "workspace.deleteL4es" | "workspace.connectGarden" | "workspace.finishGarden" | "workspace.deleteGarden" | "workspace.addServerless" | "workspace.deleteServerless" | "workspace.setRelays" | "workspace.setWay" | "preset.add" | "preset.put" | "preset.delete" | "preset.copy" | "widget.state" | "widget.setState" =>
     return call_target(false, None)
     "profile.put" => {
       let input = base_codec::json_get(params, "input").unwrap_or(base_codec::Json::Null)
@@ -250,7 +277,7 @@ pub fn ClientCore::call_auth_target(self : ClientCore, name : String, params : b
         return call_target(false, None)
       }
     }
-    "chat.send" | "chat.create" | "chat.retry" | "chat.discard" | "decision.answer" | "decision.reply" | "station.upload" | "station.upload.part" | "drive.upload.part" =>
+    "chat.send" | "chat.create" | "chat.retry" | "chat.discard" | "decision.answer" | "decision.reply" | "station.upload" | "station.upload.part" | "drive.upload.part" | "station.decideEnroll" | "folders.decideOrganize" =>
     return call_target(true, ca_station_ws(params))
     "chat.xshare" | "chat.xshareAdd" =>
     return call_target(true, match ca_str(params, "workspace") { Some(w) => Some(w); None => ca_station_ws(params) })
@@ -260,14 +287,14 @@ pub fn ClientCore::call_auth_target(self : ClientCore, name : String, params : b
     return call_target(false, match ca_draft_station(params) { Some(st) => Some(ca_of_address(st)); None => None })
     "station.join" | "feedback.dismiss" => return call_target(true, Some(ca_str(params, "workspace").unwrap_or("")))
     "shareIn.open" => return call_target(true, Some(ca_str(params, "scope").unwrap_or("")))
-    "screen.view" | "terminal.view" | "farview.view" => return call_target(false, ca_station_ws(params))
+    "screen.view" | "terminal.view" | "farview.view" | "session.deletePreview" => return call_target(false, ca_station_ws(params))
     // (read-only: what the workspace's stations say of its policy, asked under its permissions: scheduling.ts)
     "scheduling.policy" | "scheduling.explain" => return call_target(false, ca_stations_ws(params))
-    "screen.ack" | "screen.keyframe" | "screen.sound" | "screen.bounds" | "screen.look" => return self.ca_bound_target(false, "screen", params)
-    "screen.input" | "screen.clipboard" | "screen.control" | "screen.micOn" | "screen.mic" => return self.ca_bound_target(true, "screen", params)
-    "terminal.input" | "terminal.resize" | "terminal.take" => return self.ca_bound_target(true, "terminal", params)
-    "farview.send" => return self.ca_bound_target(true, "farview", params)
     _ => ()
+  }
+  match view_bound_call_kind(name) {
+    Some(kind) => return self.ca_bound_target(view_bound_call_writes(name), kind, params)
+    None => ()
   }
   match ops_request(name, params) {
     OpResult::Ok(req) => ca_op_target(req)

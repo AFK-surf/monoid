@@ -1,11 +1,14 @@
+import "station_sys"
 import "base_codec"
 import "host_connects"
 import "host_shim"
+import "station_store"
 
 // The store's changes the sessions program says reach the Comma index keeper once, through the events' `on_rows` as
 // the actor hooks it (`actor.pion`), never again beside it (`Remoting::store_told`).
 
-test "comma-keyed: one batch of rows the sessions program tells is kept once by the Task index keeper" {
+test "comma-keyed: one batch of rows the sessions program tells is kept once by the Task index keeper" (w : World) {
+  station_sys::set_world(w)
   while host_shim::wait(0L).is_some() {}
   let root = ds_tmp("comma-once")
   let clock : Array[Int64] = [host_shim::wall_ms()]
@@ -19,4 +22,58 @@ test "comma-keyed: one batch of rows the sessions program tells is kept once by 
   st.close()
   ds_rm_rf(root)
   debug_assert(moved.length() == 1 && moved[0] == "{\"ws\":\"\",\"station\":\"\",\"threads\":[5],\"sessions\":[\"s1\"]}", told)
+}
+
+test "comma-keyed: unrelated store writes move no chat and a counted batch wakes only usage" {
+  let db = sched_db()
+  let watch = StoreWatch::new(db)
+  let counter = UsageCounter::new()
+  let bridge = host_connects::CommaBridge::new()
+  let _ = bridge.index_kept.fetch_add(1)
+  for sql in [
+    "INSERT INTO profile_status(profile, check_json) VALUES('p','{}')",
+    "INSERT INTO profile_quota_hours(profile,hour,windows_json,at) VALUES('p',1,'[]',1)",
+    "INSERT INTO usage(id,at,session,runtime,input,cache_read,cache_write,cache_write_long,output) VALUES('u',1,'a','claude',1,0,0,0,0)",
+    "INSERT INTO jobs(id,session_key,state,watch,token,started_at,name,command,cwd,log) VALUES('j','a','running',0,'j',1,'','','','')",
+  ] {
+    jno_must_run(db, sql, [])
+    sched_must(watch.seen != db.total_changes(), "the store changed")
+    let _ = watch.drain(None, counter, bridge)
+    sched_must(watch.seen == db.total_changes() && bridge.take_moved().length() == 0 && bridge.index_fast.load() == 0, sql)
+  }
+  counter.usage_ready.with_lock(fn(items) { items.push("a") })
+  sched_must(watch.drain(None, counter, bridge) == ["a"] && bridge.index_usage.load() == 1 && bridge.take_moved().length() == 0, "usage only")
+  db.close()
+}
+
+test "comma-keyed: withdrawing a card and closing a login move only their own threads" {
+  let db = sched_db()
+  let bridge = host_connects::CommaBridge::new()
+  abp_seed_session(db, "s1")
+  jno_must_run(db, "INSERT INTO entries(thread,n,kind,ts,author_kind,author,at,card) VALUES(7,1,'message','a','agent','s1',1,'{}'),(8,1,'message','b','agent','s1',2,'{\"type\":\"login\",\"login\":\"lg1\"}')", [])
+  let thread : Map[String, base_codec::Json] = Map::new()
+  thread.set("id", base_codec::json_int(7))
+  let _ = withdraw_card(db, bridge, "s1", thread, "a")
+  sched_must(bridge.take_moved() == ["{\"ws\":\"\",\"station\":\"\",\"threads\":[7],\"sessions\":[]}"], "withdraw moved only thread 7")
+  let close = fn() -> Array[String] { close_login_cards(db, "lg1", 5L, "w1", "w1", "", None, on_rows=comma_sink(bridge)) }
+  sched_must(close() == ["s1"], "login closed")
+  sched_must(bridge.take_moved() == ["{\"ws\":\"\",\"station\":\"\",\"threads\":[8],\"sessions\":[]}"], "login moved only thread 8")
+  let _ = withdraw_card(db, bridge, "s1", thread, "a")
+  sched_must(close().length() == 0 && bridge.take_moved().length() == 0, "closed cards do not move again")
+  db.close()
+}
+
+test "comma-keyed: autoarchive moves only the thread it hides" (w : World) {
+  station_sys::set_world(w)
+  let db = sched_db()
+  let dir = sched_scratch("comma-autoarchive")
+  let owner = wt_test_owner(dir)
+  let jobs = abp_jobs(dir)
+  sched_must(station_store::install_archive_mark_index(db).is_ok(), "archive marks")
+  jno_must_run(db, "INSERT INTO threads(id,surface,channel,thread_ts,created_at) VALUES(9,'chat','CHAT','old',1),(10,'chat','CHAT','new',100)", [])
+  let (hidden, _) = autoarchive_hide_own_threads(db, jobs, owner, 50L, 101L, 0)
+  sched_must(hidden == 1 && owner.comma_bridge.take_moved() == ["{\"ws\":\"\",\"station\":\"\",\"threads\":[9],\"sessions\":[]}"], "only thread 9 was hidden")
+  let _ = autoarchive_hide_own_threads(db, jobs, owner, 50L, 101L, 0)
+  sched_must(owner.comma_bridge.take_moved().length() == 0, "the second pass moves nothing")
+  db.close()
 }

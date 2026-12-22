@@ -488,9 +488,11 @@ pub fn settle_conversation_in_tx(
         for i in 0..<merged.length() {
           let m = merged[i]
           if !opt_double_eq(m.archived_at, Some(max_at)) || !host_shim::opt_str_eq(m.archived_by, Some("manual")) {
-            match db.run(
+            match db.run_opened_view_session(
               "UPDATE sessions SET archived_at = ?, archived_by = ? WHERE key = ?",
               [base_codec::json_num(max_at), base_codec::json_str("manual"), base_codec::json_str(m.key)],
+              m.key,
+              true,
             ) {
               Ok(_) => ()
               Err(e) => return Err(e)
@@ -503,9 +505,10 @@ pub fn settle_conversation_in_tx(
         match target.home {
           Some(h) => {
             if !opt_double_eq(h.hidden_at, Some(max_at)) || !host_shim::opt_str_eq(h.hidden_by, Some("manual")) {
-              match db.run(
+              match db.run_projects_live_thread_json(
                 "UPDATE threads SET hidden_at = ?, hidden_by = ? WHERE id = ?",
                 [base_codec::json_num(max_at), base_codec::json_str("manual"), h.id],
+                h.id,
               ) {
                 Ok(_) => ()
                 Err(e) => return Err(e)
@@ -529,7 +532,7 @@ pub fn settle_conversation_in_tx(
           for i in 0..<merged.length() {
             let m = merged[i]
             if is_some_double(m.archived_at) || is_some_str(m.archived_by) {
-              match db.run("UPDATE sessions SET archived_at = NULL, archived_by = NULL WHERE key = ?", [base_codec::json_str(m.key)]) {
+              match db.run_opened_view_session("UPDATE sessions SET archived_at = NULL, archived_by = NULL WHERE key = ?", [base_codec::json_str(m.key)], m.key, true) {
                 Ok(_) => ()
                 Err(e) => return Err(e)
               }
@@ -541,7 +544,7 @@ pub fn settle_conversation_in_tx(
           match target.home {
             Some(h) => {
               if is_some_double(h.hidden_at) || is_some_str(h.hidden_by) {
-                match db.run("UPDATE threads SET hidden_at = NULL, hidden_by = NULL WHERE id = ?", [h.id]) {
+                match db.run_projects_live_thread_json("UPDATE threads SET hidden_at = NULL, hidden_by = NULL WHERE id = ?", [h.id], h.id) {
                   Ok(_) => ()
                   Err(e) => return Err(e)
                 }
@@ -563,9 +566,11 @@ pub fn settle_conversation_in_tx(
           for i in 0..<merged.length() {
             let m = merged[i]
             if !opt_double_eq(m.archived_at, Some(max_at)) || !host_shim::opt_str_eq(m.archived_by, Some("auto")) {
-              match db.run(
+              match db.run_opened_view_session(
                 "UPDATE sessions SET archived_at = ?, archived_by = ? WHERE key = ?",
                 [base_codec::json_num(max_at), base_codec::json_str("auto"), base_codec::json_str(m.key)],
+                m.key,
+                true,
               ) {
                 Ok(_) => ()
                 Err(e) => return Err(e)
@@ -578,9 +583,10 @@ pub fn settle_conversation_in_tx(
           match target.home {
             Some(h) => {
               if !opt_double_eq(h.hidden_at, Some(max_at)) || !host_shim::opt_str_eq(h.hidden_by, Some("auto")) {
-                match db.run(
+                match db.run_projects_live_thread_json(
                   "UPDATE threads SET hidden_at = ?, hidden_by = ? WHERE id = ?",
                   [base_codec::json_num(max_at), base_codec::json_str("auto"), h.id],
+                  h.id,
                 ) {
                   Ok(_) => ()
                   Err(e) => return Err(e)
@@ -628,7 +634,7 @@ pub fn settle_conversation_in_tx(
       if !not_left {
         continue
       }
-      let changed = match db.run(CONV_MEMBER_JOIN_SQL, [h.id, base_codec::json_str(m.key), base_codec::json_str("chat"), now]) {
+      let changed = match db.run_projects_live_thread_json(CONV_MEMBER_JOIN_SQL, [h.id, base_codec::json_str(m.key), base_codec::json_str("chat"), now], h.id) {
         Ok(n) => n
         Err(e) => return Err(e)
       }

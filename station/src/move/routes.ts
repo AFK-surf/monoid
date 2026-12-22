@@ -26,7 +26,7 @@ export const MOVE_PAGE_MOST = 200;
 
 /// The answer of GET /move for `plan`: `module`/`after` the page of one module that goes on from `after`.
 /// `name`: what the roster calls a station (`at`, `waitsAt`), its id's start where it names none.
-export function moveView(plan: Plan, order: string[], stopped: { item: { module: string; id: string }; waitsFor: { module: string; id: string } }[], o: { module?: string; after?: string; limit?: number } = {}, last: Last | null = null, stopping = false, name: (id: string) => string = (id) => id.slice(0, 12), current: { module: string; id: string } | null = null, held: Held | null = null): Json {
+export function moveView(plan: Plan, order: string[], stopped: { item: { module: string; id: string }; waitsFor: { module: string; id: string } }[], o: { module?: string; after?: string; limit?: number } = {}, last: Last | null = null, stopping = false, name: (id: string) => string = (id) => id.slice(0, 12), current: { module: string; id: string } | null = null, held: Held | null = null, paused = false, switching = false): Json {
   const limit = Math.min(Math.max(o.limit ?? MOVE_PAGE, 1), MOVE_PAGE_MOST);
   // (a turn under way: its own plan, held by module with each item's place and the counts it keeps; only the page's rows
   // and the item it is at asked where they stand now: nothing gone through whole)
@@ -78,6 +78,7 @@ export function moveView(plan: Plan, order: string[], stopped: { item: { module:
           ...(x.cannot !== undefined ? { cannot: x.cannot } : {}),
           ...(x.leaves !== undefined ? { leaves: x.leaves } : {}),
           ...(x.error ? { error: x.error } : {}),
+          ...(x.paused ? { paused: true } : {}),
           ...(x.progress ? { progress: x.progress } : {}),
           // (here, its host, and usable there too: lent for what moved there)
           ...(x.lentTo !== undefined ? { lentTo: name(x.lentTo) } : {}),
@@ -88,7 +89,7 @@ export function moveView(plan: Plan, order: string[], stopped: { item: { module:
         more: from + limit < mine.length ? page.at(-1)?.id ?? null : null,
       };
     }),
-    moving: moving === null ? null : { module: moving.module, id: moving.id, label: moving.label, progress: moving.progress ?? null, ...(moving.waits !== undefined ? { waits: moving.waits } : {}), ...(stopping ? { stopping: true } : {}) },
+    moving: moving === null ? null : { module: moving.module, id: moving.id, label: moving.label, progress: moving.progress ?? null, ...(moving.waits !== undefined ? { waits: moving.waits } : {}), ...(paused ? { paused: true } : {}), ...(switching ? { held: true } : {}), ...(stopping ? { stopping: true } : {}) },
     stopped: stopped.map((s) => ({ item: named(s.item), waitsFor: named(s.waitsFor) })),
     last: last === null ? null : {
       at: last.at, by: last.by, how: last.how, station: last.station, ...(last.stoppedBy !== undefined ? { stoppedBy: last.stoppedBy } : {}),
@@ -165,6 +166,26 @@ export function moveRoutes(d: MoveRoutesDeps): Route[] {
   return [
     { method: "POST", pattern: /^\/move\/?$/, handle: (r) => start(r, false) },
     { method: "POST", pattern: /^\/move\/back\/?$/, handle: (r) => start(r, true) },
+    {
+      method: "POST",
+      pattern: /^\/move\/pause\/?$/,
+      handle: async (r) => {
+        if (!managesStation(r.viewer)) return error(403, tr(r.lang, "station.move.managersOnly"));
+        const why = d.scheduler.pauseTurn(r.viewer.workspace ?? d.home(), r.viewer.email);
+        if (why) return error(409, tr(r.lang, why));
+        return ok({ ok: true, paused: true });
+      },
+    },
+    {
+      method: "POST",
+      pattern: /^\/move\/resume\/?$/,
+      handle: async (r) => {
+        if (!managesStation(r.viewer)) return error(403, tr(r.lang, "station.move.managersOnly"));
+        const why = d.scheduler.resumeTurn(r.viewer.workspace ?? d.home());
+        if (why) return error(409, tr(r.lang, why));
+        return ok({ ok: true, paused: false });
+      },
+    },
     // The turn under way stopped: nothing further of it starts, the item under way gives up where it can.
     {
       method: "POST",
@@ -189,7 +210,7 @@ export function moveRoutes(d: MoveRoutesDeps): Route[] {
           const held = d.scheduler.held(ws, to);
           const plan = held?.plan ?? (await d.scheduler.plan(ws, to));
           const limit = Number(param(r, "limit") ?? MOVE_PAGE);
-          return ok(moveView(plan, d.order(), d.scheduler.stopped(), { module: param(r, "module") ?? undefined, after: param(r, "after") ?? undefined, limit: Number.isFinite(limit) ? limit : MOVE_PAGE }, d.scheduler.last(ws), d.scheduler.stopping(), (id) => d.name?.(ws, id) ?? id.slice(0, 12), d.scheduler.current(), held?.view ?? null));
+          return ok(moveView(plan, d.order(), d.scheduler.stopped(), { module: param(r, "module") ?? undefined, after: param(r, "after") ?? undefined, limit: Number.isFinite(limit) ? limit : MOVE_PAGE }, d.scheduler.last(ws), d.scheduler.stopping(), (id) => d.name?.(ws, id) ?? id.slice(0, 12), d.scheduler.current(), held?.view ?? null, d.scheduler.paused(), d.scheduler.movingHeld()));
         } catch (e) {
           return error(409, (e as Error).message);
         }

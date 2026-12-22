@@ -51,9 +51,12 @@ pub fn import_state_json(s : station_store::HandoverImportState) -> base_codec::
   for x in s.thread_written_class { let (id,p,l,t) = x; written.push(base_codec::json_arr([base_codec::json_int64(id),opt_str_json(p),base_codec::json_int64(l),opt_str_json(t)])) }
   let sessions : Array[base_codec::Json] = []
   for k in s.added_sessions { sessions.push(base_codec::json_str(k)) }
+  let rebound : Array[base_codec::Json] = []
+  for pid in s.console_rebound { rebound.push(base_codec::json_str(pid)) }
   base_codec::json_obj([
     ("from",base_codec::json_str(s.from_station)),("here",opt_str_json(s.here_station)),("fromData",base_codec::json_str(s.from_data)),
-    ("toData",base_codec::json_str(s.to_data)),("ws",base_codec::json_str(s.ws)),("connects",map_json(s.connects)),("profiles",map_json(s.profiles)),
+    ("toData",base_codec::json_str(s.to_data)),("ws",base_codec::json_str(s.ws)),("homeWs",base_codec::json_str(s.home_ws)),("connects",map_json(s.connects)),("profiles",map_json(s.profiles)),
+    ("consoleRebound",base_codec::json_arr(rebound)),("consoleRuntimeProfiles",map_json(s.console_runtime_profiles)),
     ("threads",base_codec::json_arr(threads)),("sessions",base_codec::json_arr(sessions)),("befores",base_codec::json_arr(befores)),
     ("members",base_codec::json_arr(members)),("entries",pairs_json(s.added_entries)),("letters",pairs_json(s.added_letters)),
     ("rows",base_codec::json_arr(added)),("before",base_codec::json_arr(before)),("written",base_codec::json_arr(written)),
@@ -90,9 +93,12 @@ fn strings_of(j : base_codec::Json) -> Map[String,String] {
 
 pub fn import_state_of(j : base_codec::Json) -> station_store::HandoverImportState {
   let g = fn(k : String) -> base_codec::Json { base_codec::json_get(j,k).unwrap_or(base_codec::json_null()) }
-  let s = station_store::HandoverImportState::new(text(g("from")),text(g("fromData")),text(g("toData")),text(g("ws")),here_station=opt_text(g("here")))
+  let s = station_store::HandoverImportState::new(text(g("from")),text(g("fromData")),text(g("toData")),text(g("ws")),here_station=opt_text(g("here")),home_ws=text(g("homeWs")))
   for k in strings_of(g("connects")).keys() { s.connects.set(k,strings_of(g("connects"))[k]) }
   for k in strings_of(g("profiles")).keys() { s.profiles.set(k,strings_of(g("profiles"))[k]) }
+  for p in items(j,"consoleRebound") { let pid = text(p); if pid != "" { s.console_rebound.push(pid) } }
+  let crp = strings_of(g("consoleRuntimeProfiles"))
+  for k in crp.keys() { s.console_runtime_profiles.set(k,crp[k]) }
   for t in items(j,"threads") {
     let f = fn(k : String) -> base_codec::Json { base_codec::json_get(t,k).unwrap_or(base_codec::json_null()) }
     let flag = fn(k : String) -> Bool { match f(k) { Bool(b) => b; _ => false } }

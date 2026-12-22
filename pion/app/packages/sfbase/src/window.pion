@@ -9,7 +9,7 @@ import "utf16"
 // A page in a window of its own (a desktop's), beside the app's. On the Mac, Windows and Linux it is a window of this run
 // (@ui.window_open_here: the same program, the same core and the accounts it holds, the page shown in the window's first
 // frame, what it was showing handed over, never asked for again); where the host has none (a run that is itself such a
-// window), another run of the app (@ui.window_open), started with what it shows (MBUI_WINDOW, as window_text writes
+// window), another run of the app (@ui.window_open), started with what it shows (INVAR_WINDOW, as window_text writes
 // it), that shows that page alone over the same account and ends as its window closes or the app's run ends. A station's screen is the page that goes there now: from the
 // side panel's bar beside a chat (sfdesk's panel.mbt) and from its viewer's 控制中心 (sfpages' screen_center_node.mbt),
 // the screen leaving where it was (its view kept open for the window: window_has_screen).
@@ -28,7 +28,7 @@ import "utf16"
 
 ///|
 /// The page this window shows alone, as a window of its own (a window of this run beside its first: lone_window_tree;
-/// a run of its own: MBUI_WINDOW, src/stillfail's main); None: the app's window. Each window's of the run its own.
+/// a run of its own: INVAR_WINDOW, src/stillfail's main); None: the app's window. Each window's of the run its own.
 // moved to 00_init_order.pion: lone_page
 
 ///|
@@ -61,7 +61,7 @@ pub fn first_lone_page() -> Option[Page] {
 ///|
 /// The size a window of its own for `p` opens at, and the least it is made (WindowSpec: w, h, minW, minH, in points),
 /// and its role, by the kind of page: a station's screen, a terminal, a chat's tab.
-fn window_spec(p : Page) -> (String, Double, Double, Double, Double) {
+fn window_spec(p : Page, notice : Bool) -> (String, Double, Double, Double, Double) {
   match p {
     Page::Terminal(_) => ("terminal", 880.0, 580.0, 420.0, 300.0)
     // (a picture, a film or a song sent from the whole window's viewer: as big as that showed it)
@@ -72,8 +72,13 @@ fn window_spec(p : Page) -> (String, Double, Double, Double, Double) {
     .DrivePlay(_) => ("player", 1120.0, 720.0, 480.0, 320.0)
     .Service(_, _) | .PreviewFile(_, _, _, _) => ("service", 1120.0, 800.0, 420.0, 320.0)
     // (a chat of its own: its messages' column and its composer, as a desktop's chat reads)
+    // Hosts save the last window size by role. Keep the two initial sizes independent.
+    .Chat(_) if notice => ("chat-notice", 560.0, 640.0, 420.0, 360.0)
     .Chat(_) => ("chat", 960.0, 780.0, 420.0, 360.0)
     .WebPage(_) => ("browser", 1160.0, 800.0, 480.0, 360.0)
+    // (a sign-in's screen, gone as the sign-in ends: an ordinary window, never floating over the system's own
+    // password and keychain prompts)
+    .Screen(at) if at.until_gone => ("screen-login", 960.0, 720.0, 480.0, 400.0)
     _ => ("screen", 1120.0, 760.0, 480.0, 360.0)
   }
 }
@@ -137,11 +142,13 @@ pub fn window_title(p : Page) -> String {
 ///|
 /// What a window of its own is started with to show `p` (window_page reads it back): a station's screen, a terminal, a
 /// chat's tab (`screen`, `terminal`, `sideTab`), and how the window is made, as every host reads it (`role`, `title`,
-/// `w`, `h`, `minW`, `minH`: window_spec); None for a page that goes in none.
-pub fn window_text(p : Page) -> Option[String] {
+/// `w`, `h`, `minW`, `minH`: window_spec), and `atCursor` where it opens on the display under the pointer, not the
+/// app's first window's (a notice tapped outside the app), and `fromWindow`, the window of this run it was asked from
+/// (its display the one it opens on, whichever window is current as it opens); None for a page that goes in none.
+pub fn window_text(p : Page, notice? : Bool, at_cursor? : Bool, from_window? : Int) -> Option[String] {
   let (what, title) : (collections::OrderedMap[String, codec::Json], String) = match p {
     Page::Screen(at) =>
-    (({ let pairs : Array[(String, codec::Json)] = [("screen", codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(at.station)), ("screen", codec::Json::String(at.screen)), ("title", codec::Json::String(at.title)), ("owner", codec::Json::String(window_page_owner(p)))])))]; collections::ordered_map_from_array(pairs) }), window_title(p))
+    (({ let pairs : Array[(String, codec::Json)] = [("screen", codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(at.station)), ("screen", codec::Json::String(at.screen)), ("title", codec::Json::String(at.title)), ("owner", codec::Json::String(window_page_owner(p))), ("untilGone", if at.until_gone { codec::Json::True } else { codec::Json::False })])))]; collections::ordered_map_from_array(pairs) }), window_title(p))
     Page::Terminal(at) if at.terminal != "" && terminal_base_id(at.terminal) != "new" =>
     (({ let pairs : Array[(String, codec::Json)] = [("terminal", codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(at.station)), ("terminal", codec::Json::String(at.terminal)), ("watch", (if at.watch { codec::Json::True } else { codec::Json::False })), ("cwd", codec::Json::String(at.cwd))])))]; collections::ordered_map_from_array(pairs) }), window_title(p))
     .SideTab(f) if f.tab != "" && f.chat.station != "" && f.chat.session != "" =>
@@ -161,18 +168,25 @@ pub fn window_text(p : Page) -> Option[String] {
     (collections::ordered_map_from_array([("webPage", codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String(at.id)), ("url", codec::Json::String(at.url)), ("owner", codec::Json::String(at.owner))])))]), window_title(p))
     _ => return Option::None
   }
-  let (role, w, h, min_w, min_h) = window_spec(p)
+  let (role, w, h, min_w, min_h) = window_spec(p, notice.unwrap_or(false))
   what.set("role", codec::Json::String(role))
   what.set("title", codec::Json::String(title))
   what.set("w", codec::Json::Number(w, Option::None))
   what.set("h", codec::Json::Number(h, Option::None))
   what.set("minW", codec::Json::Number(min_w, Option::None))
   what.set("minH", codec::Json::Number(min_h, Option::None))
+  if at_cursor.unwrap_or(false) {
+    what.set("atCursor", codec::Json::True)
+  }
+  match from_window {
+    Some(wid) if wid >= 0 => what.set("fromWindow", codec::Json::Number(wid.to_double(), Option::None))
+    _ => ()
+  }
   Some(codec::Json::Object(what).stringify())
 }
 
 ///|
-/// Creation owner parsed from `MBUI_WINDOW` for a child-process standalone screen window (`Run(what)`).
+/// Creation owner parsed from `INVAR_WINDOW` for a child-process standalone screen window (`Run(what)`).
 /// `None` for the normal primary app window; `Some(owner)` (possibly `""` if missing) for a child-process screen
 /// window, evaluated fail-closed by `window_here_owner_state`.
 // kept across runs: put back by pages.mbt's reset
@@ -190,6 +204,16 @@ pub fn window_text(p : Page) -> Option[String] {
 /// Set the creation owner for a child-process standalone screen window (called only at real startup entrypoints).
 pub fn set_startup_window_owner(owner : Option[String]) -> Unit {
   startup_window_owner.v = owner
+}
+
+///|
+/// A window of its own takes the page and the owner its run was started with: Invar starts that run with INVAR_WINDOW
+/// (linux_life.h, mac_app.m, win_life.h; `ui::env` reads a launcher's old name where it is not given), what
+/// window_text wrote. The app's own window is started with none and takes none.
+pub fn take_window_said() -> Unit {
+  let said = ui::env("INVAR_WINDOW")
+  lone_page.v = window_page(said)
+  set_startup_window_owner(window_page_owner_of(said))
 }
 
 ///|
@@ -213,6 +237,11 @@ pub fn window_page_owner_of(s : String) -> Option[String] {
 /// whole window's viewer noted so (window_tab_viewing).
 pub fn window_page(s : String) -> Option[Page] {
   let v = match codec::parse_json(s) { Ok(x) => x, Err(_) => return Option::None }
+  window_page_read(v, true)
+}
+
+///|
+fn window_page_read(v : codec::Json, apply_viewer : Bool) -> Option[Page] {
   guard v is codec::Json::Object(m) else { return Option::None }
   match collections::ordered_map_get_mapkey(m, "screen") {
     Some(codec::Json::Object(at)) => {
@@ -222,7 +251,8 @@ pub fn window_page(s : String) -> Option[Page] {
         Some(codec::Json::String(t)) => t
         _ => ""
       }
-      Some(Page::Screen(ScreenAt::{ station: station, screen: screen, title: title, until_gone: false }))
+      let until_gone = collections::ordered_map_get_mapkey(at, "untilGone") == Some(codec::Json::True)
+      Some(Page::Screen(ScreenAt::{ station: station, screen: screen, title: title, until_gone: until_gone }))
     }
     _ =>
     match (collections::ordered_map_get_mapkey(m, "terminal"), collections::ordered_map_get_mapkey(m, "sideTab")) {
@@ -240,7 +270,7 @@ pub fn window_page(s : String) -> Option[Page] {
         let title = match collections::ordered_map_get_mapkey(at, "chatTitle") { Some(.String(t)) => t; _ => "" }
         let f = TabFull::{ chat: ChatRef::{ station: station, session: session, title: title, station_name: "" }, tab: tab }
         // (one from the whole window's viewer: given back there, window_tab_viewing)
-        if collections::ordered_map_get_mapkey(at, "viewer") == Some(codec::Json::True) {
+        if apply_viewer && collections::ordered_map_get_mapkey(at, "viewer") == Some(codec::Json::True) {
           tab_windows_viewing.set(window_key(.SideTab(f)).unwrap_or(""), true)
         }
         Some(.SideTab(f))
@@ -292,10 +322,35 @@ pub fn window_page(s : String) -> Option[Page] {
 /// goes in one. A chat's tab only in a window of this run (@ui.windows_here): what it shows (its viewer, its service's
 /// page and site view) is this run's, handed over to that window, never shown again by another run.
 pub fn window_opens_for(p : Page) -> Bool {
-  lone_page.v is Option::None &&
+  // A detached chat can open a browser for that chat. A delayed reply may arrive with a
+  // different UI runtime in place, so check the display that registered the request.
+  window_opener_here(p) &&
   ui::window_opens() &&
   window_text(p) is Some(_) &&
   (window_runs_alone(p) || ui::windows_here())
+}
+
+///|
+/// Whether this window may open a window of its own for `p`: the app's window; a chat's window of its own for a page
+/// of the open web of that chat, a station's screen or a terminal (a sign-in card's screen, a terminal card's: never
+/// put behind the app's window).
+fn window_opener_here(p : Page) -> Bool {
+  if chat_display() && p is .WebPage(at) {
+    window_here_page(display_in.v) is Some(.Chat(r)) && web_chat_of(at) == Some(r)
+  } else if chat_display() && (p is .Screen(_) || p is .Terminal(_)) {
+    true
+  } else {
+    lone_page.v is Option::None
+  }
+}
+
+///|
+/// Whether page `p`, opened, goes to a window of its own rather than into the app's window: a sign-in's screen alone
+/// (gone as its sign-in ends, never covering the chat it was asked from), where windows open and the app's window does
+/// not fill the screen (macOS's full screen: one window there, a tab of 远程's). Every other page opens where it ever
+/// did; a station's screen or terminal a tab of 远程's (remote_space).
+pub fn should_open_in_window(p : Page) -> Bool {
+  p is Page::Screen(at) && at.until_gone && !ui::full_screen() && window_opens_for(p)
 }
 
 ///|
@@ -318,12 +373,23 @@ enum WindowOpened {
 ///|
 /// Page `p` opened in a window of its own (window_opens_for): whether it was. Where it showed, the caller takes it off;
 /// a window of this run takes over what it showed (window_has_screen).
-pub fn open_window(p : Page) -> Bool {
+pub fn open_window(p : Page, notice? : Bool, center? : Bool, floating? : Bool, at_cursor? : Bool, from_window? : Int) -> Bool {
+  // (a new terminal asked bare: one of its own each time it is asked, `new#<n>`, so that each opens a window of its
+  // own, keyed apart, till the station names it: sfapp's lone_tree, on_resolved)
+  let p = match p {
+    Page::Terminal(at) if terminal_base_id(at.terminal) == "new" => {
+      terminal_window_seq.v = terminal_window_seq.v + 1
+      let chat = terminal_open_chat(at.terminal)
+      let id = "new#" + terminal_window_seq.v.to_string()
+      Page::Terminal(TerminalAt::{ ..at, terminal: if chat != "" { id + ":" + chat } else { id } })
+    }
+    _ => p
+  }
   guard window_opens_for(p) else { return false }
   if window_front(p) {
     return true
   }
-  match (window_text(p), window_key(p)) {
+  match (window_text(p, notice?=notice, at_cursor?=at_cursor, from_window?=from_window), window_key(p)) {
     (Some(what), Some(key)) => {
       if ui::windows_here() {
         // (what it plays goes on there as it was, not paused nor closed as the node that drew it here goes)
@@ -337,10 +403,12 @@ pub fn open_window(p : Page) -> Bool {
         windows_here_opening_owner.v = Option::None
         if wid > 0 {
           // (of the shell it was opened from: window_shell.pion)
-          window_shell_inherit(wid)
+          window_shell_inherit(wid, p)
           windows_open.set(key, .Here(wid))
-          windows_here_show.set(wid, p)
-          windows_here_owner.set(wid, owner)
+          windows_here_set(wid, p, owner=owner)
+          if notice.unwrap_or(false) { windows_here_notice.set(wid, true) }
+          if center.unwrap_or(false) { chat_center_begin(wid) }
+          if floating.unwrap_or(false) { chat_window_level(wid, true) |> ignore }
           windows_here_told(p, wid)
           windows_here_changed()
           (window_page_given.v)(p, wid, owner)
@@ -390,11 +458,13 @@ fn windows_here_changed() -> Unit {
 
 ///|
 fn window_page_owner(p : Page) -> String {
-  // (a screen's and a chat's: their workspace's owner, by their station; a page of the open web's: the account it
+  // (a screen's, a chat's and a web service's: their workspace's owner, by their station; a page of the open web's: the account it
   // was opened for)
   let station = match p {
     Page::Screen(at) => at.station
     .Chat(r) => r.station
+    .Service(station, _) => station
+    .SideTab(f) if f.tab.starts_with("service:") => f.chat.station
     .WebPage(at) => return at.owner
     _ => return account_principal_now()
   }
@@ -420,9 +490,10 @@ fn windows_here_told(p : Page, wid : Int) -> Unit {
 }
 
 ///|
-/// Window `wid` of this run shows `p` no more: a chat's tab taken out of tab_windows.
-fn windows_here_untold(p : Page, wid : Int) -> Unit {
-  match (p, window_key(p)) {
+/// Window `wid` of this run, opened under `owner`, shows `p` no more: a chat's tab taken out of tab_windows, by the key it
+/// was told under (the account of now may be another as its own leaves).
+fn windows_here_untold(p : Page, wid : Int, owner : String) -> Unit {
+  match (p, window_key_for_owner(p, owner)) {
     (SideTab(_), Some(key)) if tab_windows.get(key) == Some(wid) => tab_windows.remove(key, loc="src/sfbase/window.pion@stillfail")
     _ => ()
   }
@@ -455,6 +526,8 @@ pub fn tab_window_front(r : ChatRef, tab : String) -> Option[String] {
   }
   let found = collections::ordered_map_values_iter(windows_here_show).find_first(fn(p) { p is SideTab(f) && shows(f) })
   match found {
+    // A chat window cannot open a window of its own. It can still jump to an existing file window.
+    Some(SideTab(f)) if chat_display() && file is Some(_) => if window_jump(.SideTab(f)) { Some(f.tab) } else { None }
     Some(SideTab(f)) if window_front(.SideTab(f)) => Some(f.tab)
     _ => Option::None
   }
@@ -474,9 +547,8 @@ pub fn window_gives_back(wid : Int, told? : Bool) -> Unit {
   let told = told.unwrap_or(true)
   guard collections::ordered_map_get_mapkey(windows_here_show, wid) is Some(p) else { return }
   let owner = collections::opt_unwrap_or_else(collections::ordered_map_get_mapkey(windows_here_owner, wid), fn() { window_page_owner(p) })
-  windows_here_show.remove(wid)
-  windows_here_owner.remove(wid)
-  windows_here_untold(p, wid)
+  windows_here_remove(wid)
+  windows_here_untold(p, wid, owner)
   match window_key_for_owner(p, owner) {
     Some(key) if collections::ordered_map_get_mapkey(windows_open, key) is Some(.Here(w)) && w == wid => windows_open.remove(key)
     _ => ()
@@ -564,12 +636,72 @@ pub fn window_has_screen(station : String, screen : String) -> Bool {
 /// Whether a standalone window belonging to `owner` shows `screen` on `station` now.
 pub fn window_has_screen_for_owner(owner : String, station : String, screen : String) -> Bool {
   windows_here_version.get() |> ignore
-  { let it = collections::ordered_map_iter_lazy(windows_here_show); while true { match (it.next)() { Some((wid, p)) => {
-    if p is Page::Screen(at) && at.station == station && at.screen == screen && collections::ordered_map_get_mapkey(windows_here_owner, wid) == Some(owner) {
-      return true
+  windows_here_screens.get(window_screen_key(owner, station, screen)).unwrap_or(0) > 0
+}
+
+///|
+fn window_screen_key(owner : String, station : String, screen : String) -> String {
+  owner + "\u{2}" + station + "\n" + screen
+}
+
+///|
+fn window_terminal_key(station : String, terminal : String) -> String {
+  station + "\n" + terminal
+}
+
+///|
+fn windows_here_tally(counts : Map[String, Int], key : String, by : Int) -> Unit {
+  let n = counts.get(key).unwrap_or(0) + by
+  if n > 0 { counts.set(key, n) } else { counts.remove(key) }
+}
+
+///|
+/// Window `wid`'s screen or terminal counted (`by` 1) or let go of (`by` -1) in windows_here_screens and
+/// windows_here_terminals, by what it shows and whose it is now: a screen counts only with its owner known, as
+/// window_has_screen_for_owner asked of both.
+fn windows_here_count(wid : Int, by : Int) -> Unit {
+  match collections::ordered_map_get_mapkey(windows_here_show, wid) {
+    Some(Page::Screen(at)) =>
+    match collections::ordered_map_get_mapkey(windows_here_owner, wid) {
+      Some(owner) => windows_here_tally(windows_here_screens, window_screen_key(owner, at.station, at.screen), by)
+      Option::None => ()
     }
-  }, None => break } } }
-  false
+    Some(Page::Terminal(at)) => windows_here_tally(windows_here_terminals, window_terminal_key(at.station, at.terminal), by)
+    _ => ()
+  }
+}
+
+///|
+/// Window `wid` of this run shows `p` now, `owner`'s (none: whose it is not known). Every write of windows_here_show
+/// and windows_here_owner goes through here, windows_here_remove and windows_here_reset, so the counts beside them
+/// stay theirs.
+fn windows_here_set(wid : Int, p : Page, owner? : String) -> Unit {
+  windows_here_count(wid, -1)
+  windows_here_show.set(wid, p)
+  match owner {
+    Some(o) => windows_here_owner.set(wid, o)
+    Option::None => windows_here_owner.remove(wid)
+  }
+  windows_here_count(wid, 1)
+}
+
+///|
+fn windows_here_remove(wid : Int) -> Unit {
+  windows_here_count(wid, -1)
+  windows_here_notice.remove(wid)
+  chat_centers.remove(wid)
+  windows_here_show.remove(wid)
+  windows_here_owner.remove(wid)
+}
+
+///|
+fn windows_here_reset() -> Unit {
+  windows_here_notice.clear()
+  chat_centers.clear()
+  windows_here_show.clear()
+  windows_here_owner.clear()
+  windows_here_screens.clear()
+  windows_here_terminals.clear()
 }
 
 ///|
@@ -654,7 +786,7 @@ pub fn window_here_owner_matches(wid : Int, station : String, screen? : String) 
 /// Whether a window of this run beside its first shows `terminal` on `station` now.
 pub fn window_has_terminal(station : String, terminal : String) -> Bool {
   windows_here_version.get() |> ignore
-  collections::ordered_map_values_iter(windows_here_show).any(fn(p) { p is Page::Terminal(at) && at.station == station && at.terminal == terminal })
+  windows_here_terminals.get(window_terminal_key(station, terminal)).unwrap_or(0) > 0
 }
 
 ///|
@@ -662,20 +794,24 @@ pub fn window_has_terminal(station : String, terminal : String) -> Bool {
 /// screens switched to): in a window of this run beside its first, what it shows and how a way to it finds it too, so
 /// that the screen it left is no window's and a way to `next` brings this window to the front.
 pub fn lone_page_replace(next : Page) -> Unit {
-  let was = lone_page.v
   lone_page.v = Some(next)
-  lone_shown.v.set(Some(next))
   let wid = ui::current_window_id()
-  guard wid > 0 && collections::ordered_map_contains_mapkey(windows_here_show, wid) else { return }
-  match collections::ordered_map_get_mapkey(windows_here_show, wid) {
-    Some(p) => windows_here_untold(p, wid)
-    Option::None => ()
+  // (by the run's own list: a window opened this moment has no tree yet to have set lone_page)
+  let held = collections::ordered_map_get_mapkey(windows_here_show, wid)
+  // (told the window's tree last: what it shows is made again at once, what the page it left let go of asking whether
+  // a window shows it still, window_has_terminal, by what the window shows now)
+  guard wid > 0 && collections::ordered_map_contains_mapkey(windows_here_show, wid) else {
+    lone_shown.v.set(Some(next))
+    return
   }
   let prev_owner = collections::ordered_map_get_mapkey(windows_here_owner, wid).unwrap_or("")
-  windows_here_show.set(wid, next)
-  windows_here_owner.set(wid, window_page_owner(next))
+  match held {
+    Some(p) => windows_here_untold(p, wid, prev_owner)
+    Option::None => ()
+  }
+  windows_here_set(wid, next, owner=window_page_owner(next))
   windows_here_told(next, wid)
-  match collections::opt_bind(was, fn(w) { window_key_for_owner(w, prev_owner) }) {
+  match collections::opt_bind(held, fn(w) { window_key_for_owner(w, prev_owner) }) {
     Some(key) if collections::ordered_map_get_mapkey(windows_open, key) is Some(.Here(w)) && w == wid => windows_open.remove(key)
     _ => ()
   }
@@ -684,6 +820,7 @@ pub fn lone_page_replace(next : Page) -> Unit {
     Option::None => ()
   }
   windows_here_changed()
+  lone_shown.v.set(Some(next))
 }
 
 ///|
@@ -733,20 +870,43 @@ pub fn window_page_on_top(p : Page) -> Unit {
       return
     }
   }
-  open_page(p)
+  // (none on the stack: a screen, a terminal, a page of the open web on a desktop's wide frame a tab of 远程's, as a
+  // browser takes a window's tab back into its own: Shell's `tab`)
+  if (shell.v.tab)(p) {
+    return
+  }
+  // (here, never to a window of its own again: it was just taken back from one)
+  open_page_here(p)
 }
 
 ///|
 /// Window `wid` of this run closed (@ui.when_window_closed): forgotten, and what it showed told (window_page_left).
 fn window_here_gone(wid : Int) -> Unit {
+  if video_copy_window() is Some(owner) && owner.wid == wid {
+    video_copy_clear()
+  }
+  // (a chat's window closed by its own button while a window's page still has the chat on top, or its board beside Home
+  // holds its place: that window told the core first that it shows it, so its visit goes on: window_chat.pion's
+  // chat_window_heir, chat_focus_handed)
+  match collections::ordered_map_get_mapkey(windows_here_show, wid) {
+    Some(.Chat(r)) =>
+    match chat_window_source(r) {
+      Some(src) =>
+      match chat_window_heir(src, r, wid) {
+        Some((at, dest, v)) => chat_focus_handed(at, r, v, dest)
+        None => ()
+      }
+      None => ()
+    }
+    _ => ()
+  }
   // (what the window told the core of its attention and the chat it showed let go of, its alone, whatever it showed or
   // gave back before it closed: app_frame.pion)
   focus_window_closed(wid)
   guard collections::ordered_map_get_mapkey(windows_here_show, wid) is Some(p) else { return }
   let owner = collections::opt_unwrap_or_else(collections::ordered_map_get_mapkey(windows_here_owner, wid), fn() { window_page_owner(p) })
-  windows_here_show.remove(wid)
-  windows_here_owner.remove(wid)
-  windows_here_untold(p, wid)
+  windows_here_remove(wid)
+  windows_here_untold(p, wid, owner)
   match window_key_for_owner(p, owner) {
     Some(key) if collections::ordered_map_get_mapkey(windows_open, key) is Some(.Here(w)) && w == wid => windows_open.remove(key)
     _ => ()
@@ -795,7 +955,7 @@ fn window_page_released(p : Page, owner : String) -> Unit {
 /// only words there are a screen's, and its window come to the front says it.)
 pub fn window_front(p : Page, told? : Bool) -> Bool {
   let told = told.unwrap_or(true)
-  guard lone_page.v is Option::None && window_key(p) is Some(key) else { return false }
+  guard window_opener_here(p) && window_key(p) is Some(key) else { return false }
   guard collections::ordered_map_get_mapkey(windows_open, key) is Some(opened) else { return false }
   let there = match opened {
     .Here(wid) => ui::window_front_here(wid)
@@ -832,6 +992,28 @@ pub fn window_showing(p : Page) -> Option[Int] {
 }
 
 ///|
+/// Each window of this run beside its first that shows a web service, alone or as its chat's tab, whose station `whose`
+/// says is no longer to be read here: closed, whether or not its page
+/// was made yet. Told by what each window shows, never looked for by its key, which names the account of now.
+pub fn service_windows_close(whose : (String) -> Bool) -> Unit {
+  let gone : Array[Int] = []
+  for wid in windows_here_show.keys() {
+    let station = match windows_here_show.get(wid) {
+      Some(.Service(station, _)) => station
+      Some(.SideTab(f)) if f.tab.starts_with("service:") => f.chat.station
+      _ => continue
+    }
+    if whose(station) {
+      gone.push(wid)
+    }
+  }
+  for wid in gone {
+    window_gives_back(wid)
+    ui::window_close_here(wid)
+  }
+}
+
+///|
 /// Whether a window of this run beside its first shows `p` now, followed: what showed it here shows none of it then.
 pub fn window_shows(p : Page) -> Bool {
   window_showing(p) is Some(_)
@@ -848,9 +1030,27 @@ pub fn window_jump(p : Page) -> Bool {
 }
 
 ///|
-/// Page `p` taken back from the window of this run that shows it (移回此处, 移回主窗口): what it holds handed back as it
-/// is (window_gives_back), the window closed, the first window to the front. Whether a window showed it.
+/// Take the page back here. Other kinds of pages still return to the first window.
 pub fn window_take_back(p : Page) -> Bool {
+  // (a chat's reader told the core here before its window closes: window_chat.pion's chat_focus_handed_back)
+  let read = match p {
+    .Chat(r) => chat_view_handed(None, r)
+    _ => None
+  }
+  guard window_hand_back(p) else { return false }
+  if p is .Chat(r) {
+    let here = current_shell()
+    chat_focus_handed_back(read, r, here)
+    if here == 0 { first_window_back() } else { ui::window_front_here(here) |> ignore }
+  } else {
+    hostapi::window_front_id(0) |> ignore
+  }
+  true
+}
+
+///|
+/// Hand the page back before the caller brings its destination to the front.
+fn window_hand_back(p : Page) -> Bool {
   guard signals::untracked(fn() { window_showing(p) }) is Some(wid) else { return false }
   // (told where it was only once the window is closed: what it holds, a site view, a player's picture, placed there
   // after that window let go of it, never before)
@@ -860,7 +1060,6 @@ pub fn window_take_back(p : Page) -> Bool {
     ui::window_close_here(wid)
     windows_here_changed()
   })
-  hostapi::window_front_id(0) |> ignore
   true
 }
 
@@ -906,4 +1105,38 @@ fn window_here_tab_key(wid : Int, f : TabFull) -> String {
 /// the account the window was opened under: its 移回主窗口 stays as the person switches accounts. Followed.
 pub fn window_here_tab_viewing(wid : Int, f : TabFull) -> Bool {
   tab_windows_viewing.contains(window_here_tab_key(wid, f))
+}
+
+///|
+/// The windows of this run beside its first that show a station's screen or a terminal (远程's: never a chat's, a
+/// drive's, a page of the open web's), by their ids, in the order they opened, of the account in view alone: one
+/// opened under another account (its owner then, not the owner its page's workspace has now) is never listed, so that
+/// switching accounts shows none of the last one's. Followed (as a window opens, closes or shows another page, as owners
+/// are known).
+pub fn open_remote_windows() -> Array[(Int, Page)] {
+  windows_here_version.get() |> ignore
+  workspace_owners_version.get() |> ignore
+  account_principal_sig.get() |> ignore
+  let out : Array[(Int, Page)] = []
+  { let it = collections::ordered_map_iter_lazy(windows_here_show); while true { match (it.next)() { Some((wid, p)) => {
+    guard wid > 0 && (p is Page::Screen(_) || p is Page::Terminal(_)) else { continue }
+    guard collections::ordered_map_get_mapkey(windows_here_owner, wid) is Some(owner) && owner == window_page_owner(p) && account_in_view(owner) else { continue }
+    out.push((wid, p))
+  }, None => break } } }
+  out
+}
+
+///|
+/// Window `wid` of this run beside its first brought to the front (a row of 远程's 正在打开 pressed): whether it was.
+pub fn focus_standalone_window(wid : Int) -> Bool {
+  guard wid > 0 && collections::ordered_map_contains_mapkey(windows_here_show, wid) else { return false }
+  ui::window_front_here(wid)
+}
+
+///|
+/// Window `wid` of this run beside its first closed (a row's × in 远程's 正在打开): what it showed let go of as it
+/// closes (window_here_gone), as its own close does.
+pub fn close_standalone_window(wid : Int) -> Unit {
+  guard wid > 0 && collections::ordered_map_contains_mapkey(windows_here_show, wid) else { return }
+  ui::window_close_here(wid)
 }

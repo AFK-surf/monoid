@@ -1,5 +1,6 @@
 // Standalone native CLI entrypoint for `stillfail-updater`:
 // - `verify-manifest`: Ed25519 signature, 64-bit monotonic build, min_os, expiry, revocation & quarantine check (desktop + station)
+// - `station-plan`: verify a station feed and print the installer environment without launching it
 // - `stage`: verify manifest + download/verify artifact SHA-256 & size + persist `Staged` WAL
 // - `apply-mac`: APFS single-syscall `RENAME_SWAP` atomic bundle swap + pre-swap verify + health-gated auto-rollback
 // - `launch-slot`: Windows/Linux immutable versioned slots + thin stub launcher with trial health-gate & auto-rollback
@@ -11,11 +12,11 @@ import "updater_core"
 import "updater_sys"
 
 pub fn version_line() -> String {
-  "stillfail-updater 0.1.0 commands:verify-manifest,stage,stage-slot,apply-mac,launch-slot,commit-health,recover"
+  "stillfail-updater 0.1.0 commands:verify-manifest,station-plan,stage,stage-slot,apply-mac,launch-slot,commit-health,recover"
 }
 
 pub fn usage_line() -> String {
-  "usage: stillfail-updater --version | verify-manifest ... | stage ... | stage-slot ... | apply-mac ... | launch-slot ... | commit-health ... | recover ..."
+  "usage: stillfail-updater --version | verify-manifest ... | station-plan ... | stage ... | stage-slot ... | apply-mac ... | launch-slot ... | commit-health ... | recover ..."
 }
 
 pub fn join_path(a : String, b : String) -> String {
@@ -376,6 +377,189 @@ fn restore_bundle_idempotent(
   Err("ambiguous recovery state: cannot verify good build " + want_good_build.to_string() + " at target/backup/staged")
 }
 
+fn station_manifest_fields(m : updater_core::StationManifest) -> Array[(String, base_codec::Json)] {
+  [
+    ("ok", base_codec::json_bool(true)),
+    ("kind", base_codec::json_str(updater_core::KIND_STATION)),
+    ("version", base_codec::json_str(m.version)),
+    ("build", base_codec::json_int64(m.build)),
+    ("commit", base_codec::json_str(m.commit)),
+    ("platform", base_codec::json_str(m.platform)),
+    ("sha256", base_codec::json_str(m.sha256)),
+    ("size", base_codec::json_int64(m.size)),
+    ("nodeSha256", base_codec::json_str(m.node_sha256)),
+    ("keyId", base_codec::json_str(m.key_id)),
+  ]
+}
+
+// ---- Command: station-plan ----
+
+struct StationPlanArgs {
+  origin : String
+  channel : String
+  platform : String
+  current_build : Int64
+  bad_builds : Array[Int64]
+  lang : String
+  script : String
+  feed_url : String
+  manifest : String
+  work_dir : String
+  state_dir : String
+  keys : String
+  allow_downgrade : Bool
+}
+
+fn default_work_dir() -> String {
+  for name in ["TMPDIR", "TEMP", "TMP"] {
+    let dir = updater_sys::getenv(name).unwrap_or("")
+    if dir != "" { return dir }
+  }
+  "/tmp"
+}
+
+fn station_plan_args(args : Array[String], default_keys : String, work_dir : String) -> Result[StationPlanArgs, String] {
+  let opts : Map[String, String] = Map::new()
+  let mut i = 0
+  while i < args.length() {
+    let name = args[i]
+    if opts.get(name).is_some() { return Err("duplicate option " + name) }
+    i += 1
+    if name == "--allow-downgrade" {
+      opts.set(name, "true")
+      continue
+    }
+    if name != "--origin" && name != "--platform" && name != "--channel" && name != "--lang" &&
+    name != "--current-build" && name != "--bad-builds" && name != "--script" && name != "--keys" &&
+    name != "--work-dir" && name != "--state-dir" && name != "--feed-url" && name != "--manifest" {
+      return Err("unknown option " + name)
+    }
+    if i == args.length() || args[i].starts_with("--") {
+      return Err("missing value for " + name)
+    }
+    if args[i] == "" && name != "--script" && name != "--keys" && name != "--bad-builds" {
+      return Err("empty value for " + name)
+    }
+    opts.set(name, args[i])
+    i += 1
+  }
+  let origin = updater_core::station_origin(opts.get("--origin").unwrap_or(""))
+  let channel = opts.get("--channel").unwrap_or("stable")
+  let url = updater_core::station_feed_url(origin, channel)?
+  let platform = updater_core::trim_ascii(opts.get("--platform").unwrap_or(""))
+  if platform == "" { return Err("missing --platform") }
+  let lang = opts.get("--lang").unwrap_or("en")
+  if lang != "en" && lang != "zh" { return Err("expected --lang en or zh") }
+  if opts.get("--manifest").is_some() && opts.get("--feed-url").is_some() {
+    return Err("use only one of --manifest and --feed-url")
+  }
+  let current_build = updater_core::parse_station_build(opts.get("--current-build").unwrap_or("0"))?
+  let bad_builds = updater_core::parse_bad_builds_csv(opts.get("--bad-builds").unwrap_or(""))?
+  Ok(StationPlanArgs::{
+    origin: origin,
+    channel: channel,
+    platform: platform,
+    current_build: current_build,
+    bad_builds: bad_builds,
+    lang: lang,
+    script: opts.get("--script").unwrap_or(""),
+    feed_url: opts.get("--feed-url").unwrap_or(url),
+    manifest: opts.get("--manifest").unwrap_or(""),
+    work_dir: opts.get("--work-dir").unwrap_or(work_dir),
+    state_dir: opts.get("--state-dir").unwrap_or(""),
+    keys: opts.get("--keys").unwrap_or(default_keys),
+    allow_downgrade: opts.get("--allow-downgrade").is_some(),
+  })
+}
+
+let MAX_FEED_BYTES : Int64 = 16777216L
+
+fn read_station_feed(path : String) -> Result[String, String] {
+  if updater_sys::file_size(path) > MAX_FEED_BYTES { return Err("feed exceeds 16 MiB") }
+  match updater_sys::read_file_bytes(path) {
+    Some(bytes) => {
+      if bytes.length().to_int64() > MAX_FEED_BYTES { return Err("feed exceeds 16 MiB") }
+      Ok(bytes.to_string())
+    }
+    None => Err("cannot read station feed")
+  }
+}
+
+fn load_station_feed(opts : StationPlanArgs) -> Result[String, String] {
+  if opts.manifest != "" { return read_station_feed(opts.manifest) }
+  if !updater_sys::mkdir_p(opts.work_dir) { return Err("cannot create work directory") }
+  // The downloader resumes .part files. Never reuse a path between feed requests.
+  let nonce = updater_sys::random_hex(16)
+  if nonce == "" { return Err("cannot generate a temporary file name") }
+  let path = join_path(opts.work_dir, "station-feed-" + nonce + ".json")
+  let result = match updater_sys::http_download(opts.feed_url, path) {
+    Ok(_) => read_station_feed(path)
+    Err(e) => Err(e)
+  }
+  let cleaned = !updater_sys::exists(path) || updater_sys::rm_rf(path)
+  let part = path + ".part"
+  let part_cleaned = !updater_sys::exists(part) || updater_sys::rm_rf(part)
+  let text = result?
+  if !cleaned || !part_cleaned { return Err("cannot clean up temporary feed") }
+  Ok(text)
+}
+
+fn station_plan_json(opts : StationPlanArgs, outcome : updater_core::StationFeedOutcome) -> String {
+  match outcome {
+    updater_core::StationFeedOutcome::UpToDate => base_codec::json_stringify(base_codec::json_obj([
+      ("ok", base_codec::json_bool(true)),
+      ("update", base_codec::json_bool(false)),
+      ("reason", base_codec::json_str("up_to_date")),
+      ("channel", base_codec::json_str(opts.channel)),
+      ("platform", base_codec::json_str(opts.platform)),
+      ("currentBuild", base_codec::json_int64(opts.current_build)),
+    ]))
+    updater_core::StationFeedOutcome::Update(m) => {
+      let fields = station_manifest_fields(m)
+      fields.push(("update", base_codec::json_bool(true)))
+      fields.push(("channel", base_codec::json_str(opts.channel)))
+      fields.push(("origin", base_codec::json_str(opts.origin)))
+      if opts.script != "" { fields.push(("script", base_codec::json_str(opts.script))) }
+      fields.push(("env", base_codec::json_obj([
+        ("STILLFAIL_ORIGIN", base_codec::json_str(opts.origin)),
+        ("STILLFAIL_CHANNEL", base_codec::json_str(opts.channel)),
+        ("STILLFAIL_RELEASE_BUILD", base_codec::json_str(m.build.to_string())),
+        ("STILLFAIL_RELEASE_SHA256", base_codec::json_str(m.sha256)),
+        ("STILLFAIL_NODE_SHA256", base_codec::json_str(m.node_sha256)),
+        ("STILLFAIL_INSTALL_LANG", base_codec::json_str(opts.lang)),
+      ])))
+      base_codec::json_stringify(base_codec::json_obj(fields))
+    }
+  }
+}
+
+fn station_plan(args : Array[String]) -> Result[String, String] {
+  let opts = station_plan_args(args, updater_sys::getenv("STILLFAIL_RELEASE_KEYS").unwrap_or(""), default_work_dir())?
+  if opts.state_dir != "" {
+    match load_state_strict(opts.state_dir) {
+      StateLoad::Loaded(st) => {
+        for build in st.bad_builds { opts.bad_builds.push(build) }
+      }
+      StateLoad::Missing => ()
+      StateLoad::Corrupt(e) => return Err(e)
+    }
+  }
+  let text = load_station_feed(opts)?
+  let feed = match base_codec::json_parse(text) {
+    base_codec::JsonParseResult::Ok(j) => j
+    base_codec::JsonParseResult::Err(e) => return Err("invalid JSON: " + e)
+  }
+  let outcome = updater_core::verify_station_feed_status(
+    feed,
+    opts.platform,
+    updater_core::trusted_keys(extra_keys_csv=opts.keys),
+    opts.current_build,
+    bad_builds=opts.bad_builds,
+    allow_downgrade=opts.allow_downgrade,
+  )?
+  Ok(station_plan_json(opts, outcome))
+}
+
 // ---- Command: verify-manifest ----
 
 fn cmd_verify_manifest(args : Array[String]) -> Int {
@@ -440,18 +624,7 @@ fn cmd_verify_manifest(args : Array[String]) -> Int {
       allow_downgrade=allow_downgrade,
     ) {
       Ok(m) => {
-        let out = base_codec::json_stringify(base_codec::json_obj([
-          ("ok", base_codec::json_bool(true)),
-          ("kind", base_codec::json_str(updater_core::KIND_STATION)),
-          ("version", base_codec::json_str(m.version)),
-          ("build", base_codec::json_int64(m.build)),
-          ("commit", base_codec::json_str(m.commit)),
-          ("platform", base_codec::json_str(m.platform)),
-          ("sha256", base_codec::json_str(m.sha256)),
-          ("size", base_codec::json_int64(m.size)),
-          ("nodeSha256", base_codec::json_str(m.node_sha256)),
-          ("keyId", base_codec::json_str(m.key_id)),
-        ]))
+        let out = base_codec::json_stringify(base_codec::json_obj(station_manifest_fields(m)))
         updater_sys::write_stdout(out + "\n")
         return 0
       }
@@ -794,7 +967,8 @@ fn cmd_stage(args : Array[String]) -> Int {
     if updater_sys::exists(final_slot_path) {
       let _ = updater_sys::rm_rf(final_slot_path)
     }
-    if !updater_sys::rename(tmp_slot_path, final_slot_path) {
+    if !updater_sys::rename_retry(tmp_slot_path, final_slot_path, 15000L) {
+      log_msg(state_dir, "stage: failed to promote extracted slot into " + final_slot_path)
       let _ = updater_sys::rm_rf(tmp_slot_path)
       let _ = updater_sys::lock_release(commit_h)
       updater_sys::write_stderr("stage: failed to promote extracted slot into " + final_slot_path + "\n")
@@ -912,6 +1086,9 @@ fn cmd_stage_slot(args : Array[String]) -> Int {
 
   // Promote `--promote-from <staging_dir>` into `<releases>/<build>` atomically WHILE HOLDING `updater.lock`,
   // eliminating any race with concurrent `launch-slot` GC. Only called AFTER WAL/quarantine rules accept `build`.
+  // Uses `rename_retry` with a 15 s budget on Windows because Defender/AV real-time scanners routinely hold
+  // handles on freshly extracted PE files inside `<build>.staging-<pid>` for several seconds, causing a
+  // single-shot `MoveFileExW` on the directory to fail with `ERROR_ACCESS_DENIED`.
   let promote_into_slot = fn() -> Bool {
     match promote_from_opt {
       None => true
@@ -926,21 +1103,27 @@ fn cmd_stage_slot(args : Array[String]) -> Int {
         if updater_sys::exists(slot_dir) {
           let backup = join_path(releases_dir, build.to_string() + ".replaced-" + updater_sys::pid().to_string())
           let _ = updater_sys::rm_rf(backup)
-          if !updater_sys::rename(slot_dir, backup) {
+          if !updater_sys::rename_retry(slot_dir, backup, 15000L) {
             // Existing slot could not be replaced (e.g. locked by a running process); fail closed rather than
             // claiming a same-build repair succeeded while leaving missing/corrupt sibling files untouched.
+            log_msg(state_dir, "stage-slot: failed to move existing slot aside: " + slot_dir + " -> " + backup)
             let _ = updater_sys::rm_rf(pf)
             return false
           }
-          if !updater_sys::rename(pf, slot_dir) {
-            let _ = updater_sys::rename(backup, slot_dir)
+          if !updater_sys::rename_retry(pf, slot_dir, 15000L) {
+            log_msg(state_dir, "stage-slot: failed to promote staged dir into slot: " + pf + " -> " + slot_dir)
+            let _ = updater_sys::rename_retry(backup, slot_dir, 5000L)
             let _ = updater_sys::rm_rf(pf)
             return false
           }
           let _ = updater_sys::rm_rf(backup)
           return true
         }
-        updater_sys::rename(pf, slot_dir)
+        if !updater_sys::rename_retry(pf, slot_dir, 15000L) {
+          log_msg(state_dir, "stage-slot: failed to promote staged dir into slot: " + pf + " -> " + slot_dir)
+          return false
+        }
+        true
       }
     }
   }
@@ -949,7 +1132,11 @@ fn cmd_stage_slot(args : Array[String]) -> Int {
     if !invalidate_run_dir_for_build(root, build, state_dir) {
       return false
     }
-    updater_sys::write_text_atomic(join_path(slot_dir, ".updater-slot-verified"), marker_body)
+    let ok = updater_sys::write_text_atomic(join_path(slot_dir, ".updater-slot-verified"), marker_body)
+    if !ok {
+      log_msg(state_dir, "stage-slot: failed to write slot verification marker")
+    }
+    ok
   }
 
   match loaded {
@@ -1460,7 +1647,7 @@ fn cmd_apply_mac(args : Array[String]) -> Int {
   }
 
   // 9b. Confirm no OTHER process is still running inside `target`.
-  // Allow a bounded 3s grace window for child windows (e.g. MBUI_WINDOW_OF) exiting on parent exit.
+  // Allow a bounded 3s grace window for child windows (e.g. INVAR_WINDOW_OF) exiting on parent exit.
   // If a real process remains after 3s (e.g. user reopened from Dock), abort safely without relaunching.
   // If counting fails (`still_running < 0`) after the old process already exited, relaunch untouched target.
   if !skip_bundle_check {
@@ -2400,7 +2587,7 @@ fn cmd_launch_slot(args : Array[String]) -> Int {
     // When running in fixed `--run-dir` mode (Windows), check whether the currently active build is still
     // executing before replacing `releases/<run_dir>` or entering Trial. Always allow a bounded grace window
     // (3s with `--wait-pid`, 1.5s otherwise — shorter than concurrent `launch-slot`'s 3s lock timeout) so
-    // `MBUI_WINDOW` child windows tearing down after `setup.exe` or transient AV scans do not spuriously defer.
+    // `INVAR_WINDOW` child windows tearing down after `setup.exe` or transient AV scans do not spuriously defer.
     if run_dir_name.length() > 0 && st.current_build > 0L {
       let grace_ms = if wait_pid > 0L { 3000L } else { 1500L }
       if !wait_active_exe_free(root, st.current_build, rel_exe, run_dir_name, grace_ms) {
@@ -3319,6 +3506,17 @@ fn main() -> Unit {
     0
   } else if cmd == "verify-manifest" {
     cmd_verify_manifest(sub)
+  } else if cmd == "station-plan" {
+    match station_plan(sub) {
+      Ok(line) => {
+        updater_sys::write_stdout(line + "\n")
+        0
+      }
+      Err(why) => {
+        updater_sys::write_stderr("station-plan: rejected: " + why + "\n")
+        1
+      }
+    }
   } else if cmd == "stage" {
     cmd_stage(sub)
   } else if cmd == "stage-slot" {

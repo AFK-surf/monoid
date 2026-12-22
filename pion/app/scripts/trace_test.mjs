@@ -32,19 +32,19 @@ test("rule 1: only CORETRACE and TEXTREC lines are kept, the text answers after 
 test("rule 2: tokens at any depth, and the start's account and sign-in callback, are put as -", () => {
   const account = JSON.stringify({ sub: "alice", access: "eyJ.real", refresh: "r-1", accessExpires: 1 });
   const log = [
-    `CORETRACE ${JSON.stringify({ env: { MBUI_CLOUD: "http://127.0.0.1:1", MBUI_CORE_ACCOUNT: account, MBUI_AUTH_COMPLETE: "code=abc" } })}`,
+    `CORETRACE ${JSON.stringify({ env: { STILLFAIL_APP_CLOUD: "http://127.0.0.1:1", STILLFAIL_CORE_ACCOUNT: account, STILLFAIL_AUTH_COMPLETE: "code=abc" } })}`,
     'CORETRACE {"in":{"id":3,"value":{"accounts":[{"sub":"alice","Token":"t0","idToken":"i0","nested":{"password":"p","code_verifier":"v","secret":"s"}}]}}}',
     'CORETRACE {"in":{"id":4,"value":{"token":7}}}',
   ].join("\n");
   const [env, acc, num] = makeLines(log).map((l) => JSON.parse(l));
-  assert.deepEqual(JSON.parse(env.env.MBUI_CORE_ACCOUNT), { sub: "alice", access: "-", refresh: "-", accessExpires: 1 });
-  assert.equal(env.env.MBUI_AUTH_COMPLETE, "-");
-  assert.equal(env.env.MBUI_CLOUD, "http://127.0.0.1:1");
+  assert.deepEqual(JSON.parse(env.env.STILLFAIL_CORE_ACCOUNT), { sub: "alice", access: "-", refresh: "-", accessExpires: 1 });
+  assert.equal(env.env.STILLFAIL_AUTH_COMPLETE, "-");
+  assert.equal(env.env.STILLFAIL_APP_CLOUD, "http://127.0.0.1:1");
   assert.deepEqual(acc.in.value.accounts[0], { sub: "alice", Token: "-", idToken: "-", nested: { password: "-", code_verifier: "-", secret: "-" } });
   // (only strings: a count named so is no token)
   assert.equal(num.in.value.token, 7);
-  const bad = makeLines('CORETRACE {"env":{"MBUI_CORE_ACCOUNT":"not json"}}').map((l) => JSON.parse(l));
-  assert.equal(bad[0].env.MBUI_CORE_ACCOUNT, "-");
+  const bad = makeLines('CORETRACE {"env":{"STILLFAIL_CORE_ACCOUNT":"not json"}}').map((l) => JSON.parse(l));
+  assert.equal(bad[0].env.STILLFAIL_CORE_ACCOUNT, "-");
 });
 
 test("rule 3: bytes over MAX_BYTES are kept as their length; a frame kept whole stays", () => {
@@ -64,12 +64,12 @@ test("rule 5: this machine's paths, through every symlink spelling, become place
   const root = mkdtempSync(join(tmpdir(), "trace-test-"));
   try {
     const home = join(root, "home"), session = join(home, "sessions/c-1"), checkout = join(session, "w"), work = join(session, "e2e-local");
-    const station = join(root, "tmp/mbui-e2e-1000");
+    const station = join(root, "tmp/stillfail-e2e-1000");
     for (const d of [checkout, work, station]) mkdirSync(d, { recursive: true });
     symlinkSync(work, join(root, "work-link"));
     const mappings = pathMappings({ checkout, work: join(root, "work-link"), station, home });
     const ev = {
-      env: { MBUI_DOWNLOADS_DIR: `${checkout}/pion/app/out/e2e/linux/07/downloads` },
+      env: { INVAR_DOWNLOADS_DIR: `${checkout}/pion/app/out/e2e/linux/07/downloads` },
       in: {
         id: 1,
         value: {
@@ -83,7 +83,7 @@ test("rule 5: this machine's paths, through every symlink spelling, become place
     };
     const [line, text] = makeLines([`CORETRACE ${JSON.stringify(ev)}`, `TEXTREC ${JSON.stringify({ s: [15, 400, 0, `${home}/x`], r: [0, 1] })}`, `TEXTREC {"m":[15,400,0],"r":[1]}`].join("\n"), { mappings });
     const got = JSON.parse(line);
-    assert.equal(got.env.MBUI_DOWNLOADS_DIR, "/test-worktree/pion/app/out/e2e/linux/07/downloads");
+    assert.equal(got.env.INVAR_DOWNLOADS_DIR, "/test-worktree/pion/app/out/e2e/linux/07/downloads");
     assert.equal(got.in.value.root, "/test-station/home");
     assert.deepEqual(got.in.value.files, ["/test-e2e/files/e2e-photo.jpg", "/test-e2e/run/x"]);
     assert.equal(got.in.value.tool, "/test-workspace/invar/x");

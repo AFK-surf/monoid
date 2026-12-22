@@ -86,7 +86,7 @@ fn MockEnv::transport(self : MockEnv) -> builders_core::MuxTransport {
     },
     write_stdout_frame: fn(_head : Array[(String, base_codec::Json)], _body : Bytes) -> Bool { true },
     now_ms: fn() -> Int64 { self.now },
-    wall_ms: fn() -> Int64 { 1700000000000.to_int64() },
+    wall_ms: fn() -> Int64 { 1700000000000L },
     wait: fn(_ms : Int64) -> Option[host_shim::HostEvent] {
       if self.event_head < self.events.length() {
         let ev = self.events[self.event_head]
@@ -277,6 +277,66 @@ test "forward: listen-fd sends tcp.listen with fd" {
 }
 
 // ── `mesh` mock ShellMux state machine tests ──
+
+test "mesh: openBi and openUni on a connection the shell let go of say the connection is closed" {
+  assert(open_stream_err("no handle 224182") == "the connection is closed")
+  assert(open_stream_err("stream failed") == "stream failed")
+  let env = MockEnv::new()
+  let ended : Array[Bool] = []
+  let (runner, accept_id) = boot_mesh(env, ended)
+
+  env.push_done(accept_id, "{\"id\":101}")
+  drain_mesh(runner)
+  let read1 = match env.find_last_op("tcp.read") {
+    Some(c) => c
+    None => panic("expected read1")
+  }
+  let reqs = "{\"id\":1,\"op\":\"openBi\",\"conn\":900}\n{\"id\":2,\"op\":\"openUni\",\"conn\":900}\n{\"id\":3,\"op\":\"openBi\",\"conn\":901}\n"
+  env.push_done(read1.id, "{}", bytes=Some(reqs.to_bytes()))
+  drain_mesh(runner)
+  let mut bi : Array[MockCall] = []
+  for c in env.async_calls {
+    if c.op == "conn.openBi" {
+      bi.push(c)
+    }
+  }
+  assert(bi.length() == 2)
+  let uni_call = match env.find_last_op("conn.openUni") {
+    Some(c) => c
+    None => panic("expected conn.openUni")
+  }
+  env.push_done(bi[0].id, "", error="no handle 900")
+  env.push_done(uni_call.id, "", error="no handle 900")
+  env.push_done(bi[1].id, "", error="stream failed")
+  drain_mesh(runner)
+  // Replies go out one write at a time: finish each as it is written.
+  let mut done_writes : Array[Int64] = []
+  for _ in 0..<8 {
+    match env.find_last_op("tcp.write") {
+      Some(w) =>
+      if !done_writes.contains(w.id) {
+        done_writes.push(w.id)
+        env.push_done(w.id, "{}")
+        drain_mesh(runner)
+      }
+      None => ()
+    }
+  }
+  let writes = env.all_writes_text()
+  let mut closed = 0
+  let mut failed = 0
+  for w in writes {
+    assert(!w.contains("no handle"))
+    if w.contains("the connection is closed") {
+      closed = closed + 1
+    }
+    if w.contains("stream failed") {
+      failed = failed + 1
+    }
+  }
+  assert(closed == 2)
+  assert(failed == 1)
+}
 
 fn boot_mesh(env : MockEnv, accept_ended_ref : Array[Bool]) -> (MeshRunner, Int64) {
   let mux = builders_core::ShellMux::new(env.transport(), start_stdin=true)
@@ -592,6 +652,27 @@ test "mesh: waiting queue caps at 256 dropping oldest; stdin EOF exits 0; transi
   drain_mesh(runner)
   assert(!runner.is_running())
   assert(runner.exit_code() == 0)
+}
+
+test "mesh: waiting queue drops oldest first in O(1), empties taken slots and keeps its backing array bounded" {
+  let env = MockEnv::new()
+  let ended : Array[Bool] = []
+  let (runner, _) = boot_mesh(env, ended)
+  for i in 0..<2000 {
+    runner.give(base_codec::json_obj([("conn", base_codec::json_int(5000 + i))]))
+    assert(runner.waiting_len() == (if i < MESH_WAITING_MOST { i + 1 } else { MESH_WAITING_MOST }))
+    assert(runner.waiting.length() <= 2 * MESH_WAITING_MOST + 16)
+  }
+  assert(env.count_op("conn.close") == 2000 - MESH_WAITING_MOST)
+  // The last dropped is the one just before the newest 256.
+  assert((env.async_calls[env.async_calls.length() - 1].json).contains((5000 + 2000 - MESH_WAITING_MOST - 1).to_string()))
+  for i in 0..<runner.waiting_head {
+    assert(runner.waiting[i].is_none())
+  }
+  let all = runner.waiting_take_all()
+  assert(all.length() == MESH_WAITING_MOST && runner.waiting_len() == 0 && runner.waiting_head == 0)
+  assert(base_codec::json_stringify(all[0]).contains((5000 + 2000 - MESH_WAITING_MOST).to_string()))
+  assert(base_codec::json_stringify(all[MESH_WAITING_MOST - 1]).contains("6999"))
 }
 
 // ── R1 regression tests (P1-1, P1-2, P1-3, P2-5, P2-6, P2-7, P2-8, P2-9) ──

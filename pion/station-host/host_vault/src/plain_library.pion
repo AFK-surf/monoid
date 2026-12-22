@@ -14,36 +14,86 @@ fn absent(path : String) -> Bool {
   match station_sys::lstat_raw_err(path) { Err(-2) => true; _ => false }
 }
 
-// A pending, unreadable or broken lock must never expose old plain grants.
-// No enrollment yet: legacy local sessions still carry their workspace in DB.
-fn plain_library(w : World,data : String,ws : String) -> Bool {
-  if !valid_workspace(ws) { return false }
+// Where `ws`'s vault stands on this station (`plain_library`, `vault_access`): read from `cloud.json` and the lock
+// files alone. `Unread`: a file that cannot be read or a lock change under way, which never exposes plain grants.
+enum LibraryPlace {
+  // In no workspace (no `cloud.json`, no lock files): legacy local sessions still carry their workspace in DB.
+  NotEnrolled
+  // Enrolled in `ws` with no security mode there (no lock file, none pending): its members' own locks keep the vault.
+  Unlocked
+  // Enrolled in `ws` with a lock (or one pending), or refused (a rig, removed, another workspace, unreadable).
+  Unread
+}
+
+fn library_place(w : World, data : String, ws : String) -> LibraryPlace {
+  if !valid_workspace(ws) { return Unread }
   let cloud = station_cloud::state_path(data)
   let state : Result[Option[station_cloud::CloudState],String] = if absent(cloud) { Ok(None) } else {
-    match fs_read(w,cloud) { Ok(raw) => match station_cloud::parse_cloud_state(raw) { Ok(v) => Ok(Some(v)); Err(e) => Err(e) }; Err(e) => Err(e) }
+    match host_native::station_text(w, cloud) { Ok(raw) => match station_cloud::parse_cloud_state(raw) { Ok(v) => Ok(Some(v)); Err(e) => Err(e) }; Err(e) => Err(e) }
   }
-  let home = match state {
-    Err(_) => return false
+  match state {
+    Err(_) => Unread
     Ok(None) => {
-      if !absent(station_cloud::state_path(data)) { return false }
-      if !absent(station_cloud::joined_lock_path(data,ws)) || !absent(station_cloud::joined_pending_path(data,ws)) { return false }
-      true
+      if !absent(station_cloud::state_path(data)) { return Unread }
+      if !absent(station_cloud::joined_lock_path(data,ws)) || !absent(station_cloud::joined_pending_path(data,ws)) { return Unread }
+      if absent(station_cloud::lock_path(data)) && absent(station_cloud::pending_lock_path(data)) { NotEnrolled } else { Unread }
     }
     Ok(Some(s)) => {
-      if s.removed_at.is_some() || s.rig_due.contains(ws) { return false }
+      if s.removed_at.is_some() || s.rig_due.contains(ws) { return Unread }
       if s.workspace == ws {
-        if s.rig.is_some() { return false }
-        true
+        if s.rig.is_some() { return Unread }
+        if absent(station_cloud::lock_path(data)) && absent(station_cloud::pending_lock_path(data)) { Unlocked } else { Unread }
       } else {
         let mut allowed = false
         for joined in s.joined { if joined.workspace == ws && !joined.locked && joined.rig.is_none() { allowed = true } }
-        if !allowed { return false }
-        false
+        if !allowed { return Unread }
+        if absent(station_cloud::joined_lock_path(data,ws)) && absent(station_cloud::joined_pending_path(data,ws)) { Unlocked } else { Unread }
       }
     }
   }
-  if home { absent(station_cloud::lock_path(data)) && absent(station_cloud::pending_lock_path(data)) }
-  else { absent(station_cloud::joined_lock_path(data,ws)) && absent(station_cloud::joined_pending_path(data,ws)) }
+}
+
+// Whether a plain library's grant given before still holds in `ws`, and its owner may still decide its requests
+// (secrets.ts `#plainHeld`): no security mode there. Nothing new is asked of it while enrolled (`vault_access`).
+fn plain_library(w : World,data : String,ws : String) -> Bool {
+  match library_place(w, data, ws) { NotEnrolled | Unlocked => true; Unread => false }
+}
+
+// What an agent's vault tool goes by in `ws` (secrets.ts `#placeOf`, `Cloud.vaultLock`).
+enum VaultAccess {
+  // In no workspace: the plain library (`lock === null`).
+  Plain
+  // The lock its vault goes by: the workspace's in security mode, else its members' own (`personal_vault_lock`).
+  Locked(lock::LockState)
+  // Enrolled, but no lock to go by now (waiting, broken, pending, unadmitted, a rig): nothing is asked or given.
+  Unavailable
+}
+
+fn vault_access(w : World, data : String, id : String, ws : String, db : sql_db::Db) -> VaultAccess {
+  access_of(library_place(w, data, ws), fn() -> Option[lock::LockState] { vault_lock(w, data, id, ws, db=Some(db)) })
+}
+
+// Enrolled in a workspace, never the plain library, whatever its lock files say: `lock_fn` (`vault_lock`) alone says.
+fn access_of(place : LibraryPlace, lock_fn : () -> Option[lock::LockState]) -> VaultAccess {
+  match place {
+    NotEnrolled => Plain
+    Unlocked | Unread => match lock_fn() { Some(l) => Locked(l); None => Unavailable }
+  }
+}
+
+// (is the plain library's, the lock its vault goes by): none when there is none to go by now.
+fn VaultAccess::split(self : VaultAccess) -> (Bool, Option[lock::LockState]) {
+  match self { Plain => (true, None); Locked(l) => (false, Some(l)); Unavailable => (false, None) }
+}
+
+// The same lock read again after a step: a pinned lock by its head; members' own (`genesis` "") as members' own
+// still, each use checked again against the devices as it runs (`VaultDoor::active`).
+fn same_access(before : VaultAccess, after : VaultAccess) -> Bool {
+  match (before, after) {
+    (Plain, Plain) => true
+    (Locked(a), Locked(b)) => a.genesis == b.genesis && a.head == b.head
+    _ => false
+  }
 }
 
 // A locked grant requires a current signed lock admitting this station.
@@ -141,7 +191,7 @@ fn personal_lock_sources_from(
         }
         Err(_) => ()
       }
-      match d.all("SELECT body FROM vault_boxes WHERE ws = ?", [text(ws)]) {
+      match d.all("SELECT body FROM vault_box_signers WHERE ws = ? ORDER BY device, signer", [text(ws)]) {
         Ok(rows) => {
           for r in rows {
             match base_codec::json_parse(row_text(r, "body")) {

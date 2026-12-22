@@ -6,7 +6,7 @@ import "ui"
 // Tests for single-layer iOS 27 Liquid Glass floating surfaces in `player_node.mbt`:
 // 1. Non-embedded desktop & phone video players use `ViewerDark` (`@glass.liquid_viewer_dark_glass`)
 //    with outside-only `glass_control_shadow()`, zero extra solid ground fills on the glass shell,
-//    and degrade cleanly to `media_dark_ground` + hairline edge under `MBUI_GLASS=solid`.
+//    and degrade cleanly to `media_dark_ground` + hairline edge under `INVAR_GLASS=solid`.
 // 2. Non-embedded audio players use theme-adaptive `Floating` (`@glass.liquid_floating_glass`).
 // 3. Auto-hidden / dismissed player controls emit zero hidden glass instances and zero shadows.
 // 4. Failed and ended cards (`night_card_node`) use liquid glass with `glass_overlay_shadow()`.
@@ -52,7 +52,7 @@ fn liquid_blurs(t : ui::Tester) -> Array[Double] {
 }
 
 ///|
-test "player_node video controls use adaptive ViewerDark glass in both light and dark modes, degrading cleanly under MBUI_GLASS=solid" {
+test "player_node video controls use adaptive ViewerDark glass in both light and dark modes, degrading cleanly under INVAR_GLASS=solid" {
   for narrow in [false, true] {
     for dark in [false, true] {
       let t = player_glass_tester(narrow, "video", dark, false)
@@ -289,7 +289,7 @@ test "player_node fluid scrubber timeline and volume: 5pt rest, 7.5pt hover, 10p
     }
   }
   // reduced_motion(): held as without it (10pt, 0 extra glass), only its swell at once
-  let tr = player_glass_tester(false, "video", true, false, pin=pinned(3000.0), env=[("MBUI_REDUCE_MOTION", "1")])
+  let tr = player_glass_tester(false, "video", true, false, pin=pinned(3000.0), env=[("INVAR_REDUCE_MOTION", "1")])
   let rest_glass_r = tr.drawn_glass().length()
   for label in ["web-pages.drive.player.position", "web-pages.drive.player.volume"] {
     let sl = tr.get(.Slider, label=label).rect
@@ -531,10 +531,12 @@ test "player_node fluid scrubber 72pt volume at 1%: right edge stays 0.72pt acro
     if !(fill_insts.length() == 1) { panic("assert_eq failed at player_node_wbtest.mbt:594: \{label}: expected 1 fill instance") }
     let inst = fill_insts[0]
     let r_exp = tr.3 / 2.0
-    if !((inst[16] - tr.0).abs() < 0.1) { panic("assertion failed at player_node_wbtest.mbt:597: \{label}: clip x0=\{dmath::format_double_shortest(inst[16])} vs \{dmath::format_double_shortest(tr.0)}") }
-    if !((inst[17] - tr.1).abs() < 0.1) { panic("assertion failed at player_node_wbtest.mbt:598: \{label}: clip y0=\{dmath::format_double_shortest(inst[17])} vs \{dmath::format_double_shortest(tr.1)}") }
-    if !((inst[18] - (tr.0 + tr.2)).abs() < 0.1) { panic("assertion failed at player_node_wbtest.mbt:599: \{label}: clip x1=\{dmath::format_double_shortest(inst[18])} vs \{dmath::format_double_shortest(tr.0 + tr.2)}") }
-    if !((inst[19] - (tr.1 + tr.3)).abs() < 0.1) { panic("assertion failed at player_node_wbtest.mbt:600: \{label}: clip y1=\{dmath::format_double_shortest(inst[19])} vs \{dmath::format_double_shortest(tr.1 + tr.3)}") }
+    // invar ce6dce3c (f2c5cf78): the track's capsule clip is the instance's rounded shape whole (60..63); the square
+    // scissor (16..19) is the parent's cut grown 1pt around it for the AA ramp, no longer the capsule's own rect.
+    if !((inst[60] - tr.0).abs() < 0.1) { panic("assertion failed at player_node_wbtest.mbt:597: \{label}: clip x0=\{dmath::format_double_shortest(inst[60])} vs \{dmath::format_double_shortest(tr.0)}") }
+    if !((inst[61] - tr.1).abs() < 0.1) { panic("assertion failed at player_node_wbtest.mbt:598: \{label}: clip y0=\{dmath::format_double_shortest(inst[61])} vs \{dmath::format_double_shortest(tr.1)}") }
+    if !((inst[62] - (tr.0 + tr.2)).abs() < 0.1) { panic("assertion failed at player_node_wbtest.mbt:599: \{label}: clip x1=\{dmath::format_double_shortest(inst[62])} vs \{dmath::format_double_shortest(tr.0 + tr.2)}") }
+    if !((inst[63] - (tr.1 + tr.3)).abs() < 0.1) { panic("assertion failed at player_node_wbtest.mbt:600: \{label}: clip y1=\{dmath::format_double_shortest(inst[63])} vs \{dmath::format_double_shortest(tr.1 + tr.3)}") }
     for ci in 24..=27 {
       if !((inst[ci] - r_exp).abs() < 0.1) { panic("assertion failed at player_node_wbtest.mbt:602: \{label}: clip corner[\{ci}]=\{dmath::format_double_shortest(inst[ci])} vs \{dmath::format_double_shortest(r_exp)}") }
     }

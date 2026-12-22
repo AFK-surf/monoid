@@ -1,0 +1,176 @@
+import "station_sys"
+// One writer of a fence at a time in this process, a reader's one reopen past a root a commit deleted, and no seal of a
+// conversation of a workspace this station left (station/test/replica-catalog-write-lock.test.ts).
+import "crypto"
+import "station_replica"
+import "station_store"
+
+/// Whether a writer waits for the fence of (`t`, `ws`, `origin`) (another thread's, as a test runs it in one).
+fn cwl_waiting(t : station_replica::NormalizedS3Target, ws : String, origin : String) -> Bool {
+  let n = CATALOG_WRITERS.with_lock(fn(m) {
+    match m.get(delete_target_scope(t) + "\n" + ws + "\n" + origin) { Some(q) => q.length(); None => 0 }
+  })
+  n > 0
+}
+
+fn cwl_target(ws_prefix : String = "stillfail-backup") -> station_replica::NormalizedS3Target {
+  ca_backup_cfg(true, true, 15, "kept", prefix=ws_prefix).s3[0]
+}
+
+test "catalog write lock: a second writer of one fence waits, another fence does not, and a stop leaves the queue" {
+  let t = cwl_target()
+  let mut inner_ran = false
+  let mut other_ran = false
+  let mut polls = 0
+  let held = with_catalog_write_lock(t, "ws", CA_ORIGIN, fn() { false }, fn() -> Result[Int, String] {
+    // (another workspace and another origin are other fences: in at once)
+    let other = with_catalog_write_lock(t, "ws2", CA_ORIGIN, fn() { false }, fn() -> Result[Int, String] {
+      other_ran = true
+      Ok(2)
+    })
+    debug_assert(other == Ok(2) && other_ran, "another workspace's fence is not held up")
+    debug_assert(with_catalog_write_lock(t, "ws", CA_NEXT, fn() { false }, fn() -> Result[Int, String] { Ok(3) }) == Ok(3),
+      "another origin's fence is not held up")
+    // (the same fence: queued behind this one, never in while it is held; a stop takes it out of the queue)
+    let waited = with_catalog_write_lock(t, "ws", CA_ORIGIN, fn() -> Bool {
+      polls += 1
+      if polls == 2 {
+        let queued = CATALOG_WRITERS.with_lock(fn(m) {
+          match m.get(delete_target_scope(t) + "\n" + "ws" + "\n" + CA_ORIGIN) { Some(q) => q.length(); None => -1 }
+        })
+        debug_assert(queued == 1, "the second writer waits in the queue")
+      }
+      polls >= 2
+    }, fn() -> Result[Int, String] {
+      inner_ran = true
+      Ok(4)
+    })
+    debug_assert(waited == Err(catalog_wait_cancelled), "a stop ends the wait")
+    debug_assert(!inner_ran, "the second writer never ran while the first held the fence")
+    debug_assert(polls == 2, "it gave up at its first look after the stop")
+    Ok(1)
+  })
+  debug_assert(held == Ok(1), "the first writer ran")
+  debug_assert(catalog_write_locks_held() == 0, "nothing is left behind")
+  debug_assert(with_catalog_write_lock(t, "ws", CA_ORIGIN, fn() { true }, fn() -> Result[Int, String] { Ok(5) }) == Ok(5),
+    "a stop holds back no writer that finds the fence free")
+  debug_assert(catalog_write_locks_held() == 0, "nothing is left behind")
+}
+
+test "catalog write lock: the fence goes to waiters in the order they came" {
+  let t = cwl_target()
+  let key = delete_target_scope(t) + "\n" + "ws" + "\n" + CA_ORIGIN
+  let a : Channel[Bool] = Channel::new(1)
+  let b : Channel[Bool] = Channel::new(1)
+  let _ = with_catalog_write_lock(t, "ws", CA_ORIGIN, fn() { false }, fn() -> Result[Unit, String] {
+    // (two waiters as other threads would queue them)
+    CATALOG_WRITERS.with_lock(fn(m) { match m.get(key) { Some(q) => { q.push((-1, a)); q.push((-2, b)) } None => panic("held") } })
+    Ok(())
+  })
+  debug_assert(match a.recv_timeout(0L) { Ok(Some(true)) => true; _ => false }, "the first waiter has the fence")
+  debug_assert(b.recv_timeout(0L).is_err(), "the second still waits")
+  debug_assert(catalog_write_locks_held() == 1, "held by the first waiter")
+  catalog_write_release(key)
+  debug_assert(match b.recv_timeout(0L) { Ok(Some(true)) => true; _ => false }, "then the second")
+  catalog_write_release(key)
+  debug_assert(catalog_write_locks_held() == 0, "then nobody")
+}
+
+struct CwlReads {
+  mut fence_gets : Int
+  mut idx_missing : Int
+  mut stale : Option[Bytes]
+}
+
+/// A reader's client over the rig's bucket: counts fence reads and missing catalog pages, and answers one fence read
+/// with `stale` (as a fence read just before a writer committed).
+fn cwl_reader(rig : CaRig, seen : CwlReads) -> station_replica::S3Client {
+  let inner = rig.bucket.send("kept")
+  station_replica::S3Client::new(cwl_target(), fn() -> Int64 { 0L },
+    fn(method : String, url : String, h : Map[String, String], body : Bytes) -> Result[station_replica::S3HttpResponse, String] {
+      let fence = method == "GET" && url.split("?")[0].ends_with("/fence.enc")
+      if fence { seen.fence_gets += 1 }
+      match seen.stale {
+        Some(old) if fence => {
+          seen.stale = None
+          let key = cwl_fence_key(rig)
+          let now = rig.bucket.objects[key]
+          rig.bucket.objects.set(key, old)
+          let r = inner(method, url, h, body)
+          rig.bucket.objects.set(key, now)
+          return r
+        }
+        _ => ()
+      }
+      let r = inner(method, url, h, body)
+      match r { Ok(resp) if resp.status == 404 && url.contains("/idx/") => seen.idx_missing += 1; _ => () }
+      r
+  })
+}
+
+fn cwl_fence_key(rig : CaRig) -> String {
+  for k in rig.bucket.objects.keys() { if k.ends_with("/fence.enc") { return k } }
+  panic("no fence")
+}
+
+fn cwl_commit(rig : CaRig, cloud : CloudArchive, n : Int) -> Catalog {
+  let cat = live_ok(cloud.catalog(rig.db, cloud.targets(true)[0], "ws", CA_ORIGIN))
+  let id = "0123456789abcdef0123456789abcde" + n.to_string()
+  live_ok(cat.set("x:" + id, Some(crypto::sha256_hex(id.to_bytes()))))
+  live_ok(cat.commit([], 100L))
+  cat
+}
+
+test "catalog reader: a root a newer commit deleted is read again at the newer revision, once" (w : World) {
+  station_sys::set_world(w)
+  let rig = CaRig::new()
+  let cloud = rig.cloud()
+  let first = cwl_commit(rig, cloud, 1)
+  let old = rig.bucket.objects[cwl_fence_key(rig)]
+  let second = cwl_commit(rig, cloud, 2)
+  debug_assert(second.committed_hash != "" && second.committed_hash != first.committed_hash, "the second commit is newer")
+  let seen = CwlReads::{ fence_gets: 0, idx_missing: 0, stale: Some(old) }
+  let read = live_ok(Catalog::open(cwl_reader(rig, seen), "ws", CA_ORIGIN, None))
+  debug_assert(seen.idx_missing == 1 && seen.fence_gets == 2, "one missing root, one more fence read")
+  debug_assert(live_revision(read) == second.committed_hash, "read at the newer revision")
+  let id = "0123456789abcdef0123456789abcde2"
+  debug_assert(live_ok(read.get("x:" + id)) == Some(crypto::sha256_hex(id.to_bytes())), "the newer root's rows")
+  rig.db.close()
+  ca_cleanup(rig.root)
+}
+
+test "catalog reader: a missing root at the same revision stays missing, and a writer never reopens" (w : World) {
+  station_sys::set_world(w)
+  let rig = CaRig::new()
+  let cloud = rig.cloud()
+  let cat = cwl_commit(rig, cloud, 1)
+  // (every catalog page gone, the root among them: the fence still names it)
+  for k in rig.bucket.objects.keys() { if k.starts_with(cat.base + "/idx/") { let _ = rig.bucket.objects.remove(k) } }
+  let seen = CwlReads::{ fence_gets: 0, idx_missing: 0, stale: None }
+  let missing = s3_error_text(station_replica::S3ErrorKind::NotFound)
+  debug_assert(match Catalog::open(cwl_reader(rig, seen), "ws", CA_ORIGIN, None) { Err(e) => e == missing; Ok(_) => false },
+    "the same revision: still missing")
+  debug_assert(seen.fence_gets == 2 && seen.idx_missing == 1, "the fence read again once, the root not again")
+  let write = cloud.catalog(rig.db, cloud.targets(true)[0], "ws", CA_ORIGIN)
+  debug_assert(match write { Err(e) => e == missing; Ok(_) => false }, "a writer is told the root is missing")
+  rig.db.close()
+  ca_cleanup(rig.root)
+}
+
+test "cloud archive: a conversation of a workspace this station left is held, never sealed" (w : World) {
+  station_sys::set_world(w)
+  let rig = CaRig::new()
+  let _ = rig.add_archived("sR", 1L, 1000L, "rt-r")
+  cb_run(rig.db, "UPDATE sessions SET ws = 'retired:01M3HNG540559HJG7H4RCWW0TE' WHERE key = 'sR'")
+  let conv = match station_store::cloud_conversation(rig.db, "sR") { Ok(c) => c; Err(e) => panic(e.message) }
+  debug_assert(conv.blocked == Some("retired"), "held as retired")
+  let cloud = rig.cloud()
+  rig.now_ref[0] = 1000L + 6L * CLOUD_DAY_MS
+  let done = live_ok(cloud.upkeep(rig.db, rig.now_ref[0]))
+  debug_assert(done.sealed == 0 && done.evicted == 0, "nothing sealed")
+  debug_assert(rig.bucket.objects.length() == 0 && rig.bucket.puts == 0, "nothing sent to the bucket")
+  debug_assert(match cloud.seal(rig.db, "sR", "r2") { Err(e) => e == "Conversation changed during seal"; Ok(_) => false },
+    "a seal is refused before any fence")
+  rig.db.close()
+  ca_cleanup(rig.root)
+}

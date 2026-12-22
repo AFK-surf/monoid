@@ -1,0 +1,601 @@
+// Zero-file Cross-Station Session Handoff (Phase 2: Native chats — commit, finalize, status & recovery).
+// Fence 2 atomic `handed_over` commit, Fence 4 `handed:<ws>` + `moved` event finalization,
+// `session.handoff.chat.status` read-only oracle, and Fence 5 crash recovery.
+import "base_codec"
+import "host_http"
+import "sql_db"
+import "station_sys"
+
+let HANDOFF_CHAT_MARK_MESSAGES : String = "UPDATE deliveries INDEXED BY deliveries_pending SET delivered_at=?1 WHERE session=?2 AND delivered_at IS NULL"
+let HANDOFF_CHAT_MARK_LETTERS : String = "UPDATE letter_deliveries INDEXED BY letter_deliveries_pending SET delivered_at=?1 WHERE session=?2 AND delivered_at IS NULL"
+
+let HANDOFF_PENDING_MESSAGES : String = "SELECT thread, n, session, delivered_at FROM deliveries INDEXED BY deliveries_pending WHERE session=?1 AND thread=?2 AND delivered_at IS NULL ORDER BY n ASC LIMIT 500"
+let HANDOFF_PENDING_LETTERS : String = "SELECT thread, n, session, delivered_at FROM letter_deliveries INDEXED BY letter_deliveries_pending WHERE session=?1 AND thread=?2 AND delivered_at IS NULL ORDER BY n ASC LIMIT 500"
+
+/// Fence 2 atomic DB commit on A: verifies not abandoned & S_A still live, writes `handed_over`, and grabs delta entries/deliveries.
+fn handoff_chat_commit_source_db(
+  db : sql_db::Db,
+  data : String,
+  handoff_id : String,
+  key : String,
+  to : String,
+  thread_a : Int64,
+  thread_b : Int64,
+  exported_max_n : Int64,
+  now_ms : Int64,
+) -> Result[(Array[base_codec::Json], Array[base_codec::Json]), String] {
+  let (de, dd, _, _) = handoff_chat_commit_source_db_deltas(db, data, handoff_id, key, to, thread_a, thread_b, exported_max_n, 0L, now_ms)?
+  Ok((de, dd))
+}
+
+fn handoff_chat_commit_source_db_deltas(
+  db : sql_db::Db,
+  data : String,
+  handoff_id : String,
+  key : String,
+  to : String,
+  thread_a : Int64,
+  thread_b : Int64,
+  exported_max_n : Int64,
+  exported_max_letter_n : Int64,
+  now_ms : Int64,
+) -> Result[(Array[base_codec::Json], Array[base_codec::Json], Array[base_codec::Json], Array[base_codec::Json]), String] {
+  if handoff_id != "" && handoff_read_json(handoff_abandoned_path(data, handoff_id)).is_some() {
+    return Err("handoff was already abandoned")
+  }
+  let delta_entries : Array[base_codec::Json] = []
+  let delta_deliveries : Array[base_codec::Json] = []
+  let delta_letters : Array[base_codec::Json] = []
+  let delta_letter_deliveries : Array[base_codec::Json] = []
+  let res = db.tx_err(fn(t : sql_db::Db) -> Result[Unit, String] {
+    let srow = match t.first("SELECT ws, archived_at FROM sessions WHERE key=?1", [base_codec::json_str(key)]) {
+      Ok(Some(r)) => r
+      _ => return Err("session no longer exists")
+    }
+    match sql_db::row_val(srow, "archived_at") { Null => (); _ => return Err("session was archived during handoff") }
+    let ws_raw = text_column(srow, "ws")
+    if handoff_ws_is_inactive(ws_raw) { return Err("session is no longer live") }
+    match t.first("SELECT 1 FROM handed_over WHERE session=?1 LIMIT 1", [base_codec::json_str(key)]) {
+      Ok(Some(_)) => return Err("session was already handed over")
+      Err(e) => return Err(e.message)
+      Ok(None) => ()
+    }
+    match t.first(
+      "SELECT 1 FROM thread_sessions m JOIN threads t ON t.id=m.thread WHERE m.session=?1 AND m.left_at IS NULL AND t.surface NOT IN ('chat','stillfail','ember') LIMIT 1",
+      [base_codec::json_str(key)],
+    ) {
+      Ok(Some(_)) => return Err("native chat has active relayed external thread(s) and cannot commit zero-file handoff")
+      Err(e) => return Err(e.message)
+      Ok(None) => ()
+    }
+    let ws_col = sql_db::row_val(srow, "ws")
+    match t.run(
+      "INSERT INTO handed_over(session, station, ws, thread, there, at) VALUES(?1,?2,?3,?4,?5,?6) ON CONFLICT(session) DO UPDATE SET station=?2, ws=?3, thread=?4, there=?5, at=?6",
+      [base_codec::json_str(key), base_codec::json_str(to), ws_col, sql_db::int64_to_json(thread_a), sql_db::int64_to_json(thread_b), sql_db::int64_to_json(now_ms)],
+    ) {
+      Ok(_) => ()
+      Err(e) => return Err(e.message)
+    }
+    match t.all(
+      "SELECT * FROM entries WHERE thread=?1 AND n>?2 ORDER BY n ASC LIMIT 500",
+      [sql_db::int64_to_json(thread_a), sql_db::int64_to_json(exported_max_n)],
+    ) {
+      Ok(rs) => { for r in rs { delta_entries.push(handoff_row_to_json(r)) } }
+      Err(e) => return Err(e.message)
+    }
+    match t.all(
+      HANDOFF_PENDING_MESSAGES,
+      [base_codec::json_str(key), sql_db::int64_to_json(thread_a)],
+    ) {
+      Ok(rs) => { for r in rs { delta_deliveries.push(handoff_row_to_json(r)) } }
+      Err(e) => return Err(e.message)
+    }
+    match t.all(
+      "SELECT * FROM letters WHERE thread=?1 AND n>?2 ORDER BY n ASC LIMIT 500",
+      [sql_db::int64_to_json(thread_a), sql_db::int64_to_json(exported_max_letter_n)],
+    ) {
+      Ok(rs) => { for r in rs { delta_letters.push(handoff_row_to_json(r)) } }
+      Err(e) => if !e.message.contains("no such table") { return Err(e.message) }
+    }
+    match t.all(
+      HANDOFF_PENDING_LETTERS,
+      [base_codec::json_str(key), sql_db::int64_to_json(thread_a)],
+    ) {
+      Ok(rs) => { for r in rs { delta_letter_deliveries.push(handoff_row_to_json(r)) } }
+      Err(e) => if !e.message.contains("no such table") { return Err(e.message) }
+    }
+    Ok(())
+  }, fn(e : sql_db::SqlError) -> String { e.message })
+  res?
+  Ok((delta_entries, delta_deliveries, delta_letters, delta_letter_deliveries))
+}
+
+/// Fence 4 source-side DB finalization after B confirms `activate`: hides S_A as `handed:<ws>` and marks deliveries.
+fn handoff_chat_finalize_source_db(db : sql_db::Db, key : String, ws : String, now_ms : Int64) -> Result[Unit, String] {
+  db.tx_err(fn(t : sql_db::Db) -> Result[Unit, String] {
+    match t.run(
+      "UPDATE sessions SET ws=?1, came_from=NULL WHERE key=?2 AND (ws IS NULL OR ws NOT LIKE 'handed:%')",
+      [base_codec::json_str("handed:" + ws), base_codec::json_str(key)],
+    ) {
+      Ok(_) => ()
+      Err(e) => return Err(e.message)
+    }
+    let _ = t.run(
+      HANDOFF_CHAT_MARK_MESSAGES,
+      [sql_db::int64_to_json(now_ms), base_codec::json_str(key)],
+    )
+    let _ = t.run(
+      HANDOFF_CHAT_MARK_LETTERS,
+      [sql_db::int64_to_json(now_ms), base_codec::json_str(key)],
+    )
+    Ok(())
+  }, fn(e : sql_db::SqlError) -> String { e.message })?
+  enqueue_usage_maintenance()
+  Ok(())
+}
+
+fn handoff_chat_emit_moved_event(
+  remoting : Remoting,
+  key : String,
+  to : String,
+  thread_a : Int64,
+  thread_b : Int64,
+  ws : String,
+  home_ws : String,
+) -> Unit {
+  let ws_json = if ws != "" && ws != home_ws { base_codec::json_str(ws) } else { base_codec::json_null() }
+  remoting.events.changed([
+    base_codec::json_obj([
+      ("type", base_codec::json_str("moved")),
+      ("key", base_codec::json_str(key)),
+      ("station", base_codec::json_str(to)),
+      ("thread", sql_db::int64_to_json(thread_a)),
+      ("there", sql_db::int64_to_json(thread_b)),
+      ("ws", ws_json),
+    ]),
+  ])
+}
+
+/// Sessions-actor handler for `Request::NativeChatHandoffPrepared` (Fence 2 commit + Phase 3 activate submit).
+fn handle_native_chat_handoff_prepared(
+  w : World,
+  s : Scope,
+  engine : SessionEngine,
+  db : sql_db::Db,
+  owner : TurnOwner,
+  data : String,
+  slack_live : Option[(String, String, String, String, SlackLiveAction) -> Unit],
+  outcome : NativeChatHandoffOutcome,
+) -> Unit {
+  if owner.failover.handoff_in_flight.get(outcome.key) != Some(outcome.token) {
+    if owner.failover.handoff_in_flight.get(outcome.key).is_none() {
+      let _ = owner.failover.handoff_active_jobs.remove(outcome.key)
+    }
+    handoff_batch_finished(Some(w), db, owner, outcome.key, token=Some(outcome.token))
+    match outcome.pending_reply { Some(done) => { let _ = done.send(reply(409, "{\"error\":\"stale handoff response\"}")) }; None => () }
+    return
+  }
+  let now_ms = owner.wall_ms(w)
+  let parked = take_parked_rate_limit_run(owner, outcome.key, outcome.token)
+  let stopped = take_stopped_handoff(owner, outcome.key, outcome.token)
+  let fail_cleanup = fn(err : String, retain : Bool) -> Unit {
+    let _ = owner.failover.handoff_active_jobs.remove(outcome.key)
+    if !retain { let _ = owner.failover.handoff_in_flight.remove(outcome.key) } else { handoff_schedule_recover_backoff(owner, owner.mono_ms()) }
+    handoff_batch_finished(Some(w), db, owner, outcome.key, token=Some(outcome.token))
+    match outcome.pending_reply {
+      Some(done) => {
+        complete_unmoved(w,s,engine,db,owner,outcome.key,done,outcome.choice,err,outcome.turn,outcome.deferred,outcome.to,outcome.to_name,outcome.resolved_runtime)
+      }
+      None => {
+        if (outcome.reason == "rate_limit" || outcome.reason == "auth") && outcome.turn != "" {
+          // (no station had a subscription free: the turn goes on here on a billed-per-use key, if one is left)
+          let settled = if outcome.reason == "auth" {
+            auth_handoff_failed_settle(w, s, engine, db, owner, data, outcome.key, outcome.turn, parked, stopped, outcome.subscription_only, retain, now_ms)
+          } else {
+            rate_limit_handoff_failed_settle(w, s, engine, db, owner, data, outcome.key, outcome.turn, parked, stopped, outcome.subscription_only, retain, outcome.error_msg, now_ms)
+          }
+          if settled {
+            if stopped && !retain {
+              match deliver_pending(w, s, engine, db, owner, only_keys=Some([outcome.key])) { Err(e) => io_eprintln(w, e); _ => () }
+            }
+            return
+          }
+          if outcome.reason == "auth" {
+            match parked {
+              Some(p) => match p.run.pending { Some(pend) => fail_input(owner, outcome.key, pend.newest); None => () }
+              None => ()
+            }
+          }
+          let _ = finish_with(
+            Some(w), engine, db, outcome.key, outcome.turn, Some(outcome.error_msg), now_ms,
+            ran=true, comma_bridge=Some(owner.comma_bridge.clone()), group_bridge=Some(owner.group_bridge.clone()),
+            data=data, s_opt=Some(s), opener=owner.opener, remote_live=owner.remote_live,
+            fail_kind=outcome.fail_kind, slack_live=slack_live, owner=Some(owner),
+          )
+          if !retain {
+            match deliver_pending(w, s, engine, db, owner, only_keys=Some([outcome.key])) { Err(e) => io_eprintln(w, e); _ => () }
+          }
+        } else if outcome.reason == "pre_turn_exhausted" {
+          owner.failover.handoff_failed_at.set(outcome.key, now_ms)
+          owner.failover.handoff_skip_preturn.set(outcome.key, "skip")
+          if !retain {
+            match deliver_pending(w, s, engine, db, owner, only_keys=Some([outcome.key])) {
+              Err(e) => io_eprintln(w, e)
+              _ => ()
+            }
+          }
+        } else if outcome.reason == "manual" {
+          io_eprintln(w, "manual handoff failed for " + outcome.key + ": " + err)
+          told_rows(owner, [comma_session_row(outcome.key)])
+        }
+      }
+    }
+  }
+  if !outcome.ok {
+    fail_cleanup(outcome.error, outcome.retain_in_flight)
+    return
+  }
+  // (a turn a person stopped while its chat was staged: nothing is committed, the target's staging aborted by the
+  // recovery, the turn ended as stopped)
+  if stopped {
+    fail_cleanup("the turn was stopped before the handoff was committed", true)
+    return
+  }
+  // Fence 2: verify no new active turn started (except the just-ended rate_limit turn).
+  if outcome.turn == "" && owner.active.contains(outcome.key) {
+    handoff_schedule_recover_backoff(owner, owner.mono_ms())
+    fail_cleanup("session became busy before handoff commit", true)
+    return
+  }
+  let (delta_entries, delta_deliveries, delta_letters, delta_letter_deliveries) = match handoff_chat_commit_source_db_deltas(db, data, outcome.handoff_id, outcome.key, outcome.to, outcome.thread_a, outcome.thread_b, outcome.exported_max_n, outcome.exported_max_letter_n, now_ms) {
+    Ok(quad) => quad
+    Err(e) => {
+      handoff_schedule_recover_backoff(owner, owner.mono_ms())
+      fail_cleanup(e, true)
+      return
+    }
+  }
+  if outcome.turn != "" {
+    engine.app.gen().counters.now = now_ms.to_double()
+    if engine.end_turn(outcome.turn, "aborted", base_codec::json_str("other: handed_off"), base_codec::json_null(), base_codec::json_null(), stop_key=Some(outcome.key)) is Err(_) { let _ = engine.store("setRunning",[base_codec::json_str(outcome.key),base_codec::json_bool(false)]) }
+  }
+  let out_file = handoff_out_path(data, outcome.key)
+  let de_json = base_codec::json_stringify(base_codec::json_arr(delta_entries))
+  let dd_json = base_codec::json_stringify(base_codec::json_arr(delta_deliveries))
+  let dl_json = base_codec::json_stringify(base_codec::json_arr(delta_letters))
+  let dld_json = base_codec::json_stringify(base_codec::json_arr(delta_letter_deliveries))
+  match handoff_read_json(out_file) {
+    Some(rec) => {
+      let updated = with_key(
+        with_key(
+          with_key(
+            with_key(
+              with_key(
+                with_key(
+                  with_key(rec, "state", base_codec::json_str("activating")),
+                  "threadA", sql_db::int64_to_json(outcome.thread_a),
+                ),
+                "threadB", sql_db::int64_to_json(outcome.thread_b),
+              ),
+              "deltaEntries", base_codec::json_arr(delta_entries),
+            ),
+            "deltaDeliveries", base_codec::json_arr(delta_deliveries),
+          ),
+          "deltaLetters", base_codec::json_arr(delta_letters),
+        ),
+        "deltaLetterDeliveries", base_codec::json_arr(delta_letter_deliveries),
+      )
+      let _ = handoff_write_json(out_file, updated)
+    }
+    None => ()
+  }
+  // The source CAS is the commit point. Activation after it is recoverable,
+  // including when the pool is full. Only a manual move waits for that phase.
+  let manual : Option[HandoffWaiter] = match outcome.pending_reply {
+    Some(ManualMove(p)) => Some(HandoffWaiter::Http(p))
+    Some(MemberHandoff(a)) => Some(HandoffWaiter::Member(a))
+    Some(done) => {
+      let _ = done.send(model_change_success(outcome.to,outcome.to_name,outcome.key,outcome.target_link,outcome.handoff_id))
+      None
+    }
+    None => None
+  }
+  let send_activating_202 = fn() -> Unit {
+    match manual {
+      Some(done) => {
+        let body = base_codec::json_stringify(base_codec::json_obj([
+          ("ok", base_codec::json_bool(true)), ("activating", base_codec::json_bool(true)),
+          ("station", base_codec::json_str(outcome.to)), ("session", base_codec::json_str(outcome.key)),
+          ("link", base_codec::json_str(outcome.target_link)),
+          ("handoffId", base_codec::json_str(outcome.handoff_id)),
+        ]))
+        let _ = done.send(reply(202, body))
+      }
+      None => ()
+    }
+  }
+  match (owner.failover.handoff_pool, owner.failover.handoff_plane) {
+    (Some(pool), Some(plane)) => {
+      if !pool.submit(Job::HandoffWork(HandoffPoolJob::ActivateChat(NativeChatActivateJob::{
+        token: outcome.token,
+        data, ws: outcome.ws, home_ws: outcome.home_ws, to: outcome.to, handoff_id: outcome.handoff_id,
+        session: outcome.key, thread_a: outcome.thread_a, thread_b: outcome.thread_b,
+        target_link: outcome.target_link, out_file, delta_entries_json: de_json,
+        delta_deliveries_json: dd_json, delta_letters_json: dl_json,
+        delta_letter_deliveries_json: dld_json, stop: owner.stop, plane, box: owner.box,
+        pending_reply: manual,
+      }))) {
+        let _ = owner.failover.handoff_active_jobs.remove(outcome.key)
+        handoff_batch_finished(Some(w), db, owner, outcome.key, token=Some(outcome.token))
+        handoff_schedule_recover_backoff(owner, owner.mono_ms())
+        send_activating_202()
+      }
+    }
+    _ => {
+      let _ = owner.failover.handoff_active_jobs.remove(outcome.key)
+      handoff_batch_finished(Some(w), db, owner, outcome.key, token=Some(outcome.token))
+      handoff_schedule_recover_backoff(owner, owner.mono_ms())
+      send_activating_202()
+    }
+  }
+}
+
+/// Off-actor Phase 3 native chat activation job (`session.handoff.chat.activate`).
+fn run_native_chat_activate_job(job : NativeChatActivateJob) -> Unit {
+  let de = match base_codec::json_parse(job.delta_entries_json) { Ok(j) => j; Err(_) => base_codec::json_arr([]) }
+  let dd = match base_codec::json_parse(job.delta_deliveries_json) { Ok(j) => j; Err(_) => base_codec::json_arr([]) }
+  let dl = match base_codec::json_parse(job.delta_letters_json) { Ok(j) => j; Err(_) => base_codec::json_arr([]) }
+  let dld = match base_codec::json_parse(job.delta_letter_deliveries_json) { Ok(j) => j; Err(_) => base_codec::json_arr([]) }
+  let req = base_codec::json_obj([
+    ("method", base_codec::json_str(HANDOFF_CHAT_ACTIVATE)),
+    ("workspace", base_codec::json_str(job.ws)),
+    ("handoffId", base_codec::json_str(job.handoff_id)),
+    ("session", base_codec::json_str(job.session)),
+    ("deltaEntries", de),
+    ("deltaDeliveries", dd),
+    ("deltaLetters", dl),
+    ("deltaLetterDeliveries", dld),
+  ])
+  let rep = job.plane.ask_cancel_reply(job.stop, Some(job.ws), job.to, req, None)
+  let ok = match rep.result { Ok(_) => true; Err(_) => false }
+  if job.box.send(Request::HandoffChatActivateDone(
+    job.session, job.ws, job.home_ws, job.to, job.thread_a, job.thread_b, job.target_link, ok, job.pending_reply, job.token,
+  )) {
+    wake()
+  }
+}
+
+/// Sessions-actor Fence 4 completion handler for `Request::HandoffChatActivateDone`.
+fn handle_native_chat_activate_done(
+  w : World,
+  db : sql_db::Db,
+  owner : TurnOwner,
+  remoting : Remoting,
+  data : String,
+  key : String,
+  ws : String,
+  home_ws : String,
+  to : String,
+  thread_a : Int64,
+  thread_b : Int64,
+  target_link : String,
+  ok : Bool,
+  pending_reply : Option[HandoffWaiter],
+  token : Int64,
+) -> Unit {
+  if owner.failover.handoff_in_flight.get(key) != Some(token) {
+    if owner.failover.handoff_in_flight.get(key).is_none() {
+      let _ = owner.failover.handoff_active_jobs.remove(key)
+    }
+    handoff_batch_finished(Some(w), db, owner, key, token=Some(token))
+    match pending_reply { Some(done) => { let _ = done.send(reply(409, "{\"error\":\"stale handoff response\"}")) }; None => () }
+    return
+  }
+  let _ = owner.failover.handoff_active_jobs.remove(key)
+  let handoff_id = match handoff_read_json(handoff_out_path(data, key)) {
+    Some(rec) => field(rec, "handoffId")
+    None => ""
+  }
+  if ok {
+    let now_ms = owner.wall_ms(w)
+    let _ = handoff_chat_finalize_source_db(db, key, ws, now_ms)
+    abandon_waiting(owner, key)
+    detach_warm_for_retry(owner, key)
+    handoff_chat_emit_moved_event(remoting, key, to, thread_a, thread_b, ws, home_ws)
+    told_rows(owner, [comma_session_row(key)])
+    let _ = station_sys::unlink(handoff_out_path(data, key))
+    let _ = owner.failover.handoff_in_flight.remove(key)
+  } else {
+    handoff_schedule_recover_backoff(owner, owner.mono_ms())
+  }
+  handoff_batch_finished(Some(w), db, owner, key, token=Some(token))
+  match pending_reply {
+    Some(done) => {
+      let fields : Array[(String, base_codec::Json)] = [
+        ("ok", base_codec::json_bool(true)), ("station", base_codec::json_str(to)),
+        ("session", base_codec::json_str(key)), ("link", base_codec::json_str(target_link)),
+      ]
+      if handoff_id != "" { fields.push(("handoffId", base_codec::json_str(handoff_id))) }
+      if !ok { fields.push(("activating", base_codec::json_bool(true))) }
+      let _ = done.send(reply(if ok { 200 } else { 202 }, base_codec::json_stringify(base_codec::json_obj(fields))))
+    }
+    None => ()
+  }
+}
+
+/// Actor-serialized `session.handoff.chat.status` oracle on source station A (P0-1 unique arbitration point).
+/// Checks `handed_over` -> `"committed"`, active staging `out-*.json` -> `"pending"`, else writes `abandoned-*.json` -> `"not_committed"`.
+fn handoff_handle_chat_status(
+  db : sql_db::Db,
+  data : String,
+  home_ws : String,
+  peer : String,
+  ws : String,
+  request : base_codec::Json,
+  now_ms : Int64,
+) -> Result[base_codec::Json, String] {
+  let key = field(request, "session").trim()
+  let req_hid = field(request, "handoffId").trim()
+  if key == "" { return Err("session is required") }
+  let committed = match db.first(
+    "SELECT 1 FROM handed_over WHERE session=?1 AND station=?2 AND COALESCE(ws,?3)=?4 LIMIT 1",
+    [base_codec::json_str(key), base_codec::json_str(peer), base_codec::json_str(home_ws), base_codec::json_str(ws)],
+  ) {
+    Ok(Some(_)) => true
+    Ok(None) => false
+    Err(e) => return Err(e.message)
+  }
+  if committed {
+    return Ok(base_codec::json_obj([("ok", base_codec::json_bool(true)), ("status", base_codec::json_str("committed"))]))
+  }
+  match handoff_read_json(handoff_out_path(data, key)) {
+    Some(rec) if field(rec, "kind") == "chat" && field(rec, "to") == peer => {
+      let st = field(rec, "state")
+      let hid_ok = req_hid == "" || field(rec, "handoffId") == req_hid
+      if hid_ok && (st == "preparing" || st == "staging") {
+        return Ok(base_codec::json_obj([("ok", base_codec::json_bool(true)), ("status", base_codec::json_str("pending"))]))
+      }
+    }
+    _ => ()
+  }
+  if req_hid != "" {
+    let _ = handoff_write_json(handoff_abandoned_path(data, req_hid), base_codec::json_obj([
+      ("handoffId", base_codec::json_str(req_hid)),
+      ("session", base_codec::json_str(key)),
+      ("at", sql_db::int64_to_json(now_ms)),
+    ]))
+  }
+  Ok(base_codec::json_obj([("ok", base_codec::json_bool(true)), ("status", base_codec::json_str("not_committed"))]))
+}
+
+/// Off-actor read-only recomputation of delta entries/deliveries/letters after a crash between `handed_over` commit and `out-*.json` rewrite.
+fn handoff_chat_recompute_deltas_ro(data : String, key : String, thread_a : Int64, exported_max_n : Int64, exported_max_letter_n~ : Int64 = 0L) -> (base_codec::Json, base_codec::Json, base_codec::Json, base_codec::Json) {
+  let empty = (base_codec::json_arr([]), base_codec::json_arr([]), base_codec::json_arr([]), base_codec::json_arr([]))
+  if thread_a <= 0L { return empty }
+  let db = match sql_db::Db::attach(data + "/stillfail.db", wait_ms=5000) { Ok(d) => d; Err(_) => return empty }
+  let _ = db.set_query_only(true)
+  let de : Array[base_codec::Json] = []
+  let dd : Array[base_codec::Json] = []
+  let dl : Array[base_codec::Json] = []
+  let dld : Array[base_codec::Json] = []
+  match db.all("SELECT * FROM entries WHERE thread=?1 AND n>?2 ORDER BY n ASC LIMIT 500", [sql_db::int64_to_json(thread_a), sql_db::int64_to_json(exported_max_n)]) {
+    Ok(rs) => { for r in rs { de.push(handoff_row_to_json(r)) } }
+    Err(_) => ()
+  }
+  match db.all(HANDOFF_PENDING_MESSAGES, [base_codec::json_str(key), sql_db::int64_to_json(thread_a)]) {
+    Ok(rs) => { for r in rs { dd.push(handoff_row_to_json(r)) } }
+    Err(_) => ()
+  }
+  match db.all("SELECT * FROM letters WHERE thread=?1 AND n>?2 ORDER BY n ASC LIMIT 500", [sql_db::int64_to_json(thread_a), sql_db::int64_to_json(exported_max_letter_n)]) {
+    Ok(rs) => { for r in rs { dl.push(handoff_row_to_json(r)) } }
+    Err(_) => ()
+  }
+  match db.all(HANDOFF_PENDING_LETTERS, [base_codec::json_str(key), sql_db::int64_to_json(thread_a)]) {
+    Ok(rs) => { for r in rs { dld.push(handoff_row_to_json(r)) } }
+    Err(_) => ()
+  }
+  db.close()
+  (base_codec::json_arr(de), base_codec::json_arr(dd), base_codec::json_arr(dl), base_codec::json_arr(dld))
+}
+
+/// Off-actor read-only check whether local `handed_over` points `(key -> to_id)` on A.
+fn handoff_chat_is_committed_ro(data : String, key : String, to_id : String) -> Result[Bool, String] {
+  let db = match sql_db::Db::attach(data + "/stillfail.db", wait_ms=5000) {
+    Ok(d) => d
+    Err(e) => return Err(e.message)
+  }
+  let _ = db.set_query_only(true)
+  let res = match db.first(
+    "SELECT 1 FROM handed_over WHERE session=?1 AND station=?2 LIMIT 1",
+    [base_codec::json_str(key), base_codec::json_str(to_id)],
+  ) {
+    Ok(Some(_)) => Ok(true)
+    Ok(None) => Ok(false)
+    Err(e) => Err(e.message)
+  }
+  db.close()
+  res
+}
+
+/// Fence 5 recovery for a single `kind == "chat"` `out-*.json` record.
+/// Returns `1` (completed), `2` (aborted), or `0` (retry later).
+fn handoff_recover_chat_out_record(
+  data : String,
+  fpath : String,
+  rec : base_codec::Json,
+  is_committed_fn : (String, String) -> Result[Bool, String],
+  ask_fn : (String, String, base_codec::Json) -> Result[base_codec::Json, String],
+) -> Int {
+  let sk = field(rec, "session")
+  let ws = field(rec, "workspace")
+  let to_id = field(rec, "to")
+  let handoff_id = field(rec, "handoffId")
+  if sk == "" || ws == "" || to_id == "" {
+    let _ = station_sys::unlink(fpath)
+    return 2
+  }
+  let committed = match is_committed_fn(sk, to_id) {
+    Ok(b) => b
+    Err(_) => return 0
+  }
+  if committed {
+    let (de, dd, dl, dld) = match prop(rec, "deltaEntries") {
+      Null => handoff_chat_recompute_deltas_ro(data, sk, handoff_json_i64(rec, "threadA", 0L), handoff_json_i64(rec, "exportedMaxN", 0L), exported_max_letter_n=handoff_json_i64(rec, "exportedMaxLetterN", 0L))
+      v => (v, prop(rec, "deltaDeliveries"), match prop(rec, "deltaLetters") { Null => base_codec::json_arr([]); l => l }, match prop(rec, "deltaLetterDeliveries") { Null => base_codec::json_arr([]); l => l })
+    }
+    let req = base_codec::json_obj([
+      ("method", base_codec::json_str(HANDOFF_CHAT_ACTIVATE)),
+      ("workspace", base_codec::json_str(ws)),
+      ("handoffId", base_codec::json_str(handoff_id)),
+      ("session", base_codec::json_str(sk)),
+      ("deltaEntries", de),
+      ("deltaDeliveries", dd),
+      ("deltaLetters", dl),
+      ("deltaLetterDeliveries", dld),
+    ])
+    match ask_fn(ws, to_id, req) {
+      Ok(_) => { let _ = station_sys::unlink(fpath); 1 }
+      Err(_) => 0
+    }
+  } else {
+    let req = base_codec::json_obj([
+      ("method", base_codec::json_str(HANDOFF_ABORT)),
+      ("workspace", base_codec::json_str(ws)),
+      ("handoffId", base_codec::json_str(handoff_id)),
+      ("session", base_codec::json_str(sk)),
+    ])
+    match ask_fn(ws, to_id, req) {
+      Ok(_) => { let _ = station_sys::unlink(fpath); 2 }
+      Err(_) => 0
+    }
+  }
+}
+
+/// Actor finalization for a recovered native chat (`kind == "chat"`): marks `handed:<ws>`, deliveries, and emits `moved` event.
+fn handoff_finalize_recovered_chat_in_actor(
+  db : sql_db::Db,
+  owner : TurnOwner,
+  remoting : Option[Remoting],
+  home_ws : String,
+  sk : String,
+  now_ms : Int64,
+) -> Unit {
+  let hrow = match db.first("SELECT station, ws, thread, there FROM handed_over WHERE session=?1 LIMIT 1", [base_codec::json_str(sk)]) {
+    Ok(Some(r)) => r
+    _ => return
+  }
+  let to = text_column(hrow, "station")
+  let ws_col = text_column(hrow, "ws")
+  let eff_ws = if ws_col != "" { ws_col } else { home_ws }
+  let thread_a = int_column(hrow, "thread")
+  let thread_b = int_column(hrow, "there")
+  if eff_ws != "" {
+    let _ = handoff_chat_finalize_source_db(db, sk, eff_ws, now_ms)
+  }
+  abandon_waiting(owner, sk)
+  detach_warm_for_retry(owner, sk)
+  match remoting {
+    Some(r) => handoff_chat_emit_moved_event(r, sk, to, thread_a, thread_b, eff_ws, home_ws)
+    None => ()
+  }
+}

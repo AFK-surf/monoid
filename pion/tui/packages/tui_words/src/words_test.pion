@@ -1,0 +1,149 @@
+fn check(ok : Bool, message : String) -> Unit {
+  if !ok { panic(message) }
+}
+
+fn lower(text : String) -> String {
+  let bytes = text.to_bytes()
+  let sb = StringBuilder::new()
+  for i in 0..<bytes.length() {
+    let b = bytes[i].to_int()
+    if b >= 65 && b <= 90 { sb.write_byte((b + 32) as Byte) } else { sb.write_byte(bytes[i]) }
+  }
+  sb.to_string()
+}
+
+let all_langs : Array[Lang] = [Lang::Zh, Lang::ZhTw, Lang::En, Lang::Ja, Lang::Ko]
+
+// What the core reads a locale as: `store::from_locale_lang` (pion/client-core/packages/store/src/prefs.pion), copied here
+// as the expected table for the BCP 47 tags `locale_of_posix` gives it. (It differs from `lang_of_posix` in one place
+// only: nothing is `zh` there, `en` here, and `locale_of_posix` never gives it nothing.)
+fn core_lang(locale : String) -> String {
+  let l = lower(locale.replace("_", "-"))
+  if l == "" {
+    "zh"
+  } else if l.starts_with("zh-hans") {
+    "zh"
+  } else if l.starts_with("zh-hant") || l == "zh-tw" || l == "zh-hk" || l == "zh-mo" || l.starts_with("zh-tw-") || l.starts_with("zh-hk-") || l.starts_with("zh-mo-") {
+    "zh-TW"
+  } else if l.starts_with("zh") {
+    "zh"
+  } else if l == "ja" || l.starts_with("ja-") {
+    "ja"
+  } else if l == "ko" || l.starts_with("ko-") {
+    "ko"
+  } else {
+    "en"
+  }
+}
+
+fn posix_vectors() -> Array[(String, String, String)] {
+  [
+    ("", "en", "en"),
+    ("C", "en", "en"),
+    ("POSIX", "en", "en"),
+    ("C.UTF-8", "en", "en"),
+    ("en_US.UTF-8", "en", "en-US"),
+    ("en_GB@euro", "en", "en-GB"),
+    ("zh_CN.UTF-8", "zh", "zh-CN"),
+    ("zh_SG.GB2312", "zh", "zh-SG"),
+    ("zh_TW.UTF-8", "zh-TW", "zh-TW"),
+    ("zh_HK.Big5-HKSCS", "zh-TW", "zh-HK"),
+    ("zh_MO", "zh-TW", "zh-MO"),
+    ("zh_Hant.UTF-8", "zh-TW", "zh-Hant"),
+    ("zh_Hant_TW", "zh-TW", "zh-Hant-TW"),
+    ("zh_Hans_CN", "zh", "zh-Hans-CN"),
+    ("zh", "zh", "zh"),
+    ("ja_JP.eucJP", "ja", "ja-JP"),
+    ("ja", "ja", "ja"),
+    ("ko_KR.UTF-8", "ko", "ko-KR"),
+    ("de_DE.UTF-8", "en", "de-DE"),
+    ("sr_RS@latin", "en", "sr-RS"),
+    ("  ja_JP.UTF-8 ", "ja", "ja-JP"),
+  ]
+}
+
+test "a POSIX locale names one of the five languages and its BCP 47 tag" {
+  for vector in posix_vectors() {
+    let (raw, code, tag) = vector
+    check(lang_of_posix(raw).code() == code, "lang_of_posix(" + raw + ") is " + code + ", not " + lang_of_posix(raw).code())
+    check(locale_of_posix(raw) == tag, "locale_of_posix(" + raw + ") is " + tag + ", not " + locale_of_posix(raw))
+  }
+}
+
+test "the core reads the tag a POSIX locale gives as the language the TUI takes from it" {
+  for vector in posix_vectors() {
+    let (raw, _code, _tag) = vector
+    check(core_lang(locale_of_posix(raw)) == lang_of_posix(raw).code(), "the core and the TUI differ on " + raw)
+  }
+}
+
+test "a charset is no part of the language: zh_TW.UTF-8 is not Simplified Chinese" {
+  check(lang_of_posix("zh_TW.UTF-8").code() == "zh-TW", "Traditional")
+  check(lang_of_posix("zh_TW").code() == "zh-TW", "Traditional without a charset")
+  check(core_lang("zh_TW.UTF-8") == "zh", "the core reads the raw value wrongly, which is why the TUI strips it first")
+}
+
+test "a language's code is the one lang_of_code reads, and nothing else is read" {
+  for lang in all_langs {
+    check(lang_of_code(lang.code()) is Some(back) && back.code() == lang.code(), lang.code() + " round-trips")
+  }
+  for code in ["", "ZH", "zh_TW", "zh-tw", "fr", "system", "en-US"] {
+    check(lang_of_code(code) is None, "no language of " + code)
+  }
+}
+
+test "set_lang says whether the language changed, and tr follows it" {
+  let _ = set_lang(Lang::En)
+  check(!set_lang(Lang::En), "no change from English to English")
+  check(set_lang(Lang::Ja), "a change to Japanese")
+  check(lang().code() == "ja", "the language is Japanese")
+  check(tr("tui.ui.oauth.done") == tr_in(Lang::Ja, "tui.ui.oauth.done"), "tr says it in Japanese")
+  check(tr("tui.ui.oauth.done") != tr_in(Lang::En, "tui.ui.oauth.done"), "not in English")
+  check(set_lang(Lang::En), "a change back")
+  check(tr("tui.ui.oauth.done") == tr_in(Lang::En, "tui.ui.oauth.done"), "tr says it in English again")
+}
+
+test "every language says each key in its own words, and none falls back to the key" {
+  let keys = ["tui.ui.oauth.done", "tui.ui.oauth.failed", "tui.ui.oauth.invalid"]
+  for key in keys {
+    for lang in all_langs {
+      let text = tr_in(lang, key)
+      check(text != key && text != "" && !text.contains("tui.ui."), "no words of " + key + " in " + lang.code())
+    }
+    check(tr_in(Lang::Zh, key) != tr_in(Lang::En, key), key + " differs between Chinese and English")
+    check(tr_in(Lang::ZhTw, key) != tr_in(Lang::Zh, key), key + " differs between the two Chinese")
+  }
+}
+
+test "a key with no words is itself, in any language" {
+  let missing = "tui" + ".ui.no.such.key"
+  for lang in all_langs {
+    check(tr_in(lang, missing) == missing, "the key is its own words in " + lang.code())
+  }
+}
+
+test "fill replaces each name the words hold and leaves none behind" {
+  // (a key with no words is its own words, so its text is the template)
+  check(fill_in(Lang::En, "{a} and {b} and {a}", [("a", "1"), ("b", "2")]) == "1 and 2 and 1", "each name, each time")
+  check(fill_in(Lang::En, "no names", [("a", "1")]) == "no names", "no names, no change")
+  check(fill_in(Lang::En, "{a}", []) == "{a}", "a name with no value stays, for a test to find")
+  let _ = set_lang(Lang::En)
+  check(fill("{x}!", [("x", "{y}")]) == "{y}!", "a value is not read again as a name")
+}
+
+test "a value that holds another name is not read again, whichever variable comes first" {
+  check(fill_in(Lang::En, "{x}", [("x", "{y}"), ("y", "z")]) == "{y}", "x first")
+  check(fill_in(Lang::En, "{x}", [("y", "z"), ("x", "{y}")]) == "{y}", "y first")
+  check(fill_in(Lang::En, "{x} {y}", [("x", "{y}"), ("y", "z")]) == "{y} z", "each name once, left to right")
+  check(fill_in(Lang::En, "{ {x}} {unknown}", [("x", "1")]) == "{ 1} {unknown}", "an unknown name and a stray brace stay")
+}
+
+test "a count fills {n}, takes one at 1 where there is one, and other elsewhere" {
+  check(counted("{n} file", "{n} files", 1, []) == "1 file", "one")
+  check(counted("{n} file", "{n} files", 0, []) == "0 files", "zero is other")
+  check(counted("{n} file", "{n} files", 2, []) == "2 files", "two is other")
+  check(counted("", "{n} 个文件", 1, []) == "1 个文件", "no one for the language: other at 1 too")
+  check(counted("{n} of {max}", "{n} of {max}s", 1, [("max", "3")]) == "1 of 3", "names beside {n}")
+  let _ = set_lang(Lang::En)
+  check(tr_count("{n} items", 4, []) == "4 items", "a key with no words is its own template")
+}

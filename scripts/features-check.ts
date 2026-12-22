@@ -1,4 +1,4 @@
-// The features not yet everyone's are one registry, the core's (client/core-ts/src/features.ts `FEATURES`): the app
+// The features not yet everyone's are one registry, the core's (shared/features.ts `FEATURES`): the app
 // keeps none of its own, reading what the core and the stations say, and the app's made-up core
 // (pion/app/packages/sffixture `fixture_experimental_features`, `fixture_beta_features`) says the same
 // experimental ids in the same order with the same `betaOnly`, and the same beta ids of the device's own. Every id
@@ -10,7 +10,7 @@
 import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { FEATURES, type FeatureSpec } from "../client/core-ts/src/features.ts";
+import { FEATURES, type FeatureSpec } from "../shared/features.ts";
 
 const root = execFileSync("git", ["rev-parse", "--show-toplevel"], { encoding: "utf8" }).trim();
 const read = (file: string) => readFileSync(join(root, file), "utf8");
@@ -26,7 +26,7 @@ else {
   const app = [...block[1]!.matchAll(/\(\s*"([^"]+)"\s*,\s*(true|false)\s*\)/g)].map((m) => ({ id: m[1]!, betaOnly: m[2] === "true" }));
   const core = ids.filter((id) => registry[id]!.stage === "experimental").map((id) => ({ id, betaOnly: registry[id]!.betaOnly === true }));
   if (JSON.stringify(app) !== JSON.stringify(core)) {
-    faults.push(`${FIXTURE}'s fixture_experimental_features are not client/core-ts/src/features.ts's experimental FEATURES:\n  fixture: ${JSON.stringify(app)}\n  core:    ${JSON.stringify(core)}`);
+    faults.push(`${FIXTURE}'s fixture_experimental_features are not shared/features.ts's experimental FEATURES:\n  fixture: ${JSON.stringify(app)}\n  core:    ${JSON.stringify(core)}`);
   }
 }
 
@@ -38,19 +38,19 @@ else {
   const app = [...beta[1]!.matchAll(/"([^"]+)"/g)].map((m) => m[1]!);
   const core = ids.filter((id) => registry[id]!.stage === "beta" && registry[id]!.station !== true);
   if (JSON.stringify(app) !== JSON.stringify(core)) {
-    faults.push(`${FIXTURE}'s fixture_beta_features are not client/core-ts/src/features.ts's beta FEATURES of the device's own:\n  fixture: ${JSON.stringify(app)}\n  core:    ${JSON.stringify(core)}`);
+    faults.push(`${FIXTURE}'s fixture_beta_features are not shared/features.ts's beta FEATURES of the device's own:\n  fixture: ${JSON.stringify(app)}\n  core:    ${JSON.stringify(core)}`);
   }
 }
 
-// The code the product is made of: TypeScript, and the app's Pion (pion/app, pion/ui) tracked, but tests, checks and
-// the registries themselves.
-const SKIP = /(^|\/)test\/|_test\.pion$|\.test\.ts$|(^|\/)scripts\/features-check\.ts$|^client\/core-ts\/src\/features\.ts$|^pion\/app\/packages\/(sffixture|sfrealsize|sfkept|sfapptest)\//;
-const files = execFileSync("git", ["ls-files", "-z", "--cached", "--others", "--exclude-standard", "*.ts", "pion/app/*.pion", "pion/ui/*.pion"], { cwd: root, encoding: "utf8" })
+// The code the product is made of: TypeScript, and the app's and its core's Pion (pion/app, pion/ui, pion/client-core)
+// tracked, but tests, checks, the gate driver and the registries themselves.
+const SKIP = /(^|\/)test\/|_test\.pion$|\.test\.ts$|(^|\/)scripts\/features-check\.ts$|^shared\/features\.ts$|^pion\/client-core\/packages\/(store\/src\/features\.pion$|core_gate\/)|^pion\/app\/packages\/(sffixture|sfrealsize|sfkept|sfapptest)\//;
+const files = execFileSync("git", ["ls-files", "-z", "--cached", "--others", "--exclude-standard", "*.ts", "pion/app/*.pion", "pion/ui/*.pion", "pion/client-core/*.pion"], { cwd: root, encoding: "utf8" })
   .split("\0")
   .filter((f) => f !== "" && !f.includes("node_modules/") && !SKIP.test(f));
 
 // 2. and 3. What asks for a feature by its id, and what it asks for.
-const ASK = /\b(featureEnabled|stationFeature|featureOnChannel|station_feature|feature_on|feature_from|experimental_on|set_experimental)\(([^"()]*?)"([^"]+)"/g;
+const ASK = /\b(featureEnabled|feature_enabled|stationFeature|featureOnChannel|station_feature|feature_on|feature_from|experimental_on|set_experimental)\(([^"()]*?)"([^"]+)"/g;
 /// What asks for a feature the station decides; everything else asks for the device's own.
 const STATION_ASKS = new Set(["stationFeature", "featureOnChannel", "station_feature"]);
 const asked = new Map<string, string[]>();
@@ -70,7 +70,7 @@ for (const file of files) {
   }
 }
 for (const id of ids) {
-  if (!asked.has(id)) faults.push(`"${id}" is registered but nothing decides by it (no featureEnabled/stationFeature/station_feature/feature_on/feature_from of it outside tests): a switch that does nothing`);
+  if (!asked.has(id)) faults.push(`"${id}" is registered but nothing decides by it (no featureEnabled/feature_enabled/stationFeature/station_feature/feature_on/feature_from of it outside tests): a switch that does nothing`);
 }
 
 // 4. Each experimental one's words in both catalogs, none of one gone.

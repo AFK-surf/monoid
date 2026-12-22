@@ -9,6 +9,7 @@ import { placeSoon } from "../src/replica/carry.ts";
 import { carriedTo, moved } from "../src/replica/restore.ts";
 import { importHandedUsage, importRows, newCtx } from "../src/store/handover.ts";
 import { Store } from "../src/store/store.ts";
+import { missing } from "./prereq.ts";
 
 const NOW = 1_700_000_000_000;
 const cleanupDirs: string[] = [];
@@ -151,7 +152,7 @@ test("importRows and importHandedUsage rewrite Windows source paths to local dat
 });
 
 test("placeSoon places Windows-origin carry files onto local dataDir under the reader", async (t) => {
-  if (pionBinary() === null) return t.skip("the reader (stillfail-pion) is not built here");
+  if (pionBinary() === null) return missing(t, "the reader (stillfail-pion) is not built here");
   const engine = "pion";
   {
     {

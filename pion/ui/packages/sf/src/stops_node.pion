@@ -16,11 +16,22 @@ import "view"
 /// then on whatever its caller says meanwhile that is no news (the level it had, an earlier pick's) until its caller
 /// says that level back; a level its caller says that is news is shown as it is said (stops'). `on_pick`: what
 /// choosing another level does, given its index, as it is chosen; where that does not take, its caller says so
-/// (Stops::reset), and it shows what its caller says again. The node.
+/// (Stops::reset), and it shows what its caller says again. `unset`: what Comma's readout says, muted, while it is at
+/// none of them (the caller's default level, unnamed). `title`: the levels across all of the room, the one it is at
+/// said over its thumb, wherever that is, `title` (what they are levels of) on its line. The node.
 
-pub fn stops_node(parent : view::View, labels : () -> Array[String], chosen : () -> Int, state : Stops, said? : String, on_pick? : (Int) -> Unit, loc~ : String = "") -> view::View {
+pub fn stops_node(parent : view::View, labels : () -> Array[String], chosen : () -> Int, state : Stops, said? : String, on_pick? : (Int) -> Unit, unset? : () -> String, title? : () -> String, loc~ : String = "") -> view::View {
   let said = match said { Some(v2) => v2, None => "" }
   let on_pick = match on_pick { Some(v2) => v2, None => fn(_) { } }
+  let unset = match unset { Some(v2) => v2, None => fn() { "" } }
+  // (glass's says the level in its thumb: over it, what they are levels of alone)
+  if title is Some(t) && !comma_look_set.untracked() {
+    return parent.box(made_for=loc, fn(col) {
+      col.width_share(.Is(1.0), loc="src/controls/stops_node.pion@ui").gap(.Is(ui::Space::px(.S1)), loc="src/controls/stops_node.pion@ui") |> ignore
+      words_node(col, t, fn() { ui::text_style(size=.Meta, color=.Muted, wrap=false) }, loc="src/controls/stops_node.pion@ui") |> ignore
+      stops_node(col, labels, chosen, state, said=said, on_pick=on_pick, unset=unset, loc=loc) |> ignore
+    }, loc="src/controls/stops_node.pion@ui")
+  }
 
   let shown : signals::Signal[Int] = signals::signal(-1)
   let told = fn(c : Int) {
@@ -41,9 +52,10 @@ pub fn stops_node(parent : view::View, labels : () -> Array[String], chosen : ()
     }
     shown.set(state.shown)
   }
-  signals::untracked(fn() { told(chosen()) })
+  // (a level it has not, past its end: nothing to pick)
   let pick_it = fn(i : Int) {
-    if i < 0 || i == state.shown {
+    let had = signals::untracked(fn() { labels().length() })
+    if i < 0 || i >= had || i == state.shown {
       return
     }
     for old in [(state.said, -1), (state.shown, -1), (state.expect, 0)] {
@@ -57,6 +69,86 @@ pub fn stops_node(parent : view::View, labels : () -> Array[String], chosen : ()
     state.shown = i
     shown.set(i)
     on_pick(i)
+  }
+  // (its levels cut short under what it shows or waits for, a pick not yet said back: it shows what its caller says
+  // again, or none of them)
+  let fit = fn(n : Int) {
+    if n <= 0 || state.expect >= n || state.shown >= n {
+      let c = signals::untracked(chosen)
+      state.expect = -1
+      state.stale.clear()
+      state.said = c
+      state.shown = if c >= 0 && c < n { c } else { -1 }
+      shown.set(state.shown)
+    }
+  }
+  // (as it is made, with what its state kept from a node of it before: a pick of a level it has no more let go)
+  signals::untracked(fn() {
+    told(chosen())
+    fit(labels().length())
+  })
+  if comma_look_set.untracked() {
+    // (Comma's: its slider stepping from level to level, a dot for each (`stops`), the level it is at said at its end in a room
+    // as wide as the widest level's name, so the slider never moves as the name changes; made again as the number of
+    // levels changes: another model's)
+    return parent.box(made_for=loc, fn(wrap) {
+      wrap.reacts(at_start=false, fn() { (chosen(), state.resets.get(), labels().length()) }, fn(k) {
+        told(k.0)
+        fit(k.2)
+      })
+      wrap
+      .width_share(.Is(1.0), loc="src/controls/stops_node.pion@ui")
+      .shrink(.Is(1.0), loc="src/controls/stops_node.pion@ui")
+      .min_width(.Is(Some(0.0)), loc="src/controls/stops_node.pion@ui")
+      .height(.By(fn() { if title is Some(_) { None } else { Some(button_height()) } }), loc="src/controls/stops_node.pion@ui")
+      |> ignore
+      if title is Some(t) { stops_said_node(wrap, t, labels, fn() { shown.get() }, unset) }
+      wrap.pick(fn() { labels().length() }, fn(host, n) {
+        host
+        .row(.Is(true), loc="src/controls/stops_node.pion@ui")
+        .lines_up(.Is(Some(.Middle)), loc="src/controls/stops_node.pion@ui")
+        .gap(.Is(comma_tokens::space_lg), loc="src/controls/stops_node.pion@ui")
+        .grow(.Is(1.0), loc="src/controls/stops_node.pion@ui")
+        .min_width(.Is(Some(0.0)), loc="src/controls/stops_node.pion@ui")
+        |> ignore
+        host.box(fn(track) {
+          track.grow(.Is(1.0), loc="src/controls/stops_node.pion@ui").shrink(.Is(1.0), loc="src/controls/stops_node.pion@ui").min_width(.Is(Some(0.0)), loc="src/controls/stops_node.pion@ui") |> ignore
+          comma_ui::slider_control_node(track, fn() { dmax(0.0, shown.get().to_double()) }, fn(v) { pick_it(dmath::round_half_up(v).to_int()) },
+            fn() { said }, least=0.0, most=dmax(0.0, (n - 1).to_double()), step=1.0, stops=n, track_color=fn() { alpha(theme().p.text, if theme().dark { 0.14 } else { 0.10 }) }, fill_color=fn() { alpha(theme().p.text, if theme().dark { 0.72 } else { 0.80 }) }, handle_bg=fn() {
+              if theme().dark { theme().p.text } else { comma_ui::colors().slider_handle_bg }
+            }, handle_border=fn() {
+              if theme().dark { comma_ui::colors().bg_popup_primary } else { theme().p.line_strong }
+            }, value_text=fn(v) {
+              if shown.get() < 0 { unset() } else { collections::arr_get(labels(), dmath::round_half_up(v).to_int()).unwrap_or("") }
+            }, on_commit=fn(v) {
+              // (at none of its levels its thumb rests on the first, so a press there moves nothing and tells no
+              // change: let go, that first level is picked all the same)
+              if shown.get() < 0 { pick_it(dmath::round_half_up(v).to_int()) }
+            }, loc=loc)
+          |> ignore
+        }, loc="src/controls/stops_node.pion@ui")
+        |> ignore
+        if title is Some(_) { return }
+        host.box(fn(said_at) {
+          said_at
+          .row(.Is(true), loc="src/controls/stops_node.pion@ui")
+          .lies_along(.Is(.End), loc="src/controls/stops_node.pion@ui")
+          .shrink(.Is(0.0), loc="src/controls/stops_node.pion@ui")
+          .width(.By(fn() {
+            let size = node_sp(said_at, theme().t.ui)
+            Some(collections::arr_fold(labels(), node_words_w(unset(), size, weight=500), fn(m, l) { dmax(m, node_words_w(l, size, weight=500)) }).ceil())
+          }), loc="src/controls/stops_node.pion@ui")
+          |> ignore
+          // (the interface's size, 500, never wrapped; `unset` muted, so the default reads apart from a level chosen)
+          let look = ui::text_style(size=.Ui, weight=ui::Weight::Medium, wrap=false)
+          let look_unset = look.then(ui::text_style(color=ui::Color::Muted))
+          words_node(said_at, fn() {
+            if shown.get() < 0 { unset() } else { collections::arr_get(labels(), shown.get()).unwrap_or("") }
+          }, fn() { if shown.get() < 0 { look_unset } else { look } }, loc="src/controls/stops_node.pion@ui") |> ignore
+        }, loc="src/controls/stops_node.pion@ui")
+        |> ignore
+      }, at_once=true, loc="src/controls/stops_node.pion@ui")
+    }, loc="src/controls/stops_node.pion@ui")
   }
   let count = signals::untracked(fn() { labels().length() })
   let last = dmax(1.0, (count - 1).to_double())
@@ -73,8 +165,11 @@ pub fn stops_node(parent : view::View, labels : () -> Array[String], chosen : ()
     let high_held = fn() { button_height() + 2.0 * reach }
     style_node(wrap, fn() { stops_track().then(ui::style(h=.Fixed(high_held()))) }, in_row=true, loc="src/controls/stops_node.pion@ui")
     wrap.ground(.Is(0L), loc="src/controls/stops_node.pion@ui").lines_up(.Is(Some(.Middle)), loc="src/controls/stops_node.pion@ui").padding(.Is((pad, pad + reach, pad, pad + reach)), loc="src/controls/stops_node.pion@ui") |> ignore
-    wrap.reacts(at_start=false, fn() { (chosen(), state.resets.get()) }, fn(k) { told(k.0) })
-    let sl = glass::liquid_slider_node(wrap, fn() { dmax(0.0, shown.get().to_double()) }, fn(v) { pick_it(dmath::round_half_up(v).to_int()) }, fn() { said }, least=0.0, most=last, track_h=10.0, thumb_w_px=40.0, thumb_h_px=thumb_h, track_color=track_glass_ink, fill_color=fn() { alpha(theme().p.accent, 0.45) }, stops=count, thumb_label=fn(v) {
+    wrap.reacts(at_start=false, fn() { (chosen(), state.resets.get(), labels().length()) }, fn(k) {
+      told(k.0)
+      fit(k.2)
+    })
+    let sl = glass::liquid_slider_node(wrap, fn() { dmax(0.0, shown.get().to_double()) }, fn(v) { pick_it(dmath::round_half_up(v).to_int()) }, fn() { said }, least=0.0, most=last, track_h=10.0, thumb_w_px=40.0, thumb_h_px=thumb_h, track_color=track_glass_ink, fill_color=fn() { alpha(theme().p.text, if theme().dark { 0.24 } else { 0.16 }) }, stops=count, thumb_label=fn(v) {
       let a = shown.get()
       if a < 0 && !dd.pressing() {
         ""
@@ -92,4 +187,52 @@ pub fn stops_node(parent : view::View, labels : () -> Array[String], chosen : ()
     }), loc="src/controls/stops_node.pion@ui")
     |> ignore
   }, loc="src/controls/stops_node.pion@ui")
+}
+
+///|
+/// The level a slider across all of its room is at (stops_node's `title`), said in the middle over its thumb; at the
+/// first and the last, whose thumbs stand at the room's edges, from that edge in. `title` on the same line, at its start.
+fn stops_said_node(parent : view::View, title : () -> String, labels : () -> Array[String], at : () -> Int, unset : () -> String) -> Unit {
+  let name = fn() { if at() < 0 { unset() } else { collections::arr_get(labels(), at()).unwrap_or("") } }
+  let look = ui::text_style(size=.Ui, weight=ui::Weight::Medium, wrap=false)
+  let look_unset = look.then(ui::text_style(color=ui::Color::Muted))
+  let look_title = ui::text_style(size=.Meta, color=.Muted, wrap=false)
+  let gap = ui::Space::px(.S1_5)
+  let half = comma_ui::thumb_size / 2.0
+  parent.box(fn(line) {
+    // (as the slider lays its thumb out: its middle goes from half of it in to half of it short of the end)
+    line.row(.Is(true), loc="src/controls/stops_node.pion@ui").width_share(.Is(1.0), loc="src/controls/stops_node.pion@ui").padding(.Is((half, 0.0, half, 0.0)), loc="src/controls/stops_node.pion@ui") |> ignore
+    let part = fn() {
+      let last = labels().length() - 1
+      if last <= 0 || at() <= 0 { 0.0 } else { dmin(1.0, at().to_double() / last.to_double()) }
+    }
+    let said_w = fn() { node_words_w(name(), node_sp(line, theme().t.ui), weight=500).ceil() }
+    // (near the start, where the level stands in its place, `title` after it)
+    let after = fn() { part() < 0.3 }
+    let whole_w = fn() { said_w() + (if after() { gap + node_words_w(title(), node_sp(line, theme().t.meta)).ceil() } else { 0.0 }) }
+    line.box(fn(v) { v.width_share(.By(part), loc="src/controls/stops_node.pion@ui").shrink(.Is(1.0), loc="src/controls/stops_node.pion@ui") |> ignore }, loc="src/controls/stops_node.pion@ui") |> ignore
+    line.box(fn(said) {
+      said
+      .row(.Is(true), loc="src/controls/stops_node.pion@ui")
+      .lines_up(.Is(Some(.Middle)), loc="src/controls/stops_node.pion@ui")
+      .gap(.Is(gap), loc="src/controls/stops_node.pion@ui")
+      .shrink(.Is(0.0), loc="src/controls/stops_node.pion@ui")
+      .width(.By(fn() { Some(whole_w()) }), loc="src/controls/stops_node.pion@ui")
+      .margin(.By(fn() {
+        let w = said_w()
+        let p = part()
+        let before = if p <= 0.0 { half } else if p >= 1.0 { w - half } else { w / 2.0 }
+        (-before, 0.0, before - whole_w(), 0.0)
+      }), loc="src/controls/stops_node.pion@ui")
+      |> ignore
+      words_node(said, name, fn() { if at() < 0 { look_unset } else { look } }, loc="src/controls/stops_node.pion@ui") |> ignore
+      said.show(after, fn(t) { words_node(t, title, fn() { look_title }, loc="src/controls/stops_node.pion@ui") |> ignore }, loc="src/controls/stops_node.pion@ui")
+    }, loc="src/controls/stops_node.pion@ui")
+    |> ignore
+    line.show(fn() { !after() }, fn(t) {
+      t.over(.Is(true), edges=(Some(0.0), Some(0.0), None, Some(0.0)), loc="src/controls/stops_node.pion@ui").row(.Is(true), loc="src/controls/stops_node.pion@ui").lines_up(.Is(Some(.Middle)), loc="src/controls/stops_node.pion@ui") |> ignore
+      words_node(t, title, fn() { look_title }, loc="src/controls/stops_node.pion@ui") |> ignore
+    }, loc="src/controls/stops_node.pion@ui")
+  }, loc="src/controls/stops_node.pion@ui")
+  |> ignore
 }

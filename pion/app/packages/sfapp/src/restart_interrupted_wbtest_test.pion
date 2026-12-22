@@ -7,7 +7,8 @@ import "sffixture"
 import "signals"
 import "ui"
 
-// Non-update restart batch-resume banner card (`restart_interrupted_parts` / `restart_interrupted_card_node`):
+// Non-update restart batch-resume banner card (`restart_interrupted_parts` / `restart_interrupted_card_node`; on a
+// wide window the sidebar's foot line and the panel it opens, `restart_interrupted_panel_node`):
 // verifies render, expand/collapse, reactive count/chats updates without losing expanded state,
 // optimistic hide + RPC dispatch (`station.resumeInterrupted` / `station.dismissInterrupted`),
 // and `restart_interrupted_gone` pruning so a subsequent restart of the same station re-shows the card.
@@ -65,18 +66,21 @@ test "restart interrupted card updates reactively, dispatches resume/dismiss, an
     let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=w, h=h, platform=platform, loc="src/sfapp/restart_interrupted_wbtest.mbt:77:13-77:91@stillfail")
     t.run_for(ui::move_most_ms)
 
-    // 1. Initial render: station header + summary + action buttons visible, preview list collapsed
+    // 1. Initial render: the summary visible (on a wide window the sidebar's foot line, opening the card's panel over
+    // it), preview list collapsed
+    let desk = platform == 0
     let summary_12 = "意外重启，12 个对话中断"
-    if !(t.find("AFK-东京服务器") is Some(_)) { panic("assertion failed at restart_interrupted_wbtest.mbt:82: " + at + ": station name missing") }
     if !(t.find(summary_12) is Some(_)) { panic("assertion failed at restart_interrupted_wbtest.mbt:83: " + at + ": initial summary missing") }
-    if !(t.query(.Button, label="全部拉起") is Some(_)) { panic("assertion failed at restart_interrupted_wbtest.mbt:84: " + at + ": resumeAll missing") }
-    if !(t.query(.Button, label="全部忽略") is Some(_)) { panic("assertion failed at restart_interrupted_wbtest.mbt:85: " + at + ": dismiss missing") }
     if !(t.find("修复登录态失效续跑问题") is Option::None) { panic("assertion failed at restart_interrupted_wbtest.mbt:86: " + at + ": preview should start collapsed") }
+    if desk && t.query(.Button, label="全部拉起") is Some(_) { panic(at + ": the card over the lists, not its foot line's panel") }
 
     // 2. Tap summary row to expand preview list
     let hdr = collections::opt_unwrap(t.find(summary_12))
     t.tap(hdr.0, hdr.1)
     t.run_for(ui::move_most_ms)
+    if !(t.find("AFK-东京服务器") is Some(_)) { panic("assertion failed at restart_interrupted_wbtest.mbt:82: " + at + ": station name missing") }
+    if !(t.query(.Button, label="全部拉起") is Some(_)) { panic("assertion failed at restart_interrupted_wbtest.mbt:84: " + at + ": resumeAll missing") }
+    if !(t.query(.Button, label="全部忽略") is Some(_)) { panic("assertion failed at restart_interrupted_wbtest.mbt:85: " + at + ": dismiss missing") }
     if !(t.find("修复登录态失效续跑问题") is Some(_)) { panic("assertion failed at restart_interrupted_wbtest.mbt:92: " + at + ": expanded chat 1 missing") }
     if !(t.find("检查 macOS 内存压力检测逻辑") is Some(_)) { panic("assertion failed at restart_interrupted_wbtest.mbt:93: " + at + ": expanded chat 2 missing") }
     if !(t.find("排查飞书长连接断连原因") is Some(_)) { panic("assertion failed at restart_interrupted_wbtest.mbt:94: " + at + ": expanded chat 3 missing") }
@@ -108,11 +112,18 @@ test "restart interrupted card updates reactively, dispatches resume/dismiss, an
     t.run_for(ui::move_most_ms)
     if !(t.find("检查 macOS 内存压力检测逻辑") is Option::None) { panic("assertion failed at restart_interrupted_wbtest.mbt:117: " + at + ": preview should collapse") }
 
-    // 5. Click 全部拉起 -> dispatches station.resumeInterrupted and optimistically hides card
+    // 5. Click 全部拉起 -> dispatches station.resumeInterrupted and optimistically hides card (on a wide window opened
+    // again from its foot line first)
+    if desk {
+      let again = collections::opt_unwrap(t.find(summary_4))
+      t.tap(again.0, again.1)
+      t.run_for(ui::move_most_ms)
+    }
     t.click(.Button, label="全部拉起")
-    // (it leaves by its way, drawn as it goes, not emptied at once: rows under it never jump up)
+    // (it leaves by its way, drawn as it goes, not emptied at once: rows under it never jump up; the foot's line goes
+    // with the panel at once, nothing under it to jump)
     t.run_for(ui::move_least_ms / 4.0)
-    if !(t.find(summary_4) is Some(_)) { panic("assertion failed at restart_interrupted_wbtest.mbt:123: " + at + ": card vanished at once instead of leaving by its way") }
+    if !desk && !(t.find(summary_4) is Some(_)) { panic("assertion failed at restart_interrupted_wbtest.mbt:123: " + at + ": card vanished at once instead of leaving by its way") }
     t.run_for(ui::move_most_ms)
     if !(collections::arr_iter(calls).any(fn(c) {
       c.name == "station.resumeInterrupted" &&
@@ -129,9 +140,14 @@ test "restart interrupted card updates reactively, dispatches resume/dismiss, an
     if !(t.find(summary_2) is Some(_)) { panic("assertion failed at restart_interrupted_wbtest.mbt:146: " + at + ": card must reappear on second restart of same station") }
 
     // 7. Click 全部忽略 -> dispatches station.dismissInterrupted and optimistically hides card
+    if desk {
+      let again = collections::opt_unwrap(t.find(summary_2))
+      t.tap(again.0, again.1)
+      t.run_for(ui::move_most_ms)
+    }
     t.click(.Button, label="全部忽略")
     t.run_for(ui::move_least_ms / 4.0)
-    if !(t.find(summary_2) is Some(_)) { panic("assertion failed at restart_interrupted_wbtest.mbt:151: " + at + ": card vanished at once instead of leaving by its way after dismiss") }
+    if !desk && !(t.find(summary_2) is Some(_)) { panic("assertion failed at restart_interrupted_wbtest.mbt:151: " + at + ": card vanished at once instead of leaving by its way after dismiss") }
     t.run_for(ui::move_most_ms)
     if !(collections::arr_iter(calls).any(fn(c) {
       c.name == "station.dismissInterrupted" &&

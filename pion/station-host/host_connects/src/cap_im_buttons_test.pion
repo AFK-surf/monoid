@@ -1,0 +1,148 @@
+import "base_codec"
+import "host_upkeep"
+import "station_ops"
+import "station_sys"
+
+test "feishu capChoice card renders 2 buttons for switch=true and 1 primary button for switch=false" {
+  let words = host_upkeep::Words::{ lang: station_ops::lang_of(Some("zh")), product: station_ops::stillfail_product() }
+  let c2 = base_codec::json_obj([
+    ("type", base_codec::json_str("capChoice")),
+    ("session", base_codec::json_str("fs:oc_1:om_1")),
+    ("turn", base_codec::json_str("t-1")),
+    ("switch", base_codec::json_bool(true)),
+  ])
+  let raw2 = build_feishu_card_json("Queued text", c2, "om_1", words=Some(words))
+  let parsed2 = match base_codec::json_parse(raw2) { Ok(j) => j; Err(_) => panic("parse card 2") }
+  debug_assert(j_str(parsed2, "schema") == "2.0", "schema 2.0")
+  let elems2 = match base_codec::json_get(base_codec::json_get(parsed2, "body").unwrap_or(base_codec::json_null()), "elements") {
+    Some(Arr(xs)) => xs
+    _ => panic("elements")
+  }
+  let btns2 : Array[base_codec::Json] = []
+  for e in elems2 { if j_str(e, "tag") == "button" { btns2.push(e) } }
+  debug_assert(btns2.length() == 2, "two buttons")
+  debug_assert(j_str(btns2[0], "type") == "default", "retry default")
+  debug_assert(j_str(btns2[1], "type") == "primary_filled", "switch primary_filled")
+  let b1_val = match base_codec::json_get(btns2[1], "behaviors") {
+    Some(Arr(bs)) if bs.length() > 0 => base_codec::json_get(bs[0], "value").unwrap_or(base_codec::json_null())
+    _ => panic("behaviors")
+  }
+  debug_assert(j_str(b1_val, "sf") == "cap_action", "sf cap_action")
+  debug_assert(j_str(b1_val, "a") == "reassign", "a reassign")
+  debug_assert(j_str(b1_val, "t") == "om_1", "t thread")
+  debug_assert(j_str(b1_val, "k") == "fs:oc_1:om_1", "k session")
+  debug_assert(j_str(b1_val, "tid") == "t-1", "tid turn")
+
+  let c1 = base_codec::json_obj([
+    ("type", base_codec::json_str("capChoice")),
+    ("session", base_codec::json_str("fs:oc_1:om_1")),
+    ("turn", base_codec::json_str("t-2")),
+    ("switch", base_codec::json_bool(false)),
+  ])
+  let raw1 = build_feishu_card_json("Paused text", c1, "om_1", words=Some(words))
+  let parsed1 = match base_codec::json_parse(raw1) { Ok(j) => j; Err(_) => panic("parse card 1") }
+  let elems1 = match base_codec::json_get(base_codec::json_get(parsed1, "body").unwrap_or(base_codec::json_null()), "elements") {
+    Some(Arr(xs)) => xs
+    _ => panic("elements 1")
+  }
+  let btns1 : Array[base_codec::Json] = []
+  for e in elems1 { if j_str(e, "tag") == "button" { btns1.push(e) } }
+  debug_assert(btns1.length() == 1, "one button")
+  debug_assert(j_str(btns1[0], "type") == "primary_filled", "retry primary_filled")
+}
+
+test "feishu_run_card_action handles cap_action ok, stale, duplicate, and err" (w : World) {
+  station_sys::set_world(w)
+  let words = host_upkeep::Words::{ lang: station_ops::lang_of(Some("en")), product: station_ops::stillfail_product() }
+  let data = station_sys::tmpdir() + "/sf-cap-" + station_sys::random_hex(8).unwrap_or("0")
+  debug_assert(station_sys::mkdir_p(data), "create test directory")
+  let cfg = LiveConnectConfig::{
+    ..nh_test_cfg("fs-cap-test"),
+    kind: "feishu",
+    workspace: "ws1",
+    mode: "multi-session",
+    bind_runtime: "claude",
+    feishu_app_id: "cli_1",
+    feishu_app_secret: "sec_1",
+    feishu_domain: "feishu",
+  }
+  let mk_env = fn(msg_id : String, action : String, tid : String) -> base_codec::Json {
+    base_codec::json_obj([
+      ("event", base_codec::json_obj([
+        ("operator", base_codec::json_obj([("open_id", base_codec::json_str("ou_lin"))])),
+        ("context", base_codec::json_obj([
+          ("open_chat_id", base_codec::json_str("oc_cap")),
+          ("open_message_id", base_codec::json_str(msg_id)),
+        ])),
+        ("action", base_codec::json_obj([
+          ("value", base_codec::json_obj([
+            ("sf", base_codec::json_str("cap_action")),
+            ("a", base_codec::json_str(action)),
+            ("t", base_codec::json_str("om_root")),
+            ("k", base_codec::json_str("fs-cap-test:oc_cap:om_root")),
+            ("tid", base_codec::json_str(tid)),
+          ])),
+        ])),
+      ])),
+    ])
+  }
+  let mk_hdr = fn(eid : String) -> base_codec::Json {
+    base_codec::json_obj([
+      ("event_id", base_codec::json_str(eid)),
+      ("tenant_key", base_codec::json_str("tk1")),
+    ])
+  }
+  feishu_remember_asked_card("om_cap_1", "Queued notice", "om_root")
+  let inbound : Channel[ConnectInboundEvent] = Channel::new(4)
+  let sent_count : Array[Int] = [0]
+  let respond = fn(status : String) -> Option[(ConnectInboundEvent) -> Unit] {
+    Some(fn(ev : ConnectInboundEvent) -> Unit {
+      debug_assert(ev.kind == "cap-action", "ev kind cap-action")
+      sent_count[0] = sent_count[0] + 1
+      feishu_cap_action_done(ev.message_ts, status)
+    })
+  }
+
+  // 1. Error: error toast, no card replacement.
+  let r_err = match feishu_run_card_action(data, cfg, mk_hdr("e-err"), mk_env("om_cap_1", "reassign", "t-1"), inbound, words=Some(words), on_cap_send=respond("err")) {
+    Some(st) => match base_codec::json_parse(st) { Ok(j) => j; Err(_) => panic("parse err") }
+    None => panic("expected err resp")
+  }
+  debug_assert(j_str(base_codec::json_get(r_err, "toast").unwrap_or(base_codec::json_null()), "type") == "error", "err toast")
+  debug_assert(base_codec::json_get(r_err, "card").is_none(), "no card on err")
+  debug_assert(sent_count[0] == 1, "sent 1")
+
+  // 2. Ok: success toast + green card without buttons.
+  let r_ok = match feishu_run_card_action(data, cfg, mk_hdr("e-ok"), mk_env("om_cap_1", "reassign", "t-1"), inbound, words=Some(words), on_cap_send=respond("ok")) {
+    Some(st) => match base_codec::json_parse(st) { Ok(j) => j; Err(_) => panic("parse ok") }
+    None => panic("expected ok resp")
+  }
+  debug_assert(j_str(base_codec::json_get(r_ok, "toast").unwrap_or(base_codec::json_null()), "type") == "success", "ok toast")
+  let card_data = base_codec::json_get(base_codec::json_get(r_ok, "card").unwrap_or(base_codec::json_null()), "data").unwrap_or(base_codec::json_null())
+  debug_assert(j_str(base_codec::json_get(card_data, "header").unwrap_or(base_codec::json_null()), "template") == "green", "green header")
+  debug_assert(sent_count[0] == 2, "sent 2")
+
+  // 3. Duplicate click on already-acted card: stale info toast without hitting inbound.
+  let r_dup = match feishu_run_card_action(data, cfg, mk_hdr("e-dup"), mk_env("om_cap_1", "retry", "t-1"), inbound, words=Some(words), on_cap_send=respond("ok")) {
+    Some(st) => match base_codec::json_parse(st) { Ok(j) => j; Err(_) => panic("parse dup") }
+    None => panic("expected dup resp")
+  }
+  debug_assert(j_str(base_codec::json_get(r_dup, "toast").unwrap_or(base_codec::json_null()), "type") == "info", "dup stale toast")
+  debug_assert(sent_count[0] == 2, "dup did not resend")
+
+  // 4. Stale from owning station on fresh card.
+  feishu_remember_asked_card("om_cap_2", "Queued 2", "om_root")
+  let r_stale = match feishu_run_card_action(data, cfg, mk_hdr("e-stale"), mk_env("om_cap_2", "retry", "t-2"), inbound, words=Some(words), on_cap_send=respond("stale")) {
+    Some(st) => match base_codec::json_parse(st) { Ok(j) => j; Err(_) => panic("parse stale") }
+    None => panic("expected stale resp")
+  }
+  debug_assert(j_str(base_codec::json_get(r_stale, "toast").unwrap_or(base_codec::json_null()), "type") == "info", "stale toast")
+  let stale_data = base_codec::json_get(base_codec::json_get(r_stale, "card").unwrap_or(base_codec::json_null()), "data").unwrap_or(base_codec::json_null())
+  debug_assert(j_str(base_codec::json_get(stale_data, "header").unwrap_or(base_codec::json_null()), "template") == "grey", "grey header")
+  debug_assert(sent_count[0] == 3, "sent 3")
+
+  debug_assert(feishu_threads_begin(data, cfg.id, "oc_cap", "om_new").is_ok(), "replace flat conversation")
+  let detached = feishu_run_card_action(data, cfg, mk_hdr("e-old"), mk_env("om_cap_3", "retry", "t-3"), inbound, words=Some(words), on_cap_send=respond("ok"))
+  debug_assert(detached.is_some() && sent_count[0] == 3, "a superseded card cannot retry the old turn")
+  let _ = host_upkeep::remove_tree_under_root(station_sys::tmpdir(), data)
+}

@@ -1,0 +1,290 @@
+// A lead chat's `opened` list of 400 sub-chats on real SQLite (`sqlite_shell`), held across what the app sees every
+// minute: each sub-chat's `moved` walk asked by its key once and held while `moved` stands (`cc_moved_cached.pion`),
+// never the whole table, so a second list asks nothing of it and a move asks again; one sub-chat archived on its station patched alone, another station's archive and an
+// archived write not named (`ArchivedTold.all`) holding only what they could change; a sub-chat's title or `led`
+// changed in place made again of what is held, with no statement, and one appended read alone. Each list the same,
+// byte for byte, as one made cold.
+
+import "base_codec"
+import "effect"
+import "sql"
+import "sqlite_shell"
+import "store"
+
+let OI_N : Int = 400
+
+fn oi_must(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("chat_opened_incremental: " + msg)
+  }
+}
+
+fn oi_sub(i : Int, title : String, archived : Bool) -> base_codec::Json {
+  let id = "sub-" + i.to_string()
+  let fields : Array[(String, base_codec::Json)] = [
+    ("id", base_codec::json_str(id)),
+    ("session", base_codec::json_str(id)),
+    ("thread", base_codec::json_int((if archived { 5000 } else { 1000 }) + i)),
+    ("title", base_codec::json_str(title)),
+    ("lastActiveAt", base_codec::json_int64(1_790_000_000_000L - i.to_int64())),
+  ]
+  if archived {
+    fields.push(("archived", base_codec::json_bool(true)))
+    fields.push(("archivedAt", base_codec::json_int64(1_790_000_000_000L)))
+  }
+  base_codec::json_obj(fields)
+}
+
+fn oi_item(i : Int, title : String, led : Bool) -> base_codec::Json {
+  base_codec::json_obj([
+    ("station", base_codec::json_str("a")),
+    ("session", base_codec::json_str("sub-" + i.to_string())),
+    ("title", base_codec::json_str(title)),
+    ("led", base_codec::json_bool(led)),
+  ])
+}
+
+fn oi_parent(items : Array[base_codec::Json], id : String = "parent-0") -> base_codec::Json {
+  base_codec::json_obj([
+    ("id", base_codec::json_str(id)),
+    ("session", base_codec::json_str(id)),
+    ("thread", base_codec::json_int(7)),
+    ("title", base_codec::json_str("主控会话")),
+    ("opened", base_codec::json_arr(items.copy())),
+  ])
+}
+
+/// An account of 400 sub-chats on `ws/a` (every tenth archived), 20 moves of other chats kept, and the list of them.
+fn oi_open(rt : effect::Runtime, s : sqlite_shell::SqliteShell, name : String) -> (ClientCore, Array[base_codec::Json]) {
+  seed_empty_account(s, name)
+  let h = match store::open_account_db(s.sh, name) {
+    sql::SqlResult::Ok(h) => h
+    sql::SqlResult::Err(e) => panic("open: " + e.message)
+  }
+  let core = ClientCore::new(CO_WS, CO_ST, rt, h.db, SimStation::new(rt).transport(), fn() -> Unit {})
+  core.membership.set_unauthenticated(false)
+  let _ = core.membership.bind_station(CO_WS, CO_ST)
+  let _ = core.membership.bind_station(CO_WS, "ws/b")
+  let _ = store::upsert_workspace(core.db, CO_WS, co_workspace(), confirmed=Some(1000L))
+  let rows : Array[base_codec::Json] = []
+  let items : Array[base_codec::Json] = []
+  for i in 0..<OI_N {
+    rows.push(oi_sub(i, "子会话 " + i.to_string(), i % 10 == 9))
+    items.push(oi_item(i, "子会话 " + i.to_string(), i % 3 == 0))
+  }
+  // (one more, not listed yet: appended later)
+  rows.push(oi_sub(OI_N, "子会话 " + OI_N.to_string(), false))
+  match core.events.apply_snapshot(base_codec::json_arr(rows)) {
+    sql::SqlResult::Err(e) => panic("rows: " + e.to_string())
+    _ => ()
+  }
+  for i in 0..<20 {
+    match store::put_moved(core.db, "ws/c", "elsewhere-" + i.to_string(), Some(store::MovedTo::{ station: "ws/d", thread: None, there: None, at: Some(1L), came: false })) {
+      sql::SqlResult::Err(e) => panic("moved: " + e.message)
+      _ => ()
+    }
+  }
+  let _ = core.db.flush_soon()
+  (core, items)
+}
+
+/// The list made cold, as a core holding nothing of it makes it.
+fn oi_cold(core : ClientCore, parent : base_codec::Json) -> String {
+  core.opened_kept.clear()
+  core.moved_cache.clear()
+  base_codec::json_stringify(base_codec::json_arr(core.chat_opened(CO_ST, parent, "zh")))
+}
+
+fn oi_ran(s : sqlite_shell::SqliteShell, from : Int) -> String {
+  let out : Array[String] = []
+  for i in from..<s.ran.length() { out.push(s.ran[i]) }
+  out.join(" | ")
+}
+
+fn oi_text(items : Array[base_codec::Json]) -> String {
+  base_codec::json_stringify(base_codec::json_arr(items))
+}
+
+fn oi_entry(core : ClientCore) -> OpenedKeptEntry {
+  oi_must(core.opened_kept.entries.length() == 1, "one list held: " + core.opened_kept.entries.length().to_string())
+  match core.opened_kept.entries.get(core.opened_kept.order[0]) {
+    Some(e) => e
+    None => panic("held")
+  }
+}
+
+test "chat_opened_incremental: moved read once and held, a second list reads none, a move or a new account reads it again" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let (core, items) = oi_open(rt, s, "acct-oi-moved")
+  let from = s.ran.length()
+  let first = core.chat_opened(CO_ST, oi_parent(items), "zh")
+  oi_must(first.length() == OI_N, "all shown")
+  // (its station held whole in one statement of at most 65 rows, none of its chats walked by key)
+  oi_must(co_ran(s, from, store::sql_moved_station_snapshots()) == 1 && co_ran(s, from, "WITH RECURSIVE opened_path(") == 0, "moved read once, by station")
+  oi_must(co_ran(s, from, store::sql_moved_all_bounded()) == 0, "moved never read whole")
+  // (another list, of the same `moved`: none of it read)
+  let half : Array[base_codec::Json] = []
+  for i in 0..<200 { half.push(items[i]) }
+  let from2 = s.ran.length()
+  let second = core.chat_opened(CO_ST, oi_parent(half, id="parent-1"), "zh")
+  oi_must(second.length() == 200 && co_ran(s, from2, "FROM moved") == 0, "a second list reads no moved")
+  // (a sub-chat moved: read again once, where it is now shown)
+  match store::put_moved(core.db, CO_ST, "sub-3", Some(store::MovedTo::{ station: "ws/b", thread: None, there: None, at: Some(2L), came: false })) {
+    sql::SqlResult::Err(e) => panic("move: " + e.message)
+    _ => ()
+  }
+  let from3 = s.ran.length()
+  let moved = core.chat_opened(CO_ST, oi_parent(items), "zh")
+  // (its station read whole again; the one moved, whose walk reaches a station not held, walked by key)
+  oi_must(co_ran(s, from3, store::sql_moved_station_snapshots()) == 1 && co_ran(s, from3, "WITH RECURSIVE opened_path(") == 1 && co_ran(s, from3, store::sql_moved_all_bounded()) == 0, "a move reads moved again once")
+  let mut seen = false
+  for item in moved {
+    if j_str(item, "session") == "sub-3" {
+      seen = true
+      oi_must(j_str(item, "station") == "ws/b", "sub-3 where it is now: " + j_str(item, "station"))
+    }
+  }
+  oi_must(seen, "sub-3 shown")
+  oi_must(oi_text(moved) == oi_cold(core, oi_parent(items)), "as made cold")
+  // (the account's state let go of: nothing held of moved)
+  let _ = core.chat_opened(CO_ST, oi_parent(items), "zh")
+  oi_must(core.moved_cache.guard_.is_valid(), "held")
+  core.clear_account_scoped_runtime_state()
+  oi_must(!core.moved_cache.guard_.is_valid() && core.moved_cache.resolved.length() == 0 && core.moved_cache.stations.length() == 0, "let go of with the account")
+  // (a handle held read-only asks the walk as before)
+  core.db.set_read_only(true)
+  let from4 = s.ran.length()
+  let _ = core.moved_stations_cached([(CO_ST, "sub-3")])
+  oi_must(co_ran(s, from4, "WITH RECURSIVE opened_path(") == 1 && co_ran(s, from4, store::sql_moved_all_bounded()) == 0, "read-only: the walk")
+  core.db.set_read_only(false)
+  s.dispose()
+}
+
+test "chat_opened_incremental: one sub-chat archived reads that one alone; another station's archive reads none; one not named all again" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let (core, items) = oi_open(rt, s, "acct-oi-archived")
+  let parent = oi_parent(items)
+  // A second read keeps opened_meta even after the parent and move caches are cleared.
+  let cold_from = s.ran.length()
+  let cold_steps_from = s.ran_steps.length()
+  let first = core.chat_opened(CO_ST, parent, "zh")
+  let mut cold_steps = 0L
+  for i in cold_steps_from..<s.ran_steps.length() { cold_steps += s.ran_steps[i] }
+  oi_must(s.ran.length() > cold_from, "a cold list reads")
+  oi_must(oi_text(first) == oi_cold(core, parent), "as made cold")
+  // (archived sub-9 renamed on its station: the archived row written told by its id and session)
+  match core.events.apply_snapshot(base_codec::json_arr([oi_sub(9, "归档了 9", true)])) {
+    sql::SqlResult::Err(e) => panic("archive: " + e.to_string())
+    _ => ()
+  }
+  let mut oi_was = ""
+  for item in first {
+    if j_str(item, "session") == "sub-9" { oi_was = base_codec::json_stringify(item) }
+  }
+  let entry = oi_entry(core)
+  oi_must(!entry.dirty, "not made again whole")
+  oi_must(entry.dirty_targets.length() == 1 && entry.dirty_targets.contains("ws/a\u{1}sub-9"), "sub-9 alone: " + entry.dirty_targets.length().to_string())
+  let from = s.ran.length()
+  let steps_from = s.ran_steps.length()
+  let after = core.chat_opened(CO_ST, parent, "zh")
+  let mut steps = 0L
+  for i in steps_from..<s.ran_steps.length() { steps += s.ran_steps[i] }
+  oi_must(co_ran(s, from, "FROM moved") == 0 && co_ran(s, from, "FROM workspace") == 0, "no moved, no workspace")
+  // (`chat_named_many` of one target: what is kept of it, its candidates, its record)
+  oi_must(s.ran.length() - from <= 3 && co_ran(s, from, store::sql_chat_named_many()) <= 1, "one target read: " + oi_ran(s, from))
+  oi_must(steps * 20L < cold_steps, "steps " + steps.to_string() + " vs cold " + cold_steps.to_string())
+  let mut shown = false
+  for item in after {
+    if j_str(item, "session") == "sub-9" { shown = base_codec::json_stringify(item) != oi_was }
+  }
+  oi_must(shown, "sub-9 as archived")
+  oi_must(oi_text(after) == oi_cold(core, parent), "archived: as made cold")
+  // (another station's chat archived: nothing of the list read)
+  let warm = core.chat_opened(CO_ST, parent, "zh")
+  let ev_b = oc_station_b(core, rt)
+  match ev_b.apply_snapshot(base_codec::json_arr([oc_row("b-old", "b-old", 900, "别处"), base_codec::json_obj([
+    ("id", base_codec::json_str("b-arch")), ("session", base_codec::json_str("b-arch")), ("thread", base_codec::json_int(901)),
+    ("title", base_codec::json_str("别处归档")), ("archived", base_codec::json_bool(true)), ("archivedAt", base_codec::json_int64(1L)),
+  ])])) {
+    sql::SqlResult::Err(e) => panic("b: " + e.to_string())
+    _ => ()
+  }
+  let held = oi_entry(core)
+  oi_must(!held.dirty && held.dirty_targets.length() == 0, "untouched by another station's archive")
+  let from_b = s.ran.length()
+  let again = core.chat_opened(CO_ST, parent, "zh")
+  oi_must(s.ran.length() == from_b && physical_equal(again, warm), "no statement, the same list")
+  // (an archived write not named on another station holds the list; on its own station, made again)
+  let g0 = core.station_searches.chat_table_gen.gen
+  let d0 = core.db.table_generation("chat")
+  om_run(core.db, "INSERT INTO chat (station, id, archived, ord, session, json) VALUES ('ws/b', 'b-x', 1, 1, 'b-x', '{\"id\":\"b-x\"}')")
+  let g1 = core.station_searches.chat_table_gen.gen
+  let d1 = core.db.table_generation("chat")
+  (core.events.on_opened_rows_committed)("ws/b", [], g0, g1, ArchivedTold::{ touched: true, keys: [], all: true }, (d0, d1))
+  let from_c = s.ran.length()
+  let _ = core.chat_opened(CO_ST, parent, "zh")
+  oi_must(s.ran.length() == from_c, "another station's unnamed archive: no statement")
+  let g2 = core.station_searches.chat_table_gen.gen
+  let d2 = core.db.table_generation("chat")
+  om_run(core.db, "INSERT INTO chat (station, id, archived, ord, session, json) VALUES ('ws/a', 'a-x', 1, 1, 'a-x', '{\"id\":\"a-x\"}')")
+  let g3 = core.station_searches.chat_table_gen.gen
+  let d3 = core.db.table_generation("chat")
+  (core.events.on_opened_rows_committed)(CO_ST, [], g2, g3, ArchivedTold::{ touched: true, keys: [], all: true }, (d2, d3))
+  let from_d = s.ran.length()
+  let whole = core.chat_opened(CO_ST, parent, "zh")
+  oi_must(co_ran(s, from_d, store::sql_chat_named_many()) + co_ran(s, from_d, "chat_opened_named") >= 1, "its own station's unnamed archive: made again")
+  oi_must(oi_text(whole) == oi_cold(core, parent), "unnamed: as made cold")
+  s.dispose()
+}
+
+test "chat_opened_incremental: a title or led changed in place reads nothing; one appended with it reads that one alone" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let (core, items) = oi_open(rt, s, "acct-oi-meta")
+  let first = core.chat_opened(CO_ST, oi_parent(items), "zh")
+  let untouched = first[first.length() - 1]
+  // (item 50's title changed in place, its length the same)
+  let renamed = items.copy()
+  renamed[50] = oi_item(50, "子会话 5X", false)
+  let from = s.ran.length()
+  let second = core.chat_opened(CO_ST, oi_parent(renamed), "zh")
+  oi_must(s.ran.length() == from, "title in place: no statement: " + (s.ran.length() - from).to_string())
+  let mut found = false
+  for item in second {
+    if j_str(item, "session") == "sub-50" { found = true }
+    if j_str(item, "session") == j_str(untouched, "session") {
+      oi_must(physical_equal(item, untouched), "an item untouched kept by reference")
+    }
+  }
+  oi_must(found && second.length() == OI_N, "all shown")
+  oi_must(oi_text(second) == oi_cold(core, oi_parent(renamed)), "title in place: as made cold")
+  // (item 51's `led` turned in place)
+  let _ = core.chat_opened(CO_ST, oi_parent(renamed), "zh")
+  let led = renamed.copy()
+  led[51] = oi_item(51, "子会话 51", true)
+  let from2 = s.ran.length()
+  let third = core.chat_opened(CO_ST, oi_parent(led), "zh")
+  oi_must(s.ran.length() == from2, "led in place: no statement")
+  oi_must(oi_text(third) == oi_cold(core, oi_parent(led)), "led in place: as made cold")
+  // (a title changed in place and one more appended: that one read alone)
+  let _ = core.chat_opened(CO_ST, oi_parent(led), "zh")
+  let more = led.copy()
+  more[52] = oi_item(52, "子会话 5Y", false)
+  more.push(oi_item(OI_N, "新的", false))
+  let from3 = s.ran.length()
+  let fourth = core.chat_opened(CO_ST, oi_parent(more), "zh")
+  // (the one appended never asked: of its station held whole, nothing asked of moved, never the whole table)
+  oi_must(co_ran(s, from3, "WITH RECURSIVE opened_path(") == 0 && co_ran(s, from3, store::sql_moved_station_snapshots()) == 0 && co_ran(s, from3, store::sql_moved_all_bounded()) == 0 && co_ran(s, from3, "FROM workspace") == 0, "appended: nothing of moved, no workspace")
+  oi_must(s.ran.length() - from3 <= 4 && co_ran(s, from3, store::sql_chat_named_many()) <= 1, "appended: one target read: " + oi_ran(s, from3))
+  oi_must(fourth.length() == OI_N + 1, "appended shown")
+  oi_must(oi_text(fourth) == oi_cold(core, oi_parent(more)), "appended: as made cold")
+  // (one taken out of the middle: made again whole, as before)
+  let _ = core.chat_opened(CO_ST, oi_parent(more), "zh")
+  let fewer = more.copy()
+  let _ = fewer.remove(10)
+  let fifth = core.chat_opened(CO_ST, oi_parent(fewer), "zh")
+  oi_must(fifth.length() == OI_N && oi_text(fifth) == oi_cold(core, oi_parent(fewer)), "taken out: as made cold")
+  s.dispose()
+}

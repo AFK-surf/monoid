@@ -1,0 +1,152 @@
+// `DriveKept::trim_k` on real SQLite: a kind found within its bound is not summed again while only this handle's own
+// keeps add to it, and every other write of `kept` or `part` sums it again; what is let go of is what a handle that
+// holds nothing lets go of.
+
+import "base_codec"
+import "effect"
+import "shell"
+import "sql"
+import "sqlite_shell"
+
+/// A real SQLite database whose every `sql.all` is written down in `asked`.
+fn kt_db(rt : effect::Runtime, name : String, asked : Array[String], fail : Array[Bool] = [false]) -> sql::Sql {
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let sh = shell::Shell::stood_in(
+    rt,
+    fn(_ : Int64, _ : String, _ : base_codec::Json, _ : Option[Bytes]) -> Unit {},
+    fn(op : String, args : base_codec::Json) -> shell::AskResult {
+      if op == "sql.all" {
+        let q = cj_string(args, "sql").unwrap_or("")
+        asked.push(q)
+        if fail[0] && (q == KEPT_OF_KIND_COUNTED || q == KEPT_OF_KIND) {
+          return shell::AskResult::Err(shell::ShellError::{ message: "sqlite busy" })
+        }
+      }
+      s.answer(op, args)
+    },
+    fn(n : Int) -> Bytes { Bytes::new(n) },
+  )
+  match sql::Sql::open(sh, name) {
+    sql::SqlResult::Ok(d) => d
+    sql::SqlResult::Err(_) => panic("open " + name)
+  }
+}
+
+fn kt_trims(asked : Array[String]) -> Int {
+  let mut n = 0
+  for a in asked {
+    if a == KEPT_OF_KIND_COUNTED || a == KEPT_OF_KIND {
+      n += 1
+    }
+  }
+  n
+}
+
+fn kt_run(db : sql::Sql, q : String, params : Array[base_codec::Json]) -> Unit {
+  match db.run(q, params) {
+    sql::SqlResult::Ok(_) => ()
+    sql::SqlResult::Err(e) => panic("kt run failed: " + e.message)
+  }
+}
+
+/// A file kept by another writer of the database: `length` bytes of it, read long ago.
+fn kt_outside(db : sql::Sql, id : String, length : Int64) -> Unit {
+  kt_run(db, KEPT_PUT, [kj_str(id), kj_str("file"), kj_int(1L), kj_int(length), kj_str("application/octet-stream"), kj_int(-1L)])
+  kt_run(db, KEPT_PART_PUT, [kj_str(id), kj_int(0L), kj_int(length), kj_str("outside-" + id)])
+}
+
+fn kt_ids(db : sql::Sql) -> String {
+  let ids : Array[String] = []
+  match db.all("SELECT id FROM kept ORDER BY id", []) {
+    sql::SqlResult::Ok(rows) => {
+      for r in rows {
+        ids.push(sql::col_text(r, 0))
+      }
+    }
+    sql::SqlResult::Err(e) => panic(e.message)
+  }
+  ids.join(",")
+}
+
+fn kt_keep(kept : DriveKept, id : String, n : Int) -> Unit {
+  let done = [false]
+  kept.keep_k(id, "file", 1L, n.to_int64(), "text/plain", 0L, Bytes::new(n), fn() -> Unit { done[0] = true })
+  dl_must(done[0], id + ": kept at once")
+}
+
+test "drive kept trim: a kind within its bound is summed once, summed again after any other write, and lets go of the same" {
+  let rt = effect::Runtime::new()
+  let asked : Array[String] = []
+  let db = kt_db(rt, "kept-trim", asked)
+  let kept = DriveKept::new(Some(db), KeptSim::new(rt).drive_kept(rt).host, fn() -> Int64 { rt.now() })
+  dl_must(kept.part_bytes, "counted by part_bytes")
+  // (the same done by a handle made anew for each, which holds nothing of a sum)
+  let fresh_db = kt_db(rt, "kept-trim-fresh", [])
+  let fresh_host = KeptSim::new(rt).drive_kept(rt).host
+  let fresh = fn() -> DriveKept { DriveKept::new(Some(fresh_db), fresh_host, fn() -> Int64 { rt.now() }) }
+  let both = fn(id : String, n : Int) -> Unit {
+    kt_keep(kept, id, n)
+    kt_keep(fresh(), id, n)
+    dl_must(kt_ids(db) == kt_ids(fresh_db), id + ": the same kept: " + kt_ids(db) + " / " + kt_ids(fresh_db))
+  }
+  // (twenty small files: the kind summed at the first alone)
+  for i in 0..<20 {
+    both("f" + (i + 10).to_string(), 100)
+  }
+  dl_must(kt_trims(asked) == 1, "summed once for twenty keeps: " + kt_trims(asked).to_string())
+  // (a part kept again is no write: still not summed)
+  both("f10", 100)
+  dl_must(kt_trims(asked) == 1, "a part kept already: " + kt_trims(asked).to_string())
+  // (another writer's file past the bound: the next keep sums again and lets the least lately read go)
+  kt_outside(db, "big", FILES_MAX - 1000L)
+  kt_outside(fresh_db, "big", FILES_MAX - 1000L)
+  both("f30", 100)
+  dl_must(kt_trims(asked) == 2 && !kt_ids(db).contains("big"), "summed again, the big one let go: " + kt_ids(db))
+  // (a trim that let go of some sums again at the next keep, then holds it)
+  both("f31", 100)
+  both("f32", 100)
+  dl_must(kt_trims(asked) == 3, "summed once after letting go: " + kt_trims(asked).to_string())
+  // (just within its bound after another writer: held at the bound exactly, then one more byte past it sums again)
+  let have = 23L * 100L
+  kt_outside(db, "near", FILES_MAX - have - 100L)
+  kt_outside(fresh_db, "near", FILES_MAX - have - 100L)
+  both("f33", 100)
+  dl_must(kt_trims(asked) == 4 && kt_ids(db).contains("near"), "summed again, all within its bound: " + kt_ids(db))
+  both("f34", 1)
+  dl_must(kt_trims(asked) == 5 && !kt_ids(db).contains("near"), "one byte past: summed, the near one let go: " + kt_ids(db))
+  both("f35", 100)
+  dl_must(kt_trims(asked) == 6, "summed after letting go: " + kt_trims(asked).to_string())
+  // (a part dropped by another writer: summed again, nothing let go that should stay)
+  kt_run(db, "DELETE FROM part WHERE id = 'f11'", [])
+  kt_run(fresh_db, "DELETE FROM part WHERE id = 'f11'", [])
+  both("f36", 100)
+  dl_must(kt_trims(asked) == 7, "a write of part elsewhere sums again: " + kt_trims(asked).to_string())
+  both("f37", 100)
+  dl_must(kt_trims(asked) == 7, "and holds it after: " + kt_trims(asked).to_string())
+}
+
+test "drive kept trim: a kind that could not be read is held as nothing, and another kind's sum is its own" {
+  let rt = effect::Runtime::new()
+  let asked : Array[String] = []
+  let fail = [false]
+  let db = kt_db(rt, "kept-trim-fail", asked, fail=fail)
+  let kept = DriveKept::new(Some(db), KeptSim::new(rt).drive_kept(rt).host, fn() -> Int64 { rt.now() })
+  kt_keep(kept, "a", 100)
+  dl_must(kt_trims(asked) == 1, "summed")
+  // (the sum of another kind is never this one's)
+  let done = [false]
+  kept.keep_k("p", "plugin", 1L, 10L, "application/wasm", 0L, Bytes::new(10), fn() -> Unit { done[0] = true })
+  dl_must(done[0] && kt_trims(asked) == 2, "the plugin kind summed of its own")
+  kt_keep(kept, "b", 100)
+  dl_must(kt_trims(asked) == 2, "the file kind still held")
+  // (a write elsewhere, then a sum that fails: nothing held, the next keep reads again)
+  kt_outside(db, "other", 50L)
+  fail[0] = true
+  kt_keep(kept, "c", 100)
+  fail[0] = false
+  dl_must(kt_trims(asked) == 3, "asked once, refused")
+  kt_keep(kept, "d", 100)
+  dl_must(kt_trims(asked) == 4, "a read that failed holds nothing: " + kt_trims(asked).to_string())
+  kt_keep(kept, "e", 100)
+  dl_must(kt_trims(asked) == 4, "held again after: " + kt_trims(asked).to_string())
+}

@@ -1,0 +1,225 @@
+// Unit tests for `store::get_account_doc_json` (`chat_list.pion` + `row_cache.pion`):
+// cold/warm 0-SQL `db.json_caches` hits, write-through & burst commit/rollback invalidation,
+// invalid JSON left uncached, absent row `Ok(None)`, read-only/closed/invalidate/unverified/error
+// handling, and strict isolation from `get_device_prefs`'s merged overlay cache.
+
+import "base_codec"
+import "shell"
+import "sql"
+
+fn adj_must(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("account_doc_json_cache check failed: " + msg)
+  }
+}
+
+fn adj_unwrap_ok(
+  r : sql::SqlResult[Option[Result[base_codec::Json, String]]],
+  what : String,
+) -> base_codec::Json {
+  match r {
+    sql::SqlResult::Ok(Some(Ok(j))) => j
+    sql::SqlResult::Ok(Some(Err(e))) => panic(what + ": unexpected parse err: " + e)
+    sql::SqlResult::Ok(None) => panic(what + ": unexpected None")
+    sql::SqlResult::Err(e) => panic(what + ": unexpected sql err: " + e.message)
+  }
+}
+
+fn adj_big_prefs_base(theme : String) -> base_codec::Json {
+  let pad = StringBuilder::new()
+  for i in 0..<4600 {
+    pad.write_string("abcdefghij".slice(i % 10, i % 10 + 1))
+  }
+  base_codec::json_obj([
+    ("appearance", base_codec::json_str(theme)),
+    ("pad", base_codec::json_str(pad.to_string())),
+    ("onlyMine", base_codec::json_bool(false)),
+  ])
+}
+
+test "account_doc_json_cache: cold read parses once, warm hit issues 0 SQL, and other writes keep it" {
+  let m = RowCacheMockDb::new()
+  let db = rc_open(m)
+  let raw = "{\"user\":{\"sub\":\"u-1\",\"email\":\"alice@example.com\"},\"workspaces\":[]}"
+  m.account_docs.set("me", raw)
+
+  let (n0, r0) = rc_count_reads(db, fn() { get_account_doc_json(db, "me") })
+  let j0 = adj_unwrap_ok(r0, "cold me")
+  adj_must(n0 == 1 && base_codec::json_stringify(j0) == raw, "cold read hits SQL once and parses")
+  adj_must(db.json_caches.get("account_doc:me").is_some(), "cold read populates json_caches")
+
+  for _ in 0..<4 {
+    let (n, r) = rc_count_reads(db, fn() { get_account_doc_json(db, "me") })
+    let j = adj_unwrap_ok(r, "warm me")
+    adj_must(n == 0 && physical_equal(j, j0), "warm read issues 0 SQL and reuses parsed Json")
+  }
+
+  // Writes to unrelated `account_doc` rows keep parsed `"me"` alive.
+  let _ = put_account_doc(db, "conn_seq", "11")
+  let _ = put_account_doc(db, "prefs", "{\"appearance\":\"dark\"}")
+  let burst = sql::Burst::new(db)
+  let _ = burst.in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+    put_account_doc_in_burst(b, "conn_seq", "12")
+  })
+  let (n1, r1) = rc_count_reads(db, fn() { get_account_doc_json(db, "me") })
+  adj_must(n1 == 0 && physical_equal(adj_unwrap_ok(r1, "me after other writes"), j0), "unrelated writes preserve cached me")
+
+  // Absent row returns Ok(None) and warm negative hit sends 0 SQL.
+  let (na0, ra0) = rc_count_reads(db, fn() { get_account_doc_json(db, "absent_doc") })
+  adj_must(na0 == 1 && ra0 is sql::SqlResult::Ok(None), "cold absent returns Ok(None)")
+  let (na1, ra1) = rc_count_reads(db, fn() { get_account_doc_json(db, "absent_doc") })
+  adj_must(na1 == 0 && ra1 is sql::SqlResult::Ok(None), "warm absent hits negative row cache with 0 SQL")
+  adj_must(db.json_caches.get("account_doc:absent_doc").is_none(), "absent row never enters json_caches")
+}
+
+test "account_doc_json_cache: writes, burst commit/rollback, delete, and invalid JSON semantics" {
+  let m = RowCacheMockDb::new()
+  let db = rc_open(m)
+  let _ = put_account_doc(db, "me", "{\"v\":1}")
+  let j1 = adj_unwrap_ok(get_account_doc_json(db, "me"), "me v1")
+  adj_must(base_codec::json_stringify(j1) == "{\"v\":1}", "v1 parsed")
+
+  // put_account_doc invalidates json_caches while write-through row_caches keeps read at 0 SQL.
+  let _ = put_account_doc(db, "me", "{\"v\":2}")
+  adj_must(db.json_caches.get("account_doc:me").is_none(), "put_account_doc evicts json_caches")
+  let (n2, r2) = rc_count_reads(db, fn() { get_account_doc_json(db, "me") })
+  let j2 = adj_unwrap_ok(r2, "me v2")
+  adj_must(n2 == 0 && base_codec::json_stringify(j2) == "{\"v\":2}", "write-through read reparses v2 with 0 SQL")
+  adj_must(!physical_equal(j2, j1), "v2 is a fresh parsed object")
+
+  // Burst commit invalidates old cache and reflects new value.
+  let burst = sql::Burst::new(db)
+  let tx_ok = burst.in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+    put_account_doc_in_burst(b, "me", "{\"v\":3}")
+  })
+  adj_must(tx_ok is sql::SqlResult::Ok(_), "burst commit ok")
+  adj_must(base_codec::json_stringify(adj_unwrap_ok(get_account_doc_json(db, "me"), "me v3")) == "{\"v\":3}", "burst commit visible")
+
+  // Burst rollback restores previous row and never keeps rolled-back JSON.
+  let tx_rb = burst.in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+    let _ = put_account_doc_in_burst(b, "me", "{\"v\":4}")
+    adj_must(base_codec::json_stringify(adj_unwrap_ok(get_account_doc_json(b.db, "me"), "me v4 in tx")) == "{\"v\":4}", "tx sees own write")
+    sql::SqlResult::Err(shell::ShellError::{ message: "abort" })
+  })
+  adj_must(tx_rb is sql::SqlResult::Err(_), "burst rolled back")
+  let (n_rb, r_rb) = rc_count_reads(db, fn() { get_account_doc_json(db, "me") })
+  adj_must(n_rb == 1 && base_codec::json_stringify(adj_unwrap_ok(r_rb, "me after rb")) == "{\"v\":3}", "rollback reloads v3")
+
+  // Invalid JSON returns Ok(Some(Err(_))) and is never cached in json_caches.
+  let _ = put_account_doc(db, "me", "{bad-json")
+  match get_account_doc_json(db, "me") {
+    sql::SqlResult::Ok(Some(Err(err))) => adj_must(err.length() > 0, "parse err non-empty")
+    _ => panic("invalid JSON must return Ok(Some(Err(_)))")
+  }
+  adj_must(db.json_caches.get("account_doc:me").is_none(), "invalid JSON must not populate json_caches")
+
+  // Delete returns Ok(None) and clears json_caches.
+  let _ = put_account_doc(db, "me", "{\"v\":5}")
+  let _ = adj_unwrap_ok(get_account_doc_json(db, "me"), "me v5")
+  let _ = delete_account_doc(db, "me")
+  adj_must(db.json_caches.get("account_doc:me").is_none(), "delete evicts json_caches")
+  adj_must(get_account_doc_json(db, "me") is sql::SqlResult::Ok(None), "deleted doc reads as None")
+
+  // Raw write through prepared statement invalidates cached JSON.
+  let _ = put_account_doc(db, "me", "{\"v\":6}")
+  let _ = adj_unwrap_ok(get_account_doc_json(db, "me"), "me v6")
+  let _ = db.run(sql_account_doc_put(), params=[base_codec::json_str("me"), base_codec::json_str("{\"v\":7}"), base_codec::json_null()])
+  let (n_raw, r_raw) = rc_count_reads(db, fn() { get_account_doc_json(db, "me") })
+  adj_must(n_raw == 1 && base_codec::json_stringify(adj_unwrap_ok(r_raw, "me raw v7")) == "{\"v\":7}", "raw write invalidates")
+}
+
+test "account_doc_json_cache: invalidate_caches, read-only, close, error, and unverified handle" {
+  let m = RowCacheMockDb::new()
+  let db = rc_open(m)
+  let _ = put_account_doc(db, "me", "{\"v\":1}")
+  let _ = adj_unwrap_ok(get_account_doc_json(db, "me"), "seed")
+  db.invalidate_caches()
+  adj_must(db.json_caches.length() == 0, "invalidate_caches clears json_caches")
+  let (n_inv, _) = rc_count_reads(db, fn() { get_account_doc_json(db, "me") })
+  adj_must(n_inv == 1, "re-reads after invalidate_caches")
+
+  db.set_read_only(true)
+  adj_must(db.json_caches.length() == 0, "set_read_only clears json_caches")
+  let (ro1, _) = rc_count_reads(db, fn() { get_account_doc_json(db, "me") })
+  let (ro2, _) = rc_count_reads(db, fn() { get_account_doc_json(db, "me") })
+  adj_must(ro1 == 1 && ro2 == 1 && db.json_caches.length() == 0, "read-only handle does not cache")
+  db.set_read_only(false)
+
+  m.fail_reads = true
+  adj_must(get_account_doc_json(db, "me") is sql::SqlResult::Err(_), "read error propagated")
+  adj_must(db.json_caches.get("account_doc:me").is_none(), "error never cached")
+  m.fail_reads = false
+  adj_must(base_codec::json_stringify(adj_unwrap_ok(get_account_doc_json(db, "me"), "recover")) == "{\"v\":1}", "recovers after error")
+
+  db.close()
+  adj_must(db.json_caches.length() == 0, "close clears json_caches")
+
+  let unverified = rc_open(m, trusted=false)
+  let (u1, _) = rc_count_reads(unverified, fn() { get_account_doc_json(unverified, "me") })
+  let (u2, _) = rc_count_reads(unverified, fn() { get_account_doc_json(unverified, "me") })
+  adj_must(u1 == 1 && u2 == 1 && unverified.json_caches.length() == 0, "unverified handle does not cache")
+}
+
+test "account_doc_json_cache: prefs* keys bypass json_caches and never collide with get_device_prefs overlay" {
+  let m = RowCacheMockDb::new()
+  let db = rc_open(m)
+  db.verified_tables.set("station_overview_field", true)
+
+  let base_json = adj_big_prefs_base("dark")
+  let base_raw = base_codec::json_stringify(base_json)
+  adj_must(base_raw.to_bytes().length() >= PREFS_OVERLAY_MIN_BASE, "base prefs >= overlay threshold")
+
+  let merged_json = base_codec::json_obj([
+    ("appearance", base_codec::json_str("light")),
+    ("pad", base_codec::json_get(base_json, "pad").unwrap_or(base_codec::Json::Null)),
+    ("onlyMine", base_codec::json_bool(true)),
+  ])
+  let ov_json = match prefs_edits(base_json, merged_json, Some(prefs_base_sig(base_raw)), [], "") {
+    Some(ov) => ov
+    None => panic("expected valid prefs overlay delta")
+  }
+  let ov_raw = base_codec::json_stringify(ov_json)
+
+  let _ = put_account_doc(db, PREFS_DOC_NAME, base_raw)
+  let _ = put_account_doc(db, PREFS_OVERLAY_DOC_NAME, ov_raw)
+  let _ = put_account_doc(db, PREFS_BASE_CACHE_NAME, "{\"marker\":\"base-row\"}")
+
+  // 1. Calling get_account_doc_json("prefs*") before get_device_prefs must not populate json_caches.
+  let raw_before = adj_unwrap_ok(get_account_doc_json(db, PREFS_DOC_NAME), "raw prefs before")
+  adj_must(base_codec::json_get(raw_before, "appearance") is Some(base_codec::Json::Str("dark")), "raw base prefs returned")
+  adj_must(base_codec::json_get(raw_before, "onlyMine") is Some(base_codec::Json::Bool(false)), "raw base onlyMine false")
+  adj_must(db.json_caches.get("account_doc:" + PREFS_DOC_NAME).is_none(), "get_account_doc_json(prefs) never writes json_caches")
+  let ov_before = adj_unwrap_ok(get_account_doc_json(db, PREFS_OVERLAY_DOC_NAME), "raw overlay before")
+  adj_must(base_codec::json_stringify(ov_before) == ov_raw, "raw overlay returned intact")
+  adj_must(db.json_caches.get("account_doc:" + PREFS_OVERLAY_DOC_NAME).is_none(), "get_account_doc_json(prefs:overlay) never writes json_caches")
+  let base_row = adj_unwrap_ok(get_account_doc_json(db, PREFS_BASE_CACHE_NAME), "raw base row")
+  adj_must(base_codec::json_get(base_row, "marker") is Some(base_codec::Json::Str("base-row")), "raw prefs:base row returned")
+  adj_must(db.json_caches.get("account_doc:" + PREFS_BASE_CACHE_NAME).is_none(), "get_account_doc_json(prefs:base) never writes json_caches")
+
+  // 2. get_device_prefs reads and caches merged overlay doc.
+  let merged = match get_device_prefs(db) {
+    sql::SqlResult::Ok(j) => j
+    sql::SqlResult::Err(e) => panic("get_device_prefs failed: " + e.message)
+  }
+  adj_must(base_codec::json_get(merged, "appearance") is Some(base_codec::Json::Str("light")), "merged prefs has light")
+  adj_must(base_codec::json_get(merged, "onlyMine") is Some(base_codec::Json::Bool(true)), "merged prefs has onlyMine true")
+  adj_must(db.json_caches.get("account_doc:" + PREFS_DOC_NAME).is_some(), "get_device_prefs populated json_caches")
+
+  // 3. Cross-calling get_account_doc_json("prefs*") after get_device_prefs still returns raw docs and leaves cache untouched.
+  let raw_after = adj_unwrap_ok(get_account_doc_json(db, PREFS_DOC_NAME), "raw prefs after")
+  adj_must(base_codec::json_get(raw_after, "appearance") is Some(base_codec::Json::Str("dark")), "still returns raw base dark")
+  adj_must(base_codec::json_get(raw_after, "onlyMine") is Some(base_codec::Json::Bool(false)), "still returns raw base onlyMine false")
+  let ov_after = adj_unwrap_ok(get_account_doc_json(db, PREFS_OVERLAY_DOC_NAME), "raw overlay after")
+  adj_must(base_codec::json_stringify(ov_after) == ov_raw, "overlay still raw")
+  let base_after = adj_unwrap_ok(get_account_doc_json(db, PREFS_BASE_CACHE_NAME), "raw prefs:base after")
+  adj_must(base_codec::json_get(base_after, "marker") is Some(base_codec::Json::Str("base-row")), "prefs:base still raw")
+
+  let (n_prefs_warm, merged_again) = rc_count_reads(db, fn() { get_device_prefs(db) })
+  match merged_again {
+    sql::SqlResult::Ok(j) => {
+      adj_must(n_prefs_warm == 0 && physical_equal(j, merged), "get_device_prefs warm cache preserved untouched")
+      adj_must(base_codec::json_get(j, "appearance") is Some(base_codec::Json::Str("light")), "merged cache still light")
+    }
+    sql::SqlResult::Err(e) => panic("get_device_prefs again failed: " + e.message)
+  }
+}

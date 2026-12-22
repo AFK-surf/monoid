@@ -10,7 +10,7 @@ import { ConfigFile } from "../src/ops/config.ts";
 import type { profileFetch } from "../src/ops/agent-env.ts";
 import { BorrowedCopilotLeases, CopilotLeases, readCopilotLease } from "../src/share/copilot.ts";
 import { RenewRefused, ShareNotLent } from "../src/accounts/console.ts";
-import { Sharing, shareRefusal } from "../src/share/index.ts";
+import { Sharing, shareRefusal, whyNotShared } from "../src/share/index.ts";
 import { agyAccountFile, agyToken } from "../src/agents/agy.ts";
 import { NoLink, Refused } from "../src/mesh/bus.ts";
 import { memory } from "./reference/memory.ts";
@@ -158,11 +158,13 @@ test("a shared key profile is copied to the other station, key and all; stopping
   assert.equal(b.config.raw().profiles.find((p: any) => p.id === id).access.key, "sk-new", "the key is retained");
   assert.equal(b.config.raw().profiles.find((p: any) => p.id === id).share.hostOff, true);
   assert.equal(b.sharing.profileView(b.config.raw().profiles.find((p: any) => p.id === id))?.pausable, undefined, "host-disabled copy cannot be unpaused on borrower");
+  assert.equal(b.sharing.profileView(b.config.raw().profiles.find((p: any) => p.id === id))?.hostOff, true, "host-disabled copy says so");
   a.config.update((raw) => { delete raw.profiles[0].enabled; });
   await settle(a, b);
   assert.equal(b.config.raw().profiles.find((p: any) => p.id === id).enabled, undefined, "enabling propagates too");
   assert.equal(b.config.raw().profiles.find((p: any) => p.id === id).share.hostOff, undefined);
   assert.equal(b.sharing.profileView(b.config.raw().profiles.find((p: any) => p.id === id))?.pausable, true);
+  assert.equal(b.sharing.profileView(b.config.raw().profiles.find((p: any) => p.id === id))?.hostOff, undefined, "hostOff and pausable never both");
   // Paused on the borrowing station (accounts/index.ts putProfile): so it stays as its host edits it, disables it and
   // enables it again.
   b.config.update((raw) => { const c = raw.profiles.find((p: any) => p.id === id); c.share.paused = true; c.enabled = false; });
@@ -1679,6 +1681,18 @@ test("cross-station concurrency slots: older host refusing share.slotClaim falls
     return origAsk(_to, _ws, req);
   };
   assert.deepEqual(await b.sharing.claimBorrowedSlot(bp1, "s-old-host"), { ok: true, fallback: true });
+  assert.equal(b.sharing.needsRemoteSlot(bp1), false);
+  assert.equal(b.sharing.needsRemoteSlot(bp2), false);
+  assert.equal(b.sharing.remoteCap(bp2.id), 2);
+  const restricted = { ...bp1, modelPolicy: "allowlist", allowedModels: ["opus"] };
+  assert.equal(b.sharing.needsRemoteSlot(restricted), true);
+  await assert.rejects(b.sharing.claimBorrowedSlot(restricted, "strict"), /disabled on its host/);
+
+  (b.sharing as any).deps.ask = origAsk;
+  b.sharing.releaseBorrowedSlot("s1");
+  b.sharing.releaseBorrowedSlot("s2");
+  await b.sharing.handle(A, { method: "share.slots", id: bp1.share.id, active: 0, cap: 2, slotEpoch: "upgraded" });
+  assert.equal(b.sharing.needsRemoteSlot(bp2), true);
 
   await a.sharing.close();
   await b.sharing.close();
@@ -1712,6 +1726,7 @@ test("cross-station concurrency slots: a host slow to answer share.slotClaim doe
   assert.deepEqual(await claim, { ok: true, fallback: true }, "the turn starts under the local cap after 3 s");
   assert.equal(b.sharing.hasBorrowedSlot("s-slow"), true);
   assert.equal(b.sharing.isHostUnreachable(bp), false, "a slow host is not marked unreachable");
+  assert.equal(b.sharing.needsRemoteSlot(bp), true, "a slow answer does not prove the host lacks slots");
 
   // The turn ends before the host's answer comes; the late slot is given back.
   b.sharing.releaseBorrowedSlot("s-slow");
@@ -2024,6 +2039,7 @@ test("disabled hosted subscription refuses share.lend and share.slotClaim withou
   assert.equal(b.config.raw().profiles[0].enabled, false);
   assert.equal(b.config.raw().profiles[0].share.hostOff, true);
   assert.equal(b.sharing.profileView(b.config.raw().profiles[0])?.pausable, undefined);
+  assert.equal(b.sharing.profileView(b.config.raw().profiles[0])?.hostOff, true);
 
   await a.sharing.close();
   await b.sharing.close();
@@ -2366,4 +2382,162 @@ test("queued newer generation still runs when an in-flight lane throws to outer 
 
   await a.sharing.close();
   await b.sharing.close();
+});
+
+test("a login that cannot be shared says why with the code of its words, and the words as they were", () => {
+  const sub = (runtime: string) => ({ id: "p", runtime, access: { kind: "subscription" } });
+  const cases: [any, string, string][] = [
+    [sub("grok"), "a SuperGrok subscription cannot be shared with other stations yet", "SuperGrok"],
+    [sub("cursor"), "a Cursor account cannot be shared with other stations yet", "Cursor"],
+    [sub("devin"), "a Devin account cannot be shared with other stations yet", "Devin"],
+    [sub("kiro"), "a Kiro account cannot be shared with other stations yet", "Kiro"],
+    [{ id: "p", runtime: "pi", access: { kind: "subscription" } }, "a Google AI Ultra sign-in cannot be shared with other stations yet", "Google AI Ultra"],
+    [{ id: "p", access: { kind: "api-provider", provider: "kimi-code", login: true } }, "a Kimi Code sign-in cannot be shared with other stations yet", "Kimi Code"],
+  ];
+  for (const [profile, text, name] of cases) {
+    assert.deepEqual(whyNotShared(profile), { text, code: { key: "station.refused.share.notYet", args: { name } } });
+    assert.equal(shareRefusal(profile), text);
+  }
+  const served = whyNotShared({ id: "p", runtime: "claude", access: { kind: "api-provider", provider: "portato" } });
+  assert.deepEqual(served, { text: "a model server this station runs serves this station's sessions alone", code: { key: "station.refused.share.servedStays" } });
+  // a colab account: named by the adapter's name; a service the registry does not know: the unnamed words
+  assert.deepEqual(whyNotShared({ id: "c", access: { kind: "service", service: "colab" } }), {
+    text: "a colab service account stays on its host station and cannot be shared with other stations",
+    code: { key: "station.refused.share.serviceNamedStays", args: { service: "Google Colab" } },
+  });
+  assert.deepEqual(whyNotShared({ id: "c", access: { kind: "service" } }), {
+    text: "a service account stays on its host station and cannot be shared with other stations",
+    code: { key: "station.refused.share.serviceStays" },
+  });
+  // words no key names: a copy of another station's, an adapter's own
+  assert.deepEqual(whyNotShared({ id: "c", runtime: "codex", share: { borrowed: true } }), { text: "this profile is another station's" });
+  const own = new Map([["x", { id: "x", name: "X", shareRefusal: () => "x stays" } as any]]);
+  assert.deepEqual(whyNotShared({ id: "c", access: { kind: "service", service: "x" } }, own), { text: "x stays" });
+  assert.equal(whyNotShared({ id: "c", runtime: "codex", access: { kind: "subscription" } }), null);
+});
+
+/// A Codex login (auth.json) of ChatGPT workspace `account` and user `sub`, its id token saying `email`.
+const codexLogin = (account: string, sub: string, email: string) => {
+  const part = (v: unknown) => Buffer.from(JSON.stringify(v)).toString("base64url");
+  return JSON.stringify({ tokens: { account_id: account, id_token: `${part({ alg: "none" })}.${part({ sub, email })}.sig`, access_token: `access-${account}`, refresh_token: `refresh-${account}` } });
+};
+const CODEX_OWN = (id: string) => ({ id, name: "ChatGPT", runtime: "codex", access: { kind: "subscription" }, home: `homes/${id}`, env: {} });
+const signedIn = (s: Station, id: string, auth: string) => {
+  mkdirSync(join(s.data, "homes", id), { recursive: true });
+  writeFileSync(join(s.data, "homes", id, "auth.json"), auth);
+};
+const ownCodex = (s: Station) => s.config.raw().profiles.filter((p: any) => p.runtime === "codex" && p.share === undefined);
+
+test("a Codex login moved to a station with another ChatGPT workspace of its address keeps both: neither is taken as the other, the moved one's login not lost", async () => {
+  const cloud = new FakeCloud();
+  const all = new Map<string, Station>();
+  const personal = codexLogin("acct-personal", "user-1", "lin@example.com");
+  const team = codexLogin("acct-team", "user-1", "lin@example.com");
+  const a = station(cloud, A, () => all, [CODEX_OWN("cx")]);
+  const b = station(cloud, B, () => all, [CODEX_OWN("cx")]);
+  all.set(A, a).set(B, b);
+  signedIn(a, "cx", personal);
+  signedIn(b, "cx", team);
+  const moved = await a.sharing.moveProfile("cx", B, "en");
+  assert.equal(moved.id, "cx-2", "taken as an account of its own, under the next free id");
+  assert.deepEqual(ownCodex(b).map((p: any) => p.id).sort(), ["cx", "cx-2"]);
+  assert.equal(readFileSync(join(b.data, "homes", "cx", "auth.json"), "utf8"), team, "the team login there as it was");
+  assert.equal(readFileSync(join(b.data, "homes", "cx-2", "auth.json"), "utf8"), personal, "the personal login there whole");
+  assert.equal(ownCodex(a).length, 0, "let go of here only once there");
+});
+
+test("a Codex login moved to a station that has the same ChatGPT workspace and user is the one there: no second made", async () => {
+  const cloud = new FakeCloud();
+  const all = new Map<string, Station>();
+  const a = station(cloud, A, () => all, [CODEX_OWN("mine")]);
+  const b = station(cloud, B, () => all, [CODEX_OWN("theirs")]);
+  all.set(A, a).set(B, b);
+  signedIn(a, "mine", codexLogin("acct-team", "user-1", "lin@example.com"));
+  const there = codexLogin("acct-team", "user-1", "lin@example.com").replace("access-acct-team", "access-renewed");
+  signedIn(b, "theirs", there);
+  const moved = await a.sharing.moveProfile("mine", B, "en");
+  assert.equal(moved.id, "theirs");
+  assert.deepEqual(ownCodex(b).map((p: any) => p.id), ["theirs"]);
+  assert.equal(readFileSync(join(b.data, "homes", "theirs", "auth.json"), "utf8"), there, "its login there untouched");
+  assert.equal(ownCodex(a).length, 0);
+  // (the same workspace with another user: another account)
+  const d = station(cloud, A, () => all, [CODEX_OWN("mate")]);
+  all.set(A, d);
+  signedIn(d, "mate", codexLogin("acct-team", "user-2", "lin@example.com"));
+  assert.equal((await d.sharing.moveProfile("mate", B, "en")).id, "mate");
+  assert.deepEqual(ownCodex(b).map((p: any) => p.id).sort(), ["mate", "theirs"]);
+  // (one that says no workspace and user is never taken as another, though its address is the same)
+  const c = station(cloud, A, () => all, [CODEX_OWN("bare")]);
+  all.set(A, c);
+  signedIn(c, "bare", JSON.stringify({ tokens: { access_token: "a", refresh_token: "r", id_token: codexLogin("x", "y", "lin@example.com").match(/"id_token":"([^"]+)"/)![1] } }));
+  assert.equal((await c.sharing.moveProfile("bare", B, "en")).id, "bare");
+  assert.deepEqual(ownCodex(b).map((p: any) => p.id).sort(), ["bare", "mate", "theirs"]);
+});
+
+test("a profile id moved again signed in to another ChatGPT workspace is not answered as the one taken before", async () => {
+  const cloud = new FakeCloud();
+  const all = new Map<string, Station>();
+  const first = codexLogin("acct-personal", "user-1", "lin@example.com");
+  const second = codexLogin("acct-team", "user-1", "lin@example.com");
+  const a = station(cloud, A, () => all, [CODEX_OWN("cx")]);
+  const b = station(cloud, B, () => all);
+  all.set(A, a).set(B, b);
+  signedIn(a, "cx", first);
+  assert.equal((await a.sharing.moveProfile("cx", B, "en")).id, "cx");
+  // (signed in again here under the same id, to the other workspace)
+  await a.config.updateSoon((raw) => { raw.profiles = [...raw.profiles, CODEX_OWN("cx")]; });
+  signedIn(a, "cx", second);
+  const again = await a.sharing.moveProfile("cx", B, "en");
+  assert.equal(again.id, "cx-2", "a second account there, not the first answered again");
+  assert.equal(readFileSync(join(b.data, "homes", "cx", "auth.json"), "utf8"), first);
+  assert.equal(readFileSync(join(b.data, "homes", "cx-2", "auth.json"), "utf8"), second);
+  assert.equal(ownCodex(a).length, 0);
+});
+
+/// Station `s`'s hand-overs to another answered there but lost on the way back, `times` of them.
+const answersLost = (s: Station, times: number) => {
+  const deps = (s.sharing as any).deps;
+  const ask = deps.ask;
+  deps.ask = async (to: string, ws: string | null, request: any) => {
+    const answer = await ask(to, ws, request);
+    if (request?.method === "share.take" && times-- > 0) throw new Error("the answer was lost on the way");
+    return answer;
+  };
+};
+
+test("a hand-over asked again after its answer was lost is refused where its login there was signed in again since: the one it came from keeps its own", async () => {
+  const cloud = new FakeCloud();
+  const all = new Map<string, Station>();
+  const personal = codexLogin("acct-personal", "user-1", "lin@example.com");
+  const team = codexLogin("acct-team", "user-1", "lin@example.com");
+  const a = station(cloud, A, () => all, [CODEX_OWN("cx")]);
+  const b = station(cloud, B, () => all);
+  all.set(A, a).set(B, b);
+  signedIn(a, "cx", personal);
+  answersLost(a, 1);
+  await assert.rejects(a.sharing.moveProfile("cx", B, "en"), /lost/);
+  assert.equal(ownCodex(a).length, 1, "kept here while no answer came");
+  // (signed in there to the team since)
+  signedIn(b, "cx", team);
+  await assert.rejects(a.sharing.moveProfile("cx", B, "en"), /changed since it took it/);
+  assert.equal(ownCodex(a).length, 1, "still here");
+  assert.equal(readFileSync(join(a.data, "homes", "cx", "auth.json"), "utf8"), personal, "its login whole");
+  assert.equal(readFileSync(join(b.data, "homes", "cx", "auth.json"), "utf8"), team, "nothing there written over");
+});
+
+test("a hand-over asked again after its answer was lost, its login gone from there, is written again and taken", async () => {
+  const cloud = new FakeCloud();
+  const all = new Map<string, Station>();
+  const personal = codexLogin("acct-personal", "user-1", "lin@example.com");
+  const a = station(cloud, A, () => all, [CODEX_OWN("cx")]);
+  const b = station(cloud, B, () => all);
+  all.set(A, a).set(B, b);
+  signedIn(a, "cx", personal);
+  answersLost(a, 1);
+  await assert.rejects(a.sharing.moveProfile("cx", B, "en"), /lost/);
+  rmSync(join(b.data, "homes", "cx", "auth.json"));
+  assert.equal((await a.sharing.moveProfile("cx", B, "en")).id, "cx");
+  assert.equal(readFileSync(join(b.data, "homes", "cx", "auth.json"), "utf8"), personal);
+  assert.deepEqual(ownCodex(b).map((p: any) => p.id), ["cx"], "no second one");
+  assert.equal(ownCodex(a).length, 0);
 });

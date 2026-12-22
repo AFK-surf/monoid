@@ -155,10 +155,21 @@ struct GivenPeer {
     binding: Binding,
     address: EndpointAddr,
 }
+/// A scope's underlay or bootstrap endpoint, as the main endpoint is built (iroh_ops.rs `bind`): home on every relay
+/// of its own, so net_report has no home to choose and runs neither its HTTPS `/ping` probes (three a relay) nor its
+/// captive-portal check, and no portmapper. A scope's relays take no QAD (`scope_relay`), so those probes were the
+/// only way such an endpoint found a home: each bind and network change dialled every relay three times over
+/// (hundreds of short TCP connections, thousands in TIME_WAIT on Windows) and asked the gateway over UPnP.
+fn scope_endpoint_builder() -> iroh::endpoint::Builder {
+    mesh_transport::pq_endpoint_builder()
+        .home_on_every_relay()
+        .net_report_config(iroh::NetReportConfig::minimal())
+        .portmapper_config(iroh::endpoint::PortmapperConfig::Disabled)
+}
 /// A scope endpoint's config of `relay`: the root endpoint's relay token on it, handed on to `own` where that is not the
 /// root's key (a neighbor key, `neighbor_secret`), as still.fail's relays admit only the endpoint a token names.
 pub(crate) fn scope_relay(relay: &RelayUrl, root: &SecretKey, own: &SecretKey, token: Option<&str>) -> RelayConfig {
-    let config = RelayConfig::from(relay.clone());
+    let config = RelayConfig::new(relay.clone(), None);
     match token {
         Some(token) if own.public() == root.public() => config.with_auth_token(token),
         Some(token) => config.with_auth_token(iroh_relay::delegate::delegate(root, token, own.public())),
@@ -419,7 +430,7 @@ impl Scopes {
         Self::hit_hook(&self.test_bind_hook).await;
         let endpoint = tokio::time::timeout(
             SCOPE_BIND_TIMEOUT,
-            mesh_transport::pq_endpoint_builder()
+            scope_endpoint_builder()
                 .relay_mode(relay_mode)
                 .secret_key(own)
                 .alpns(vec![ALPN.to_vec()])
@@ -537,7 +548,7 @@ impl Scopes {
             let (relay_mode, mut token_used) = self.relay_mode_with_token(root.secret_key(), root.secret_key(), &relays);
             let ep = tokio::time::timeout(
                 SCOPE_BIND_TIMEOUT,
-                mesh_transport::pq_endpoint_builder()
+                scope_endpoint_builder()
                     .secret_key(root.secret_key().clone())
                     .relay_allowlist(relays.clone())
                     .relay_mode(relay_mode)
@@ -754,6 +765,28 @@ async fn bootstrap_loop(scopes:WeakScopes,scope:Scope,version:u64,root:Endpoint,
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn scope_relay_disables_qad_and_delegates_auth_token() {
+        let relay: RelayUrl = "https://relay.example.test/".parse().unwrap();
+        let root = SecretKey::from([61; 32]);
+        let own = SecretKey::from([62; 32]);
+
+        let bare = scope_relay(&relay, &root, &own, None);
+        assert!(bare.quic.is_none());
+        assert_eq!(bare.auth_token, None);
+
+        let same = scope_relay(&relay, &root, &root, Some("h.p.s"));
+        assert!(same.quic.is_none());
+        assert_eq!(same.auth_token.as_deref(), Some("h.p.s"));
+
+        let delegated = scope_relay(&relay, &root, &own, Some("h.p.s"));
+        assert!(delegated.quic.is_none());
+        let handed = delegated.auth_token.unwrap();
+        let (token, signature) = iroh_relay::delegate::split(&handed).unwrap();
+        assert_eq!(token, "h.p.s");
+        assert!(root.public().verify(&iroh_relay::delegate::message(own.public(), token), &signature).is_ok());
+    }
+
     #[test]
     fn javascript_credential_expiry_preserves_safe_integer_milliseconds() {
         let value=Value::from(1_794_930_000_000.0);

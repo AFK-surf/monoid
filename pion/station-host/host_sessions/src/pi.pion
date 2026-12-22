@@ -2,7 +2,6 @@ import "base_codec"
 import "host_runtime"
 import "js_json"
 import "parse_pi"
-import "pieces"
 import "proc"
 import "station_drivers"
 import "station_sys"
@@ -152,9 +151,21 @@ fn pi_exchange_on(
       BridgeRead::BridgeStderr(eb) => stderr_tail.push(eb)
       BridgeRead::BridgeLines(lines, taken) => {
         for i in 0..<lines.length() {
-          let raw = lines[i]
-          if raw.length() > BRIDGE_MAX_FRAME_BYTES {
-            return Err("oversized Pi frame")
+          let raw = match lines[i] {
+            Whole(b) => b
+            Skipped(_,head,_) => {
+              let h = rpc_head(head)
+              let kind = field(h,"type")
+              let command = field(h,"command")
+              if !p.opened && kind == "response" && command == "get_state" { return Err("other: oversized Pi reply") }
+              match pi_dialog_cancel_frame(h) { Some(reply) => (p.io.write)(reply)?; None => () }
+              let rejected = kind == "response" && command == "prompt" && prop(h,"success") is Bool(false)
+              if p.opened && (kind == "agent_settled" || rejected) {
+                p.ended_at(lines,i,taken)
+                return Err("other: oversized Pi reply")
+              }
+              continue
+            }
           }
           let line = raw.to_string()
           if !p.opened {
@@ -200,9 +211,6 @@ fn pi_exchange_on(
           }
         }
         (p.io.consumed)(taken)
-        if p.parts.size > BRIDGE_MAX_FRAME_BYTES {
-          return Err("oversized Pi frame")
-        }
       }
       BridgeRead::BridgeGone => {
         let _ = bridge_emit_events(input, session.cut_short(), redact)

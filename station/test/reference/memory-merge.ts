@@ -526,6 +526,10 @@ export function compactProjectsJsonl(text: string): string {
     hasRefsAt: boolean;
     noteClearedAt?: number;
     refsClearedAt?: number;
+    icon: string;
+    iconAt: number;
+    hasIconAt: boolean;
+    iconClearedAt?: number;
   }[] = [];
   const extra: string[] = [];
   // Pass 1: parse lines and collect max deletion watermarks.
@@ -556,6 +560,11 @@ export function compactProjectsJsonl(text: string): string {
         const noteClearedAt = typeof obj.noteClearedAt === "number" && Number.isFinite(obj.noteClearedAt) ? obj.noteClearedAt : undefined;
         const refsClearedAt = typeof obj.refsClearedAt === "number" && Number.isFinite(obj.refsClearedAt) ? obj.refsClearedAt : undefined;
         const note = typeof obj.note === "string" ? obj.note : "";
+        const hasOwnIconAt = typeof obj.iconAt === "number" && Number.isFinite(obj.iconAt);
+        const iconAt = hasOwnIconAt ? obj.iconAt : at;
+        const hasIconAt = hasOwnIconAt || hasAt;
+        const icon = typeof obj.icon === "string" ? obj.icon : "";
+        const iconClearedAt = typeof obj.iconClearedAt === "number" && Number.isFinite(obj.iconClearedAt) ? obj.iconClearedAt : undefined;
         const rawRefAts = obj.refAts && typeof obj.refAts === "object" && !Array.isArray(obj.refAts)
           ? (obj.refAts as Record<string, unknown>)
           : null;
@@ -573,7 +582,7 @@ export function compactProjectsJsonl(text: string): string {
             }
           }
         }
-        parsedLive.push({ name: obj.name, at, hasAt, note, noteAt, hasNoteAt, refsWithAt, hasRefsAt, noteClearedAt, refsClearedAt });
+        parsedLive.push({ name: obj.name, at, hasAt, note, noteAt, hasNoteAt, refsWithAt, hasRefsAt, noteClearedAt, refsClearedAt, icon, iconAt, hasIconAt, iconClearedAt });
         continue;
       }
     } catch {}
@@ -583,6 +592,7 @@ export function compactProjectsJsonl(text: string): string {
   const surviving: typeof parsedLive = [];
   const maxNoteCleared = new Map<string, number>();
   const maxRefsCleared = new Map<string, number>();
+  const maxIconCleared = new Map<string, number>();
   for (const item of parsedLive) {
     const delAt = maxDel.get(item.name);
     if (delAt !== undefined && item.at <= delAt) continue;
@@ -595,9 +605,13 @@ export function compactProjectsJsonl(text: string): string {
       const prev = maxRefsCleared.get(item.name);
       if (prev === undefined || item.refsClearedAt > prev) maxRefsCleared.set(item.name, item.refsClearedAt);
     }
+    if (item.iconClearedAt !== undefined) {
+      const prev = maxIconCleared.get(item.name);
+      if (prev === undefined || item.iconClearedAt > prev) maxIconCleared.set(item.name, item.iconClearedAt);
+    }
   }
   // Pass 2: filter cleared fields by max(clear watermark, project deletion watermark) & per-ref `refAts`, and merge associatively.
-  const byName = new Map<string, { at: number; hasAt: boolean; note: string; noteAt: number; hasNoteAt: boolean; refAts: Map<string, number>; hasRefsAt: boolean }>();
+  const byName = new Map<string, { at: number; hasAt: boolean; note: string; noteAt: number; hasNoteAt: boolean; refAts: Map<string, number>; hasRefsAt: boolean; icon: string; iconAt: number; hasIconAt: boolean }>();
   for (const item of surviving) {
     const delCut = maxDel.get(item.name);
     const nc = maxNoteCleared.get(item.name);
@@ -608,6 +622,12 @@ export function compactProjectsJsonl(text: string): string {
     const note = keepNote ? item.note : "";
     const noteAt = keepNote ? item.noteAt : -1;
     const hasNoteAt = keepNote && item.hasNoteAt;
+    const ic = maxIconCleared.get(item.name);
+    const iconCut = ic !== undefined && delCut !== undefined ? Math.max(ic, delCut) : (ic ?? delCut);
+    const keepIcon = item.icon !== "" && (iconCut === undefined || item.iconAt > iconCut);
+    const icon = keepIcon ? item.icon : "";
+    const iconAt = keepIcon ? item.iconAt : -1;
+    const hasIconAt = keepIcon && item.hasIconAt;
     const rowRefAts = new Map<string, number>();
     let rowHasRefsAt = false;
     for (const [r, rAt] of item.refsWithAt) {
@@ -618,7 +638,7 @@ export function compactProjectsJsonl(text: string): string {
     }
     const prev = byName.get(item.name);
     if (!prev) {
-      byName.set(item.name, { at: item.at, hasAt: item.hasAt, note, noteAt, hasNoteAt, refAts: rowRefAts, hasRefsAt: rowHasRefsAt });
+      byName.set(item.name, { at: item.at, hasAt: item.hasAt, note, noteAt, hasNoteAt, refAts: rowRefAts, hasRefsAt: rowHasRefsAt, icon, iconAt, hasIconAt });
     } else {
       let mergedNote = prev.note;
       let mergedNoteAt = prev.noteAt;
@@ -635,6 +655,14 @@ export function compactProjectsJsonl(text: string): string {
         mergedNoteAt = noteAt;
         mergedHasNoteAt = hasNoteAt;
       }
+      let mergedIcon = prev.icon;
+      let mergedIconAt = prev.iconAt;
+      let mergedHasIconAt = prev.hasIconAt;
+      if (icon !== "" && (prev.icon === "" || (iconAt !== prev.iconAt ? iconAt > prev.iconAt : icon > prev.icon))) {
+        mergedIcon = icon;
+        mergedIconAt = iconAt;
+        mergedHasIconAt = hasIconAt;
+      }
       for (const [r, rAt] of rowRefAts) {
         const oldRa = prev.refAts.get(r);
         if (oldRa === undefined || rAt > oldRa) prev.refAts.set(r, rAt);
@@ -647,6 +675,9 @@ export function compactProjectsJsonl(text: string): string {
         hasNoteAt: mergedHasNoteAt,
         refAts: prev.refAts,
         hasRefsAt: rowHasRefsAt || prev.hasRefsAt,
+        icon: mergedIcon,
+        iconAt: mergedIconAt,
+        hasIconAt: mergedHasIconAt,
       });
     }
   }
@@ -681,12 +712,18 @@ export function compactProjectsJsonl(text: string): string {
           rec.refAts = orderedAts;
         }
       }
+      if (e.icon !== "") {
+        rec.icon = e.icon;
+        if (e.hasIconAt) rec.iconAt = e.iconAt;
+      }
       if (e.hasAt) rec.updatedAt = e.at;
       if (delAt !== undefined) rec.deletedAt = delAt;
       const nc = maxNoteCleared.get(name);
       if (nc !== undefined) rec.noteClearedAt = nc;
       const rc = maxRefsCleared.get(name);
       if (rc !== undefined) rec.refsClearedAt = rc;
+      const icx = maxIconCleared.get(name);
+      if (icx !== undefined) rec.iconClearedAt = icx;
       out.push(JSON.stringify(rec));
     } else if (delAt !== undefined) {
       out.push(JSON.stringify({ name, deleted: true, updatedAt: delAt }));
@@ -799,7 +836,10 @@ export async function readMemory(dir: string): Promise<{ files: Map<string, { by
         else if (e.isFile()) {
           const full = join(dir, "skills", skill.name, sub);
           const st = await lstat(full);
-          if (own(st.mode)) continue;
+          if (own(st.mode)) {
+            held.add(prefix + sub);
+            continue;
+          }
           bytes += st.size;
           if (st.size > FILE_MOST || bytes > SKILL_MOST || found.size >= SKILL_FILES) over = true;
           else found.set(prefix + sub, { bytes: await readFile(full), mode: modeOf(st.mode), mtime: Math.round(st.mtimeMs) });
