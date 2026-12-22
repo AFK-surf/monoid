@@ -573,6 +573,14 @@ test "filter_panel_radio_row: none chosen while now is none of its keys, a pick 
 }
 
 ///|
+fn fp_row_has_icon(rect : (Double, Double, Double, Double), icon : String) -> Bool {
+  let tree = collections::opt_unwrap(ui::view_tree())
+  collections::arr_iter(tree.drawn()).any(fn(d) {
+    tree.drawn_name(d.id) == icon && d.y >= rect.1 && d.y < rect.1 + rect.3 && d.alpha > 0.5
+  })
+}
+
+///|
 test "chats_view_panel exposes organize entry for writable chat list and cancels when asking" {
   sf::set_words(sfbase::fill)
   sfbase::projects_reset()
@@ -594,19 +602,44 @@ test "chats_view_panel exposes organize entry for writable chat list and cancels
   t.click(.Button, label="open-org-filter")
   t.run_for(ui::move_most_ms)
   if !(t.audit() == []) { panic("filter panel with organize entry audit: " + t.audit().join("; ")) }
-  if t.query(.Button, label=sf::t("web-main.folders.organize")) is Option::None { panic("expected organize button in filter menu") }
+  let org_btn = match t.query(.Button, label=sf::t("web-main.folders.organize")) {
+    Some(b) => b
+    Option::None => panic("expected organize button in filter menu")
+  }
+  if fp_row_has_icon(org_btn.rect, "/icon/chevron-right/") { panic("organize action row must not draw trailing chevron") }
+  if !fp_row_has_icon(org_btn.rect, "/icon/sparks/") { panic("organize action row must draw sparks icon") }
   t.click(.Button, label=sf::t("web-main.folders.organize"))
   t.run_for(ui::move_most_ms)
   if filter_menu_open() { panic("expected filter menu closed after clicking organize") }
   if !(calls == ["folders.organizePlan"]) { panic("expected folders.organizePlan call") }
   if !(organize_shown("ws1") && og().stage.untracked() is .Asking) { panic("expected organize stage Asking") }
-  // Reopening while Asking switches the row to Cancel and cancels on press.
+  // Reopening while Asking switches the row to Cancel with a close icon (no chevron) and cancels on press.
   t.click(.Button, label="open-org-filter")
   t.run_for(ui::move_most_ms)
-  if t.query(.Button, label=sf::t("web-main.folders.cancel")) is Option::None { panic("expected cancel button while Asking") }
+  let cancel_btn = match t.query(.Button, label=sf::t("web-main.folders.cancel")) {
+    Some(b) => b
+    Option::None => panic("expected cancel button while Asking")
+  }
+  if fp_row_has_icon(cancel_btn.rect, "/icon/chevron-right/") { panic("cancel action row must not draw trailing chevron") }
+  if !fp_row_has_icon(cancel_btn.rect, "/icon/close/") { panic("cancel action row must draw close icon while Asking") }
   t.click(.Button, label=sf::t("web-main.folders.cancel"))
   t.run_for(ui::move_most_ms)
   if organize_shown("ws1") { panic("expected organize cancelled") }
+  // While Applying, the organize row hides cleanly.
+  t.click(.Button, label="open-org-filter")
+  t.run_for(ui::move_most_ms)
+  t.click(.Button, label=sf::t("web-main.folders.organize"))
+  t.run_for(ui::move_most_ms)
+  og().stage.set(.Applying)
+  t.click(.Button, label="open-org-filter")
+  t.run_for(ui::move_most_ms)
+  if !(t.audit() == []) { panic("filter panel while Applying audit: " + t.audit().join("; ")) }
+  if t.query(.Button, label=sf::t("web-main.folders.organize")) is Some(_) || t.query(.Button, label=sf::t("web-main.folders.cancel")) is Some(_) {
+    panic("expected organize row hidden while Applying")
+  }
+  t.key(ui::key_escape)
+  t.run_for(ui::move_most_ms)
+  organize_reset()
   // Read-only, board, and archive modes omit the organize entry.
   let ro = sfbase::Source::{ ..src, read_only: true }
   let t2 = ui::Tester::new(fn(_) { }, tree=fp_tree(fn(root) {
@@ -631,4 +664,75 @@ test "chats_view_panel exposes organize entry for writable chat list and cancels
   organize_reset()
   sidebar_reset()
   sfbase::projects_reset()
+}
+
+///|
+test "arc_filter_list exposes organize entry, cancels when asking, and hides while applying" {
+  sf::set_words(sfbase::fill)
+  sfbase::projects_reset()
+  sidebar_reset()
+  organize_reset()
+  let cleanup = fn() {
+    ui::set_pointing(None)
+    sf::set_comma_look(false)
+    organize_reset()
+    sidebar_reset()
+    sfbase::projects_reset()
+  }
+  let base = fp_source()
+  let calls : Array[String] = []
+  let src = sfbase::Source::{ ..base, call: fn(name, _params, _cb) {
+    calls.push(name)
+  } }
+  let t = ui::Tester::new(fn(_) { }, tree=fp_tree(fn(root) {
+    sf::set_comma_look(true)
+    sf::action_box_node(root, fn() { "open-arc-org" }, fn(btn) {
+      filter_menu(.Node(btn), "all", fn(_) { }, src=Some(src), ws="ws1")
+    }, fn(b) {
+      b.width(.Is(Some(44.0))).height(.Is(Some(44.0))) |> ignore
+    }) |> ignore
+  }), w=390.0, h=844.0, pointing=.Finger)
+  t.run_for_exact(ui::move_most_ms)
+  t.click(.Button, label="open-arc-org")
+  t.run_for_exact(ui::move_most_ms)
+  if !(t.audit() == []) { cleanup(); panic("arc_filter_list organize audit: " + t.audit().join("; ")) }
+  let org_btn = match t.query(.Button, label=sf::t("web-main.folders.organize")) {
+    Some(b) => b
+    Option::None => { cleanup(); panic("expected organize button in arc_filter_list") }
+  }
+  if fp_row_has_icon(org_btn.rect, "/icon/chevron-right/") { cleanup(); panic("arc_filter_list organize row must not draw trailing chevron") }
+  if !fp_row_has_icon(org_btn.rect, "/icon/sparks/") { cleanup(); panic("arc_filter_list organize row must draw sparks icon") }
+  t.click(.Button, label=sf::t("web-main.folders.organize"))
+  t.run_for_exact(ui::move_most_ms)
+  if filter_menu_open() { cleanup(); panic("expected arc_filter_list closed after clicking organize") }
+  if !(calls == ["folders.organizePlan"]) { cleanup(); panic("expected folders.organizePlan call from arc_filter_list") }
+  if !(organize_shown("ws1") && og().stage.untracked() is .Asking) { cleanup(); panic("expected organize stage Asking from arc_filter_list") }
+  // Reopening while Asking switches to Cancel with close icon and cancels cleanly.
+  t.click(.Button, label="open-arc-org")
+  t.run_for_exact(ui::move_most_ms)
+  if !(t.audit() == []) { cleanup(); panic("arc_filter_list Asking audit: " + t.audit().join("; ")) }
+  let cancel_btn = match t.query(.Button, label=sf::t("web-main.folders.cancel")) {
+    Some(b) => b
+    Option::None => { cleanup(); panic("expected cancel button in arc_filter_list while Asking") }
+  }
+  if !fp_row_has_icon(cancel_btn.rect, "/icon/close/") { cleanup(); panic("arc_filter_list cancel row must draw close icon while Asking") }
+  t.click(.Button, label=sf::t("web-main.folders.cancel"))
+  t.run_for_exact(ui::move_most_ms)
+  if organize_shown("ws1") { cleanup(); panic("expected organize cancelled from arc_filter_list") }
+  // While Applying, the organize row hides cleanly with zero audit faults.
+  t.click(.Button, label="open-arc-org")
+  t.run_for_exact(ui::move_most_ms)
+  t.click(.Button, label=sf::t("web-main.folders.organize"))
+  t.run_for_exact(ui::move_most_ms)
+  og().stage.set(.Applying)
+  t.click(.Button, label="open-arc-org")
+  t.run_for_exact(ui::move_most_ms)
+  if !(t.audit() == []) { cleanup(); panic("arc_filter_list Applying audit: " + t.audit().join("; ")) }
+  if t.query(.Button, label=sf::t("web-main.folders.organize")) is Some(_) || t.query(.Button, label=sf::t("web-main.folders.cancel")) is Some(_) {
+    cleanup()
+    panic("expected organize row hidden in arc_filter_list while Applying")
+  }
+  t.key(ui::key_escape)
+  t.run_for_exact(ui::move_most_ms)
+  cleanup()
 }
