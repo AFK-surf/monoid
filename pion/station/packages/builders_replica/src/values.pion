@@ -26,6 +26,7 @@ extern "C" fn sfc_is_file(path : Ptr) -> Int
 extern "C" fn sfc_file_stamp(path : Ptr, out_buf : Ptr, cap : Int) -> Int
 extern "C" fn sfc_file_fnv64(path : Ptr, out_hash : Ptr) -> Int
 extern "C" fn sfc_dir_stamp(path : Ptr, out : Ptr) -> Int
+extern "C" fn sfc_lstat_floor(path : Ptr, out : Ptr) -> Int
 extern "C" fn sfc_lstat(path : Ptr, out : Ptr) -> Int
 extern "C" fn sfc_listing(path : Ptr, out_len : Ptr) -> Ptr
 extern "C" fn sfc_listing_stat(path : Ptr, out_len : Ptr) -> Ptr
@@ -1538,48 +1539,45 @@ fn Files::dir_stamp(self : Files, dir : String) -> Option[(Bytes, Int64, Int64)]
   if ok == 1 { Some((buf.slice(0, 56), i64_at(buf, 40), i64_at(buf, 56))) } else { None }
 }
 
-pub fn Files::lstat(self : Files, p : String) -> Option[(String, Double, Int, Double)] {
-  // Straight from the file system where the shell is this process's own (a sweep stats every transcript); the shell
-  // where it is not, where looks are counted, and where the native side cannot say it as the shell does (Windows).
-  if self.looked.is_none() && self.client.is_local() {
-    let out = Bytes::new(24)
-    let kind = sfc_lstat(p.as_cstr(), bytes_data_ptr(out))
-    let _ = p.length()
-    if kind == 0 || kind == -1 {
-      return None
-    }
-    if kind > 0 {
-      let name = if kind == 1 { "file" } else if kind == 2 { "dir" } else if kind == 3 { "link" } else { "other" }
-      return Some((name, f64_at(out, 0), f64_at(out, 8).to_int(), f64_at(out, 16)))
+fn lstat_mtime(v : base_codec::Json, whole : Bool) -> Option[Double] {
+  if whole {
+    match builders_core::json_get_last(v, "mtimeFloorMs") {
+      Some(base_codec::Json::Num(m, _)) => return Some(m)
+      _ => () // Older shells return only mtimeMs.
     }
   }
-  match self.call("fs.lstat", base_codec::json_obj([("path", base_codec::json_str(p))])) {
-    Ok(v) => {
-      match (
-        builders_core::json_get_last(v, "kind"),
-        builders_core::json_get_last(v, "size"),
-        builders_core::json_get_last(v, "mode"),
-        builders_core::json_get_last(v, "mtimeMs"),
-      ) {
-        (
-          Some(base_codec::Json::Str(kind)),
-          Some(base_codec::Json::Num(size, _)),
-          Some(base_codec::Json::Num(mode, _)),
-          Some(base_codec::Json::Num(mtime, _)),
-        ) => Some((kind, size, mode.to_int(), mtime))
-        _ => None
-      }
-    }
+  match builders_core::json_get_last(v, "mtimeMs") {
+    Some(base_codec::Json::Num(m, _)) => Some(if whole { floor_double(m) } else { m })
     _ => None
   }
+}
+
+pub fn Files::lstat(self : Files, p : String) -> Option[(String, Double, Int, Double)] {
+  self.lookup(p, false, false).unwrap_or(None)
+}
+
+pub fn Files::lstat_floor(self : Files, p : String) -> Option[(String, Double, Int, Double)] {
+  self.lookup(p, true, false).unwrap_or(None)
 }
 
 /// `Files::lstat` telling nothing there (`Ok(None)`: no such name, or a parent that is not a directory) from a look that
 /// failed (`Err`), in the one lstat where this process looks itself; elsewhere the look is asked again to tell them.
 pub fn Files::lstat_result(self : Files, p : String) -> Result[Option[(String, Double, Int, Double)], Unit] {
+  self.lookup(p, false, true)
+}
+
+pub fn Files::lstat_result_floor(self : Files, p : String) -> Result[Option[(String, Double, Int, Double)], Unit] {
+  self.lookup(p, true, true)
+}
+
+fn Files::lookup(self : Files, p : String, whole : Bool, verify_missing : Bool) -> Result[Option[(String, Double, Int, Double)], Unit] {
   if self.looked.is_none() && self.client.is_local() {
     let out = Bytes::new(24)
-    let kind = sfc_lstat(p.as_cstr(), bytes_data_ptr(out))
+    let kind = if whole {
+      sfc_lstat_floor(p.as_cstr(), bytes_data_ptr(out))
+    } else {
+      sfc_lstat(p.as_cstr(), bytes_data_ptr(out))
+    }
     let _ = p.length()
     if kind == 0 {
       return Ok(None)
@@ -1590,9 +1588,29 @@ pub fn Files::lstat_result(self : Files, p : String) -> Result[Option[(String, D
       return Ok(Some((name, f64_at(out, 0), f64_at(out, 8).to_int(), f64_at(out, 16))))
     }
   }
-  match self.lstat(p) {
-    Some(st) => Ok(Some(st))
-    None => if c_missing(p, false) { Ok(None) } else { Err(()) }
+  let st = self.shell_lstat(p, whole)
+  if verify_missing && st.is_none() && !c_missing(p, false) { Err(()) } else { Ok(st) }
+}
+
+fn Files::shell_lstat(self : Files, p : String, whole : Bool) -> Option[(String, Double, Int, Double)] {
+  match self.call("fs.lstat", base_codec::json_obj([("path", base_codec::json_str(p))])) {
+    Ok(v) => {
+      match (
+        builders_core::json_get_last(v, "kind"),
+        builders_core::json_get_last(v, "size"),
+        builders_core::json_get_last(v, "mode"),
+        lstat_mtime(v, whole),
+      ) {
+        (
+          Some(base_codec::Json::Str(kind)),
+          Some(base_codec::Json::Num(size, _)),
+          Some(base_codec::Json::Num(mode, _)),
+          Some(mtime),
+        ) => Some((kind, size, mode.to_int(), mtime))
+        _ => None
+      }
+    }
+    _ => None
   }
 }
 
@@ -1647,7 +1665,7 @@ fn Files::listing_here(self : Files, dir : String) -> Option[Option[Array[(Strin
 }
 
 /// A transcript opened to read as the regular file it is (`Files::open_regular`): its descriptor, size, mode and mtime as
-/// `Files::lstat` says them.
+/// `Files::lstat_floor` says them.
 pub struct RegularFile {
   fd : Int
   pub size : Double
@@ -1700,7 +1718,7 @@ pub fn RegularFile::close(self : RegularFile) -> Unit {
   let _ = sfc_close(self.fd)
 }
 
-/// `Files::listing` with each regular file's `Files::lstat` where one native call says them (`sfc_listing_stat`), put in
+/// `Files::listing` with each regular file's `Files::lstat_floor` where one native call says them (`sfc_listing_stat`), put in
 /// `stats` by its joined path as `lstat` says it. Only where this process lists itself; a listing it cannot read that
 /// way (Windows, a name not UTF-8, a listing past INT32_MAX bytes, records that do not fit) is `Files::listing`'s, with no
 /// stat put.

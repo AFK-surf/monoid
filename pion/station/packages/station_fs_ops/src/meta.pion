@@ -67,6 +67,9 @@ pub fn op_lstat(w : World, a : base_codec::Json) -> Result[base_codec::Json, Str
       ("mode", jint(mode_of(m))),
       ("ino", jint(ino)),
       ("mtimeMs", base_codec::json_num(mtime)),
+      // std/fs floors negative times too. For nonnegative times sec * 1000 + nsec / 1000000
+      // equals JS mtimeNs / 1000000n, even when Node's double rounds up.
+      ("mtimeFloorMs", jint(m.mtime_ms)),
       ("ctimeMs", base_codec::json_num(ctime)),
     ]),
   )

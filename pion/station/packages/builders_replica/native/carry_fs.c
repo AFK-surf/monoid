@@ -555,8 +555,38 @@ int32_t sfc_dir_stamp(const char *path, int64_t *out) {
 #endif
 }
 
-int32_t sfc_lstat(const char *path, double *out) {
+#ifndef _WIN32
+// As in std/fs, saturate before conversion. Whole milliseconds through 2^53 are exact.
+static double sfc_mtime_floor_ms(int64_t sec, long nsec) {
+    int64_t part = nsec / 1000000L;
+    if (sec > INT64_MAX / 1000) return (double)INT64_MAX;
+    if (sec < INT64_MIN / 1000) {
+        // The positive fraction can bring the preceding second back into range.
+        if (sec < INT64_MIN / 1000 - 1 || part < 1000 + INT64_MIN % 1000) return (double)INT64_MIN;
+        return (double)((sec + 1) * 1000 + (part - 1000));
+    }
+    int64_t base = sec * 1000;
+    return base > INT64_MAX - part ? (double)INT64_MAX : (double)(base + part);
+}
+
+static void sfc_said(const struct stat *st, double *out, int whole) {
+#ifdef __APPLE__
+    int64_t m_sec = (int64_t)st->st_mtimespec.tv_sec;
+    long m_nsec = st->st_mtimespec.tv_nsec;
+#else
+    int64_t m_sec = (int64_t)st->st_mtim.tv_sec;
+    long m_nsec = st->st_mtim.tv_nsec;
+#endif
+    out[0] = (double)st->st_size;
+    out[1] = (double)(uint32_t)st->st_mode;
+    out[2] = whole ? sfc_mtime_floor_ms(m_sec, m_nsec) : (double)m_sec * 1e3 + (double)m_nsec / 1e6;
+}
+
+#endif
+
+static int32_t sfc_lstat_impl(const char *path, double *out, int whole) {
 #ifdef _WIN32
+    (void)whole;
     (void)path;
     (void)out;
     return -2;
@@ -564,21 +594,20 @@ int32_t sfc_lstat(const char *path, double *out) {
     if (path == NULL || out == NULL) return 0;
     struct stat st;
     if (lstat(path, &st) != 0) return (errno == ENOENT || errno == ENOTDIR) ? 0 : -1;
-#ifdef __APPLE__
-    int64_t m_sec = (int64_t)st.st_mtimespec.tv_sec;
-    long m_nsec = st.st_mtimespec.tv_nsec;
-#else
-    int64_t m_sec = (int64_t)st.st_mtim.tv_sec;
-    long m_nsec = st.st_mtim.tv_nsec;
-#endif
-    out[0] = (double)st.st_size;
-    out[1] = (double)(uint32_t)st.st_mode;
-    out[2] = (double)m_sec * 1e3 + (double)m_nsec / 1e6;
+    sfc_said(&st, out, whole);
     if (S_ISLNK(st.st_mode)) return 3;
     if (S_ISREG(st.st_mode)) return 1;
     if (S_ISDIR(st.st_mode)) return 2;
     return 4;
 #endif
+}
+
+int32_t sfc_lstat(const char *path, double *out) {
+    return sfc_lstat_impl(path, out, 0);
+}
+
+int32_t sfc_lstat_floor(const char *path, double *out) {
+    return sfc_lstat_impl(path, out, 1);
 }
 
 void sfc_free(void *p) {
@@ -695,7 +724,7 @@ typedef struct {
     size_t cap;
 } sfc_recs_t;
 
-// One entry put: its kind, whether its size, mode and mtime follow (`st`, as `sfc_lstat` says them), its name's length
+// One entry put: its kind, whether its size, mode and mtime follow (`st`, as `sfc_lstat_floor` says them), its name's length
 // (u32 little-endian) and name. 0, or -2 past INT32_MAX bytes in all or out of memory (the caller lists another way).
 static int sfc_recs_put(sfc_recs_t *r, char kind, const double *st, const char *name, size_t nlen) {
     size_t rec = 2 + (st != NULL ? 24 : 0) + 4 + nlen;
@@ -721,20 +750,6 @@ static int sfc_recs_put(sfc_recs_t *r, char kind, const double *st, const char *
     return 0;
 }
 
-// `st` said as `sfc_lstat` says it (size, whole mode, mtime in ms).
-static void sfc_said(const struct stat *st, double *out) {
-#ifdef __APPLE__
-    int64_t m_sec = (int64_t)st->st_mtimespec.tv_sec;
-    long m_nsec = st->st_mtimespec.tv_nsec;
-#else
-    int64_t m_sec = (int64_t)st->st_mtim.tv_sec;
-    long m_nsec = st->st_mtim.tv_nsec;
-#endif
-    out[0] = (double)st->st_size;
-    out[1] = (double)(uint32_t)st->st_mode;
-    out[2] = (double)m_sec * 1e3 + (double)m_nsec / 1e6;
-}
-
 static int sfc_dot(const char *name, size_t nlen) {
     return (nlen == 1 && name[0] == '.') || (nlen == 2 && name[0] == '.' && name[1] == '.');
 }
@@ -746,7 +761,7 @@ static int sfc_put_looked(sfc_recs_t *r, int dfd, char kind, const char *name, s
     if (fstatat(dfd, name, &st, AT_SYMLINK_NOFOLLOW) == 0) {
         if (S_ISREG(st.st_mode)) {
             double said[3];
-            sfc_said(&st, said);
+            sfc_said(&st, said, 1);
             return sfc_recs_put(r, 'f', said, name, nlen);
         }
         kind = S_ISLNK(st.st_mode) ? 'l' : S_ISDIR(st.st_mode) ? 'd' : 'o';
@@ -894,7 +909,7 @@ static int sfc_list_bulk(int fd, sfc_recs_t *r) {
                     double said[3];
                     said[0] = (double)size;
                     said[1] = (double)(uint32_t)(S_IFREG | (access & 07777));
-                    said[2] = (double)(int64_t)mtime.tv_sec * 1e3 + (double)mtime.tv_nsec / 1e6;
+                    said[2] = sfc_mtime_floor_ms((int64_t)mtime.tv_sec, mtime.tv_nsec);
                     rc = sfc_recs_put(r, 'f', said, name, nlen);
                 } else {
                     rc = sfc_put_looked(r, fd, 'f', name, nlen);
@@ -979,7 +994,7 @@ int32_t sfc_open_read_reg(const char *path, double *out) {
         close(fd);
         return -1;
     }
-    sfc_said(&st, out);
+    sfc_said(&st, out, 1);
     return (int32_t)fd;
 #endif
 }
