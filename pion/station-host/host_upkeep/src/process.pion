@@ -74,11 +74,13 @@ pub fn run_output(w : World, token : host_runtime::CancelToken, args : Array[Str
   command(w, token, args, timeout)
 }
 
-// How long a killed tree is waited on: one stuck in the kernel, or left unreaped, is let be after it.
+// How long a killed tree is waited on. One still there after it is stuck in the kernel or left unreaped: killed, it runs
+// no more code of its own, so what runs next is let go on rather than held back or refused.
 let END_TREE_MS : Int64 = 2000L
 
 // A command ended with all it started. Its own exit says nothing of its children, killed with it but maybe still going:
-// its group is waited for until none is left, so what runs next never meets them. (Windows has no groups: an error, at once)
+// its group is waited for until none is left (END_TREE_MS at most), so what runs next does not meet them. (Windows has no
+// groups: an error, at once)
 fn end_tree(w : World, child : proc::Child) -> Unit {
   let group = proc::child_pid(child)
   let _ = proc::child_kill_tree(w, child)
