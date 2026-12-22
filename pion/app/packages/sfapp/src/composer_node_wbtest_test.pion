@@ -519,3 +519,71 @@ test "send after handover: a new thread in the open page must not be paired with
     panic("send must use the original station and session together")
   }
 }
+
+///|
+/// How tall the composer's glass is drawn (the widest that holds send).
+fn cn_box_tall(t : ui::Tester) -> Double {
+  let send = collections::opt_unwrap(t.query(.Button, label=sf::t("web-main.composer.send"))).rect
+  let (x, y) = (send.0 + send.2 / 2.0, send.1 + send.3 / 2.0)
+  let mut wide = 0.0
+  let mut tall = 0.0
+  for g in t.drawn_glass() {
+    if g.0 <= x && x <= g.0 + g.2 && g.1 <= y && y <= g.1 + g.3 && g.2 > wide {
+      wide = g.2
+      tall = g.3
+    }
+  }
+  tall
+}
+
+///|
+test "made as nodes: opened and let go whole though their first frame comes late, or reaches the screen late" {
+  let t = fake_core([], platform=0)
+  t.set_window_hz(0, 60.0)
+  t.run_for(ui::move_most_ms)
+  let near = fn(what : String, tall : Double, want : Double) {
+    if (tall - want).abs() > 1.0 {
+      panic("\{what}: \{dmath::format_double_shortest(tall)} tall, not \{dmath::format_double_shortest(want)}")
+    }
+  }
+  let open = cn_box_tall(t)
+  t.ctx().blur()
+  t.run_for(sfpages::let_go_ms + sfpages::composer_shape_ms * 2.0)
+  let shut = cn_box_tall(t)
+  if !(open - shut > 30.0) { panic("opened \{dmath::format_double_shortest(open)}, let go \{dmath::format_double_shortest(shut)}") }
+  // (as a press puts the cursor in it, no frame drawn after)
+  let field = collections::opt_unwrap(collections::ordered_map_get_mapkey(sfbase::writings, "ws1/st1:s-c1")).field
+  let press = fn() { collections::opt_unwrap(ui::view_tree()).event(t.time(), fn() { field.focus() }) }
+  for stall in [50.0, 200.0, 400.0] {
+    // (opened: the machine busy from the press till `stall` later)
+    press()
+    // (that frame itself 80 ms late to the screen, as the next is told: said before it, as what hears it runs ahead of
+    // the next one's own clock)
+    t.frame_late(80.0)
+    t.frame_at(t.time() + stall)
+    near("opened, its first frame \{stall.to_string()} ms on", cn_box_tall(t), shut)
+    let at = t.time()
+    t.frame_at(at + 80.0)
+    near("opened, its first frame late to the screen", cn_box_tall(t), shut)
+    t.frame_late(0.0)
+    t.frame_at(at + 80.0 + sfpages::composer_shape_ms / 4.0)
+    let quarter = cn_box_tall(t)
+    if !(quarter > shut + 10.0 && quarter < open - 2.0) { panic("a quarter on: \{dmath::format_double_shortest(quarter)} tall") }
+    t.frame_at(at + 80.0 + sfpages::composer_shape_ms)
+    near("opened", cn_box_tall(t), open)
+    t.run_for(ui::move_most_ms)
+    // (let go: its moment come due in a frame `stall` late)
+    t.ctx().blur()
+    t.frame_at(t.time() + sfpages::let_go_ms + stall)
+    near("let go, its frame \{stall.to_string()} ms late", cn_box_tall(t), open)
+    t.run_for(sfpages::composer_shape_ms * 2.0)
+    near("let go", cn_box_tall(t), shut)
+  }
+  // (turned back before a frame drew any of it: where it stood)
+  press()
+  t.ctx().blur()
+  t.frame()
+  near("opened and let go unseen", cn_box_tall(t), shut)
+  t.run_for(sfpages::let_go_ms + sfpages::composer_shape_ms * 2.0)
+  near("opened and let go", cn_box_tall(t), shut)
+}
