@@ -162,10 +162,6 @@ fn row_cache_get_account_doc_with_gen(db : sql::Sql, name : String) -> Option[(I
   row_cache_get_opt_str_with_gen(db, CACHE_ACCOUNT_DOC, "account_doc", name)
 }
 
-fn row_cache_get_account_doc(db : sql::Sql, name : String) -> Option[Option[String]] {
-  row_cache_get_opt_str(db, CACHE_ACCOUNT_DOC, "account_doc", name)
-}
-
 fn row_cache_put_account_doc_read(db : sql::Sql, read_gen : Int64, name : String, doc : Option[String]) -> Unit {
   row_cache_put_opt_str_read(db, CACHE_ACCOUNT_DOC, "account_doc", read_gen, name, doc)
 }

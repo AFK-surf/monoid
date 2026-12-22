@@ -412,3 +412,49 @@ test "focus_autodial_cache: lock_workspace_view and trust_mode_of reuse workspac
   fa_must(core.lock_workspace_view(ws).is_some(), "subsequent lock_workspace_view hits updated cache")
   fa_must(core.station_searches.workspace_parses == p1 + 1L, "subsequent lock_workspace_view does not reparse")
 }
+
+test "focus_autodial_cache: closed db bypasses workspace cache in normal and workspace_docs_while scopes" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let ws = fa_ws_id(3)
+  let sid = fa_hex_id(0)
+  let st = ws + "/" + sid
+  let core = fa_core(rt, s, "fa-closed-ws-guard", ws)
+  let doc = base_codec::json_stringify(base_codec::json_obj([
+    ("id", base_codec::json_str(ws)),
+    ("role", base_codec::json_str("owner")),
+    ("rev", base_codec::json_int(1)),
+    ("stations", base_codec::json_arr([
+      base_codec::json_obj([("id", base_codec::json_str(sid)), ("online", base_codec::json_bool(false))]),
+    ])),
+  ]))
+  let _ = store::upsert_workspace(core.db, ws, doc)
+
+  // Warm the workspace cache and confirm positive controls before close.
+  fa_must(workspace_db_trusted(core.db), "open verified writable db is trusted")
+  fa_must(core.workspace_doc(ws) is sql::SqlResult::Ok(Some(_)), "warm workspace_doc returns Ok(Some)")
+  fa_must(core.lock_workspace_view(ws).is_some(), "warm lock_workspace_view returns Some")
+  fa_must(core.station_cloud_says_offline(st), "warm station_cloud_says_offline returns true")
+
+  // Close inside workspace_docs_while so workspace_docs_held > 0 and entry did not mark gen unread.
+  core.workspace_docs_while(fn() -> Unit {
+    fa_must(core.workspace_doc(ws) is sql::SqlResult::Ok(Some(_)), "held warm workspace_doc returns Ok(Some)")
+    core.db.close()
+    fa_must(!workspace_db_trusted(core.db), "closed db is not trusted")
+    fa_must(core.workspace_doc(ws) is sql::SqlResult::Err(_), "closed db workspace_doc returns Err inside held scope")
+    fa_must(core.lock_workspace_view(ws).is_none(), "closed db lock_workspace_view returns None inside held scope")
+    fa_must(!core.station_cloud_says_offline(st), "closed db station_cloud_says_offline returns false inside held scope")
+  })
+
+  // Normal context after close.
+  fa_must(core.workspace_doc(ws) is sql::SqlResult::Err(_), "closed db workspace_doc returns Err in normal context")
+  fa_must(core.lock_workspace_view(ws).is_none(), "closed db lock_workspace_view returns None in normal context")
+  fa_must(!core.station_cloud_says_offline(st), "closed db station_cloud_says_offline returns false in normal context")
+
+  // Re-entering workspace_docs_while after close.
+  core.workspace_docs_while(fn() -> Unit {
+    fa_must(core.workspace_doc(ws) is sql::SqlResult::Err(_), "closed db workspace_doc returns Err on re-entry to held scope")
+    fa_must(core.lock_workspace_view(ws).is_none(), "closed db lock_workspace_view returns None on re-entry to held scope")
+    fa_must(!core.station_cloud_says_offline(st), "closed db station_cloud_says_offline returns false on re-entry to held scope")
+  })
+}
