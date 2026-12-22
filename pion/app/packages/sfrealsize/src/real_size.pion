@@ -140,15 +140,25 @@ fn asked_so(asked : collections::OrderedMap[String, codec::Json], kept : collect
 pub fn real_size_value(name : String, params : collections::OrderedMap[String, codec::Json], naming_too? : Array[String]) -> Option[codec::Json] {
   let naming_too = match naming_too { Some(v) => v, None => [] }
 
+  real_size_match(name, params, naming_too).1
+}
+
+/// Keep the parameters of the recording whose first frame and subsequent changes go together.
+fn real_size_match(name : String, params : collections::OrderedMap[String, codec::Json], naming_too : Array[String]) -> (collections::OrderedMap[String, codec::Json], Option[codec::Json]) {
   let asked = params.copy()
   asked.set("topic", codec::Json::String(name))
   for kept in values().get(name).unwrap_or([]) {
     if asked_so(asked, kept.0, naming_too=naming_too) {
-      return Some(kept.1)
+      return (params, Some(kept.1))
     }
   }
+  if name == "chat" && params.contains("openedSummary") {
+    let full = params.copy()
+    full.remove("openedSummary")
+    return real_size_match(name, full, naming_too)
+  }
   // (an account's bounded page and its places, as the core makes them of the account whole and its station's page)
-  match name {
+  let derived = match name {
     "profileDetail" => {
       let asked = params.copy()
       asked.remove("membersAfter") |> ignore
@@ -164,6 +174,7 @@ pub fn real_size_value(name : String, params : collections::OrderedMap[String, c
     }
     _ => Option::None
   }
+  (params, derived)
 }
 
 ///|
@@ -221,6 +232,11 @@ pub fn real_size_changed(name : String, params : collections::OrderedMap[String,
   let asked = params.copy()
   asked.set("topic", codec::Json::String(name))
 
-  collections::arr_map(collections::arr_filter(real_size_changes(), fn(c) { c.0 == name && asked_so(asked, c.1, naming_too=naming_too) }), fn(c) { (c.2, c.3) })
-
+  let changes = collections::arr_map(collections::arr_filter(real_size_changes(), fn(c) { c.0 == name && asked_so(asked, c.1, naming_too=naming_too) }), fn(c) { (c.2, c.3) })
+  if changes.is_empty() && name == "chat" && params.contains("openedSummary") {
+    let full = params.copy()
+    full.remove("openedSummary")
+    return real_size_changed(name, full, naming_too=naming_too)
+  }
+  changes
 }

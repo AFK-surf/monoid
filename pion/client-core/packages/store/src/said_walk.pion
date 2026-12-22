@@ -7,7 +7,7 @@ import "sql"
 
 /// Whether row `s` of `said` has the words and a listed chat (`?4` exact words, `?5` words of an `i`/`k`, `?6`
 /// character groups, `?7` the chat left out), as `search_listed_messages` finds it.
-fn said_match_sql(extra_where : String, exact_count : Int, needs_post : Bool, non_ascii_only : Bool, has_char_groups : Bool) -> String {
+fn said_match_sql(extra_where : String, exact_count : Int, needs_post : Bool, non_ascii_only : Bool, has_char_groups : Bool, include_archived : Bool, after_ms : Option[Int64], before_ms : Option[Int64]) -> String {
   // With one exact word SQLite can extract it once, outside the loop over messages.
   let exact = match exact_count {
     0 => ""
@@ -28,7 +28,10 @@ fn said_match_sql(extra_where : String, exact_count : Int, needs_post : Bool, no
     ""
   }) +
   (if non_ascii_only { " AND length(CAST(s.text AS BLOB)) > length(s.text)" } else { "" }) +
-  " AND EXISTS (SELECT 1 FROM chat AS c WHERE c.station = s.station AND c.archived = 0 AND c.thread = s.thread" +
+  (if after_ms.is_some() { " AND s.at >= ?12" } else { "" }) +
+  (if before_ms.is_some() { " AND s.at < ?13" } else { "" }) +
+  " AND EXISTS (SELECT 1 FROM chat AS c WHERE c.station = s.station" +
+  (if include_archived { "" } else { " AND c.archived = 0" }) + " AND c.thread = s.thread" +
   " AND coalesce(json_extract(c.json, '$.pending'), 0) <> 1 AND " + search_chat_excluded("c", "?7") + extra_where + ")"
 }
 
@@ -83,12 +86,17 @@ let SAID_START : Int64 = 2147483648L
 
 /// A search of what was said walked in parts: where it is, and the best it found so far.
 pub struct SaidWalk {
+  project : Option[String]
   stations : Array[String]
-  exact_j : base_codec::Json
-  ik_j : base_codec::Json
-  groups_j : base_codec::Json
+  include_archived : Bool
+  after_ms : Option[Int64]
+  before_ms : Option[Int64]
+  exact_j : sql::SqlParam
+  ik_j : sql::SqlParam
+  groups_j : sql::SqlParam
   exclude : String
   exclude_led : Bool
+  mine_only : Bool
   post_filter : Option[(String) -> Bool]
   limit : Int
   part_sql : String
@@ -114,14 +122,16 @@ pub struct SaidWalk {
 /// A walk of `stations` for `words` (as `search_listed_messages` takes them), finding the best `limit`. Reads nothing.
 pub fn said_walk(
   stations : Array[String], words : Array[String], exclude : String, limit : Int,
-  exclude_led : Bool = false,
+  exclude_led : Bool = false, project : Option[String] = None,
   post_filter : Option[(String) -> Bool] = None,
   char_groups : Array[Array[String]] = [],
+  include_archived : Bool = false, after_ms : Option[Int64] = None, before_ms : Option[Int64] = None,
+  allow_empty_words : Bool = false, force_post : Bool = false, mine_only~ : Bool = false,
 ) -> SaidWalk {
   let terms = said_terms(words, post_filter.is_some())
   let unique : Array[String] = []
   let seen : Map[String, Bool] = Map::new()
-  if words.length() > 0 && limit > 0 {
+  if (words.length() > 0 || allow_empty_words) && limit > 0 {
     for st in stations {
       if seen.get(st).is_none() {
         seen.set(st, true)
@@ -130,19 +140,22 @@ pub fn said_walk(
     }
   }
   let has_groups = terms.needs_post && terms.unicode_cased && char_groups.length() > 0
-  let extra_where = if exclude_led { " AND json_type(c.json, '$.opener.led') IS NOT 'true'" } else { "" }
-  let match_sql = said_match_sql(extra_where, terms.exact.length(), terms.needs_post, terms.needs_post && terms.unicode_cased, has_groups)
+  let extra_where = (if exclude_led { " AND json_type(c.json, '$.opener.led') IS NOT 'true'" } else { "" }) +
+  (if mine_only { " AND c.mine = 1" } else { "" })
+  let scoped = if project.is_some() { extra_where + " AND coalesce(c.project, '') = ?11" } else { extra_where }
+  let match_sql = said_match_sql(scoped, terms.exact.length(), terms.needs_post, terms.needs_post && terms.unicode_cased, has_groups, include_archived, after_ms, before_ms)
+  let run_post = post_filter.is_some() && (terms.needs_post || force_post)
   SaidWalk::{
-    stations: unique,
+    stations: unique, include_archived, after_ms, before_ms,
     exact_j: search_words_json(terms.exact),
     ik_j: search_words_json(terms.ik),
-    groups_j: if has_groups { search_char_groups_json(char_groups) } else { base_codec::json_str("[]") },
-    exclude, exclude_led,
-    post_filter: if terms.needs_post { post_filter } else { None },
+    groups_j: if has_groups { search_char_groups_json(char_groups) } else { sql::SqlParam::Text("[]") },
+    exclude, exclude_led, mine_only, project,
+    post_filter: if run_post { post_filter } else { None },
     limit,
-    part_sql: sql_said_part_with(match_sql, terms.needs_post, false),
-    recent_sql: sql_said_part_with(match_sql, terms.needs_post, true),
-    earlier_sql: sql_said_part_with(match_sql, terms.needs_post, true, continued=true),
+    part_sql: sql_said_part_with(match_sql, run_post, false),
+    recent_sql: sql_said_part_with(match_sql, run_post, true),
+    earlier_sql: sql_said_part_with(match_sql, run_post, true, continued=true),
     again_sql: sql_said_again_with(match_sql),
     station_at: 0, before_thread: SAID_START, before_seq: 0,
     time_index: None, fallback: false, before_at: None, prefix: [],
@@ -153,8 +166,9 @@ pub fn said_walk(
 /// The same search begun again from its start: nothing found, nothing read.
 pub fn SaidWalk::fresh(self : SaidWalk) -> SaidWalk {
   SaidWalk::{
+    include_archived: self.include_archived, after_ms: self.after_ms, before_ms: self.before_ms,
     stations: self.stations, exact_j: self.exact_j, ik_j: self.ik_j, groups_j: self.groups_j,
-    exclude: self.exclude, exclude_led: self.exclude_led, post_filter: self.post_filter,
+    project: self.project, exclude: self.exclude, exclude_led: self.exclude_led, mine_only: self.mine_only, post_filter: self.post_filter,
     limit: self.limit, part_sql: self.part_sql, recent_sql: self.recent_sql, earlier_sql: self.earlier_sql, again_sql: self.again_sql,
     station_at: 0, before_thread: SAID_START, before_seq: 0,
     time_index: None, fallback: false, before_at: None, prefix: [],
@@ -184,21 +198,33 @@ pub fn SaidWalk::step(self : SaidWalk, db : sql::Sql, rows : Int) -> sql::SqlRes
   let top = self.top
   let floor = if !recent && top.length() >= self.limit {
     match top[top.length() - 1].3 {
-      Some(at) => base_codec::json_int64(at)
-      None => base_codec::json_null()
+      Some(at) => sql::SqlParam::Int64(at)
+      None => sql::SqlParam::Null
     }
   } else {
-    base_codec::json_null()
+    sql::SqlParam::Null
   }
   let params = [
-    base_codec::json_str(station), base_codec::json_int64(self.before_at.unwrap_or(self.before_thread)), base_codec::json_int(self.before_seq),
-    self.exact_j, self.ik_j, self.groups_j, base_codec::json_str(self.exclude), base_codec::json_int(rows), floor,
+    sql::SqlParam::Text(station), sql::SqlParam::Int64(self.before_at.unwrap_or(self.before_thread)), sql::SqlParam::Int(self.before_seq),
+    self.exact_j, self.ik_j, self.groups_j, sql::SqlParam::Text(self.exclude), sql::SqlParam::Int(rows), floor,
   ]
   if self.post_filter.is_none() {
-    params.push(base_codec::json_int(self.limit))
+    params.push(sql::SqlParam::Int(self.limit))
   }
+  match self.project {
+    Some(name) => {
+      if params.length() < 10 { params.push(sql::SqlParam::Null) }
+      params.push(sql::SqlParam::Text(name))
+    }
+    None => ()
+  }
+  self.bind_dates(params)
   let stmt = if !recent { self.part_sql } else if self.before_at.is_some() { self.earlier_sql } else { self.recent_sql }
-  let got = match db.all(stmt, params=params) {
+  // (each row's columns as the walk reads them: its text only where it is looked at again)
+  let filtered = self.post_filter.is_some()
+  let got = match rows_typed(db, stmt, params, fn(r : sql::SqlRow) -> WalkRow {
+    WalkRow::{ n0: r.col_int(0), n0_64: r.col_int64(0), n1: r.col_int(1), at: r.col_opt_int64(2), id: r.col_opt_int64(3), text: if filtered { r.col_text(4) } else { "" } }
+  }) {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     sql::SqlResult::Ok(r) => r
   }
@@ -208,25 +234,25 @@ pub fn SaidWalk::step(self : SaidWalk, db : sql::Sql, rows : Int) -> sql::SqlRes
   let mut next : Option[(Int64, Int)] = None
   let prefix = self.prefix
   for r in got {
-    match sql::col_opt_int64(r, 3) {
+    match r.id {
       None => {
         if recent {
-          match sql::col_opt_int64(r, 2) {
-            Some(at) if sql::col_int(r, 0) == 0 => next = Some((at, sql::col_int(r, 1)))
+          match r.at {
+            Some(at) if r.n0 == 0 => next = Some((at, r.n1))
             _ => self.fallback = true
           }
         } else {
-          next = Some((sql::col_int64(r, 0), sql::col_int(r, 1)))
+          next = Some((r.n0_64, r.n1))
         }
       }
       Some(id) => {
         // (its text only where it is looked at again: else read with those shown as the walk ends)
         let ok = match self.post_filter {
-          Some(f) => f(sql::col_text(r, 4))
+          Some(f) => f(r.text)
           None => true
         }
         if ok {
-          let hit = (station, sql::col_int(r, 0), sql::col_int(r, 1), sql::col_opt_int64(r, 2), "", id)
+          let hit = (station, r.n0, r.n1, r.at, "", id)
           if recent {
             // An edit can move a message back across a page boundary.
             let mut seen = false
@@ -252,12 +278,12 @@ pub fn SaidWalk::step(self : SaidWalk, db : sql::Sql, rows : Int) -> sql::SqlRes
         return sql::SqlResult::Ok(false)
       }
       match next {
-        Some((at, seq)) => {
+        Some((at, seq)) if !(self.after_ms is Some(start) && at < start) => {
           self.before_at = Some(at)
           self.before_seq = seq
           return sql::SqlResult::Ok(false)
         }
-        None => ()
+        _ => ()
       }
     }
     for hit in prefix {
@@ -320,6 +346,16 @@ pub fn SaidWalk::recheck(self : SaidWalk, db : sql::Sql, shown : Array[ListedMes
   self.again(db, keys)
 }
 
+/// A row of a walk's part, as the walk reads it.
+struct WalkRow {
+  n0 : Int
+  n0_64 : Int64
+  n1 : Int
+  at : Option[Int64]
+  id : Option[Int64]
+  text : String
+}
+
 fn SaidWalk::again(
   self : SaidWalk, db : sql::Sql, found : Array[(String, Int, Int, Option[Int64], String, Int64)],
 ) -> sql::SqlResult[Array[ListedMessage]] {
@@ -330,28 +366,37 @@ fn SaidWalk::again(
   for m in found {
     keys.push(base_codec::json_arr([base_codec::json_str(m.0), base_codec::json_int(m.1), base_codec::json_int(m.2)]))
   }
-  let rows = match db.all(self.again_sql, params=[
-    base_codec::json_str(base_codec::json_stringify(base_codec::json_arr(keys))), base_codec::json_null(), base_codec::json_null(),
-    self.exact_j, self.ik_j, self.groups_j, base_codec::json_str(self.exclude),
-  ]) {
+  let params = [
+    sql::SqlParam::Text(base_codec::json_stringify(base_codec::json_arr(keys))), sql::SqlParam::Null, sql::SqlParam::Null,
+    self.exact_j, self.ik_j, self.groups_j, sql::SqlParam::Text(self.exclude),
+  ]
+  match self.project {
+    Some(name) => {
+      for _ in 0..<3 { params.push(sql::SqlParam::Null) }
+      params.push(sql::SqlParam::Text(name))
+    }
+    None => ()
+  }
+  self.bind_dates(params)
+  let rows = match rows_typed(db, self.again_sql, params, fn(r : sql::SqlRow) -> (Int, Option[Int64], Int64, Option[String]) { (r.col_int(0), r.col_opt_int64(1), r.col_int64(2), r.col_opt_text(3)) }) {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     sql::SqlResult::Ok(r) => r
   }
   let now : Array[(String, Int, Int, Option[Int64], String, Int64)] = []
   for r in rows {
-    let idx = sql::col_int(r, 0)
+    let idx = r.0
     if idx < 0 || idx >= found.length() {
       continue
     }
     let m = found[idx]
-    match sql::col_opt_text(r, 3) {
+    match r.3 {
       Some(text) => {
         let ok = match self.post_filter {
           Some(f) => f(text)
           None => true
         }
         if ok {
-          let hit = (m.0, m.1, m.2, sql::col_opt_int64(r, 1), text, sql::col_int64(r, 2))
+          let hit = (m.0, m.1, m.2, r.1, text, r.2)
           let mut i = now.length()
           now.push(hit)
           while i > 0 && candidate_better(hit, now[i - 1]) {
@@ -364,5 +409,17 @@ fn SaidWalk::again(
       None => ()
     }
   }
-  hydrate_listed_matched(db, now, self.exclude, self.exclude_led, self.limit)
+  hydrate_listed_matched(db, now, self.exclude, self.exclude_led, self.limit, include_archived=self.include_archived)
+}
+
+// Both the walk and the recheck reserve ?11 for the optional project.
+fn SaidWalk::bind_dates(self : SaidWalk, params : Array[sql::SqlParam]) -> Unit {
+  if self.after_ms is Some(start) {
+    while params.length() < 11 { params.push(sql::SqlParam::Null) }
+    params.push(sql::SqlParam::Int64(start))
+  }
+  if self.before_ms is Some(end) {
+    while params.length() < 12 { params.push(sql::SqlParam::Null) }
+    params.push(sql::SqlParam::Int64(end))
+  }
 }

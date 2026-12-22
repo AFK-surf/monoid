@@ -362,6 +362,8 @@ struct VaultRecovering {
   lock : vault::LockView
   /// This device's certificate as the recovery began; none where it has none yet.
   here : Option[base_codec::Json]
+  /// Whether `cert` is on the stations: one made here (`here` none) is published once a vault keys this device to it.
+  mut cert_published : Bool
   start : AuthCapability
   epoch : Int64
   rpub : String
@@ -643,7 +645,13 @@ fn ClientCore::vault_recover_member_k(
       let mut at_base = 0L
       let mut targets = false
       let mut verified = false
+      // (one's own personal vault the lock trusts, or waiting to be keyed anew, the words may open: this device keyed
+      // into it with a certificate made once they did, `isRecoverableOwnVault`)
+      let mut recoverable = false
       for f in h.map("vaults") {
+        if self.vault_recoverable_own(ws, lock, sub, f.1) {
+          recoverable = true
+        }
         ids.push(f.0)
         if vj_text(f.1, "owner") == sub && vj_num(f.1, "at") > at_base {
           at_base = vj_num(f.1, "at")
@@ -655,12 +663,12 @@ fn ClientCore::vault_recover_member_k(
           }
         }
       }
-      if here.is_none() && !verified && !targets {
+      if here.is_none() && !verified && !targets && !recoverable {
         k(Err(vault_err("vault_not_set_up", i18n::tr(self.lang, "core-misc.vault.notSetUp", []))))
         return
       }
       let r = VaultRecovering::{
-        ws, sub, device, lock, here, start, epoch, rpub, rpriv, spub, sseed, entropy, tag, ids,
+        ws, sub, device, lock, here, cert_published: here.is_some(), start, epoch, rpub, rpriv, spub, sseed, entropy, tag, ids,
         recovered: 0, others: 0, waited: None, root: root0, roots, succession: VAULT_SUCCESSION_UNSAID, cert: here, at_base,
         unrecoverable: 0, incomplete: 0, root_missing: false, unverified: 0, key_err: None,
       }
@@ -834,8 +842,34 @@ fn ClientCore::vault_recover_one(
   let mine = match r.cert {
     Some(c) => c
     None => {
-      if !rewrap { vault_core::zero_bytes(key) }
-      next()
+      // (keyed anew elsewhere before this device is: the key kept, and what it waits on said once the others are done)
+      if self.vault_waiting_as(r.ws, r.lock, v).is_some() && !self.vault_trusted(r.lock, v) {
+        if !self.vault_keep_key(r.ws, v, key, v_cap) {
+          if !rewrap { vault_core::zero_bytes(key) }
+          k(Err(self.vault_stale()))
+          return
+        }
+        if r.waited.is_none() {
+          r.waited = Some(v)
+        }
+        next()
+        return
+      }
+      // (no certificate here: made only now the words opened the vault, so wrong words ask for no box key)
+      self.vault_reanchor_cert_k(r, fn(c : Result[base_codec::Json, protocol::CoreError]) -> Unit {
+        if self.vault_rec_fence(r, v_cap) is Some(e) {
+          if !rewrap { vault_core::zero_bytes(key) }
+          k(Err(e))
+          return
+        }
+        match c {
+          Ok(_) => self.vault_recover_one(r, v, key, rewrap, v_cap, next, k)
+          Err(e) => {
+            if !rewrap { vault_core::zero_bytes(key) }
+            k(Err(e))
+          }
+        }
+      })
       return
     }
   }
@@ -854,6 +888,28 @@ fn ClientCore::vault_recover_one(
       None => if self.vault_owns_key(r.ws, id, vj_num(v, "epoch"), key) { None } else { Some(self.vault_stale()) }
     }
   }
+  // (a certificate made here published once a vault keys this device to it, as a re-anchoring publishes its own: a
+  // refusal said, the certificate left to publish on the next try; one no station heard kept here as published)
+  let published = fn(then : () -> Unit) -> Unit {
+    if r.cert_published {
+      then()
+      return
+    }
+    let stands = fn() -> Bool { fence().is_none() }
+    self.vault_publish_box_k(r.ws, mine, stands, fn(took : Result[Array[String], protocol::CoreError]) -> Unit {
+      if fence() is Some(e) {
+        k(Err(e))
+        return
+      }
+      match took {
+        Err(e) => k(Err(e))
+        Ok(_) => {
+          r.cert_published = true
+          then()
+        }
+      }
+    })
+  }
   let done = fn(now : base_codec::Json) -> Unit {
     if fence() is Some(e) { k(Err(e)); return }
     self.vault_resume_reanchor_k(r, now, key, v_cap, fence, next, k, fn() -> Unit {
@@ -870,20 +926,22 @@ fn ClientCore::vault_recover_one(
     })
   }
   if keyed && !heal {
-    if vj_field(mine, "recovery") != Some(r.rpub) {
-      // (the vault carries these words already: this device's certificate brought to them too)
-      self.vault_record_recovery_k(r.sub, r.ws, id, r.rpub, true, fn(w : Result[Unit, protocol::CoreError]) -> Unit {
-        match w {
-          Err(e) => k(Err(e))
-          Ok(_) => {
-            self.vault_flush_pending_cert_soon(r.ws, r.sub, Some(r.rpub), Some(id))
-            done(v)
+    published(fn() -> Unit {
+      if vj_field(mine, "recovery") != Some(r.rpub) {
+        // (the vault carries these words already: this device's certificate brought to them too)
+        self.vault_record_recovery_k(r.sub, r.ws, id, r.rpub, true, fn(w : Result[Unit, protocol::CoreError]) -> Unit {
+          match w {
+            Err(e) => k(Err(e))
+            Ok(_) => {
+              self.vault_flush_pending_cert_soon(r.ws, r.sub, Some(r.rpub), Some(id))
+              done(v)
+            }
           }
-        }
-      })
-    } else {
-      done(v)
-    }
+        })
+      } else {
+        done(v)
+      }
+    })
     return
   }
   if self.vault_waiting_as(r.ws, r.lock, v).is_some() && !self.vault_trusted(r.lock, v) {
@@ -958,12 +1016,13 @@ fn ClientCore::vault_recover_one(
     self.vault_put_vault_k(r.ws, signed, self.vault_host_of(r.ws, id), v_cap, true, fence~, fn(p : Result[base_codec::Json, protocol::CoreError]) -> Unit {
       match p {
         Err(e) => k(Err(e))
-        Ok(updated) => {
+        Ok(updated) =>
+        published(fn() -> Unit {
           if heal {
             self.vault_flush_pending_cert_soon(r.ws, r.sub, Some(r.rpub), Some(id))
           }
           done(updated)
-        }
+        })
       }
     })
   }

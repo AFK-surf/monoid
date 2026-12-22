@@ -112,7 +112,7 @@ pub struct GateHooks {
 enum AskedKind {
   Used(String, Option[String])
   WindowForTarget
-  AttachToTarget(String)
+  AttachToTarget(String, String)
   CreateTarget
   CreateBrowserContext
   GetTargets
@@ -125,6 +125,8 @@ pub struct Gate {
   mine : Map[String, Bool]
   sessions : Map[String, Bool]
   targets : Map[String, String]
+  page_targets : Map[String, String]
+  target_owners : Map[String, String]
   foreign : Map[String, Bool]
   windows : Map[Int64, Bool]
   asked : Map[String, AskedKind]
@@ -140,6 +142,8 @@ pub fn Gate::new(context : String, hooks : GateHooks) -> Gate {
     mine: Map::new(),
     sessions: Map::new(),
     targets: Map::new(),
+    page_targets: Map::new(),
+    target_owners: Map::new(),
     foreign: Map::new(),
     windows: Map::new(),
     asked: Map::new(),
@@ -148,20 +152,21 @@ pub fn Gate::new(context : String, hooks : GateHooks) -> Gate {
   }
 }
 
-fn gate_error(id : base_codec::Json, session_id : Option[String], message : String) -> String {
+fn gate_error(id : base_codec::Json, session_id : Option[String], message : String, data : Option[String] = None) -> String {
   let fields : Array[(String, base_codec::Json)] = [("id", id)]
   match session_id {
     Some(sid) => fields.push(("sessionId", base_codec::json_str(sid)))
     None => ()
   }
-  fields.push(
-    (
-      "error",
-      base_codec::json_obj(
-        [("code", base_codec::json_int(-32601)), ("message", base_codec::json_str(message))],
-      ),
-    ),
-  )
+  let err_fields : Array[(String, base_codec::Json)] = [
+    ("code", base_codec::json_int(-32601)),
+    ("message", base_codec::json_str(message)),
+  ]
+  match data {
+    Some(d) => err_fields.push(("data", base_codec::json_str(d)))
+    None => ()
+  }
+  fields.push(("error", base_codec::json_obj(err_fields)))
   base_codec::json_stringify(base_codec::json_obj(fields))
 }
 
@@ -291,12 +296,12 @@ pub fn Gate::from_client(self : Gate, text : String) -> GatePassed {
           down: [gate_error(raw_id, Some(s), method + " is not for one chat's browser.")],
         }
       }
-      match self.targets.get(s) {
+      match self.page_targets.get(s) {
         Some(target) => {
           if is_acting_method(method) {
             match (self.hooks.on_act)(target, method) {
               Some(refused) => {
-                return GatePassed::{ up: [], down: [gate_error(raw_id, Some(s), refused)] }
+                return GatePassed::{ up: [], down: [gate_error(raw_id, Some(s), refused, data=Some("taken"))] }
               }
               None => ()
             }
@@ -315,7 +320,34 @@ pub fn Gate::from_client(self : Gate, text : String) -> GatePassed {
             None => ()
           }
         }
-        None => ()
+        None => {
+          match self.targets.get(s) {
+            Some(target) => {
+              if is_acting_method(method) {
+                match (self.hooks.on_act)(target, method) {
+                  Some(refused) => {
+                    return GatePassed::{ up: [], down: [gate_error(raw_id, Some(s), refused, data=Some("taken"))] }
+                  }
+                  None => ()
+                }
+              }
+              match id_num {
+                Some(_) => {
+                  let p_type = station_common::json_str_field(params, "type")
+                  let track_used = method == "Page.navigate" ||
+                  method == "Runtime.callFunctionOn" ||
+                  (method == "Input.dispatchMouseEvent" && station_common::opt_str_is(p_type, "mousePressed")) ||
+                  (method == "Input.dispatchKeyEvent" && station_common::opt_str_is(p_type, "keyDown"))
+                  if track_used {
+                    self.asked.set(key, AskedKind::Used(target, station_common::json_str_field(params, "url")))
+                  }
+                }
+                None => ()
+              }
+            }
+            None => ()
+          }
+        }
       }
       if is_front_method(method) {
         let resp = base_codec::json_obj(
@@ -468,15 +500,24 @@ fn Gate::handle_browser_method(
         None => ""
       }
       if method == "Target.closeTarget" {
-        match (self.hooks.on_act)(tid, method) {
+        let act_target = self.target_owners.get(tid).unwrap_or(tid)
+        match (self.hooks.on_act)(act_target, method) {
           Some(refused) => {
-            return GatePassed::{ up: [], down: [gate_error(raw_id, session_id, refused)] }
+            return GatePassed::{ up: [], down: [gate_error(raw_id, session_id, refused, data=Some("taken"))] }
           }
           None => ()
         }
       }
       if method == "Target.attachToTarget" {
-        self.asked.set(key, AskedKind::AttachToTarget(tid))
+        let parent_owner = match session_id {
+          Some(ps) => match self.page_targets.get(ps) { Some(pt) => Some(pt); None => self.targets.get(ps) }
+          None => None
+        }
+        let owner_page = match parent_owner {
+          Some(p) => p
+          None => self.target_owners.get(tid).unwrap_or(tid)
+        }
+        self.asked.set(key, AskedKind::AttachToTarget(tid, owner_page))
       }
       GatePassed::{ up: [base_codec::json_stringify(m)], down: [] }
     }

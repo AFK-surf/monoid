@@ -47,6 +47,7 @@ pub struct LoopLag {
   pub max_ms : Int64
   pub samples : Int
   pub window_ms : Int64
+  pub over_50ms_count : Int
 }
 
 /// Result of the latest authenticated outbound peer `describe` probe over the mesh.
@@ -180,13 +181,17 @@ pub fn LoopLagHistogram::percentile(self : LoopLagHistogram, pct : Int) -> Int64
 pub fn LoopLagHistogram::snapshot(self : LoopLagHistogram, window_ms : Int64) -> LoopLag {
   let win = if window_ms > 0L { window_ms } else { 0L }
   if self.samples <= 0 {
-    return LoopLag::{ p50_ms: 0L, p99_ms: 0L, max_ms: 0L, samples: 0, window_ms: win }
+    return LoopLag::{ p50_ms: 0L, p99_ms: 0L, max_ms: 0L, samples: 0, window_ms: win, over_50ms_count: 0 }
   }
   let p50 = self.percentile(50)
   let raw_p99 = self.percentile(99)
   let p99 = if raw_p99 < p50 { p50 } else { raw_p99 }
   let max_v = if self.max_ms < p99 { p99 } else { self.max_ms }
-  LoopLag::{ p50_ms: p50, p99_ms: p99, max_ms: max_v, samples: self.samples, window_ms: win }
+  let mut over_50 = 0
+  for i in 50..<LOOP_LAG_BUCKETS {
+    over_50 = over_50 + self.buckets[i]
+  }
+  LoopLag::{ p50_ms: p50, p99_ms: p99, max_ms: max_v, samples: self.samples, window_ms: win, over_50ms_count: over_50 }
 }
 
 pub fn LoopLagHistogram::reset(self : LoopLagHistogram) -> Unit {
@@ -207,12 +212,13 @@ pub fn loop_lag_from_delay_ns(
   max_ns : Int64,
   window_ms : Int64,
   resolution_ms : Int64 = LOOP_LAG_RESOLUTION_MS,
+  over_50ms_count : Int = 0,
 ) -> LoopLag {
   let win = if window_ms > 0L { window_ms } else { 0L }
   let base = if resolution_ms > 0L { resolution_ms } else { 0L }
   let count = if samples > 0 { samples } else { 0 }
   if count == 0 {
-    return LoopLag::{ p50_ms: 0L, p99_ms: 0L, max_ms: 0L, samples: 0, window_ms: win }
+    return LoopLag::{ p50_ms: 0L, p99_ms: 0L, max_ms: 0L, samples: 0, window_ms: win, over_50ms_count: 0 }
   }
   let to_excess = fn(ns : Int64) -> Int64 {
     if ns <= 0L { return 0L }
@@ -225,7 +231,8 @@ pub fn loop_lag_from_delay_ns(
   let p99 = if raw_p99 < p50 { p50 } else { raw_p99 }
   let raw_max = to_excess(max_ns)
   let max_v = if raw_max < p99 { p99 } else { raw_max }
-  LoopLag::{ p50_ms: p50, p99_ms: p99, max_ms: max_v, samples: count, window_ms: win }
+  let over_50 = if over_50ms_count > 0 { over_50ms_count } else { 0 }
+  LoopLag::{ p50_ms: p50, p99_ms: p99, max_ms: max_v, samples: count, window_ms: win, over_50ms_count: over_50 }
 }
 
 pub fn compute_mesh_reachable(
@@ -346,6 +353,7 @@ pub fn health_to_json(h : Health) -> base_codec::Json {
         ("maxMs", base_codec::json_int64(l.max_ms)),
         ("samples", base_codec::json_int(l.samples)),
         ("windowMs", base_codec::json_int64(l.window_ms)),
+        ("over50msCount", base_codec::json_int(l.over_50ms_count)),
       ]),
     ))
     None => ()
@@ -410,7 +418,22 @@ fn loop_lag_of(v : base_codec::Json) -> Option[LoopLag] {
     Some(base_codec::Json::Num(d, _)) => if d >= 0.0 && d == d { d.to_int64() } else { return None }
     _ => return None
   }
-  Some(LoopLag::{ p50_ms: p50_ms, p99_ms: p99_ms, max_ms: max_ms, samples: samples, window_ms: window_ms })
+  let over_50ms_count = match base_codec::json_get(v, "over50msCount") {
+    None => 0
+    Some(base_codec::Json::Num(d, _)) => {
+      let n = d.to_int()
+      if n.to_double() == d && n >= 0 { n } else { return None }
+    }
+    _ => return None
+  }
+  Some(LoopLag::{
+    p50_ms: p50_ms,
+    p99_ms: p99_ms,
+    max_ms: max_ms,
+    samples: samples,
+    window_ms: window_ms,
+    over_50ms_count: over_50ms_count,
+  })
 }
 
 fn peer_probe_of(v : base_codec::Json) -> Option[PeerProbe] {

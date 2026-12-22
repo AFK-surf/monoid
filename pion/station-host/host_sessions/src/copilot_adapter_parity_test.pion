@@ -43,7 +43,8 @@ fn cp_header_val(headers : Array[(String, String)], key : String) -> String {
   ""
 }
 
-test "parity(copilot): check_copilot_profile_with and copilot_models_with cover local SDK, borrowed /meta 401 renewal, /models fallback, empty/403 login state, and exclusive temp homes" {
+test "parity(copilot): check_copilot_profile_with and copilot_models_with cover local SDK, borrowed /meta 401 renewal, /models fallback, empty/403 login state, and exclusive temp homes" (w : World) {
+  station_sys::set_world(w)
   let dir = rl_temp_dir("copilot-models")
   let home = dir + "/h1"
   debug_assert(station_sys::mkdir_p(home + "/copilot"), "mkdir copilot home")
@@ -165,14 +166,14 @@ test "parity(copilot): check_copilot_profile_with and copilot_models_with cover 
     copilot_token: Some("session-local-marker"),
   }
   let win_local_spec = match station_drivers::build_copilot_launch(win_local_opts) { Ok(s) => s; Err(e) => panic(e) }
-  debug_assert(station_drivers::env_get_ci(win_local_spec.env, "GH_TOKEN").is_none(), "win32 local launch scrubbed Gh_Token")
-  debug_assert(station_drivers::env_get_ci(win_local_spec.env, "GITHUB_TOKEN").is_none(), "win32 local launch scrubbed Github_Token")
-  debug_assert(station_drivers::env_get_ci(win_local_spec.env, "COPILOT_GITHUB_TOKEN").is_none(), "win32 local launch scrubbed Copilot_Github_Token")
-  debug_assert(station_drivers::env_get_ci(win_local_spec.env, "GITHUB_COPILOT_API_TOKEN").is_none(), "win32 local launch scrubbed Github_Copilot_Api_Token")
-  debug_assert(station_drivers::env_get_ci(win_local_spec.env, "COPILOT_API_URL").is_none(), "win32 local launch scrubbed Copilot_Api_Url")
-  debug_assert(station_drivers::env_get_ci(win_local_spec.env, "COPILOT_HOME").is_none(), "win32 local launch scrubbed Copilot_Home")
-  debug_assert(station_drivers::env_get_ci(win_local_spec.env, "STILLFAIL_COPILOT_TOKEN") == Some("session-local-marker"), "win32 local launch replaced Stillfail_Copilot_Token")
-  debug_assert(station_drivers::env_get(win_local_spec.env, "SAFE_KEEP_VAR") == Some("kept-value"), "win32 local launch kept unrelated var")
+  debug_assert(station_drivers::env_get_ci(win_local_spec.env.to_array(), "GH_TOKEN").is_none(), "win32 local launch scrubbed Gh_Token")
+  debug_assert(station_drivers::env_get_ci(win_local_spec.env.to_array(), "GITHUB_TOKEN").is_none(), "win32 local launch scrubbed Github_Token")
+  debug_assert(station_drivers::env_get_ci(win_local_spec.env.to_array(), "COPILOT_GITHUB_TOKEN").is_none(), "win32 local launch scrubbed Copilot_Github_Token")
+  debug_assert(station_drivers::env_get_ci(win_local_spec.env.to_array(), "GITHUB_COPILOT_API_TOKEN").is_none(), "win32 local launch scrubbed Github_Copilot_Api_Token")
+  debug_assert(station_drivers::env_get_ci(win_local_spec.env.to_array(), "COPILOT_API_URL").is_none(), "win32 local launch scrubbed Copilot_Api_Url")
+  debug_assert(station_drivers::env_get_ci(win_local_spec.env.to_array(), "COPILOT_HOME").is_none(), "win32 local launch scrubbed Copilot_Home")
+  debug_assert(station_drivers::env_get_ci(win_local_spec.env.to_array(), "STILLFAIL_COPILOT_TOKEN") == Some("session-local-marker"), "win32 local launch replaced Stillfail_Copilot_Token")
+  debug_assert(win_local_spec.env_var("SAFE_KEEP_VAR") == Some("kept-value"), "win32 local launch kept unrelated var")
 
   let win_borrowed_opts = station_drivers::OpenOptions::{
     ..win_local_opts,
@@ -181,12 +182,12 @@ test "parity(copilot): check_copilot_profile_with and copilot_models_with cover 
     copilot_token: None,
   }
   let win_borrowed_spec = match station_drivers::build_copilot_launch(win_borrowed_opts) { Ok(s) => s; Err(e) => panic(e) }
-  debug_assert(station_drivers::env_get_ci(win_borrowed_spec.env, "GH_TOKEN").is_none(), "win32 borrowed launch scrubbed Gh_Token")
-  debug_assert(station_drivers::env_get_ci(win_borrowed_spec.env, "GITHUB_TOKEN").is_none(), "win32 borrowed launch scrubbed Github_Token")
-  debug_assert(station_drivers::env_get_ci(win_borrowed_spec.env, "COPILOT_GITHUB_TOKEN").is_none(), "win32 borrowed launch scrubbed Copilot_Github_Token")
-  debug_assert(station_drivers::env_get_ci(win_borrowed_spec.env, "COPILOT_HOME").is_none(), "win32 borrowed launch scrubbed Copilot_Home")
-  debug_assert(station_drivers::env_get_ci(win_borrowed_spec.env, "STILLFAIL_COPILOT_TOKEN").is_none(), "win32 borrowed launch scrubbed Stillfail_Copilot_Token")
-  debug_assert(station_drivers::env_get(win_borrowed_spec.env, "SAFE_KEEP_VAR") == Some("kept-value"), "win32 borrowed launch kept unrelated var")
+  debug_assert(station_drivers::env_get_ci(win_borrowed_spec.env.to_array(), "GH_TOKEN").is_none(), "win32 borrowed launch scrubbed Gh_Token")
+  debug_assert(station_drivers::env_get_ci(win_borrowed_spec.env.to_array(), "GITHUB_TOKEN").is_none(), "win32 borrowed launch scrubbed Github_Token")
+  debug_assert(station_drivers::env_get_ci(win_borrowed_spec.env.to_array(), "COPILOT_GITHUB_TOKEN").is_none(), "win32 borrowed launch scrubbed Copilot_Github_Token")
+  debug_assert(station_drivers::env_get_ci(win_borrowed_spec.env.to_array(), "COPILOT_HOME").is_none(), "win32 borrowed launch scrubbed Copilot_Home")
+  debug_assert(station_drivers::env_get_ci(win_borrowed_spec.env.to_array(), "STILLFAIL_COPILOT_TOKEN").is_none(), "win32 borrowed launch scrubbed Stillfail_Copilot_Token")
+  debug_assert(win_borrowed_spec.env_var("SAFE_KEEP_VAR") == Some("kept-value"), "win32 borrowed launch kept unrelated var")
 
   // 1. Local profile SDK bridge succeeds via stdin (token NOT in env, machine tokens scrubbed,
   //    temp home exclusively created and cleaned up, 0 HTTP calls).

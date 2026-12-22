@@ -23,12 +23,13 @@ fn viewer_marks_choice_sql(table : String) -> String {
   " WHEN (SELECT COUNT(*) FROM more WHERE viewer IS NOT NULL) <= 256 THEN 1 ELSE 0 END AS seek"
 }
 
+// Keep DELETE first so the write tracker sees the table even on the indexed path.
 fn viewer_marks_indexed_sql(table : String, key : String) -> String {
-  "WITH RECURSIVE viewers(viewer) AS MATERIALIZED (" +
+  "DELETE FROM " + table + " WHERE viewer IN (WITH RECURSIVE viewers(viewer) AS MATERIALIZED (" +
   " SELECT (SELECT viewer FROM " + table + " ORDER BY viewer LIMIT 1)" +
   " UNION ALL SELECT (SELECT viewer FROM " + table + " WHERE viewer > v.viewer ORDER BY viewer LIMIT 1)" +
   " FROM viewers v WHERE v.viewer IS NOT NULL" +
-  ") DELETE FROM " + table + " WHERE viewer IN (SELECT viewer FROM viewers WHERE viewer IS NOT NULL) AND " + key + " = ?1"
+  ") SELECT viewer FROM viewers WHERE viewer IS NOT NULL) AND " + key + " = ?1"
 }
 
 pub let DELETE_READS_OF_THREAD : String = viewer_marks_indexed_sql("reads", "thread")
@@ -37,6 +38,7 @@ pub let DELETE_KEPT_CHAT : String = viewer_marks_indexed_sql("kept_chats", "thre
 pub let DELETE_HIDDEN_CHAT : String = viewer_marks_indexed_sql("hidden_chats", "thread")
 pub let DELETE_SHOWN_CHAT : String = viewer_marks_indexed_sql("shown_chats", "thread")
 pub let DELETE_MUTED_CHAT : String = viewer_marks_indexed_sql("muted_chats", "thread")
+pub let DELETE_THREAD_MENTIONS : String = viewer_marks_indexed_sql("thread_mentions", "thread")
 pub let DELETE_PINS_OF_SESSION : String = viewer_marks_indexed_sql("pins", "session")
 
 let CHOICE_READS_MARKS : String = viewer_marks_choice_sql("reads")
@@ -45,6 +47,7 @@ let CHOICE_KEPT_MARKS : String = viewer_marks_choice_sql("kept_chats")
 let CHOICE_HIDDEN_MARKS : String = viewer_marks_choice_sql("hidden_chats")
 let CHOICE_SHOWN_MARKS : String = viewer_marks_choice_sql("shown_chats")
 let CHOICE_MUTED_MARKS : String = viewer_marks_choice_sql("muted_chats")
+let CHOICE_MENTION_MARKS : String = viewer_marks_choice_sql("thread_mentions")
 let CHOICE_PIN_MARKS : String = viewer_marks_choice_sql("pins")
 
 fn viewer_mark_spec(table : String) -> Option[(String, String, String)] {
@@ -55,6 +58,7 @@ fn viewer_mark_spec(table : String) -> Option[(String, String, String)] {
     "hidden_chats" => Some((CHOICE_HIDDEN_MARKS, DELETE_HIDDEN_CHAT, "DELETE FROM hidden_chats WHERE thread = ?1"))
     "shown_chats" => Some((CHOICE_SHOWN_MARKS, DELETE_SHOWN_CHAT, "DELETE FROM shown_chats WHERE thread = ?1"))
     "muted_chats" => Some((CHOICE_MUTED_MARKS, DELETE_MUTED_CHAT, "DELETE FROM muted_chats WHERE thread = ?1"))
+    "thread_mentions" => Some((CHOICE_MENTION_MARKS, DELETE_THREAD_MENTIONS, "DELETE FROM thread_mentions WHERE thread = ?1"))
     "pins" => Some((CHOICE_PIN_MARKS, DELETE_PINS_OF_SESSION, "DELETE FROM pins WHERE session = ?1"))
     _ => None
   }
@@ -84,6 +88,10 @@ fn delete_viewer_mark_table_in_tx(
   arg : base_codec::Json,
 ) -> Result[Unit, sql_db::SqlError] {
   match select_viewer_mark_delete_sql(t, table)? {
+    Some(sql) if table == "reads" => {
+      let _ = t.run_outflow_thread_json(sql, [arg], arg)?
+      Ok(())
+    }
     Some(sql) => match t.run(sql, [arg]) {
       Ok(_) => Ok(())
       Err(e) => Err(e)
@@ -98,7 +106,8 @@ fn delete_thread_viewer_marks_in_tx(t : sql_db::Db, tid_j : base_codec::Json) ->
   delete_viewer_mark_table_in_tx(t, "kept_chats", tid_j)?
   delete_viewer_mark_table_in_tx(t, "hidden_chats", tid_j)?
   delete_viewer_mark_table_in_tx(t, "shown_chats", tid_j)?
-  delete_viewer_mark_table_in_tx(t, "muted_chats", tid_j)
+  delete_viewer_mark_table_in_tx(t, "muted_chats", tid_j)?
+  delete_viewer_mark_table_in_tx(t, "thread_mentions", tid_j)
 }
 
 fn delete_session_pins_in_tx(t : sql_db::Db, key_j : base_codec::Json) -> Result[Unit, sql_db::SqlError] {

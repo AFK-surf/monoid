@@ -1,0 +1,184 @@
+import "codec"
+import "collections"
+import "settings"
+import "sf"
+import "sfbase"
+import "signals"
+import "ui"
+import "view"
+
+///|
+test "folders: a long title keeps its space as the destination changes on either side" {
+  for room in [128.0, 140.0, 170.0, 320.0] {
+    for left in [false, true] {
+      sfbase::reset()
+      let short = room == 320.0
+      let title = if short { "Brief" } else { "First project with a very long name" }
+      let folder = if short { "board" } else { "Second project with a very long name" }
+      let width = room + 212.0
+      let sx = if left { room + 12.0 } else { 0.0 }
+      let pane : signals::Ref[Option[view::View]] = signals::ref_new(None)
+      let t = ui::Tester::tree(fn(root) {
+        sf::set_words(sfbase::fill)
+        pane.v = Some(root.box(fn(v) {
+          v.over(.Is(true), edges=(Some(sx), Some(0.0), None, None)).width(.Is(Some(200.0))).height(.Is(Some(400.0))) |> ignore
+        }))
+        fdrag_layer_node(root)
+      }, w=width, h=400.0, platform=0, loc="src/sfpages/folder_drag_space_test.pion:21@stillfail")
+      t.draw()
+      fd().scroll = Some((collections::opt_unwrap(pane.v), view::Scroll::list()))
+      fd().grab = (30.0, 14.0, 200.0, 28.0)
+      fd().folder.set(title)
+      fd().at.set((sx + 60.0, 200.0))
+      for hint in [false, true] {
+        if hint { fdrag_set_place(.Into(FTarget::{ key: "h/folder:Second", group: "folder:" + folder, folder: folder }, None)) }
+        t.draw()
+        let card = collections::opt_unwrap(collections::arr_iter(t.drawn_rects()).find_first(fn(r) {
+          r.4 == sf::theme().p.raised && r.2 <= room + 1.0 && (r.1 + r.3 / 2.0 - 200.0).abs() < 1.0
+        }))
+        let dock = if left { card.0 + card.2 } else { card.0 }
+        let edge = if left { sx - 6.0 } else { sx + 206.0 }
+        if (dock - edge).abs() > 1.0 { panic("wrong dock for room \{room}, left \{left}, hint \{hint}") }
+        let runs = t.text_runs()
+        let within = fn(r : ui::TextRun) { r.x0 >= card.0 - 0.5 && r.x1 <= card.0 + card.2 + 0.5 && r.top >= card.1 - 0.5 && r.bottom <= card.1 + card.3 + 0.5 }
+        let first = collections::opt_unwrap(collections::arr_iter(runs).find_first(fn(r) { r.text.starts_with(title.slice(0, 3)) }))
+        if !within(first) || (short && first.text != title) { panic("title clipped or outside at \{room}: \{first.text}") }
+        if hint {
+          let words = fdrag_said()
+          let next = collections::opt_unwrap(collections::arr_iter(runs).find_first(fn(r) { r.text.starts_with(words.slice(0, 2)) }))
+          if !within(next) || first.x1 >= next.x0 || (short && next.text != words) { panic("hint clipped or overlapping at \{room}: \{first.text}, \{next.text}") }
+        }
+      }
+      fdrag_reset()
+    }
+  }
+}
+
+///|
+test "folders: closed drop: an unrelated list waits and the destination count confirms a hidden chat" {
+  for keep_current in [false, true] {
+    sfbase::projects_reset()
+    sfbase::reset()
+    reset()
+    let ws = "ws-closed-drop"
+    let (fixture, src) = hg_tester(ws, signals::signal(false), signals::signal(["folder:mid"]), signals::signal(false), 2, arc=true, kept?=if keep_current { Some(0) } else { None })
+    fixture.draw()
+    let (chats, _) = sfbase::chats_of_query(src, ws, sfbase::pane_list_query(src, ws, sfbase::filter_of(src, ws)))
+    guard chats is Some(list) else { panic("missing grouped fixture") }
+    let day = fn(k : String) { collections::opt_unwrap(collections::arr_iter(list.days).find_first(fn(d) { d.key == k })) }
+    let origin = day("folder:top")
+    let destination = day("folder:mid")
+    let other = day("folder:low")
+    if !destination.collapsed || destination.items.length() != (if keep_current { 1 } else { 0 }) || origin.items.length() != 2 { panic("invalid closed fixture") }
+    let moved = origin.items[1]
+    let row = sfbase::row_name(moved)
+    let days = signals::signal([origin, destination, other])
+    let owner : signals::Ref[Option[view::View]] = signals::ref_new(None)
+    let t = ui::Tester::tree(fn(root) {
+      owner.v = Some(root)
+      flip_watch(root, fn() { days.get() }, fn(key) { key == destination.key })
+    }, w=960.0, h=640.0, platform=0, loc="src/sfpages/folder_drag_space_test.pion:78@stillfail")
+    t.draw()
+    let pane = collections::opt_unwrap(owner.v)
+    flip_arm(pane, [(row, "mid")], reveal=["r/" + row])
+    drop_requested(src, ws, destination.key, sfbase::folder_chat_key_of(moved), None, None) |> ignore
+    days.set([origin, destination, sfbase::ChatDay::{ ..other, unread_count: other.unread_count + 1 }])
+    t.run_for(90.0)
+    if !flip_acting() { panic("unrelated unread update finished the drop") }
+    let gone = sfbase::ChatDay::{ ..origin, chat_count: origin.chat_count - 1, items: [origin.items[0]] }
+    let counted = sfbase::ChatDay::{ ..destination, chat_count: destination.chat_count + 1 }
+    days.set([origin, counted, other])
+    t.run_for(60.0)
+    if !flip_acting() { panic("destination count confirmed a chat still shown in its source") }
+    days.set([gone, destination, other])
+    t.run_for(60.0)
+    if !flip_acting() { panic("source removal confirmed a chat without a destination count increase") }
+    days.set([gone, counted, other])
+    t.run_for(300.0)
+    let waiting = flip_acting()
+    flip_disarm()
+    t.dispose()
+    fixture.dispose()
+    if waiting { panic("source no longer lists the chat and the closed destination count increased, but the drop still waits 300 ms after the update") }
+  }
+}
+
+///|
+fn paged_unclassified_drop(pinned : Bool) -> Unit {
+  sfbase::projects_reset()
+  sfbase::reset()
+  reset()
+  let ws = "ws-hidden-unclassified"
+  let project = if pinned { "" } else { "board" }
+  let old_item = settings::obj([
+    ("id", settings::str("old")), ("station", settings::str("s")), ("session", settings::str("old")),
+    ("thread", codec::Json::Number(1.0, None)), ("folder", settings::str(project)),
+    ("pinned", if pinned { codec::Json::True } else { codec::Json::False }),
+  ])
+  let group = fn(key : String, kind : String, project : String, count : Int, items : Array[codec::Json]) {
+    settings::obj([("key", settings::str(key)), ("kind", settings::str(kind)), ("folder", settings::str(project)), ("chatCount", codec::Json::Number(count.to_double(), None)), ("items", codec::Json::Array(items))])
+  }
+  let source_group = group(if pinned { "pin:s/old" } else { "folder:board" }, if pinned { "pin" } else { "folder" }, project, 1, [old_item])
+  let recent = settings::obj([("id", settings::str("new")), ("session", settings::str("new")), ("station", settings::str("s"))])
+  let page = group("unclassified", "unclassified", "", 8, [recent])
+  let raw = settings::obj([("folders", codec::Json::True), ("days", codec::Json::Array([])), ("groups", codec::Json::Array([source_group, page]))])
+  let calls : Array[String] = []
+  let src = proj_test_source(fn(name, _) { if name == "chats" { Some(raw) } else { None } }, call=fn(name, _, done) {
+    calls.push(name)
+    done(Ok(settings::obj([])))
+  })
+  let before = sfbase::chats_view_made(raw).days
+  let source = before[0]
+  let dest = before[1]
+  let days = signals::signal(before)
+  let owner : signals::Ref[Option[view::View]] = signals::ref_new(None)
+  let t = ui::Tester::tree(fn(root) {
+    owner.v = Some(root)
+    flip_watch(root, fn() { days.get() }, fn(_) { false })
+  }, w=960.0, h=640.0, platform=0, loc="src/sfpages/folder_drag_space_test.pion:134@stillfail")
+  t.draw()
+  fdrag_drop(collections::opt_unwrap(owner.v), src, ws, source.items[0], project, "", .First, "")
+  if calls != ["chat.pin"] { panic("wrong write for the unclassified drop") }
+  let counted = sfbase::ChatDay::{ ..dest, chat_count: dest.chat_count + 1 }
+  let gone = sfbase::ChatDay::{ ..source, chat_count: 0, items: [] }
+  let after_removal = fn(d : sfbase::ChatDay) { if pinned { [d] } else { [gone, d] } }
+  for partial in [[source, sfbase::ChatDay::{ ..dest, unread_count: 1 }], [source, counted], after_removal(dest)] {
+    days.set(partial)
+    t.run_for(60.0)
+    if !flip_acting() { panic("partial list confirmed the unclassified drop") }
+  }
+  days.set(after_removal(counted))
+  t.run_for(300.0)
+  let waiting = flip_acting()
+  flip_disarm()
+  t.dispose()
+  if waiting { panic("paged unclassified count and source removal confirmed, but still waiting after 300 ms") }
+}
+
+///|
+test "folders: paged unclassified confirms a chat moved out of a project" {
+  paged_unclassified_drop(false)
+}
+
+///|
+test "folders: paged unclassified confirms a chat unpinned at the top" {
+  paged_unclassified_drop(true)
+}
+
+///|
+test "folders: a list's lines registered by key let go with flip_reset, their lifts too" {
+  sfbase::reset()
+  let t = ui::Tester::tree(fn(root) {
+    root.box(fn(line) { flip_line_node(line, fn() { "h/folder:board" }, fn() { 0L }) }) |> ignore
+  }, w=200.0, h=100.0, platform=0, loc="src/sfpages/folder_drag_space_test.pion:171@stillfail")
+  t.draw()
+  if !collections::ordered_map_contains_mapkey(fl().lines, "h/folder:board") || !collections::ordered_map_contains_mapkey(fl().lifts, "h/folder:board") { panic("line not registered") }
+  // (held, it is drawn at 0.4; let go, at 1)
+  fd().folder.set("board")
+  fdrag_lift(fdrag_lifted_alpha)
+  fdrag_lift(1.0)
+  fd().folder.set("")
+  flip_reset()
+  if fl().lines.length() != 0 || fl().lifts.length() != 0 { panic("flip_reset kept \{fl().lines.length()} lines, \{fl().lifts.length()} lifts") }
+  t.dispose()
+}

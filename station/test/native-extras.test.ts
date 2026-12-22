@@ -1,14 +1,16 @@
 // What the native addon does as the Rust station did (native/mesh/src/local.rs): local links read with pulldown-cmark
 // (raw HTML and indented code blocks are not links). The archive lock held across processes is side/native-extras.test.ts.
 import assert from "node:assert/strict";
-import { mkdtempSync, writeFileSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { prepare } from "../src/sessions/local-links.ts";
 
-test("local links are read as pulldown-cmark reads them", () => {
-  const dir = mkdtempSync(join(tmpdir(), "links-"));
+test("local links are read as pulldown-cmark reads them", (t) => {
+  // local_path() in native/mesh/src/local.rs checks known roots (/tmp/, /home/, ...), not /dev/shm/.
+  const dir = mkdtempSync(process.platform === "win32" ? join(tmpdir(), "links-") : "/tmp/links-");
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
   const file = join(dir, "report.pdf");
   writeFileSync(file, "x");
   const paths: string[] = [];

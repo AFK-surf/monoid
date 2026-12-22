@@ -17,7 +17,7 @@ pub let JOB_FENCE : String = "{ echo 500 >/proc/self/oom_score_adj; } 2>/dev/nul
 "shift 6\n" +
 "\"$@\" /bin/sh -c ': >\"$0\" && exec \"$@\"' \"$m\" /bin/sh -c \"$i\" \"$n\" \"$c\" \"$e\" \"$l\"\n" +
 "code=$?\n" +
-"if [ -e \"$m\" ]; then rm -f \"$m\"; if [ ! -e \"$e\" ]; then if [ \"$code\" = 137 ]; then printf '%s\\n' \"$k\" >>\"$l\"; fi; printf '%s' \"$code\" >\"$e.tmp\" && mv -f \"$e.tmp\" \"$e\"; fi; exit \"$code\"; fi\n" +
+"if [ -e \"$m\" ]; then rm -f \"$m\"; if [ ! -e \"$e\" ] && [ \"$code\" != 143 ]; then if [ \"$code\" = 137 ]; then printf '%s\\n' \"$k\" >>\"$l\"; fi; printf '%s' \"$code\" >\"$e.tmp\" && mv -f \"$e.tmp\" \"$e\"; fi; exit \"$code\"; fi\n" +
 "exec /bin/sh -c \"$i\" \"$n\" \"$c\" \"$e\" \"$l\""
 
 /// linux-cgroup.ts LIMIT_ALIGN: the kernel keeps memory.max and memory.high in whole pages (4, 16 or 64 KiB).
@@ -242,8 +242,8 @@ pub fn job_fence_for(fence : JobFence, own : JobResourceLimits) -> JobFence {
 
 /// A lasting job's shell arguments (`lasting_job_args`) under `fence` where there is one, its marker beside its exit
 /// file (jobs.ts `scopeFile`).
-pub fn lasting_job_args_under(fence : Option[JobFence], command : String, exit_path : String, log_path : String) -> Array[String] {
-  let base = lasting_job_args(command, exit_path, log_path)
+pub fn lasting_job_args_under(fence : Option[JobFence], command : String, exit_path : String, log_path : String, windows : Bool = false) -> Array[String] {
+  let base = lasting_job_args(command, exit_path, log_path, windows)
   match fence {
     Some(f) => fenced_job_args(base, f.argv, exit_path + ".scope", job_killed_note(f.limits, f.total))
     None => base

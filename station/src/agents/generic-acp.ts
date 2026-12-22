@@ -4,6 +4,7 @@ import { basename, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { findStationPionBinary } from "../read/mb-reader.ts";
 import { writePrivateSoon } from "../ops/files.ts";
+import type { ProfileCheck } from "../accounts/profiles.ts";
 import { stationLang, tr } from "../ops/i18n.ts";
 import { AcpDriver, AcpRpcError, AcpSession, KeptTranscript, OPEN, mcpServers, type AcpSnapshot, type AcpStart } from "./acp.ts";
 import { readBoundedRegularFile } from "./agy.ts";
@@ -28,12 +29,15 @@ const nonempty = (v: unknown): v is string => typeof v === "string" && v.trim() 
 const n = (v: unknown): number => typeof v === "number" && Number.isFinite(v) && v > 0 ? v : 0;
 const thoughtOption = (options: Json) => kiroOption(options, "thought_level") ?? kiroOption(options, "reasoning_effort");
 
-export function acpCatalog(result: Json): { models: string[]; efforts: Record<string, string[]>; current: string | null } {
+export function acpCatalog(result: Json, capabilities?: Json): { models: string[]; efforts: Record<string, string[]>; current: string | null } {
   const picker = kiroOption(result?.configOptions, "model");
   const current = picker?.currentValue ?? result?.models?.currentModelId;
   const described = Array.isArray(result?.models?.availableModels) ? result.models.availableModels.map((m: Json) => m?.modelId) : [];
   const ids = Array.isArray(result?.models?.availableModelIds) ? result.models.availableModelIds : [];
-  const models = [...new Set<unknown>([current, ...(picker === null ? [...described, ...ids] : kiroChoices(picker).map((o) => o.value))])].filter(nonempty);
+  const offered = (picker === null ? [...described, ...ids] : kiroChoices(picker).map((o) => o.value)).filter(nonempty);
+  // On first sign-in Qoder can report "auto" even though it rejects that ID on the first prompt.
+  const unlistedAuto = capabilities?._meta?.qoder != null && current === "auto" && offered.length > 0 && !offered.includes(current);
+  const models = [...new Set<string>(unlistedAuto ? offered : [current, ...offered].filter(nonempty))];
   const effort = thoughtOption(result?.configOptions);
   return { models, efforts: nonempty(current) && effort !== null ? { [current]: kiroChoices(effort).map((o) => o.value) } : {}, current: nonempty(current) ? current : null };
 }
@@ -70,7 +74,24 @@ async function privateDir(path: string) {
   if (!(await lstat(path)).isDirectory()) throw new Error("ACP transcript directory is not a directory");
 }
 
-export type AcpProbe = ReturnType<typeof acpCatalog> & { name: string };
+export type AcpProbe = ReturnType<typeof acpCatalog> & {
+  name: string;
+  names?: Record<string, string>;
+  defaults?: Record<string, string>;
+};
+
+/// The model select takes precedence over the legacy model list. Never send a display name to the agent.
+function qoderNames(configOptions: Json, models: Json, offered: string[]): Record<string, string> {
+  const names = new Map<string, string>();
+  const add = (id: unknown, name: unknown) => {
+    if (nonempty(id) && nonempty(name) && offered.includes(id)) names.set(id, name.trim());
+  };
+  if (Array.isArray(models?.availableModels)) {
+    for (const m of models.availableModels) add(m?.modelId, m?.name);
+  }
+  for (const choice of kiroChoices(kiroOption(configOptions, "model"))) add(choice.value, choice.name);
+  return Object.fromEntries(names);
+}
 
 export class GenericAcpDriver extends AcpDriver<GenericAcpSession> {
   protected readonly keepsTranscript = true;
@@ -110,16 +131,58 @@ export class GenericAcpDriver extends AcpDriver<GenericAcpSession> {
     return super.adopt(options, snapshot, events);
   }
 
-  async probe(profile: Profile): Promise<AcpProbe> {
-    const session = await this.begin({
-      key: `probe-${profile.id}-${uuid()}`, profile, cwd: profile.home, instructions: "",
-      mcpToken: "", mcpUrl: "", route: "check", signal: AbortSignal.timeout(PROBE_MS),
-    }, () => {}, true);
-    try {
-      return { ...session.catalog, name: session.agentName ?? basename(profile.acp!.command.replaceAll("\\", "/")) };
-    } finally {
-      await session.dispose();
+  async probe(profile: Profile, previous?: ProfileCheck, refresh = false): Promise<AcpProbe> {
+    const signal = AbortSignal.timeout(PROBE_MS);
+    const spec = acpSpec(profile.acp);
+    const read = async (model?: string) => {
+      const session = await this.begin({
+        key: `probe-${profile.id}-${uuid()}`, profile, cwd: profile.home, instructions: "",
+        mcpToken: "", mcpUrl: "", route: "check", signal, model,
+      }, () => {}, true);
+      try {
+        const { catalog, configOptions } = session;
+        return {
+          catalog, name: session.agentName ?? basename(spec!.command.replaceAll("\\", "/")),
+          names: spec?.builtin && model === undefined ? qoderNames(configOptions, session.models, catalog.models) : undefined,
+          level: thoughtOption(configOptions)?.currentValue,
+        };
+      } finally {
+        await session.dispose();
+      }
+    };
+    const { catalog, name, names, level } = await read();
+    if (!names) return { ...catalog, name };
+
+    // Qoder reports only the active model's levels. --model applies to one process.
+    // session/set_config_option can change the user's default in other chats.
+    const efforts = new Map<string, string[]>();
+    const defaults = new Map<string, string>();
+    let remaining = 16;
+    for (const id of catalog.models) {
+      const known = previous?.acpModelNames && previous.acpModelNames[id] === names[id] ? previous.modelEfforts?.acp?.[id] : undefined;
+      let levels = Array.isArray(known) ? known : undefined;
+      let selected = previous?.modelEffortDefaults?.acp?.[id];
+      if (id === catalog.current) {
+        levels = Object.hasOwn(catalog.efforts, id) ? catalog.efforts[id] : [];
+        selected = level;
+      } else if ((!levels || refresh) && !signal.aborted && remaining > 0 && id.length <= 256 && !/^-|[\0\r\n]/.test(id)) {
+        remaining--;
+        try {
+          const result = await read(id);
+          if (result.catalog.current === id) {
+            levels = Object.hasOwn(result.catalog.efforts, id) ? result.catalog.efforts[id] : [];
+            selected = result.level;
+          }
+        } catch {
+          // A refused model must not hide the account or other models.
+        }
+      }
+      if (levels) {
+        efforts.set(id, levels);
+        if (selected && levels.includes(selected)) defaults.set(id, selected);
+      }
     }
+    return { ...catalog, name, names, efforts: Object.fromEntries(efforts), defaults: Object.fromEntries(defaults) };
   }
 
   protected session(options: OpenOptions, events: Events) { return new GenericAcpSession(this, events, options); }
@@ -133,7 +196,8 @@ export class GenericAcpDriver extends AcpDriver<GenericAcpSession> {
       await privateDir(acpSessions(options.profile.home));
       await privateDir(join(this.data, "transcripts", "acp"));
     }
-    return { command: acpProgram(spec), args: spec.args, env: acpEnv(options), ...(probe ? { initializeTimeoutMs: PROBE_MS } : {}) };
+    const args = probe && spec.builtin && options.model ? [...spec.args, "--model", options.model] : spec.args;
+    return { command: acpProgram(spec), args, env: acpEnv(options), ...(probe ? { initializeTimeoutMs: PROBE_MS } : {}) };
   }
 
   protected async initialized(session: GenericAcpSession, answer: Json) {
@@ -191,7 +255,11 @@ export class GenericAcpDriver extends AcpDriver<GenericAcpSession> {
   }
 
   protected async ready(session: GenericAcpSession, options: OpenOptions, probe: boolean) {
-    if (!probe && options.model) await session.selectModel(options.model, options.effort);
+    if (probe) return;
+    const { current, models } = session.catalog;
+    const model = (!options.model || options.model === "auto") && current === "auto" && !models.includes(current)
+      ? models[0] : options.model;
+    if (model) await session.selectModel(model, options.effort);
   }
 
   protected handedOver(options: OpenOptions, snapshot: Json, _info: RunnerInfo, events: Events) {
@@ -294,7 +362,7 @@ class GenericAcpSession extends AcpSession {
   private absorb(result: Json) {
     if (Array.isArray(result?.configOptions)) this.configOptions = result.configOptions;
     if (result?.models && typeof result.models === "object") this.models = result.models;
-    this.catalog = acpCatalog({ configOptions: this.configOptions, models: this.models });
+    this.catalog = acpCatalog({ configOptions: this.configOptions, models: this.models }, this.capabilities);
     if (this.catalog.current !== null) this.model = this.catalog.current;
   }
 

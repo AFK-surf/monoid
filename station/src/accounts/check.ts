@@ -18,8 +18,8 @@ import { DEFAULT_SERVICES, type ServiceRegistry } from "./services.ts";
 const ACCESS_KINDS = ["subscription", "opencode-go", "anthropic-api", "env", "api-provider", "service"];
 const RUNTIMES: string[] = RUNTIME_KINDS;
 const MODES = ["multi-session", "single-session"];
-/// The connects the station has a part for (slack/, feishu/, comma/, group/, weixin/).
-const CONNECT_KINDS = ["slack", "feishu", "comma", "group", "weixin"];
+/// The connects the station has a part for (slack/, feishu/, comma/, group/, weixin/, telegram/).
+const CONNECT_KINDS = ["slack", "feishu", "comma", "group", "weixin", "telegram"];
 
 /// config.rs `id_ok`: a lowercase letter or digit, then those and dashes.
 export const idOk = (id: string) => /^[a-z0-9][a-z0-9-]*$/.test(id);
@@ -124,7 +124,7 @@ export function checkConfig(raw: any, _data: string, services: ServiceRegistry =
       variant(p.access.kind, ACCESS_KINDS, "an access kind");
       for (const f of ["key", "provider", "endpoint", "protocol", "service"]) optional(p.access[f], "string", "a string");
     }
-    for (const f of ["machine", "backgroundOnMessage", "claudeArtifacts", "fast", "enabled", "newAccountProtection", "directQuota", "agyFastReset"]) optional(p[f], "boolean", "a boolean");
+    for (const f of ["machine", "backgroundOnMessage", "claudeArtifacts", "fast", "enabled", "newAccountProtection", "directQuota"]) optional(p[f], "boolean", "a boolean");
     optional(p.name, "string", "a string");
     optional(p.model, "string", "a string");
     if (p.maxConcurrentSessions !== undefined && p.maxConcurrentSessions !== null) {
@@ -148,6 +148,7 @@ export function checkConfig(raw: any, _data: string, services: ServiceRegistry =
       throw new Error("invalid type: expected a sequence of strings");
     }
 
+    if (p.runtime === "mar") throw new Error(`profile ${p.id}: mar requires an existing account`);
     if (p.runtime === "acp") {
       if (!validAcpProfileId(p.id)) throw new Error(`invalid ACP profile id ${JSON.stringify(p.id)}`);
     } else if (!idOk(p.id)) throw new Error(`profile id ${JSON.stringify(p.id)}: use lowercase letters, digits and dashes`);
@@ -184,7 +185,7 @@ export function checkConfig(raw: any, _data: string, services: ServiceRegistry =
     const key = String(access?.key ?? "").trim();
     optional(access?.login, "boolean", "a boolean");
     // A Kimi Code sign-in has none: its token is in its home (accounts/kimi.ts).
-    const signedIn = kind === "api-provider" && provider === "kimi-code" && access?.login === true;
+    const signedIn = kind === "api-provider" && (provider === "kimi-code" || provider === "kimi-code-global") && access?.login === true;
     if (needsKey(kind as any, provider) && key === "" && !signedIn) throw new Error(`profile ${p.id}: access ${kind} needs a key`);
     profileIds.push(p.id);
   }
@@ -224,26 +225,9 @@ export function checkConfig(raw: any, _data: string, services: ServiceRegistry =
   }
   unique("connect", connectIds);
 
-  // decision.rs AutomaticDecisions (deny_unknown_fields).
-  const decisions = raw.automaticDecisions;
-  if (decisions !== undefined && decisions !== null) checkAutomaticDecisions(decisions);
-
-  // `raw.readers` is an old key that chose the reader's engine: nothing reads it any more, and it is left unchecked so
-  // a config.json that still has it (`{"*": "mb"}` and the like) starts as any other.
-}
-
-/// decision.rs `AutomaticDecisions` as serde reads it: `{completion?: {enabled?: bool, model?: string|null}}`, nothing
-/// else. Throws when it is not.
-export function checkAutomaticDecisions(value: unknown) {
-  if (!isObject(value)) throw new Error(`invalid type: ${describe(value)}, expected struct AutomaticDecisions`);
-  for (const k of Object.keys(value)) if (k !== "completion") throw new Error(`unknown field \`${k}\`, expected \`completion\``);
-  const rule = value.completion;
-  if (rule === undefined) return;
-  if (!isObject(rule)) throw new Error(`invalid type: ${describe(rule)}, expected struct DecisionRule`);
-  for (const k of Object.keys(rule)) if (k !== "enabled" && k !== "model") throw new Error(`unknown field \`${k}\`, expected \`enabled\` or \`model\``);
-  if (rule.enabled !== undefined) optional(rule.enabled, "boolean", "a boolean");
-  if (rule.enabled === null) throw new Error("invalid type: null, expected a boolean");
-  optional(rule.model, "string", "a string");
+  // `raw.readers` is an old key that chose the reader's engine, and `raw.automaticDecisions` / `raw.autoArchiveReviewed`
+  // the archive review's: nothing reads them any more, and they are left unchecked so a config.json that still has them
+  // (`{"*": "mb"}`, `{completion: {...}}` and the like) starts as any other.
 }
 
 function unique(kind: string, ids: string[]) {

@@ -1,0 +1,345 @@
+// Wave 22 tests of the whole transcript sweep over passes (real SQLite + real builders_replica + libstillfail_shell):
+// - the copies tell no whole sweep while one goes on: the run's first (the export's unasked) and every
+//   FULL_TRANSCRIPT_SWEEP_MS one taking longer than TRANSCRIPT_GATHER_MS tell the sessions changed alone meanwhile, so
+//   the export never starts a sweep after a sweep for ever;
+// - a sweep cut short by its budget goes on in the workspace it stopped in as its sessions were found then: no pass after
+//   the first finds them again, and what it exports and lets go of is what a sweep in one pass does;
+// - a look at the sessions told, cut short, goes on where it stopped without walking their directories again, a session
+//   told meanwhile (another, or the same) looked at once it is over.
+
+import "base_codec"
+import "builders_core"
+import "builders_replica"
+import "host_native"
+import "js_json"
+import "sql_db"
+import "station_replica"
+import "station_sys"
+import "host_shim"
+
+fn rw22_with_transcripts(c : Copies) -> Unit {
+  let raw = match base_codec::json_parse("{\"backup\":{\"s3\":[{\"id\":\"r2\",\"name\":\"B\",\"endpoint\":\"https://x.example\",\"bucket\":\"bkt\",\"accessKeyId\":\"AK\",\"secretAccessKey\":\"S\",\"encryptionKey\":\"" + rw3_str_repeat("0", 64) + "\",\"includeTranscripts\":true}]}}") {
+    Ok(j) => j
+    Err(_) => panic("backup json")
+  }
+  c.backup = station_replica::read_backup_config(raw)
+  debug_assert(c.wants_transcripts(), "an S3 target with the transcripts")
+}
+
+// A pass the copies' thread asks (`gather_at` or `transcripts_at` come), the export answering `more`.
+fn rw22_pass(c : Copies, now : Int64, told : Array[base_codec::Json], more : Bool) -> Unit {
+  let _ = c.pass_export_with(fn() -> Int64 { now }, fn(ask) {
+    told.push(jget(ask, "told"))
+    Ok(base_codec::json_obj([("heads", base_codec::json_obj([])), ("more", base_codec::json_bool(more))]))
+  }, fn(_) { () })
+}
+
+// What the copies' thread does as `transcripts_at` comes (copies.pion's loop), then the pass it asks for.
+fn rw22_due(c : Copies, now : Int64, told : Array[base_codec::Json], more : Bool) -> Unit {
+  debug_assert(c.transcripts_at >= 0L && c.transcripts_at <= now, "transcripts_at due")
+  c.transcripts_at = -1L
+  c.transcripts_due(now)
+  c.gather_at = now
+  rw22_pass(c, now, told, more)
+}
+
+fn rw22_whole_count(told : Array[base_codec::Json]) -> Int {
+  let mut n = 0
+  for t in told {
+    if jtrue(t, "transcripts") {
+      n = n + 1
+    }
+  }
+  n
+}
+
+test "w22 copies: the run's first sweep, longer than the gathering, is told no second whole sweep" (w : World) {
+  host_shim::set_world(w)
+  let (parent, base) = rw3_tmp("w22-first")
+  let c = rw20_copies(base)
+  rw22_with_transcripts(c)
+  let told : Array[base_codec::Json] = []
+  // The first pass: the export sweeps whole unasked (not known yet this run), more to come.
+  c.told("[{\"type\":\"session\",\"key\":\"chat:a\"}]", 0L)
+  rw22_pass(c, 1000L, told, true)
+  debug_assert(!jtrue(told[0], "transcripts") && !jtrue(told[0], "noTranscripts"), "the first pass asks no sweep")
+  debug_assert(c.sweeping && !c.has_full_transcripts_at, "the export's first sweep goes on")
+  // 30 s into it the sessions changed are told alone, and again after a minute: never a whole sweep.
+  rw22_due(c, TRANSCRIPT_GATHER_MS, told, true)
+  debug_assert(!jtrue(told[1], "transcripts") && rw20_keys(told[1]) == ["chat:a"], "30 s in: the session alone, " + base_codec::json_stringify(told[1]))
+  c.told("[{\"type\":\"session\",\"key\":\"chat:b\"}]", TRANSCRIPT_GATHER_MS + 1000L)
+  rw22_due(c, 2L * TRANSCRIPT_GATHER_MS + 1000L, told, true)
+  debug_assert(!jtrue(told[2], "transcripts") && rw20_keys(told[2]) == ["chat:b"], "a minute in: the session alone")
+  debug_assert(!c.has_full_transcripts_at, "still sweeping")
+  // The sweep ends: its end kept, and the sessions changed after it told alone.
+  let end = 2L * TRANSCRIPT_GATHER_MS + 5000L
+  rw22_pass(c, end, told, false)
+  debug_assert(!c.sweeping && c.full_transcripts_at == end, "the first sweep's end kept")
+  c.told("[{\"type\":\"session\",\"key\":\"chat:c\"}]", end + 1000L)
+  rw22_due(c, end + 1000L + TRANSCRIPT_GATHER_MS, told, false)
+  debug_assert(rw20_keys(told[4]) == ["chat:c"] && !jtrue(told[4], "transcripts"), "after it: the session alone")
+  debug_assert(rw22_whole_count(told) == 0, "no whole sweep told at all")
+  let _ = remove_tree_under_root(parent, base)
+}
+
+test "w22 copies: a 30-minute whole sweep taking longer than the gathering ends once, never told again while it goes on" (w : World) {
+  host_shim::set_world(w)
+  let (parent, base) = rw3_tmp("w22-periodic")
+  let c = rw20_copies(base)
+  rw22_with_transcripts(c)
+  let told : Array[base_codec::Json] = []
+  rw22_pass(c, 1000L, told, false)
+  debug_assert(c.full_transcripts_at == 1000L, "the first sweep, in one pass")
+  // 30 minutes on: whole, over passes.
+  let late = 1000L + FULL_TRANSCRIPT_SWEEP_MS
+  c.told("[{\"type\":\"session\",\"key\":\"chat:a\"}]", late)
+  rw22_due(c, late + TRANSCRIPT_GATHER_MS, told, true)
+  debug_assert(jtrue(told[1], "transcripts"), "every 30 minutes: whole")
+  debug_assert(c.sweeping, "sweeping")
+  // Sessions keep changing every 30 s while it goes on for minutes: each told alone.
+  let mut at = late + TRANSCRIPT_GATHER_MS
+  for i in 0..<6 {
+    c.told("[{\"type\":\"session\",\"key\":\"chat:s" + i.to_string() + "\"}]", at + 1L)
+    at = at + 1L + TRANSCRIPT_GATHER_MS
+    rw22_due(c, at, told, true)
+    let t = told[told.length() - 1]
+    debug_assert(!jtrue(t, "transcripts") && rw20_keys(t) == ["chat:s" + i.to_string()], "mid-sweep: alone, " + base_codec::json_stringify(t))
+  }
+  // Nothing changed for 30 s mid-sweep: nothing told of the transcripts.
+  c.transcripts_at = at + TRANSCRIPT_GATHER_MS
+  rw22_due(c, at + TRANSCRIPT_GATHER_MS, told, true)
+  let t = told[told.length() - 1]
+  debug_assert(!jtrue(t, "transcripts") && rw20_keys(t).length() == 0, "nothing told")
+  at = at + TRANSCRIPT_GATHER_MS + 1000L
+  rw22_pass(c, at, told, false)
+  debug_assert(!c.sweeping && c.full_transcripts_at == at, "the sweep's end kept, at once")
+  debug_assert(rw22_whole_count(told) == 1, "one whole sweep told for its 30 minutes")
+  // A removal still sweeps whole at once, mid-sweep too.
+  rw22_pass(c, at + 1000L, told, true)
+  c.told("[{\"type\":\"sessionRemoved\",\"key\":\"chat:d\"}]", at + 2000L)
+  rw22_pass(c, at + 3000L, told, false)
+  debug_assert(jtrue(told[told.length() - 1], "transcripts"), "a removal: whole")
+  let _ = remove_tree_under_root(parent, base)
+}
+
+// `sessions` chats of `files` brain files each (AGY), all exported once; their keys and brain directories.
+fn rw22_station(db : sql_db::Db, data : String, tag : String, sessions : Int, files : Int) -> (Array[String], Array[String]) {
+  let keys : Array[String] = []
+  let brains : Array[String] = []
+  debug_assert(
+    db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+      for i in 0..<sessions {
+        let key = "chat:" + tag + i.to_string()
+        let cid = "cid-" + tag + i.to_string()
+        let _ = rw3_insert_chat_in(t, data, key, None, 0)
+        let _ = t.run("INSERT INTO runtime_sessions(session_key,id,profile,at,runtime) VALUES(?1,?2,'p1',1,'agy')", [base_codec::json_str(key), base_codec::json_str(cid)])?
+        keys.push(key)
+        brains.push(data + "/homes/p1/agy/.gemini/antigravity-cli/brain/" + cid)
+      }
+      Ok(())
+    }).is_ok(),
+    "rw22_station tx",
+  )
+  for i in 0..<sessions {
+    let key = keys[i]
+    let brain = brains[i]
+    debug_assert(station_sys::mkdir_p(brain), "mkdir brain")
+    for f in 0..<files {
+      rw20_write(brain + "/f" + f.to_string() + ".md", "file " + f.to_string() + " of " + key, 1700000000.0)
+    }
+  }
+  (keys, brains)
+}
+
+// Every row of `transcript_files` (its chunks too), in order: what two exports must hold alike.
+fn rw22_rows(rep : String) -> String {
+  let db = match sql_db::Db::attach(rep + "/export.db", wait_ms=5000) {
+    Ok(d) => d
+    Err(e) => panic(e.message)
+  }
+  let rows = match db.all("SELECT ws, path, room, size, mtime, mode, chunks_json FROM transcript_files ORDER BY ws, path", []) {
+    Ok(r) => r
+    Err(e) => panic(e.message)
+  }
+  db.close()
+  let out : Array[base_codec::Json] = []
+  for r in rows {
+    let cols : Array[(String, base_codec::Json)] = []
+    for col in ["ws", "path", "room", "size", "mtime", "mode", "chunks_json"] {
+      cols.push((col, r.get(col).unwrap_or(base_codec::json_null())))
+    }
+    out.push(base_codec::json_obj(cols))
+  }
+  base_codec::json_stringify(base_codec::json_arr(out))
+}
+
+fn rw22_step(exp : builders_replica::Exporter, told : js_json::JValue) -> (Bool, Int) {
+  let before = exp.looks()
+  let p = match exp.pass(told) {
+    Ok(v) => v
+    Err(e) => panic("pass: " + e)
+  }
+  (rw3_jbool(p, "more"), exp.looks() - before)
+}
+
+// Passes until none has more: what each looked at (lstats, listings, the finder's asks).
+fn rw22_passes(exp : builders_replica::Exporter, told : js_json::JValue) -> Array[Int] {
+  let looks : Array[Int] = []
+  let (m0, l0) = rw22_step(exp, told)
+  looks.push(l0)
+  let mut more = m0
+  while more && looks.length() < 60 {
+    let (m, l) = rw22_step(exp, rw3_nothing_told())
+    looks.push(l)
+    more = m
+  }
+  debug_assert(!more, "drained")
+  looks
+}
+
+fn rw22_ints(xs : Array[Int]) -> String {
+  let parts : Array[String] = []
+  for x in xs {
+    parts.push(x.to_string())
+  }
+  "[" + parts.join(",") + "]"
+}
+
+// The passes after the first that looked at anything, but the last: each must look at what it scans alone (`most`). The
+// last looks at every row's path behind the cursor once, for what to let go of.
+fn rw22_going_on(looks : Array[Int], most : Int, what : String) -> Unit {
+  let mut first = -1
+  for i in 0..<looks.length() {
+    if looks[i] > 0 {
+      first = i
+      break
+    }
+  }
+  debug_assert(first >= 0 && looks.length() - first >= 3, what + ": over passes " + rw22_ints(looks))
+  for i in (first + 1)..<(looks.length() - 1) {
+    debug_assert(looks[i] <= most, what + ": pass " + i.to_string() + " looked at " + looks[i].to_string() + " > " + most.to_string() + " " + rw22_ints(looks))
+  }
+}
+
+test "w22 builders-replica: a sweep cut short goes on where it stopped without finding the sessions again, exporting what one pass does" (w : World) {
+  host_shim::set_world(w)
+  let (_parent, data) = rw3_tmp("w22-sweep")
+  debug_assert(host_native::acquire_shell(data), "acquire_shell")
+  let db_path = data + "/stillfail.db"
+  let db = rw3_open_db(db_path)
+  let sessions = 40
+  let files = 10
+  let (_keys, brains) = rw22_station(db, data, "s", sessions, files)
+  let client = builders_core::ShellClient::new()
+  // The same station swept in one pass, beside: what each must hold.
+  let one = rw20_exporter(client, db_path, data + "/replica-one", data)
+  let _ = rw3_drain(one, rw3_nothing_told())
+  let budget = 40
+  let sliced = rw20_exporter(client, db_path, data + "/replica", data, pass_files=budget)
+  // The run's first sweep, 40 files a pass: the pass going on looks at the files from its cursor to where it stops, never
+  // at every session's brain again (a listing each).
+  let first = rw22_passes(sliced, rw3_nothing_told())
+  rw22_going_on(first, budget + 2, "the first sweep")
+  debug_assert(rw22_rows(data + "/replica") == rw22_rows(data + "/replica-one"), "the rows a sweep in one pass makes")
+
+  // A whole sweep over passes, with a file gone behind its cursor and one changed ahead of it: the same rows as the
+  // sweep in one pass, the file gone let go of as it ends.
+  for i in 0..<sessions {
+    for f in [0, 3, 5, 7] {
+      rw20_write(brains[i] + "/f" + f.to_string() + ".md", "changed f" + f.to_string() + " of " + i.to_string(), 1700000100.0)
+    }
+  }
+  let (m1, l1) = rw22_step(sliced, rw20_whole())
+  let (m2, l2) = rw22_step(sliced, rw3_nothing_told())
+  debug_assert(m1 && m2, "cut short twice")
+  // (from its cursor to the 40th file changed after it: what lies between, unchanged, is looked at once)
+  debug_assert(l2 <= 3 * budget && l2 + sessions <= l1, "goes on without finding them again: " + l1.to_string() + " then " + l2.to_string())
+  debug_assert(station_sys::unlink(brains[0] + "/f1.md"), "rm a file behind the cursor")
+  rw20_write(brains[sessions - 1] + "/f9.md", "changed ahead", 1700000200.0)
+  let rest = rw22_passes(sliced, rw3_nothing_told())
+  let _ = rw3_drain(one, rw20_whole())
+  debug_assert(rw20_rows(data + "/replica", brains[0] + "/f1.md") == 0, "the file gone behind the cursor let go of")
+  debug_assert(rw20_row_size(data + "/replica", brains[sessions - 1] + "/f9.md") == "changed ahead".length(), "the file changed ahead found")
+  debug_assert(rw22_rows(data + "/replica") == rw22_rows(data + "/replica-one"), "the rows a sweep in one pass makes, again " + rw22_ints(rest))
+
+  // What was found is let go of as the sweep ends: the next sweep finds every session's again in its first pass, and
+  // again after faults are told anew.
+  for i in 0..<sessions {
+    for f in [2, 4, 6] {
+      rw20_write(brains[i] + "/f" + f.to_string() + ".md", "changed again f" + f.to_string() + " of " + i.to_string(), 1700000300.0)
+    }
+  }
+  let (m3, l3) = rw22_step(sliced, rw20_whole())
+  debug_assert(m3 && l3 > budget + sessions, "a new sweep finds them all again: " + l3.to_string())
+  sliced.set_test_faults(None)
+  let (m4, l4) = rw22_step(sliced, rw3_nothing_told())
+  debug_assert(m4 && l4 > sessions, "found again after the faults changed: " + l4.to_string())
+  let _ = rw3_drain(sliced, rw3_nothing_told())
+  let _ = rw3_drain(one, rw20_whole())
+  debug_assert(rw22_rows(data + "/replica") == rw22_rows(data + "/replica-one"), "the rows a sweep in one pass makes, a third time")
+  sliced.close()
+  one.close()
+  db.close()
+  host_native::release_shell()
+}
+
+test "w22 builders-replica: a look at the sessions told, cut short, goes on without walking their brains again" (w : World) {
+  host_shim::set_world(w)
+  let (_parent, data) = rw3_tmp("w22-told")
+  debug_assert(host_native::acquire_shell(data), "acquire_shell")
+  let db_path = data + "/stillfail.db"
+  let db = rw3_open_db(db_path)
+  let (keys, brains) = rw22_station(db, data, "b", 3, 300)
+  // chat:b0's AGY conversation beside its brain.
+  let cli = data + "/homes/p1/agy/.gemini/antigravity-cli"
+  debug_assert(station_sys::mkdir_p(cli + "/conversations") && station_sys::mkdir_p(cli + "/annotations"), "mkdir agy")
+  let conv = cli + "/conversations/cid-b0.db"
+  let wal = conv + "-wal"
+  let note = brains[0] + "/notes.md"
+  rw20_write(conv, "db of cid-b0", 1700000000.0)
+  rw20_write(wal, "wal of cid-b0 " + rw3_str_repeat("w", 300), 1700000000.0)
+  rw20_write(cli + "/annotations/cid-b0.pbtxt", "annotation of cid-b0", 1700000000.0)
+  rw20_write(note, "notes of cid-b0", 1700000000.0)
+  let client = builders_core::ShellClient::new()
+  let one = rw20_exporter(client, db_path, data + "/replica-one", data)
+  let _ = rw3_drain(one, rw3_nothing_told())
+  let sliced = rw20_exporter(client, db_path, data + "/replica", data, pass_files=50)
+  let _ = rw3_drain(sliced, rw3_nothing_told())
+  debug_assert(rw22_rows(data + "/replica") == rw22_rows(data + "/replica-one"), "both exported")
+
+  // Every file of chat:b0's and chat:b1's brains changed, and chat:b0's wal checkpointed: told alone, 50 files a pass.
+  for i in 0..<2 {
+    for f in 0..<300 {
+      rw20_write(brains[i] + "/f" + f.to_string() + ".md", "changed " + f.to_string() + " of " + keys[i], 1700000100.0)
+    }
+  }
+  rw20_write(note, "notes of cid-b0, longer now", 1700000100.0)
+  rw20_write(conv, "db of cid-b0 after a checkpoint", 1700000100.0)
+  debug_assert(station_sys::unlink(wal), "rm wal")
+  let told = rw20_only([keys[0], keys[1]])
+  let looks = rw22_passes(sliced, told)
+  rw22_going_on(looks, 50 + 8, "the look at chat:b0 and chat:b1")
+  let _ = rw3_drain(one, told)
+  debug_assert(rw20_rows(data + "/replica", wal) == 0, "the checkpointed wal let go of")
+  debug_assert(rw22_rows(data + "/replica") == rw22_rows(data + "/replica-one"), "what a look in one pass makes")
+
+  // A session told while a look is cut short waits for it: the look goes on where it stopped, the session told looked at
+  // once it is over.
+  for f in 0..<300 {
+    rw20_write(brains[0] + "/f" + f.to_string() + ".md", "again " + f.to_string(), 1700000200.0)
+  }
+  let (m1, _) = rw22_step(sliced, rw20_only([keys[0]]))
+  debug_assert(m1, "cut short")
+  rw20_write(brains[2] + "/f0.md", "chat:b2 told mid-look", 1700000200.0)
+  let (m2, _) = rw22_step(sliced, rw20_only([keys[2]]))
+  debug_assert(m2 && sliced.last_diag().tr_resume, "told meanwhile: the look goes on where it stopped")
+  debug_assert(rw20_row_size(data + "/replica", brains[2] + "/f0.md") != "chat:b2 told mid-look".length(), "the session told waits for the look")
+  let _ = rw3_drain(sliced, rw3_nothing_told())
+  let _ = rw3_drain(one, rw20_only([keys[0], keys[2]]))
+  debug_assert(rw20_row_size(data + "/replica", brains[2] + "/f0.md") == "chat:b2 told mid-look".length(), "the session told mid-look exported")
+  debug_assert(rw22_rows(data + "/replica") == rw22_rows(data + "/replica-one"), "what a look in one pass makes, again")
+  sliced.close()
+  one.close()
+  db.close()
+  host_native::release_shell()
+}

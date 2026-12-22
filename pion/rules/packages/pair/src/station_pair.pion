@@ -1,0 +1,134 @@
+///| Adding a station by a code of six characters: an app shows it, the machine to be a station is given it, and the
+///| same CPace as a new device's approval (pair.pion) proves to each that the other holds it. Here the two talk through
+///| still.fail cloud, which is trusted with nothing: the code's first two characters name the mailbox there (`slot`),
+///| and the other four (`secret`, 20 bits, as many as six digits) are said to it by neither end. Someone between them,
+///| the cloud too, gets one guess a try, and the app allows `pair_tries` of them.
+///|
+///| The app is the trusted end. What each says after is bound to the key by a MAC over its own label and every word of
+///| it, so the machine's key the app then signs for, and the lock the machine then pins, are the other end's.
+
+import "crypto"
+
+///| The code's characters: the short codes' (`shortCodeOf`), none taken for another.
+fn station_code_alphabet() -> String {
+  "23456789ABCDEFGHJKLMNPQRSTUVWXYZ"
+}
+
+///| The app's four characters, each as likely as the next.
+pub fn station_secret(random : (Int) -> Bytes) -> String {
+  let b = random(4)
+  if b.length() != 4 {
+    panic("pair: random(4) gave another length")
+  }
+  let alphabet = station_code_alphabet()
+  let sb = StringBuilder::new()
+  let mut i = 0
+  while i < 4 {
+    sb.write_byte(alphabet.code_unit_at(b[i].to_int() & 31).to_byte())
+    i = i + 1
+  }
+  wipe(b)
+  sb.to_string()
+}
+
+///| A code as it is shown and copied: `K7M-4X2`.
+pub fn station_code_shown(slot : String, secret : String) -> String {
+  let whole = slot + secret
+  if whole.length() != 6 {
+    return whole
+  }
+  whole.slice(0, 3) + "-" + whole.slice(3, 6)
+}
+
+///| A code as typed (small letters, spaces and dashes are the person's): its slot and its secret, or None when it is
+///| not one.
+pub fn typed_station_code(typed : String) -> Option[(String, String)] {
+  let alphabet = station_code_alphabet()
+  let sb = StringBuilder::new()
+  let mut count = 0
+  let mut i = 0
+  while i < typed.length() {
+    let mut c = typed.code_unit_at(i)
+    i = i + 1
+    if c == 0x20 || c == 0x2D || c == 0x09 || c == 0x0A || c == 0x0D {
+      continue
+    }
+    if c >= 97 && c <= 122 {
+      c = c - 32
+    }
+    let mut known = false
+    let mut j = 0
+    while j < alphabet.length() {
+      if alphabet.code_unit_at(j) == c {
+        known = true
+      }
+      j = j + 1
+    }
+    count = count + 1
+    if !known || count > 6 {
+      return None
+    }
+    sb.write_byte(c.to_byte())
+  }
+  if count != 6 {
+    return None
+  }
+  let whole = sb.to_string()
+  Some((whole.slice(0, 2), whole.slice(2, 6)))
+}
+
+///| What both ends bind the exchange to: the machine's key as each has it, and the mailbox.
+pub fn station_pair_session(station : String, slot : String) -> Bytes {
+  crypto::sha512(("stillfail-station-pair/1 session\u{0}" + station + "\u{0}" + slot).to_bytes())
+}
+
+///| What one end says, bound to the key: hex of the MAC over `label` and each of `words` with its length before it.
+pub fn station_pair_mac(key : Bytes, label : String, words : Array[String]) -> String {
+  let sb = StringBuilder::new()
+  sb.write_string("stillfail-station-pair/1 ")
+  sb.write_string(label)
+  for w in words {
+    sb.write_string("\u{0}")
+    sb.write_string(w.length().to_string())
+    sb.write_string(":")
+    sb.write_string(w)
+  }
+  hex_lower(crypto::hmac_sha512(key, sb.to_string().to_bytes()))
+}
+
+///| Whether `said` is that MAC, in time that does not tell where it differs.
+pub fn station_pair_said(key : Bytes, label : String, words : Array[String], said : String) -> Bool {
+  same_mac(station_pair_mac(key, label, words).to_bytes(), said.to_bytes())
+}
+
+///| A share as it is sent, and as it came (None: no 32 bytes in hex).
+pub fn share_hex(share : Bytes) -> String {
+  hex_lower(share)
+}
+
+///|
+pub fn share_of_hex(s : String) -> Option[Bytes] {
+  if s.length() != 64 {
+    return None
+  }
+  let digit = fn(c : Int) -> Int {
+    if c >= 48 && c <= 57 { c - 48 } else if c >= 97 && c <= 102 { c - 87 } else { -1 }
+  }
+  let out = Bytes::new(32)
+  let mut i = 0
+  while i < 32 {
+    let hi = digit(s.code_unit_at(2 * i))
+    let lo = digit(s.code_unit_at(2 * i + 1))
+    if hi < 0 || lo < 0 {
+      return None
+    }
+    out[i] = (hi * 16 + lo).to_byte()
+    i = i + 1
+  }
+  Some(out)
+}
+
+///| A key done with, zeroed.
+pub fn forget_key(key : Bytes) -> Unit {
+  wipe(key)
+}

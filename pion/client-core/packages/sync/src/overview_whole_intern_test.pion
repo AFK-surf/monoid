@@ -1,0 +1,369 @@
+// An `overview` told whole over the one kept (`overview_write_fast.pion` `overview_text_diff`), on real SQLite
+// (`sqlite_shell`): each field and profile written as kept is taken as the very value kept, so the accounts' rows, the
+// borrowing and the text made of them are found where they are; what is written, projected and fit is byte for byte
+// what the write whole makes; its account fields, fit and what the pages read of it are checked again only where it
+// moved them over the row kept, and all of it again where that row is not known (a key twice, keys moved, a write
+// outside).
+
+import "base_codec"
+import "effect"
+import "present"
+import "sql"
+import "sqlite_shell"
+import "store"
+import "views"
+
+fn owi_must(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("overview whole intern: " + msg)
+  }
+}
+
+fn owi_parse(text : String) -> base_codec::Json {
+  match base_codec::json_parse(text) {
+    base_codec::JsonParseResult::Ok(j) => j
+    _ => panic("overview whole intern: unreadable: " + text)
+  }
+}
+
+/// A station's overview as one says it: its profiles, connects, processes, Slack's, MCP servers, archiving, model
+/// makers and updates; `running` its counts.
+fn owi_fields(ps : Array[base_codec::Json], running : Int, connects : base_codec::Json = base_codec::Json::Null, makers : String = "anthropic") -> Array[(String, base_codec::Json)] {
+  let out : Array[(String, base_codec::Json)] = [("id", base_codec::json_str("a")), ("name", base_codec::json_str("Station A"))]
+  for f in sab_fields(ps) {
+    if f.0 == "counts" {
+      out.push(("counts", base_codec::json_obj([("sessions", base_codec::json_int(0)), ("running", base_codec::json_int(running)), ("warm", base_codec::json_int(0))])))
+    } else if f.0 == "connects" && !(connects is base_codec::Json::Null) {
+      out.push(("connects", connects))
+    } else {
+      out.push(f)
+    }
+  }
+  out.push(("mcpServers", owi_parse("[{\"name\":\"files\",\"transport\":\"stdio\",\"enabled\":true,\"command\":\"files-mcp\",\"status\":\"ok\",\"toolCount\":0}]")))
+  out.push(("archiving", owi_parse("{\"days\":7,\"slackDays\":7,\"reviewed\":true,\"canEdit\":true}")))
+  out.push(("modelMakers", owi_parse("[{\"id\":\"" + makers + "\",\"models\":[\"claude-opus-5-5\",\"claude-sonnet-5-5\"]}]")))
+  out.push(("updates", base_codec::json_arr([])))
+  out
+}
+
+fn owi_profiles(n : Int) -> Array[base_codec::Json] {
+  let ps : Array[base_codec::Json] = []
+  for i in 0..<n {
+    ps.push(sab_profile(i, i, "ok"))
+  }
+  ps
+}
+
+/// Told as a station tells it: its text parsed anew (`sse:parse`), so no value of it is one kept.
+fn owi_tell(core : ClientCore, fields : Array[(String, base_codec::Json)]) -> Unit {
+  owf_whole(core, fields)
+}
+
+/// Whether `a` and `b` are the very value (none: neither).
+fn owi_held(a : Option[base_codec::Json], b : Option[base_codec::Json]) -> Bool {
+  match (a, b) {
+    (Some(x), Some(y)) => physical_equal(x, y)
+    (None, None) => true
+    _ => false
+  }
+}
+
+fn owi_page(core : ClientCore) -> Option[base_codec::Json] {
+  match core.events.last_page_fields {
+    Some(p) => Some(p.0)
+    None => None
+  }
+}
+
+fn owi_kept_profiles(core : ClientCore) -> Array[base_codec::Json] {
+  match core.events.rd.kept {
+    Some((_, _, fs)) =>
+    match base_codec::json_obj_get(fs, "profiles") {
+      Some(base_codec::Json::Arr(ps)) => ps
+      _ => panic("overview whole intern: no profiles kept")
+    }
+    None => panic("overview whole intern: nothing kept")
+  }
+}
+
+fn owi_marked(core : ClientCore) -> Bool {
+  match core.db.all("SELECT count(*) FROM pc_dirty WHERE address = ?", params=[base_codec::json_str(OR_ST)]) {
+    sql::SqlResult::Ok(rs) if rs.length() == 1 => sql::col_int(rs[0], 0) > 0
+    _ => panic("overview whole intern: pc_dirty unread")
+  }
+}
+
+/// What is kept of the station byte for byte what the write whole makes of `fields`: its text, its parts and accounts'
+/// rows as an older writer's triggers project it, and its fit as read of the whole.
+fn owi_same(core : ClientCore, fields : Array[(String, base_codec::Json)], step : String) -> Unit {
+  owi_must(owf_kept_text(core) == base_codec::json_stringify(base_codec::json_obj(fields)), step + ": the text byte for byte")
+  // (the reference station's rows written beside this one's, as another station's write keeps what is held of it)
+  let gen = core.db.table_generation("station")
+  sab_same_as_reference(core, step)
+  store::station_overview_row_preserved(core.db, gen)
+  let clock = present::PresentClock::{ now: 0L, offset_min: 0, lang: "zh", origin: "" }
+  let whole = present::overview_fits(or_kept(core), clock, OR_ST)
+  owi_must(sab_fits(core) == whole, step + ": the fit as the whole reads it")
+}
+
+/// A station of `n` profiles, its accounts' rows invalidated here (as after a run's first overviews), its
+/// account fields settled (no mark).
+fn owi_station(rt : effect::Runtime, sh : sqlite_shell::SqliteShell, name : String, n : Int) -> (ClientCore, Array[base_codec::Json]) {
+  let core = owf_core(rt, sh, name)
+  owi_must(core.db.verified_tables.contains("pc_dirty") && core.db.verified_tables.contains("station_part_made"), "the kept tables are verified")
+  let ps = owi_profiles(n)
+  owi_tell(core, owi_fields(ps, 1))
+  let _ = kept_profile_rows_made(core.db, OR_ST, sab_key(), "en", present::fm_served, sab_decorate)
+  owi_must(owf_profile_rows(core) != "", "the accounts' rows kept")
+  ps[0] = sab_profile(0, 500, "ok")
+  owi_tell(core, owi_fields(ps, 1))
+  owi_must(owf_profile_rows(core) == "", "the changed row waits for a reader")
+  owf_run(core, "DELETE FROM pc_dirty")
+  (core, ps)
+}
+
+test "real SQLite: an overview told whole moving one profile of 80 takes the rest as kept, written byte for byte" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let (core, ps) = owi_station(rt, sh, "owi-one", 80)
+  owi_must(sab_fits(core), "the overview fits, as a station's does")
+  for r in 0..<4 {
+    let before = owi_kept_profiles(core)
+    let borrow = core.events.rd.borrow_memo
+    let at = (r * 13 + 5) % 80
+    ps[at] = sab_profile(at, 300 + r, if r == 2 { "failed" } else { "ok" })
+    let fields = owi_fields(ps, 1)
+    owi_tell(core, fields)
+    let step = "round " + r.to_string()
+    owi_same(core, fields, step)
+    let after = owi_kept_profiles(core)
+    owi_must(after.length() == 80, step + ": every profile kept")
+    for i in 0..<80 {
+      owi_must(physical_equal(after[i], before[i]) == (i != at), step + ": profile " + i.to_string() + " taken as kept only where unmoved")
+
+    }
+    match (borrow, core.events.rd.borrow_memo) {
+      (Some(old), Some(memo)) => {
+        let mut again = 0
+        for j in 0..<memo.projected.length() {
+          let mut found = false
+          for k in 0..<old.projected.length() {
+            if physical_equal(memo.projected[j], old.projected[k]) { found = true; break }
+          }
+          if !found { again += 1 }
+        }
+        owi_must(again <= 1, step + ": " + again.to_string() + " profiles projected again for borrowing")
+      }
+      _ => ()
+    }
+  }
+  // (the account fields moved: marked, made again)
+  owi_must(owi_marked(core), "a profile moved marks the station's accounts")
+  owi_must(!core.events.rd.pc_reloaded, "the accounts read again of the overview kept")
+  sh.dispose()
+}
+
+test "real SQLite: an overview told whole moving none of what the pages read keeps what they were told" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let (core, ps) = owi_station(rt, sh, "owi-counts", 40)
+  let model = core.events.last_model_overview
+  let agent = core.events.last_agent_overview
+  let page = owi_page(core)
+  owi_must(model is Some(_) && agent is Some(_) && page is Some(_), "the pages' baselines made")
+  let written = owi_fields(ps, 1)
+  for r in 0..<3 {
+    let fields = owi_fields(ps, 5 + r)
+    owi_tell(core, fields)
+    let step = "counts " + r.to_string()
+    // (counts as `SH_Counts` reads them held over the row kept, nothing written: `overview_counts_held_test.pion`)
+    owi_same(core, written, step)
+    owi_must(base_codec::json_stringify(or_shown(core, "counts")) == base_codec::json_stringify(base_codec::json_obj_get(fields, "counts").unwrap_or(base_codec::Json::Null)), step + ": the counts told shown")
+    owi_must(owi_held(core.events.last_model_overview, model), step + ": the models' baseline kept")
+    owi_must(owi_held(core.events.last_agent_overview, agent), step + ": the agents' baseline kept")
+    owi_must(owi_held(owi_page(core), page), step + ": the pages' fields kept")
+    owi_must(!owi_marked(core), step + ": no account field moved: its own mark let go of")
+  }
+  // (a patch between: the baselines stand for the row it wrote)
+  or_patch(core, [("counts", base_codec::json_obj([("running", base_codec::json_int(9))]))])
+  owf_run(core, "DELETE FROM pc_dirty")
+  let fields = owi_fields(ps, 11)
+  owi_tell(core, fields)
+  owi_same(core, fields, "after a patch")
+  owi_must(owi_held(core.events.last_model_overview, model), "after a patch: the models' baseline kept")
+  owi_must(!owi_marked(core), "after a patch: no mark")
+  // (the models' makers moved: those read again, the agents' too)
+  let makers = owi_fields(ps, 11, makers="openai")
+  owi_tell(core, makers)
+  owi_same(core, makers, "makers")
+  owi_must(!owi_held(core.events.last_model_overview, model), "makers: the models' baseline made again")
+  owi_must(match core.events.last_model_overview { Some(m) => base_codec::json_stringify(m).contains("openai"); None => false }, "makers: the models' baseline says them")
+  owi_must(!owi_held(core.events.last_agent_overview, agent), "makers: the agents' baseline made again")
+  owi_must(!owi_marked(core), "makers: no account field moved")
+  sh.dispose()
+}
+
+test "real SQLite: an overview told whole moving, adding and taking off profiles takes each kept by its id" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let (core, ps) = owi_station(rt, sh, "owi-moved", 30)
+  let before = owi_kept_profiles(core)
+  // (the first two swapped, one taken off, one added at the end, one moved and changed)
+  let next : Array[base_codec::Json] = [ps[1], ps[0]]
+  for i in 2..<30 {
+    if i == 7 { continue }
+    next.push(if i == 9 { sab_profile(9, 77, "ok") } else { ps[i] })
+  }
+  next.push(sab_profile(31, 3, "ok"))
+  let fields = owi_fields(next, 1)
+  owi_tell(core, fields)
+  owi_same(core, fields, "moved")
+  let after = owi_kept_profiles(core)
+  owi_must(after.length() == 30, "moved: every profile kept")
+  owi_must(physical_equal(after[0], before[1]) && physical_equal(after[1], before[0]), "moved: the swapped taken by their id")
+  for i in 2..<28 {
+    let was = if i < 7 { i } else { i + 1 }
+    let id = base_codec::json_stringify(base_codec::json_get(after[i], "id").unwrap_or(base_codec::Json::Null))
+    owi_must(id == base_codec::json_stringify(base_codec::json_get(before[was], "id").unwrap_or(base_codec::Json::Null)), "moved: profile " + i.to_string() + " in its place")
+    owi_must(physical_equal(after[i], before[was]) == (was != 9), "moved: profile " + i.to_string() + " taken as kept only where unmoved")
+  }
+  // (two of one id told: each written as told)
+  let twice : Array[base_codec::Json] = [after[0], after[0]]
+  for i in 2..<after.length() {
+    twice.push(after[i])
+  }
+  let tfields = owi_fields(twice, 1)
+  owi_tell(core, tfields)
+  owi_same(core, tfields, "one id twice")
+  // (every profile moved)
+  let all : Array[base_codec::Json] = []
+  for i in 0..<30 {
+    all.push(sab_profile(i, 900 + i, "ok"))
+  }
+  let afields = owi_fields(all, 1)
+  owi_tell(core, afields)
+  owi_same(core, afields, "all moved")
+  sh.dispose()
+}
+
+test "real SQLite: an overview told whole naming a key twice, or its keys moved, or over a write outside, is read whole" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let (core, ps) = owi_station(rt, sh, "owi-unknown", 20)
+  let model = core.events.last_model_overview
+  // (a key twice: written as told, the account fields made again)
+  let fields = owi_fields(ps, 2)
+  let text = base_codec::json_stringify(base_codec::json_obj(fields))
+  let twice = "{\"counts\":{\"running\":0}," + text.slice(1, text.length())
+  owf_event(core, "overview", twice)
+  owi_must(owf_kept_text(core) == base_codec::json_stringify(owi_parse(twice)), "a key twice: written as read")
+  owi_must(owi_marked(core), "a key twice: its accounts marked")
+  owi_must(!owi_held(core.events.last_model_overview, model), "a key twice: the models' baseline made again")
+  owi_tell(core, fields)
+  owi_same(core, fields, "after a key twice")
+  // (its keys moved: written as told, its account fields made again)
+  owf_run(core, "DELETE FROM pc_dirty")
+  let moved : Array[(String, base_codec::Json)] = []
+  for i in 1..<fields.length() {
+    moved.push(fields[i])
+  }
+  moved.push(fields[0])
+  owi_tell(core, moved)
+  owi_same(core, moved, "keys moved")
+  owi_must(owi_marked(core), "keys moved: its accounts marked")
+  // (a write outside: what is kept read again, all checked again)
+  owi_tell(core, fields)
+  owf_run(core, "DELETE FROM pc_dirty")
+  let held = core.events.last_model_overview
+  outside_name(core)
+  let outside = owi_fields(ps, 3)
+  owi_tell(core, outside)
+  owi_same(core, outside, "a write outside")
+  owi_must(owi_marked(core), "a write outside: its accounts marked")
+  owi_must(!owi_held(core.events.last_model_overview, held), "a write outside: the models' baseline made again")
+  // (read again of the database by a patch, the baselines of before: an overview told whole checks all again)
+  owf_run(core, "UPDATE station SET confirmed = 3 WHERE address = 'ws/a' AND kind = 'overview'")
+  or_patch(core, [("counts", base_codec::json_obj([("running", base_codec::json_int(4))]))])
+  let read_again = core.events.last_model_overview
+  owi_tell(core, owi_fields(ps, 6))
+  owi_must(!owi_held(core.events.last_model_overview, read_again), "read again: the models' baseline made again")
+  sh.dispose()
+}
+
+test "real SQLite: an overview told whole moving its connects is fit and marked as the whole says" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let (core, ps) = owi_station(rt, sh, "owi-fit", 20)
+  owi_must(sab_fits(core), "fits at first")
+  let agent = core.events.last_agent_overview
+  let bad = owi_fields(ps, 1, connects=base_codec::json_str("not a list"))
+  owi_tell(core, bad)
+  owi_same(core, bad, "connects unfit")
+  owi_must(!sab_fits(core), "connects unfit: not fit")
+  owi_must(owi_marked(core), "connects unfit: its accounts marked")
+  owi_must(!core.events.rd.pc_reloaded, "connects unfit: the accounts read again")
+  owi_must(!owi_held(core.events.last_agent_overview, agent), "connects unfit: the agents' baseline made again")
+  owf_run(core, "DELETE FROM pc_dirty")
+  let good = owi_fields(ps, 1)
+  owi_tell(core, good)
+  owi_same(core, good, "connects fit again")
+  owi_must(sab_fits(core), "connects fit again: fit")
+  owi_must(owi_marked(core), "connects fit again: marked")
+  // (unfit elsewhere, its connects as kept: the unfit field read, not left out)
+  owf_run(core, "DELETE FROM pc_dirty")
+  let odd : Array[(String, base_codec::Json)] = []
+  for f in good {
+    odd.push(if f.0 == "mcpServers" { (f.0, base_codec::json_int(3)) } else { f })
+  }
+  owi_tell(core, odd)
+  owi_same(core, odd, "mcpServers unfit")
+  owi_must(!sab_fits(core), "mcpServers unfit: not fit")
+  owi_must(!owi_marked(core), "mcpServers unfit: no account field moved")
+  owi_tell(core, good)
+  owi_must(sab_fits(core), "fit again")
+  // (its readings alone: held, nothing written)
+  let at = sh.ran.length()
+  let readings : Array[(String, base_codec::Json)] = []
+  for f in good {
+    readings.push(f)
+  }
+  readings.push(("machine", base_codec::json_obj([("cpu", base_codec::json_int(7))])))
+  owi_tell(core, readings)
+  owi_must(sqc_count(sh, at, owf_overview_write) == 1, "a reading added: written")
+  let at2 = sh.ran.length()
+  readings[readings.length() - 1] = ("machine", base_codec::json_obj([("cpu", base_codec::json_int(8))]))
+  owi_tell(core, readings)
+  owi_must(sqc_count(sh, at2, owf_overview_write) == 0, "a reading moved alone: nothing written")
+  sh.dispose()
+}
+
+test "an overview naming a key twice, or kept so, is told unknown and taken as told" {
+  let a = base_codec::json_obj([("x", base_codec::json_int(1))])
+  let ps = base_codec::json_arr([a])
+  let kept : Array[(String, base_codec::Json)] = [("name", base_codec::json_str("A")), ("profiles", ps)]
+  let told : Array[(String, base_codec::Json)] = [("name", base_codec::json_str("A")), ("profiles", owi_parse("[{\"x\":1}]"))]
+  let (diff, ordered, twice, taken) = overview_text_diff(kept, told)
+  owi_must(diff.length() == 0 && ordered && !twice, "the same told: nothing moved")
+  owi_must(physical_equal(taken[1].1, ps), "the same told: taken as kept")
+  let doubled : Array[(String, base_codec::Json)] = [("name", base_codec::json_str("A")), ("profiles", owi_parse("[{\"x\":1}]")), ("name", base_codec::json_str("B"))]
+  let (_, _, twice2, taken2) = overview_text_diff(kept, doubled)
+  owi_must(twice2 && physical_equal(taken2, doubled), "a key told twice: unknown, taken as told")
+  let kept_twice : Array[(String, base_codec::Json)] = [("name", base_codec::json_str("A")), ("name", base_codec::json_str("A")), ("profiles", ps)]
+  let (_, _, twice3, taken3) = overview_text_diff(kept_twice, told)
+  owi_must(twice3 && physical_equal(taken3, told), "a key kept twice: unknown, taken as told")
+  // (a profile moved: the rest taken as kept, the moved one as told)
+  let b = base_codec::json_obj([("id", base_codec::json_str("b")), ("n", base_codec::json_int(2))])
+  let c = base_codec::json_obj([("id", base_codec::json_str("c")), ("n", base_codec::json_int(3))])
+  let kept2 : Array[(String, base_codec::Json)] = [("profiles", base_codec::json_arr([b, c]))]
+  let told2 : Array[(String, base_codec::Json)] = [("profiles", owi_parse("[{\"id\":\"c\",\"n\":3},{\"id\":\"b\",\"n\":4}]"))]
+  let (diff4, _, _, taken4) = overview_text_diff(kept2, told2)
+  owi_must(diff4.contains("profiles"), "profiles moved: told moved")
+  match taken4[0].1 {
+    base_codec::Json::Arr(xs) => owi_must(physical_equal(xs[0], c) && !physical_equal(xs[1], b), "profiles moved: c taken by its id, b as told")
+    _ => owi_must(false, "profiles a list")
+  }
+  match diff4.get("profiles") {
+    Some(Some(v)) => owi_must(physical_equal(v, taken4[0].1), "profiles moved: told as taken")
+    _ => owi_must(false, "profiles moved: told")
+  }
+}

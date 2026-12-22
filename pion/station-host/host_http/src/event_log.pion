@@ -9,15 +9,18 @@ import "base_codec"
 pub let EVENTS_KEPT_MS : Int64 = 14400000L
 let KEPT_MOST : Int = 50000
 let KEPT_BYTES : Int = 33554432
+// Said-again events kept in place before the log's slots are cut down to the live ones (`compact_dead`).
+let DEAD_COMPACT_MOST : Int = 256
 
 // An event of the log: its number, whom it is for (the JSON of its `to`, as the teller says it), as it goes out (""
-// once the thing it says whole was said again since), and the thing it says whole (`of`).
+// once the thing it says whole was said again since), and the thing it says whole (`of`). One said again keeps its
+// number and time alone: its `to` and `of` are let go with its text.
 pub struct Logged {
   pub n : Int64
-  pub to : base_codec::Json
+  pub mut to : base_codec::Json
   pub mut text : String
   pub at : Int64
-  pub of : Option[String]
+  pub mut of : Option[String]
 }
 
 pub struct EventLog {
@@ -27,6 +30,12 @@ pub struct EventLog {
   mut kept : Array[Logged]
   mut head : Int
   mut bytes : Int
+  // Events said again still in `kept` (text ""), and those cut out of it into `gone_n`/`gone_at` from `gone_head` on:
+  // each still counts toward the log's most and is let go in its turn, as Node's tombstone does, without a slot.
+  mut dead : Int
+  mut gone_n : Array[Int64]
+  mut gone_at : Array[Int64]
+  mut gone_head : Int
   keep_ms : Int64
   keep_most : Int
   keep_bytes : Int
@@ -45,6 +54,10 @@ fn EventLog::new_with_keeps(run : String, keep_ms : Int64, keep_most : Int, keep
     kept: [],
     head: 0,
     bytes: 0,
+    dead: 0,
+    gone_n: [],
+    gone_at: [],
+    gone_head: 0,
     keep_ms: keep_ms,
     keep_most: keep_most,
     keep_bytes: keep_bytes,
@@ -88,6 +101,10 @@ fn EventLog::from_kept_with_keeps(
     kept: [],
     head: 0,
     bytes: 0,
+    dead: 0,
+    gone_n: [],
+    gone_at: [],
+    gone_head: 0,
     keep_ms: keep_ms,
     keep_most: keep_most,
     keep_bytes: keep_bytes,
@@ -104,6 +121,7 @@ fn EventLog::from_kept_with_keeps(
     let logged = Logged::{ n: n, to: base_codec::json_get(e, "to").unwrap_or(base_codec::json_null()), text: text, at: at, of: of }
     log.kept.push(logged)
     log.bytes += text.length()
+    if text == "" { log.dead += 1 }
     match of { Some(o) => log.latest.set(o, logged); None => () }
   }
   log.let_go(now)
@@ -135,7 +153,16 @@ pub fn EventLog::append(self : EventLog, name : String, data : String, to : base
   let logged = Logged::{ n: self.seq, to: to, text: "id: " + self.run + "." + self.seq.to_string() + "\nevent: " + name + "\ndata: " + data + "\n\n", at: now, of: of }
   match of {
     Some(o) => {
-      match self.latest.get(o) { Some(before) => { self.bytes -= before.text.length(); before.text = "" }; None => () }
+      match self.latest.get(o) {
+        Some(before) => {
+          if before.text != "" { self.dead += 1 }
+          self.bytes -= before.text.length()
+          before.text = ""
+          before.to = base_codec::json_null()
+          before.of = None
+        }
+        None => ()
+      }
       self.latest.set(o, logged)
     }
     None => ()
@@ -143,15 +170,75 @@ pub fn EventLog::append(self : EventLog, name : String, data : String, to : base
   self.kept.push(logged)
   self.bytes += logged.text.length()
   self.let_go(now)
+  self.compact_dead()
   logged
+}
+
+// How many events it keeps: those in `kept` from `head` on (said again ones too) and those cut out of it.
+fn EventLog::kept_count(self : EventLog) -> Int {
+  self.kept.length() - self.head + self.gone_n.length() - self.gone_head
+}
+
+// Once many of the events in `kept` were said again, they leave it: their numbers and times go to `gone_n`/`gone_at`
+// (in order with those already there), the live ones stay in order. Nothing said, kept or let go changes.
+fn EventLog::compact_dead(self : EventLog) -> Unit {
+  if self.dead < DEAD_COMPACT_MOST || self.dead * 2 < self.kept.length() - self.head { return }
+  let rest : Array[Logged] = []
+  // (those cut out now all after the ones already gone, as they mostly are: added on in place, never the whole copied)
+  let mut first = -1L
+  for i in self.head..<self.kept.length() { if self.kept[i].text == "" { first = self.kept[i].n; break } }
+  if self.gone_head == self.gone_n.length() || first > self.gone_n[self.gone_n.length() - 1] {
+    if self.gone_head == self.gone_n.length() && self.gone_head > 0 {
+      self.gone_n = []
+      self.gone_at = []
+      self.gone_head = 0
+    }
+    for i in self.head..<self.kept.length() {
+      let e = self.kept[i]
+      if e.text != "" { rest.push(e); continue }
+      self.gone_n.push(e.n)
+      self.gone_at.push(e.at)
+    }
+    self.kept = rest
+    self.head = 0
+    self.dead = 0
+    return
+  }
+  let gn : Array[Int64] = []
+  let ga : Array[Int64] = []
+  let mut g = self.gone_head
+  for i in self.head..<self.kept.length() {
+    let e = self.kept[i]
+    if e.text != "" { rest.push(e); continue }
+    while g < self.gone_n.length() && self.gone_n[g] < e.n { gn.push(self.gone_n[g]); ga.push(self.gone_at[g]); g += 1 }
+    gn.push(e.n)
+    ga.push(e.at)
+  }
+  while g < self.gone_n.length() { gn.push(self.gone_n[g]); ga.push(self.gone_at[g]); g += 1 }
+  self.kept = rest
+  self.head = 0
+  self.gone_n = gn
+  self.gone_at = ga
+  self.gone_head = 0
+  self.dead = 0
 }
 
 // Lets go of the oldest kept while it keeps more than it may, or older than it keeps them at `now`.
 fn EventLog::let_go(self : EventLog, now : Int64) -> Unit {
   let mut gone = false
-  while self.head < self.kept.length() &&
-  (self.kept.length() - self.head > self.keep_most || self.bytes > self.keep_bytes || now - self.kept[self.head].at > self.keep_ms) {
+  while self.kept_count() > 0 {
+    // (the oldest is the first of `kept` or of what was cut out of it, by number)
+    let from_gone = self.gone_head < self.gone_n.length() &&
+    (self.head >= self.kept.length() || self.gone_n[self.gone_head] < self.kept[self.head].n)
+    let at = if from_gone { self.gone_at[self.gone_head] } else { self.kept[self.head].at }
+    if !(self.kept_count() > self.keep_most || self.bytes > self.keep_bytes || now - at > self.keep_ms) { break }
+    if from_gone {
+      self.forgotten = self.gone_n[self.gone_head]
+      self.gone_head += 1
+      continue
+    }
     let e = self.kept[self.head]
+    if e.text == "" && self.dead > 0 { self.dead -= 1 }
     self.bytes -= e.text.length()
     match e.of { Some(o) => match self.latest.get(o) { Some(l) if l.n == e.n => { let _ = self.latest.remove(o) }; _ => () }; None => () }
     self.forgotten = e.n
@@ -159,6 +246,14 @@ fn EventLog::let_go(self : EventLog, now : Int64) -> Unit {
     self.kept[self.head] = Logged::{ n: 0L, to: base_codec::json_null(), text: "", at: 0L, of: None }
     self.head += 1
     gone = true
+  }
+  if self.gone_head >= 16 && self.gone_head * 2 >= self.gone_n.length() {
+    let gn : Array[Int64] = []
+    let ga : Array[Int64] = []
+    for i in self.gone_head..<self.gone_n.length() { gn.push(self.gone_n[i]); ga.push(self.gone_at[i]) }
+    self.gone_n = gn
+    self.gone_at = ga
+    self.gone_head = 0
   }
   if !gone { return }
   if self.head >= 16 && self.head * 2 >= self.kept.length() {
@@ -206,6 +301,12 @@ pub fn EventLog::next_seq(self : EventLog) -> Int64 {
   self.seq
 }
 
+// What it holds now, for `stillfail heap`: the events kept (said again ones too), the slots of its backing array
+// (those let go included, until it is compacted) and the bytes of what is kept.
+pub fn EventLog::live_sizes(self : EventLog) -> (Int, Int, Int) {
+  (self.kept_count(), self.kept.length(), self.bytes)
+}
+
 // Where the log is: the id a stream goes on from when nothing is told meanwhile.
 pub fn EventLog::at(self : EventLog) -> String { self.run + "." + self.seq.to_string() }
 
@@ -215,6 +316,10 @@ pub fn EventLog::clear(self : EventLog) -> Unit {
   self.kept = []
   self.head = 0
   self.bytes = 0
+  self.dead = 0
+  self.gone_n = []
+  self.gone_at = []
+  self.gone_head = 0
   self.latest.clear()
   self.seq += 1L
   self.forgotten = self.seq

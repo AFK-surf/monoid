@@ -19,14 +19,17 @@ import "sql_db"
 let FRESH_SCHEMA_MAX : Int = 16
 
 struct FreshSchemaPool {
-  by_key : Map[String, sql_db::Db]
-  mut order : Array[String]
+  by_key : Map[String, sql_db::BackupTemplate]
+  order : station_common::FifoQueue[String]
 }
 
 /// By `now_ms` (the steps seed rows with it) and the file's own settings a copy carries (page size, auto-vacuum,
 /// encoding, default cache size): private `:memory:` stores holding what the steps made of a fresh one. Used under the
 /// lock alone.
-let FRESH_SCHEMAS : Mutex[FreshSchemaPool] = Mutex::new(FreshSchemaPool::{ by_key: Map::new(), order: [] })
+let FRESH_SCHEMAS : Mutex[FreshSchemaPool] = Mutex::new(FreshSchemaPool::{
+  by_key: Map::new(),
+  order: station_common::FifoQueue::new(),
+})
 
 /// Set once by `keep_fresh_schemas_in_tests` (a test package's initializer); read by `init_schema` alone.
 let FRESH_SCHEMAS_ON : AtomicInt = AtomicInt::new(0)
@@ -140,12 +143,10 @@ fn fresh_release_exclusive(db : sql_db::Db, orig_jm : String) -> Result[Unit, sq
 /// Evict the oldest templates while the pool is at capacity, closing each evicted `:memory:` handle under the lock.
 fn fresh_pool_evict_if_full(pool : FreshSchemaPool) -> Unit {
   while pool.order.length() >= FRESH_SCHEMA_MAX {
-    let old_key = pool.order[0]
-    let next_order : Array[String] = []
-    for i in 1..<pool.order.length() {
-      next_order.push(pool.order[i])
+    let old_key = match pool.order.pop() {
+      Some(k) => k
+      None => return
     }
-    pool.order = next_order
     match pool.by_key.get(old_key) {
       Some(old_db) => old_db.close()
       None => ()
@@ -159,7 +160,7 @@ fn fresh_pool_evict_if_full(pool : FreshSchemaPool) -> Unit {
 fn fresh_schema_copy_locked(db : sql_db::Db, now_ms : Int64, key : String) -> Result[Bool, sql_db::SqlError] {
   let hit = FRESH_SCHEMAS.with_lock(fn(pool : FreshSchemaPool) -> Option[Bool] {
     match pool.by_key.get(key) {
-      Some(kept) => Some(db.backup_from(kept).is_ok())
+      Some(kept) => Some(db.backup_from_template(kept).is_ok())
       None => None
     }
   })
@@ -194,13 +195,17 @@ fn fresh_schema_copy_locked(db : sql_db::Db, now_ms : Int64, key : String) -> Re
     match pool2.by_key.get(key) {
       Some(existing) => {
         tpl.close()
-        db.backup_from(existing).is_ok()
+        db.backup_from_template(existing).is_ok()
       }
       None => {
+        let template = match tpl.into_backup_template() {
+          Some(source) => source
+          None => { tpl.close(); return false }
+        }
         fresh_pool_evict_if_full(pool2)
-        pool2.by_key.set(key, tpl)
+        pool2.by_key.set(key, template)
         pool2.order.push(key)
-        db.backup_from(tpl).is_ok()
+        db.backup_from_template(template).is_ok()
       }
     }
   })

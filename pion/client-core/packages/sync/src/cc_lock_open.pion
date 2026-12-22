@@ -324,7 +324,7 @@ fn ClientCore::lock_open_signed_k(
     }
     let gh = lock_entry_hash(genesis, native_lock_crypto())
     // checked as the stations check it before anything is sent (`verifiedWorkspaceChain`)
-    if gh.length() == 0 || verified_workspace_chain(ws, [genesis], now) != Some(gh) {
+    if gh.length() == 0 || verified_workspace_chain(ws, [genesis], now, c=self.verified_lock_crypto()) != Some(gh) {
       finish(Err(lock_err("lock_invalid", i18n::tr(self.lang, "core-misc.lock.chainInvalid"))))
       return
     }
@@ -353,7 +353,7 @@ fn ClientCore::commit_genesis_k(
   let path = workspace_lock_path(ws)
   let deadline : Int64 = self.rt.now() + CLOUD_WRITE_MS.to_int64()
   let may = fn() -> Bool { self.rt.now() < deadline && self.fence_broken(fence).is_none() }
-  let body = base_codec::json_obj([("entries", base_codec::json_arr([form_to_codec(genesis)])), ("cas", base_codec::json_bool(true))])
+  let body = base_codec::json_obj([("entries", base_codec::json_arr([form_to_codec(genesis)]))])
   self.cloud_lock_rate_limited_k(fence, "POST", path, Some(body), deadline, fn(step : CloudLockStep) -> Unit {
     match self.fence_broken(fence) {
       Some(e) => {
@@ -383,7 +383,7 @@ fn ClientCore::commit_genesis_k(
           let committed : Option[Array[form::Json]] = match got {
             CloudLockStep::Done(j) => match cloud_lock_entries_of(j) {
               Some(es) =>
-              if es.length() > 0 && lock_entry_hash(es[0], native_lock_crypto()) == gh && verified_workspace_chain(ws, es, self.rt.now().to_double() / 1000.0) == Some(gh) {
+              if es.length() > 0 && lock_entry_hash(es[0], native_lock_crypto()) == gh && verified_workspace_chain(ws, es, self.rt.now().to_double() / 1000.0, c=self.verified_lock_crypto()) == Some(gh) {
                 Some(es)
               } else {
                 None

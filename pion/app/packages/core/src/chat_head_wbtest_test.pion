@@ -1,0 +1,148 @@
+import "base_codec"
+import "codec"
+import "collections"
+import "core_bus"
+
+///|
+fn head_frame(s : Sub, snap : core_bus::TypedChatView) -> core_bus::CoreBusFrame {
+  core_bus::CoreBusFrame::{ kind: core_bus::CoreFrameKind::Typed(s.id.to_int64(), core_bus::TypedView::Chat(snap)), conn: Some(7L), auth_gen: Some(2), vault_gen: None }
+}
+
+///|
+fn head_field(head : codec::Json, key : String) -> codec::Json {
+  guard head is codec::Json::Object(m) && collections::ordered_map_get_mapkey(m, key) is Some(v) else { panic("missing " + key) }
+  v
+}
+
+///|
+/// Compare every frame with the ordinary decoder, including the bytes of messages left typed.
+fn take_head(s : Sub, snap : core_bus::TypedChatView, bytes : Option[Bytes] = None) -> codec::Json {
+  let frame = head_frame(s, snap)
+  let plain = core_bus::CoreBusFrame::{ ..frame, kind: core_bus::CoreFrameKind::Value(s.id.to_int64(), snap.head) }
+  let (expected, length) = bus_frame_sized(plain)
+  parsed_said() |> ignore
+  let (msg, n) = bus_frame_read(frame)
+  let (count, size, _, _) = parsed_said()
+  if count != 1 || size != n || n != length + snap.messages_bytes || msg.stringify() != expected.stringify() {
+    panic("typed head changed the wire value or its length")
+  }
+  let raw = head_field(msg, "value")
+  client.receive_json(msg, bytes=bytes)
+  guard s.value is Some(head) && typed_of(head) is Some(core_bus::TypedView::Chat(view)) && physical_equal(view, snap) else { panic("wrong snapshot") }
+  if !physical_equal(head, raw) && typed_of(raw) is Some(_) { panic("old preview root still registered") }
+  head
+}
+
+///|
+test "typed chat fields follow their keys and the new root follows its messages" {
+  serve(fn(_) {}) |> ignore
+  tcw_on()
+  let s = subscribe("chat", params=tcw_params())
+  let memo = core_bus::ChatMemo::new()
+  let cache = core_bus::ChatEmitCache::new()
+  let opened = base_codec::json_arr([base_codec::json_str("child")])
+  let a = tcw_msg(1, "a")
+  let b = tcw_msg(2, "b")
+  let list = s.typed_messages()
+  let send = fn(title : String, msgs : Array[base_codec::Json]) {
+    let j = base_codec::json_obj([("title", base_codec::json_str(title)), ("opened", opened), ("messages", base_codec::json_arr(msgs))])
+    let snap = core_bus::typed_chat_from_base(j, memo, cache=Some(cache))
+    let head = take_head(s, snap)
+    if list.peek_keys().length() != msgs.length() { panic("message count") }
+    for m in snap.messages {
+      guard list.peek(typed_msg_key(m)) is Some(item) && physical_equal(item, m) else { panic("stale message") }
+    }
+    head
+  }
+  let first = send("one", [a])
+  let next = send("one", [a, b])
+  let edit = send("two", [tcw_msg(1, "edit"), b])
+  let last = send("two", [b])
+  if physical_equal(first, next) || first.stringify() == edit.stringify() { panic("root or title") }
+  for head in [next, edit, last] {
+    if !physical_equal(head_field(first, "opened"), head_field(head, "opened")) { panic("lost opened") }
+  }
+  guard typed_of(first) is Some(core_bus::TypedView::Chat(old)) && old.messages.length() == 1 else { panic("old messages") }
+  tcw_off()
+  serve_end()
+}
+
+///|
+test "typed chat previews read new bytes and repeated keys keep their wire meaning" {
+  serve(fn(_) {}) |> ignore
+  tcw_on()
+  let s = subscribe("chat", params=tcw_params())
+  let seed = core_bus::typed_chat_from_base(tcw_chat([], "a"), core_bus::ChatMemo::new())
+  let span = core_bus::from_base(base_codec::json_obj([("p", base_codec::json_arr([base_codec::json_int(0),base_codec::json_int(3)]))]))
+  let data = core_bus::BusJson::Arr([core_bus::BusJson::RawJson("[1]", 3),core_bus::BusJson::Num(9007199254740992.0, "9007199254740993")].take_imm())
+  let snap = fn(fields : Array[(String, core_bus::BusJson)]) {
+    core_bus::TypedChatView::{ ..seed, head: core_bus::BusJson::Obj(fields.take_imm()) }
+  }
+  let a = take_head(s, snap([("opened", data), ("inlinePreviews", span)]), bytes=Some("one".to_bytes()))
+  let b = take_head(s, snap([("inlinePreviews", span), ("empty", core_bus::BusJson::Null), ("opened", data)]), bytes=Some("two".to_bytes()))
+  if head_field(head_field(a, "inlinePreviews"), "p") != codec::Json::String("one") ||
+  head_field(head_field(b, "inlinePreviews"), "p") != codec::Json::String("two") ||
+  !physical_equal(head_field(a, "opened"), head_field(b, "opened")) { panic("preview or field order") }
+  let duplicate = take_head(s, snap([("opened", data), ("opened", data)]))
+  let after = take_head(s, snap([("opened", data)]))
+  if physical_equal(head_field(duplicate, "opened"), head_field(b, "opened")) ||
+  physical_equal(head_field(duplicate, "opened"), head_field(after, "opened")) { panic("ambiguous field") }
+  let changed = take_head(s, snap([("opened", span)]))
+  if physical_equal(head_field(changed, "opened"), head_field(after, "opened")) { panic("changed field") }
+  let array = take_head(s, core_bus::TypedChatView::{ ..seed, head: data })
+  if !(array is codec::Json::Array(_)) { panic("non-object head") }
+  tcw_off()
+  serve_end()
+}
+
+///|
+test "typed chat fields stay with one live subscription on one bus and connection" {
+  serve(fn(_) {}) |> ignore
+  tcw_on()
+  let s = subscribe("chat", params=tcw_params())
+  let other = subscribe("chat")
+  let snap = core_bus::typed_chat_from_base(base_codec::json_obj([("opened", base_codec::json_arr([base_codec::json_int(1)]))]), core_bus::ChatMemo::new())
+  let opened = fn(sub : Sub) { head_field(take_head(sub, snap), "opened") }
+  let before = opened(s)
+  if physical_equal(before, opened(other)) || !physical_equal(before, opened(s)) { panic("subscription") }
+  client.refresh_topic("chat", params=tcw_params())
+  let refreshed = opened(s)
+  if physical_equal(before, refreshed) { panic("new wire id") }
+  bus_on()
+  let on_bus = opened(s)
+  if physical_equal(refreshed, on_bus) { panic("new bus") }
+  let live = head_frame(s, snap)
+  let stale = core_bus::CoreBusFrame::{ ..live, auth_gen: Some(1) }
+  let rejected = bus_frame_to_wire(stale)
+  if physical_equal(on_bus, head_field(head_field(rejected, "value"), "opened")) { panic("stale frame") }
+  client.receive_json(rejected)
+  if !physical_equal(on_bus, opened(s)) { panic("rejected frame displaced accepted value") }
+  client.invalidate_scope(AuthScope::Global)
+  let authorized = opened(s)
+  if physical_equal(on_bus, authorized) { panic("auth boundary") }
+  let held = collections::opt_unwrap(s.value)
+  client.unsubscribe(s)
+  core_bus::drain_trash()
+  typed_prune(0)
+  if typed_of(held) is Some(_) || core_bus::released() == 0 { panic("released subscription") }
+  let again = subscribe("chat", params=tcw_params())
+  let current = opened(again)
+  if physical_equal(authorized, current) { panic("reopened") }
+  client.restarted()
+  let late = bus_frame_to_wire(head_frame(again, snap))
+  client.receive_json(late)
+  if again.value is Some(_) || physical_equal(current, head_field(head_field(late, "value"), "opened")) { panic("restart") }
+  receive("{\"auth\":{\"conn\":8,\"global\":3,\"aggregate\":3,\"vaultGlobal\":1,\"scopes\":{},\"vaults\":{}}}", None)
+  let request = head_frame(again, snap)
+  let fresh = core_bus::CoreBusFrame::{ ..request, conn: Some(8L), auth_gen: Some(3) }
+  receive_frame(fresh, -1.0)
+  guard again.value is Some(now) && !physical_equal(current, head_field(now, "opened")) else { panic("new account") }
+  receive("{\"auth\":{\"conn\":8,\"global\":4,\"aggregate\":4}}", None)
+  receive_frame(fresh, -1.0)
+  if again.value is Some(_) { panic("old account") }
+  receive_frame(core_bus::CoreBusFrame::{ ..fresh, auth_gen: Some(4) }, -1.0)
+  guard again.value is Some(newer) && !physical_equal(head_field(now, "opened"), head_field(newer, "opened")) else { panic("new authorization") }
+  tcw_off()
+  serve_end()
+  client.reset()
+}

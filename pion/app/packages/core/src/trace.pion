@@ -3,7 +3,7 @@ import "collections"
 
 // The app's conversation with its core as it went, kept: every message out (a subscription, a call, an
 // unsubscription, a cancel) and in (a value, a delta, an answer, a fatal), one line of JSON each, in the order the UI
-// thread saw them. A scripted run against a live backend keeps it (the app's MBUI_CORE_TRACE=1: CORETRACE lines on
+// thread saw them. A scripted run against a live backend keeps it (the app's INVAR_CORE_TRACE=1: CORETRACE lines on
 // its log); a Tester gives it again (replay.mbt), so what the run saw is shown frame by frame, with no backend and no
 // wall clock.
 //

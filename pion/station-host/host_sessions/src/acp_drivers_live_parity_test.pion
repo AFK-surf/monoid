@@ -29,7 +29,8 @@ fn acp_live_spec(rt : station_drivers::RuntimeKind, dir : String, meta_json : Op
   }
 }
 
-test "parity(devin): live subprocess acp_exchange authenticates with devin_key, sets Bypass Permissions, streams turn, and emits live events" {
+test "parity(devin): live subprocess acp_exchange authenticates with devin_key, sets Bypass Permissions, streams turn, and emits live events" (w : World) {
+  station_sys::set_world(w)
   if station_sys::os_name() == "win32" { return }
   let dir = rl_temp_dir("devin-acp-live")
   let home = dir + "/home"
@@ -87,7 +88,8 @@ test "parity(devin): live subprocess acp_exchange authenticates with devin_key, 
   rl_rm_tree(dir)
 }
 
-test "parity(grok): live subprocess acp_exchange sends _meta.rules, streams turn, and supports session/load resume" {
+test "parity(grok): live subprocess acp_exchange sends _meta.rules, streams turn, and supports session/load resume" (w : World) {
+  station_sys::set_world(w)
   if station_sys::os_name() == "win32" { return }
   let dir = rl_temp_dir("grok-acp-live")
   let log_path = dir + "/grok-stdin.log"
@@ -134,7 +136,8 @@ test "parity(grok): live subprocess acp_exchange sends _meta.rules, streams turn
   rl_rm_tree(dir)
 }
 
-test "parity(hermes): live subprocess acp_exchange rejects <0.21.7, injects station instructions, and approves permission" {
+test "parity(hermes): live subprocess acp_exchange rejects <0.21.7, injects station instructions, and approves permission" (w : World) {
+  station_sys::set_world(w)
   if station_sys::os_name() == "win32" { return }
   let dir = rl_temp_dir("hermes-acp-live")
   let stop = host_runtime::CancelToken::new()
@@ -205,7 +208,8 @@ test "parity(hermes): live subprocess acp_exchange rejects <0.21.7, injects stat
   rl_rm_tree(dir)
 }
 
-test "parity(kiro): live subprocess acp_exchange walks model and effort configOptions and completes turn" {
+test "parity(kiro): live subprocess acp_exchange walks model and effort configOptions and completes turn" (w : World) {
+  station_sys::set_world(w)
   if station_sys::os_name() == "win32" { return }
   let dir = rl_temp_dir("kiro-acp-live")
   let log_path = dir + "/kiro-stdin.log"

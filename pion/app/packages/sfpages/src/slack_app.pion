@@ -174,7 +174,7 @@ fn slack_app_node(b : view::View, core : settings::Core, station : String, id : 
         }, note=fn() { sf::t("web-pages.slackApp.foldNote") }, value=fn() { if now { sf::t("web-pages.profiles.collapse") } else { "" } }, chevron=!now, loc="src/sfpages/slack_app.pion@stillfail")
       }, loc="src/sfpages/slack_app.pion@stillfail")
     }, loc="src/sfpages/slack_app.pion@stillfail")
-    a.show(fn() { open.get() }, fn(i) { slack_app_open_node(i, core, station, id, page_w, tips) }, loc="src/sfpages/slack_app.pion@stillfail")
+    sf::fold_part_node(a, fn() { open.get() }, fn(i) { slack_app_open_node(i, core, station, id, page_w, tips) }, loc="src/sfpages/slack_app.pion@stillfail")
   }, loc="src/sfpages/slack_app.pion@stillfail")
   |> ignore
 }

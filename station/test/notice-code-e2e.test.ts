@@ -11,6 +11,7 @@ import { setStationLang, stationLang } from "../src/ops/i18n.ts";
 import { Rig, message, settle } from "./hub-fakes.ts";
 import { readersOf } from "./reference.ts";
 import { codeProblems } from "./notice-code-check.ts";
+import { readerSkip } from "./prereq.ts";
 
 const binary = pionBinary();
 const PAGE = new URL("./fixtures/notice-reader-page.json", import.meta.url);
@@ -18,7 +19,7 @@ const PAGE = new URL("./fixtures/notice-reader-page.json", import.meta.url);
 /// A page as the fixture keeps it: the entries' wall times, which no test clock holds, at 0.
 const steady = (page: { entries: { at?: unknown }[] }) => ({ ...page, entries: page.entries.map((e) => ("at" in e ? { ...e, at: 0 } : e)) });
 
-test("a failed turn's notice goes from the program to entries.notice and comes back from the reader as noticeCode", { skip: binary === null ? "the reader is not built here" : false }, async () => {
+test("a failed turn's notice goes from the program to entries.notice and comes back from the reader as noticeCode", { skip: readerSkip(binary, "the reader is not built here") }, async () => {
   const was = stationLang();
   // (an English station, so a reader in another language reads it in its own from the code)
   setStationLang("en");

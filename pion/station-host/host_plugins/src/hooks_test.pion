@@ -1,3 +1,4 @@
+import "station_sys"
 // The plugins' event hooks end to end on the real `hook_audit` module (`testdata/`, the build its committed manifest
 // names), installed under an owner's approval in safe mode, and on modules made byte by byte that trap or spin: what a
 // plugin is told, the secret it is refused, the traps that quarantine it, the station's stop and the clock that ends a
@@ -34,11 +35,13 @@ fn no_title() -> () -> Option[String] {
   fn() { panic("the title is asked only for a plugin granted chats.meta") }
 }
 
-test "hooks: the committed hook_audit module is the build its manifest names" {
+test "hooks: the committed hook_audit module is the build its manifest names" (w : World) {
+  station_sys::set_world(w)
   ck(audit_manifest().contains("\"sha256\": \"" + crypto::sha256_hex(audit_wasm()) + "\""), "testdata/hook_audit.wasm is stale: copy the example's build")
 }
 
-test "hooks: an event reaches the real module with the least payload; its secret is refused and nothing is dialed" {
+test "hooks: an event reaches the real module with the least payload; its secret is refused and nothing is dialed" (w : World) {
+  station_sys::set_world(w)
   let data = temp_data("hooks-e2e")
   install_tools(data, audit_manifest(), audit_wasm(), fn(_k) { true })
   let tools = PluginTools::new(data, SyncBox::new())
@@ -63,7 +66,8 @@ test "hooks: an event reaches the real module with the least payload; its secret
   remove_tree(data)
 }
 
-test "hooks: a hook asking for a secret is refused before any network even with the secret granted, and without it" {
+test "hooks: a hook asking for a secret is refused before any network even with the secret granted, and without it" (w : World) {
+  station_sys::set_world(w)
   let m = match proto::parse_manifest(audit_manifest()) {
     Ok(m) => m
     Err(_) => panic("manifest")
@@ -71,7 +75,7 @@ test "hooks: a hook asking for a secret is refused before any network even with 
   let fake = FakeNet::new()
   let tools = PluginTools::new(temp_data("hooks-secret"), SyncBox::new())
   let run = Run::{ tools, ws: WS, id: AUDIT, m, cls: proto::OpClass::Hook, op: proto::OP_HOOK_EVENT, env: env_of(fake.net(), host_runtime::CancelToken::new(), fn() { 1L }), given: [], deadline: 60000L, signalled: 0, fx: None }
-  let post = proto::Effect::HttpRequest(1L, "POST", "https://audit.example.com/v1/events", [], "{}", "audit_token")
+  let post = proto::Effect::HttpRequest(1L, "POST", "https://audit.example.com/v1/events", [], "{}", "audit_token", proto::BODY_UTF8)
   let r1 = run.perform_all([post])
   ck(r1.length() == 1 && r1[0] is proto::AsyncResult::Failed(_, "secret_forbidden", _), "refused")
   ck(fake.dials.length() == 0, "no dial")
@@ -92,7 +96,8 @@ test "hooks: a hook asking for a secret is refused before any network even with 
   remove_tree(data)
 }
 
-test "hooks: the title is told only to a plugin granted chats.meta, and asked once" {
+test "hooks: the title is told only to a plugin granted chats.meta, and asked once" (w : World) {
+  station_sys::set_world(w)
   let data = temp_data("hooks-title")
   install_tools(data, audit_manifest().replace("\"capabilities\": {", "\"capabilities\": {\n    \"workspaceRead\": [\"chats.meta\"],"), audit_wasm(), fn(_k) { true })
   let tools = PluginTools::new(data, SyncBox::new())
@@ -155,7 +160,8 @@ fn keep_box(data : String, box : SyncBox) -> Unit {
   }
 }
 
-test "hooks: a trap or running out of fuel fails open, is kept as a trap, and the third in a minute quarantines the plugin" {
+test "hooks: a trap or running out of fuel fails open, is kept as a trap, and the third in a minute quarantines the plugin" (w : World) {
+  station_sys::set_world(w)
   let data = temp_data("hooks-traps")
   let trap = hook_module([0x00, 0x0B])
   let spin = hook_module([0x03, 0x40, 0x0C, 0, 0x0B, 0x42, 0, 0x0B])
@@ -176,7 +182,8 @@ test "hooks: a trap or running out of fuel fails open, is kept as a trap, and th
   remove_tree(data)
 }
 
-test "hooks: the whole dispatch's deadline and the station's stop end a hook at once, and neither is a trap" {
+test "hooks: the whole dispatch's deadline and the station's stop end a hook at once, and neither is a trap" (w : World) {
+  station_sys::set_world(w)
   let data = temp_data("hooks-ends")
   install_tools(data, audit_manifest(), audit_wasm(), fn(_k) { true })
   let box = SyncBox::new()
@@ -246,7 +253,8 @@ test "hooks: a turn's end gives the chat's state" {
   ck(chat_state("completed", "") is None, "a nudge follows")
 }
 
-test "hooks: past the dispatch's deadline no further plugin's module is read or started" {
+test "hooks: past the dispatch's deadline no further plugin's module is read or started" (w : World) {
+  station_sys::set_world(w)
   let data = temp_data("hooks-late")
   let trap = hook_module([0x00, 0x0B])
   install_tools(data, hook_manifest("monoid.test.first", trap), trap, fn(_k) { true })

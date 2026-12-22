@@ -4,6 +4,7 @@ import "paint"
 import "settings"
 import "sf"
 import "sfbase"
+import "signals"
 import "ui"
 import "utf16"
 import "view"
@@ -16,7 +17,7 @@ import "view"
 // pointed at, its time in that place and 归档 at its top right; right clicked, its menu at the pointer; renamed in
 // place. With a finger: 66 high and in the phone's type; held, its time, and held long its menu; a chat is swiped left
 // to archive it. The menu is the presenters' (@sf.menu): 固定,
-// 重命名, 保留, 复制会话链接, 转到频道, 归档, 分享给其他 workspace, 分享图片, each where the chat has it.
+// 重命名, 保留, 复制会话链接, 转到频道, 归档, 分享给其他 workspace, 分享图片, 永久删除, each where the chat has it.
 //
 // One mark for one meaning everywhere (the user, 2026-10-28: 「agent 各种颜色和形状的点很混乱」).
 
@@ -27,7 +28,7 @@ import "view"
 /// past its line as last felt, and the press whose menu was last felt.
 struct Rows {
   rename_field : ui::Field
-  mut menu_for : String
+  menu_for : signals::Signal[String]
   mut menu_serial : Int
   swiped_off : collections::OrderedMap[String, Bool]
   felt_past : collections::OrderedMap[String, Bool]
@@ -47,8 +48,8 @@ fn chat_rows_reset() -> Unit {
   row_left_said.set("")
   row_renaming.set("")
   rows.rename_field.set("")
-  rows.menu_for = ""
   rows.menu_serial = -1
+  rows.menu_for.set("")
   rows.swiped_off.clear()
   rows.felt_past.clear()
   match chat_menu_waits.v {
@@ -63,6 +64,13 @@ fn chat_rows_reset() -> Unit {
 // moved to 00_init_order.pion: hold_ms
 
 ///|
+/// Whether a row's chat goes to another station now (its `moving`) or its move is asked: read only, its menu, swipe and
+/// keys offering nothing that changes it.
+fn row_moving(item : sfbase::ChatItem) -> Bool {
+  item.moving is Some(_) || sfbase::chat_move_asked(item.station, item.session)
+}
+
+///|
 /// A row's chat as a page's.
 fn row_ref(item : sfbase::ChatItem) -> sfbase::ChatRef {
   sfbase::ChatRef::{ station: item.station, session: item.session, title: item.title, station_name: item.station_name }
@@ -71,13 +79,7 @@ fn row_ref(item : sfbase::ChatItem) -> sfbase::ChatRef {
 ///|
 /// Whether `item`'s row has its menu open (its ground stays lit, its time shown, meanwhile).
 fn row_menu_open(item : sfbase::ChatItem) -> Bool {
-  rows.menu_for == sfbase::row_name(item) && sf::presented_drawn_of(rows.menu_serial)
-}
-
-///|
-/// Whether `item`'s row should stay lifted for its finger menu (open, or replaced in place by another open sheet).
-fn row_menu_lifting(item : sfbase::ChatItem) -> Bool {
-  rows.menu_for == sfbase::row_name(item) && sf::presented_open_chain_of(rows.menu_serial)
+  rows.menu_for.get() == sfbase::row_name(item) && sf::presented_drawn_of(rows.menu_serial)
 }
 
 ///|
@@ -199,7 +201,7 @@ pub fn sample_chat(i : Int) -> sfbase::ChatItem {
 /// The title of a chat settled (all its work done or dropped) or of an offline station's, stepped back: in the muted
 /// grey (navSession[data-settled], [data-offline]); a settled one says so by the archive box leading its second line
 /// (@sfbase.row_lead), its words going no lighter. Not faded: half its ink was 2.7 to 1 on the sidebar, too faint to read
-/// for a row that still opens (mbui ui/contrast.mbt).
+/// for a row that still opens (Invar's ui/contrast.pion).
 // kept across runs: a value (no field of it changes)
 // moved to 00_init_order.pion: title_dim
 
@@ -266,30 +268,18 @@ fn row_menu_offered(item : sfbase::ChatItem) -> Bool {
 /// has read already), in place of the row's. What shares it or takes it elsewhere (复制会话链接, 接力到频道 for a thread with an
 /// agent, and share_items: 分享给其他 workspace, 分享图片, 在 Slack／飞书打开) is one item, 分享, its own menu from
 /// `share_from` (where the menu was opened), where there are two or more of them (左子健, 2026-11-09: 菜单有点太多了，只把分享收进一个).
-/// `here`: a row's of a list made once, its 归档 said where the row was (archive_row's `here`). `asks_rename`: 重命名
-/// asked over the page on every input, where its chat shows no title of a row's to be its field (a board's card);
+/// `here`: a row's of a list made once, its 归档 said where the row was (archive_row's `here`). Only a list row
+/// supplies `inline_row`, the key of the title it can edit in place. Other menus ask for the title over the page.
 /// `archived` done as it is archived from here, before it is (a board's card's: its chat no more beside the board). `goes_on`:
 /// 在其他 station 接着做, with where it moves (chat_handoff_item: the page's, its station not answering). Its station not
 /// there (`offline`): only what goes without it, that and 归档, which the core holds for the station till it is reached.
-fn chat_menu_items(src : sfbase::Source, item : sfbase::ChatItem, share_from~ : () -> sf::Beside, page? : Array[Option[sf::MenuItem]], here? : Bool, asks_rename? : Bool, archived? : () -> Unit, along? : view::Along, goes_on? : sf::MenuItem) -> Array[Option[sf::MenuItem]] {
+fn chat_menu_items(src : sfbase::Source, item : sfbase::ChatItem, share_from~ : () -> sf::Beside, page? : Array[Option[sf::MenuItem]], here? : Bool, inline_row? : String, archived? : () -> Unit, along? : view::Along, goes_on? : sf::MenuItem, open_order? : () -> Unit, station_auto? : Option[Bool]) -> Array[Option[sf::MenuItem]] {
   let here = match here { Some(v) => v, None => false }
-  let asks_rename = match asks_rename { Some(v) => v, None => false }
   let archived = match archived { Some(v) => v, None => fn() { } }
   let along = match along { Some(v) => v, None => .Start }
 
   let r = row_ref(item)
   let items : Array[Option[sf::MenuItem]] = []
-  // (a row's own menu, not its page's "…": the chat in a window of its own where windows open in this run, that window
-  // to the front where one shows it already: sfbase's window_chat.pion)
-  // (in a browser, which has tabs where the other hosts have windows: the chat in a tab of its own, by its address,
-  // and no window of the page's beside it, which a browser can open too but which goes as its page is closed)
-  if page is None && !item.pending && sfbase::web_tab_opens() {
-    if sfbase::chat_path(r.station, r.session) != "" {
-      items.push(Some(sf::menu_item_of(sf::t("web-pages.chatWindow.openTab"), icon="external", fn() { sfbase::web_tab_open_chat(r.station, r.session) }),))
-    }
-  } else if page is None && !item.pending && sfbase::chat_window_opens(r) {
-    items.push(Some(sf::menu_item_of(sf::t("web-pages.chatWindow.open"), icon="external", fn() { sfbase::chat_window_open(src, r) |> ignore }),))
-  }
   // a chat asked for here that its station has not made (its first message did not go): its station knows nothing of
   // it to pin, rename or share, so it is only archived, here alone (the core drops it: archive_row says no 撤销)
   if item.pending {
@@ -299,9 +289,34 @@ fn chat_menu_items(src : sfbase::Source, item : sfbase::ChatItem, share_from~ : 
     }),))
     return items
   }
-  // its station not there: what asks it nothing now (gone on with elsewhere, its page's; archived, of it once it is
-  // back: the core holds it till then, its row out of the lists meanwhile; where it has a session to be archived by)
+  // going to another station now: read only till it is there (its page's and its row's alike), so only what changes
+  // nothing of it: the chat it was opened from, its link copied
+  if row_moving(item) {
+    match item.opener {
+      Some(o) =>
+      items.push(Some(sf::menu_item_of(sf::t("web-main.chat.openOpener", args=[("title", o.chat.title)]), icon="spawned", fn() {
+        sfbase::open_page(sfbase::Page::Chat(o.chat))
+      }),))
+      Option::None => ()
+    }
+    let link = sfbase::chat_link(item.station, item.session)
+    if link != "" {
+      items.push(Some(sf::menu_item_of(sf::t("web-main.chat.copyLink"), icon="copy", fn() {
+        sfbase::copy_chat_link(item.title, link)
+      }),))
+    }
+    return items
+  }
+  // its station not there: what asks it nothing now (open in window/tab on row, gone on with elsewhere on page,
+  // archived once its station is back: the core holds it till then, its row out of the lists meanwhile)
   if item.offline is Some(_) {
+    if page is None && sfbase::web_tab_opens() {
+      if sfbase::chat_path(r.station, r.session) != "" {
+        items.push(Some(sf::menu_item_of(sf::t("web-pages.chatWindow.openTab"), icon="external", fn() { sfbase::web_tab_open_chat(r.station, r.session) }),))
+      }
+    } else if page is None && sfbase::chat_window_opens(r) {
+      items.push(Some(sf::menu_item_of(sf::t("web-pages.chatWindow.open"), icon="external", fn() { sfbase::chat_window_open(src, r) |> ignore }),))
+    }
     if goes_on is Some(g) {
       items.push(Some(g))
     }
@@ -313,10 +328,50 @@ fn chat_menu_items(src : sfbase::Source, item : sfbase::ChatItem, share_from~ : 
     }
     return items
   }
-  // what its dot says, let go from its row without opening it, a row's own (its page reads it, its cards under their
-  // posts): 标为已读 while something is unread (read up to its last message, `chat.read`), 忽略待处理 while a card waits
-  // on the viewer (that card let go, `decision.dismiss`, as 忽略 under it does); each alone, neither doing the other's
+  // A menu and its open submenu can outlive the start of a move. Recheck each press.
+  let guard_writes = fn(entries : Array[Option[sf::MenuItem]]) {
+    for i in 0..<entries.length() {
+      if entries[i] is Some(m) {
+        entries[i] = Some(sf::MenuItem::{ ..m, select: fn() {
+          if !sfbase::chat_moving_refused(src, r) { (m.select)() }
+        } })
+      }
+    }
+  }
+  // Only the actions the station supports. A lone Archive stays a list row.
+  let p = sfbase::pinned_any(item)
+  if p || item.pinned.is_some() {
+    items.push(Some(sf::menu_item_of(sf::t(if p { "web-main.chat.unpin" } else { "web-main.chat.pin" }), icon=if p { "pin-off" } else { "pin" }, quick=true, fn() {
+      ui::haptic(ui::Haptic::Confirm)
+      // Removing either kind of pin returns the chat to the timeline.
+      flip_arm_pin(item, !p)
+      let acted = sfbase::acted_here_row("pin", r, fn(x) { if p { !sfbase::pinned_any(x) } else { x.pinned == Some(true) } }, absent=p)
+      sfbase::chat_pin(src, item, !p, on_done=fn(ok) { sfbase::acted_here_done(acted, ok) })
+    }),))
+  }
+  match (item.thread, item.muted) {
+    (Some(thread), Some(muted)) =>
+    items.push(Some(sf::menu_item_of(sf::t(if muted { "web-main.chat.unmute" } else { "web-main.chat.mute" }), icon=if muted { "bell" } else { "bell-off" }, quick=true, fn() {
+      sfbase::act(src, sf::t(if muted { "web-main.chat.unmute" } else { "web-main.chat.mute" }), "", "chat.mute", codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(item.station)), ("thread", codec::Json::Number(thread, Option::None)), ("muted", (if (!muted) { codec::Json::True } else { codec::Json::False }))])), done=sf::t(if muted { "web-main.chat.unmutedNotice" } else { "web-main.chat.mutedNotice" }), at_once=true)
+    })))
+    _ => ()
+  }
+  items.push(Some(sf::menu_item_of(sf::t("web-main.chat.archive"), icon="archive", quick=true, fn() {
+    archived()
+    archive_row(src, item, here=here)
+  }),))
+  rule_after(items)
+  // Pending decision dismissal on row menus (its page shows cards under their posts)
   if page is None {
+    match (item.thread, item.decision_seq) {
+      (Some(th), Some(seq)) if sfbase::row_tone(item) == "wait" => {
+        items.push(Some(sf::menu_item_of(sf::t("web-main.chat.dismissAsk"), icon="bell", fn() {
+          ui::haptic(.Confirm)
+          sfbase::act(src, sf::t("web-main.decisions.dismissWhat"), "", "decision.dismiss", codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(item.station)), ("thread", codec::Json::Number(th, Option::None)), ("seq", codec::Json::Number(seq, Option::None))])))
+        }),))
+      }
+      _ => ()
+    }
     match (item.thread, item.last_seq) {
       (Some(th), Some(seq)) if item.unread =>
       items.push(Some(sf::menu_item_of(sf::t("web-main.chat.markRead"), icon="check", fn() {
@@ -324,58 +379,9 @@ fn chat_menu_items(src : sfbase::Source, item : sfbase::ChatItem, share_from~ : 
       }),))
       _ => ()
     }
-    match (item.thread, item.decision_seq) {
-      (Some(th), Some(seq)) if sfbase::row_tone(item) == "wait" =>
-      items.push(Some(sf::menu_item_of(sf::t("web-main.chat.dismissAsk"), icon="bell", fn() {
-        ui::haptic(.Confirm)
-        sfbase::act(src, sf::t("web-main.decisions.dismissWhat"), "", "decision.dismiss", codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(item.station)), ("thread", codec::Json::Number(th, Option::None)), ("seq", codec::Json::Number(seq, Option::None))])))
-      }),))
-      _ => ()
-    }
-    rule_after(items)
-  }
-  match item.pinned {
-    Some(p) =>
-    items.push(Some(sf::menu_item_of(sf::t(if p { "web-main.chat.unpin" } else { "web-main.chat.pin" }), icon="pin", fn() {
-      ui::haptic(ui::Haptic::Confirm)
-      sfbase::act(src, sf::t(if p { "android-chat.unpin.verb" } else { "android-chat.pin.verb" }), "", "chat.pin", codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(item.station)), ("session", codec::Json::String(item.session)), ("pinned", (if (!p) { codec::Json::True } else { codec::Json::False }))])))
-    }),))
-    Option::None => ()
-  }
-  items.push(Some(sf::menu_item_of(sf::t("web-main.chat.rename"), icon="edit", fn() {
-    // asked where the presenters ask it: with keyboard and mouse the row's title its own field, on a
-    // touch over the page; where no row's title shows it, over the page on both
-    if asks_rename {
-      sf::ask(sf::t("android-chat.rename.title"), sf::t("common.save"), fn(title) { rename(src, item, title) }, value=item.title, placeholder=sf::t("android-chat.rename.field"), hint=sf::t("android-chat.rename.note"))
-      return
-    }
-    sf::ask_here(sf::t("android-chat.rename.title"), sf::t("common.save"), fn(title) { rename(src, item, title) }, fn() {
-      row_renaming.set(sfbase::row_name(item))
-    }, value=item.title, placeholder=sf::t("android-chat.rename.field"), hint=sf::t("android-chat.rename.note"))
-  }),))
-  match item.thread {
-    Some(th) if !item.connect && item.agents.length() > 0 =>
-    items.push(Some(sf::menu_item_of(sf::t("web-main.chat.regenerateTitle"), icon="refresh", fn() {
-      if !src.read_only {
-        sfbase::toast_later(sf::t("web-main.chat.regenerateTitle.start"))
-      }
-      sfbase::act(src, sf::t("web-main.chat.regenerateTitle.verb"), "", "chat.regenerateTitle", codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(item.station)), ("thread", codec::Json::Number(th, Option::None))])), done=sf::t("web-main.chat.regenerateTitle.done"))
-    }),))
-    _ => ()
-  }
-  // its project and tags, set from its row (the pickers its page's ⓘ has), where its workspace keeps them
-  if item.thread is Some(_) && !src.read_only && sfbase::workspace_projects_writable(src, settings::workspace_of(item.station)) {
-    let anchor = fn() -> sf::Anchor {
-      match share_from() {
-        .Node(v) => sf::Anchor::Node(v)
-        .At(x, y, w, h) => sf::Anchor::At(x, y, w, h)
-      }
-    }
-    items.push(Some(sf::menu_item_of(sf::t("web-main.chat.setProject"), icon="folder", further=true, fn() { open_row_project_picker(src, item, from=anchor()) })))
-    items.push(Some(sf::menu_item_of(sf::t("web-main.chat.setTags"), icon="filter", further=true, fn() { open_row_tag_picker(src, item, from=anchor()) })))
   }
   match item.thread {
-    Some(th) if item.pinned != Some(true) =>
+    Some(th) if !p =>
     items.push(Some(sf::menu_item_of(sf::t(if item.kept { "web-main.chat.unkeep" } else { "web-main.chat.keep" }), icon="shield-check", fn() {
       sfbase::act(src, sf::t(if item.kept { "web-main.chat.unkeep.what" } else { "web-main.chat.keep.what" }), "", "chat.keep", codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(item.station)), ("thread", codec::Json::Number(th, Option::None)), ("kept", (if (!item.kept) { codec::Json::True } else { codec::Json::False }))])), done=sf::t(if item.kept { "web-main.chat.unkeep.done" } else { "web-main.chat.keep.done" }), at_once=true)
     }),))
@@ -388,27 +394,90 @@ fn chat_menu_items(src : sfbase::Source, item : sfbase::ChatItem, share_from~ : 
     })))
     _ => ()
   }
-  match (item.thread, item.muted) {
-    (Some(thread), Some(muted)) =>
-    items.push(Some(sf::menu_item_of(sf::t(if muted { "web-main.chat.unmute" } else { "web-main.chat.mute" }), icon=if muted { "bell" } else { "bell-off" }, fn() {
-      sfbase::act(src, sf::t(if muted { "web-main.chat.unmute" } else { "web-main.chat.mute" }), "", "chat.mute", codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(item.station)), ("thread", codec::Json::Number(thread, Option::None)), ("muted", (if (!muted) { codec::Json::True } else { codec::Json::False }))])), done=sf::t(if muted { "web-main.chat.unmutedNotice" } else { "web-main.chat.mutedNotice" }), at_once=true)
+  rule_after(items)
+  // A single title action stays directly reachable. Native menus and sheets invoke select,
+  // while a wide Comma menu reads the same choices through submenu.
+  let group = fn(key : String, icon : String, choices : Array[Option[sf::MenuItem]]) {
+    guard_writes(choices)
+    let title = sf::t(key)
+    items.push(Some(sf::menu_item_of(title, icon=icon, submenu=fn() { choices }, fn() {
+      sf::menu(choices, from=share_from(), title=title, along=along)
     })))
+  }
+  let titles : Array[Option[sf::MenuItem]] = []
+  titles.push(Some(sf::menu_item_of(sf::t("web-main.chat.rename"), icon="edit", fn() {
+    if inline_row is Some(key) && sf::native_input() is .Mouse {
+      row_renaming.set(key)
+    } else {
+      sf::ask(sf::t("android-chat.rename.title"), sf::t("common.save"), fn(title) { rename(src, item, title) }, value=item.title, placeholder=sf::t("android-chat.rename.field"), hint=sf::t("android-chat.rename.note"), empty=true)
+    }
+  }),))
+  match item.thread {
+    Some(th) if !item.connect && item.agents.length() > 0 =>
+    titles.push(Some(sf::menu_item_of(sf::t("web-main.chat.regenerateTitle"), icon="refresh", fn() {
+      if !src.read_only {
+        sfbase::toast_later(sf::t("web-main.chat.regenerateTitle.start"))
+      }
+      sfbase::act(src, sf::t("web-main.chat.regenerateTitle.verb"), "", "chat.regenerateTitle", codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(item.station)), ("thread", codec::Json::Number(th, Option::None))])), done=sf::t("web-main.chat.regenerateTitle.done"))
+    }),))
     _ => ()
   }
+  if titles.length() == 1 {
+    items.extend(titles)
+  } else {
+    group("web-main.chat.title", "edit", titles)
+  }
+  let can_file = !src.read_only && item.session != "" && signals::untracked(fn() {
+    let chats = sfbase::chats_topic(src, settings::workspace_of(item.station)).value
+    collections::arr_iter(settings::items(chats, "stations")).find_first(fn(s) {
+      settings::text(Some(s), "station") == item.station && settings::flag(Some(s), "folders")
+    }).is_some()
+  })
+  let can_tag = !src.read_only && item.thread is Some(_) && signals::untracked(fn() {
+    chat_tags_shown(item.station) && sfbase::workspace_projects_writable(src, settings::workspace_of(item.station))
+  })
+  if can_file || can_tag {
+    let anchor = fn() -> sf::Anchor {
+      match share_from() {
+        .Node(v) => sf::Anchor::Node(v)
+        .At(x, y, w, h) => sf::Anchor::At(x, y, w, h)
+      }
+    }
+    let organize : Array[Option[sf::MenuItem]] = []
+    if can_file {
+      organize.push(Some(sf::menu_item_of(sf::t("web-main.folders.move_to"), icon="folder", further=true, submenu_panel=fn(body, close) { draw_row_pin_picker(body, close, src, item) }, fn() { open_row_pin_picker(src, item, from=anchor()) })))
+    }
+    if can_tag {
+      organize.push(Some(sf::menu_item_of(sf::t("web-main.chat.setTags"), icon="filter", further=true, submenu_panel=fn(body, close) { draw_row_tag_picker(body, close, src, item) }, fn() { open_row_tag_picker(src, item, from=anchor()) })))
+    }
+    // (a finger's way to put it in order among its folder's chats, as a mouse drags it there: its folder's order sheet)
+    if can_file && !sf::pointer_rests() && signals::untracked(fn() {
+      if item.pin_folder.unwrap_or("") == "" { folder_top_offered(src, settings::workspace_of(item.station), sfbase::arc_pin_key(item)) }
+      else { folder_place_of(src, item).1.length() > 1 }
+    }) {
+      organize.push(Some(sf::menu_item_of(sf::t("web-pages.profiles.priority.sort"), icon="list", further=true, fn() {
+        match open_order { Some(show) => show(), None => folder_order_sheet(src, item, fn() { fn(_) { } }) }
+      })))
+    }
+    group("web-main.chat.organize", "folder", organize)
+  }
+  rule_after(items)
+  // Where the chat goes.
+  if page is None && sfbase::web_tab_opens() {
+    if sfbase::chat_path(r.station, r.session) != "" {
+      items.push(Some(sf::menu_item_of(sf::t("web-pages.chatWindow.openTab"), icon="external", fn() { sfbase::web_tab_open_chat(r.station, r.session) }),))
+    }
+  } else if page is None && sfbase::chat_window_opens(r) {
+    items.push(Some(sf::menu_item_of(sf::t("web-pages.chatWindow.open"), icon="external", fn() { sfbase::chat_window_open(src, r) |> ignore }),))
+  }
+  sfbase::activity_menu(src, item, r, items)
   if sfbase::live_watch_supported() && !src.read_only && item.station != "" && item.session != "" {
     let watching = sfbase::live_watch_is(item.station, item.session)
     items.push(Some(sf::menu_item_of(sf::t(if watching { "android-misc.liveWatch.menu.stop" } else { "android-misc.liveWatch.menu.start" }), icon="watch", fn() {
       sfbase::live_watch_toggle(src, r)
     }),))
   }
-  // with the chat's own state (pinned, kept), not last: a sheet's last row is over the screen's foot, where a thumb
-  // going home or back lands on it
-  items.push(Some(sf::menu_item_of(sf::t("web-main.chat.archive"), icon="archive", fn() {
-    archived()
-    archive_row(src, item, here=here)
-  }),))
-  // (a line between the groups: the chat itself; where else it is and goes)
-  rule_after(items)
+  guard_writes(items)
   // the chat an agent opened it from: gone to (its own page, its row as it is)
   match item.opener {
     Some(o) =>
@@ -416,10 +485,6 @@ fn chat_menu_items(src : sfbase::Source, item : sfbase::ChatItem, share_from~ : 
       sfbase::open_page(sfbase::Page::Chat(o.chat))
     }),))
     Option::None => ()
-  }
-  // to another station of its workspace (its owners and admins: the core's mayMove), its stations picked among
-  if item.may_move {
-    items.push(Some(sf::menu_item_of(sf::t("web-pages.stations.move.menu"), icon="move", further=true, submenu=fn() { chat_move_submenu_items(src, item) }, fn() { open_chat_move(src, item, from=share_from()) })))
   }
   // its station not answering: gone on with on another (chat_handoff.mbt), its page's alone
   if goes_on is Some(g) {
@@ -447,14 +512,67 @@ fn chat_menu_items(src : sfbase::Source, item : sfbase::ChatItem, share_from~ : 
     Option::None =>
     share_items(src, r, item.thread, may_share=item.may_share, may_publish=item.may_publish, slack_url=item.slack_url, slack_app=item.slack_app, feishu_url=item.feishu_url, comma_url=item.comma_url, comma_app=item.comma_app)
   })
-
   items.extend(share_menu(shared, share_from, along=along))
-
+  let resolved_station_auto : Option[Bool] = match station_auto {
+    Some(x) => x
+    Option::None => Option::None
+  }
+  if !src.read_only && item.station != "" && item.session != "" && resolved_station_auto == Some(false) {
+    items.push(Some(sf::menu_item_of(sf::t("web-main.chat.switchStation.menuUnlock"), icon="refresh", fn() {
+      let params = settings::obj([
+        ("station", settings::str(item.station)),
+        ("keys", codec::Json::Array([settings::str(item.session)])),
+      ])
+      (src.call)("session.unlockAuto", params, fn(res) {
+        match res {
+          Ok(res_val) => if settings::number(Some(res_val), "unlocked").to_int() > 0 {
+            sfbase::toast_later(sf::t("web-main.chat.switchStation.unlocked"))
+          }
+          Err(e) => {
+            ui::haptic(.Reject)
+            sfbase::toast_later(sfbase::error_words(e))
+          }
+        }
+      })
+    })))
+    items.push(Some(sf::menu_item_of(sf::t("web-main.chat.switchStation.menuSwitch"), icon="move", further=true, fn() {
+      open_chat_switch_station_pick(src, item, from=share_from())
+    })))
+  }
+  if item.may_move {
+    items.push(Some(sf::menu_item_of(sf::t("web-pages.stations.move.menu"), icon="move", further=true, submenu=fn() { chat_move_submenu_items(src, item) }, fn() { open_chat_move(src, item, from=share_from()) })))
+  }
+  if item.deletable && !src.read_only && item.station != "" && item.session != "" {
+    rule_after(items)
+    items.push(Some(sf::menu_item_of(sf::t("web-main.chat.deletePermanently"), icon="trash", danger=true, fn() {
+      delete_row(src, item, archived)
+    })))
+  }
   // (no line closing the menu: nothing after the chat's own group)
   if collections::arr_last(items) is Some(Option::None) {
     items.pop() |> ignore
   }
   items
+}
+
+/// Use the same preview and confirmation as the archive. Leave the chat only after the station deletes it.
+fn delete_row(src : sfbase::Source, item : sfbase::ChatItem, leave : () -> Unit) -> Unit {
+  let key = "delete/" + item.station + "/" + item.session
+  let blocked = fn() { sfbase::doing(key) || sfbase::chat_moving_refused(src, row_ref(item)) }
+  if blocked() { return }
+  let row = settings::obj([
+    ("station", settings::str(item.station)),
+    ("session", settings::str(item.session)),
+    ("title", settings::str(item.title)),
+    ("hasOpened", if item.has_opened { codec::Json::True } else { codec::Json::False }),
+  ])
+  sfbase::archive_delete_confirm(row, sf::t("web-main.chat.deletePermanently"), sf::t("web-pages.archive.deleteText"), src.call, fn(params) {
+    if blocked() { return }
+    sfbase::act(src, sf::t("common.delete"), key, "session.delete", params, done=sf::t("web-pages.archive.deleted"), ok=fn(_) {
+      leave()
+      leave_archived(item)
+    })
+  })
 }
 
 /// Thread id used for personal hide/unhide: the still.fail chat thread if present, else the external connect's origin thread.
@@ -467,9 +585,15 @@ fn hide_thread_of(item : sfbase::ChatItem) -> Option[Double] {
 
 /// Hide only from this person's lists, or put the chat back; undo uses the same personal mark.
 fn hide_row(src : sfbase::Source, item : sfbase::ChatItem, hidden : Bool) -> Unit {
+  guard !sfbase::chat_moving_refused(src, row_ref(item)) else { return }
   guard hide_thread_of(item) is Some(thread) else { return }
+  let acted = sfbase::acted_here_hide(row_ref(item), hidden)
   let words = sf::t(if hidden { "web-main.chat.hide" } else { "web-main.chat.unhide" })
-  sfbase::act(src, words, "", "chat.hide", codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(item.station)), ("thread", codec::Json::Number(thread, Option::None)), ("hidden", (if hidden { codec::Json::True } else { codec::Json::False }))])), done=sf::t(if hidden { "web-main.chat.hiddenNotice" } else { "web-main.chat.unhiddenNotice" }), done_action=if hidden { sf::t("android-chat.archived.undo") } else { "" }, done_run=fn() { hide_row(src, item, false) }, at_once=true)
+  sfbase::act(src, words, "", "chat.hide", codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(item.station)), ("thread", codec::Json::Number(thread, Option::None)), ("hidden", (if hidden { codec::Json::True } else { codec::Json::False }))])), done=sf::t(if hidden { "web-main.chat.hiddenNotice" } else { "web-main.chat.unhiddenNotice" }), done_action=if hidden { sf::t("android-chat.archived.undo") } else { "" }, done_run=fn() { hide_row(src, item, false) }, at_once=true, ok=fn(_) {
+    sfbase::acted_here_done(acted, true)
+  }, failed=fn() {
+    sfbase::acted_here_done(acted, false)
+  })
 }
 
 ///|
@@ -484,15 +608,15 @@ fn rule_after(items : Array[Option[sf::MenuItem]]) -> Unit {
 /// A chat renamed `title` (`chat.rename`): nothing when it is no different.
 fn rename(src : sfbase::Source, item : sfbase::ChatItem, title : String) -> Unit {
   let words = utf16::trim(title, chars=" \n\t")
-  if words == "" || words == item.title {
+  if words == item.title {
     return
   }
-  let p : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("station", codec::Json::String(item.station)), ("session", codec::Json::String(item.session)), ("title", codec::Json::String(words))])
-  match item.thread {
-    Some(th) => p.set("thread", codec::Json::Number(th, Option::None))
-    Option::None => ()
+  // (gone to another station as it was being renamed: read only till it is there)
+  if row_moving(item) {
+    sfbase::moving_refused_said()
+    return
   }
-  sfbase::act(src, sf::t("android-chat.rename.verb"), "", "chat.rename", codec::Json::Object(p))
+  chat_rename_call(src, item.station, item.session, item.thread, words)
 }
 
 ///|
@@ -559,6 +683,16 @@ fn archive_row(src : sfbase::Source, item : sfbase::ChatItem, ask? : Option[Stri
   let here = match here { Some(x) => x, None => false }
   let then = match then { Some(x) => x, None => fn() { } }
   let failed = match failed { Some(x) => x, None => fn() { } }
+  // (going to another station: read only till it is there, whatever asked it)
+  if row_moving(item) {
+    sfbase::moving_refused_said()
+    failed()
+    return
+  }
+  if sfbase::chat_moving_refused(src, row_ref(item)) {
+    failed()
+    return
+  }
 
   let params : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("station", codec::Json::String(item.station)), ("session", codec::Json::String(item.session)), ("archived", codec::Json::True)])
   match item.thread {
@@ -566,6 +700,7 @@ fn archive_row(src : sfbase::Source, item : sfbase::ChatItem, ask? : Option[Stri
     Option::None => ()
   }
   let run = fn() {
+    if sfbase::chat_moving_refused(src, row_ref(item)) { failed(); return }
     then()
     leave_archived(item)
     // (one its station never made: the core gives it up here, and there is nothing to ask back, so no 撤销)
@@ -632,14 +767,17 @@ struct ArchivedHere {
 // moved to 00_init_order.pion: archived_n
 
 ///|
-/// Away from an archived chat's page if it is the one in view: to its neighbour in the list, else the list alone.
+/// Away from an archived chat's page if it is the one in view: on a phone stack, back to the route under it; on
+/// wide layouts, to its neighbour in the list, else the list alone.
 fn leave_archived(item : sfbase::ChatItem) -> Unit {
-  let open = match sfbase::app.nav.top() {
-    sfbase::Page::Chat(r) => sfbase::row_is(item, r)
-    _ => false
-  }
-  if !open {
-    return
+  match sfbase::app.nav.top() {
+    sfbase::Page::Chat(r) if sfbase::row_is(item, r) => {
+      if sfbase::shell.v.stacked {
+        sfbase::leave_chat_back(r)
+        return
+      }
+    }
+    _ => return
   }
   let rows = listed.v
   let mut at = None
@@ -736,8 +874,23 @@ pub fn open_chat_menu(src : sfbase::Source, scope_ : String, r : sfbase::ChatRef
   // with it). The system's bars' … too, told once the frame's builds are over (sfdesk rail_native.mbt))
   let w = sfbase::press_wait(fn() { chat_menu_whole(src, r, extra, share_from=fn() { from }, along=along) is Some(_) }, fn() {
     match chat_menu_whole(src, r, extra, share_from=fn() { from }, along=along) {
-      // (what the frame's own bar has no room for, first: a phone's 在对话中查找)
-      Some(items) => sf::menu(if lead.is_empty() { items } else { collections::arr_concat(collections::arr_concat(lead, [Option::None]), items) }, from=from, along=along)
+      Some(items) => {
+        // The bar must lead the menu. Find starts the ordinary rows just after its separator.
+        let n = sf::menu_quick_count(items)
+        let rows = if lead.is_empty() {
+          items
+        } else if n == 0 {
+          collections::arr_concat(collections::arr_concat(lead, [Option::None]), items)
+        } else {
+          let out : Array[Option[sf::MenuItem]] = []
+          for i in 0..<items.length() {
+            out.push(items[i])
+            if i == n { out.extend(lead) }
+          }
+          out
+        }
+        sf::menu(rows, from=from, along=along)
+      }
       Option::None => ()
     }
   })
@@ -774,7 +927,29 @@ fn chat_menu_whole(src : sfbase::Source, r : sfbase::ChatRef, extra : Array[Opti
   }
   let goes_on = chat_handoff_item(src, r, from=share_from)
   let items : Array[Option[sf::MenuItem]] = match found {
-    Some(item) => chat_menu_items(src, item, share_from=share_from, page=extra, along=along, goes_on?=goes_on)
+    Some(item) => {
+      // (going to another station as its page says, its row not yet: read only all the same;
+      // likewise keep the page's thread when chatRow omits it, e.g. a notice window whose main workspace is unknown)
+      let view_now = signals::untracked(fn() { sfbase::chat_view_now(src, r) })
+      let moving = match item.moving {
+        Some(_) => item.moving
+        Option::None => collections::opt_bind(view_now, fn(v) { v.moving })
+      }
+      let thread = match collections::opt_bind(view_now, fn(v) { v.thread }) {
+        Some(th) => Some(th)
+        Option::None => item.thread
+      }
+      let station_auto : Option[Bool] = match view_now {
+        Some(v) =>
+        if v.agents.length() == 1 {
+          v.agents[0].station_auto
+        } else {
+          Option::None
+        }
+        Option::None => Option::None
+      }
+      chat_menu_items(src, sfbase::ChatItem::{ ..item, moving, thread, deletable: item.deletable && thread == item.thread }, share_from=share_from, page=extra, along=along, goes_on?=goes_on, station_auto=station_auto)
+    }
     Option::None => {
       let link = sfbase::chat_link(r.station, sfbase::chat_public_session(src, r))
       let shared : Array[Option[sf::MenuItem]] = []
@@ -783,7 +958,7 @@ fn chat_menu_whole(src : sfbase::Source, r : sfbase::ChatRef, extra : Array[Opti
           sfbase::copy_chat_link(r.title, link)
         }),))
       }
-      shared.extend(extra)
+      if !sfbase::chat_moving(src, r) { shared.extend(extra) }
 
       let own : Array[Option[sf::MenuItem]] = match goes_on {
         Some(g) => [Some(g)]
@@ -792,6 +967,7 @@ fn chat_menu_whole(src : sfbase::Source, r : sfbase::ChatRef, extra : Array[Opti
       collections::arr_concat(own, share_menu(shared, share_from, along=along))
     }
   }
+  if sfbase::chat_moving(src, r) { return Some(items) }
   let reports = feedback_reports(src, r)
   if reports.length() > 0 {
     if items.length() > 0 {
@@ -834,13 +1010,15 @@ pub fn chat_extra_items(src : sfbase::Source, r : sfbase::ChatRef, chat : Option
 /// workspace, 分享图片, 在 Slack 打开, 在飞书打开 or 在 Comma 打开, each where the viewer may.
 fn share_items(src : sfbase::Source, r : sfbase::ChatRef, thread : Option[Double], may_share~ : Bool, may_publish~ : Bool, slack_url~ : String, slack_app~ : String, feishu_url~ : String, comma_url~ : String, comma_app~ : String) -> Array[Option[sf::MenuItem]] {
   let items : Array[Option[sf::MenuItem]] = []
-  if may_share {
+  // (sharing to other workspaces and as a picture is no item where the chat's workspace's org hid it from the person)
+  let sharing = sfbase::workspace_feature_allowed(settings::workspace_of(r.station), "chat_share")
+  if may_share && sharing {
     items.push(Some(sf::menu_item_of(sf::t("web-pages.chat.xshare"), icon="users", fn() {
       open_xshare(src, r, thread, from=.Unanchored)
     }),))
   }
   match thread {
-    Some(th) if may_publish =>
+    Some(th) if may_publish && sharing =>
     items.push(Some(sf::menu_item_of(sf::t("web-pages.chat.shareImage"), icon="image-upload", fn() { open_publish(src, r, th) }),))
     _ => ()
   }

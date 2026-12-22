@@ -12,7 +12,6 @@ use tokio_tungstenite::tungstenite::Message;
 
 use crate::iroh_ops::endpoint_addr;
 use crate::istream::{PIPE_END, PIPE_FAILED};
-use crate::sql::DB_WAIT;
 use crate::{Handle, Shell, counted, stats_json};
 
 /// The answers of every test's shells, each told by its test (the shell's `ctx`, the test's thread's tag) and its id:
@@ -387,7 +386,7 @@ fn backup_timing_is_both_or_neither() {
 }
 
 #[test]
-fn keeps_files_and_records_as_client_ffi_does() {
+fn keeps_files_as_client_ffi_does() {
     let dir = TempDir::new();
     let shell = Shell::start(dir.path().to_path_buf(), complete, ctx()).unwrap();
     shell.call(1, "storage.set".into(), br#"{"key":"device"}"#, Some(vec![1, 2, 3]));
@@ -428,19 +427,6 @@ fn keeps_files_and_records_as_client_ffi_does() {
     let path = |key: &str| -> Value { serde_json::from_slice::<Value>(&shell.call_sync("storage.path", format!(r#"{{"key":"{key}"}}"#).as_bytes())).unwrap()["value"].clone() };
     assert_eq!(path("device"), json!(dir.path().join("device").to_string_lossy()));
     assert_eq!(path("a/b"), Value::Null);
-    // The former records store, as client/ffi wrote it: read only.
-    {
-        let conn = rusqlite::Connection::open(dir.path().join("core.db")).unwrap();
-        conn.execute_batch("CREATE TABLE records (tbl TEXT NOT NULL, key TEXT NOT NULL, value BLOB NOT NULL, PRIMARY KEY (tbl, key)) WITHOUT ROWID;").unwrap();
-        for (k, v) in [("s\u{1}a", b"1".to_vec()), ("s\u{1}b", b"22".to_vec()), ("t\u{1}a", Vec::new())] {
-            conn.execute("INSERT INTO records (tbl, key, value) VALUES ('row', ?1, ?2)", rusqlite::params![k, v]).unwrap();
-        }
-    }
-    shell.call(5, "db.read".into(), "{\"table\":\"row\",\"from\":\"s\\u0001\",\"to\":\"s\\u0002\"}".as_bytes(), None);
-    let (json, _, bytes) = answer(5);
-    assert_eq!(json, "{\"keys\":[\"s\\u0001a\",\"s\\u0001b\"],\"sizes\":[1,2]}");
-    assert_eq!(bytes, Some(b"122".to_vec()));
-    assert!(dir.path().join("core.db").exists());
     let out = shell.call_sync("conn.remoteId", br#"{"id":999}"#);
     assert_eq!(String::from_utf8(out).unwrap(), r#"{"error":"no handle 999"}"#);
 }
@@ -450,7 +436,7 @@ fn storage_get_verifies_sha256_off_disk_thread() {
     let dir = TempDir::new();
     let shell = Shell::start(dir.path().to_path_buf(), complete, ctx()).unwrap();
     let payload = b"hello verified font bytes".to_vec();
-    let expected = hex::encode(ring::digest::digest(&ring::digest::SHA256, &payload).as_ref());
+    let expected = hex::encode(aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA256, &payload).as_ref());
 
     shell.call(101, "storage.set".into(), br#"{"key":"font-test"}"#, Some(payload.clone()));
     assert_eq!(answer(101).1, "");
@@ -793,7 +779,7 @@ fn unzstd_exact_128k_multiples_and_pause_and_drain() {
 }
 
 #[test]
-fn packs_a_syncs_pieces_checking_each_files_id_and_scans_files() {
+fn packs_a_syncs_pieces_checking_each_files_id() {
     use sha1::Digest;
     let dir = TempDir::new();
     let shell = Shell::start(dir.path().join("shell"), complete, ctx()).unwrap();
@@ -857,19 +843,6 @@ fn packs_a_syncs_pieces_checking_each_files_id_and_scans_files() {
         std::fs::remove_file(at("h")).unwrap();
         std::os::unix::fs::symlink("/etc/hosts", at("h")).unwrap();
         assert_eq!(call(9218, "zstd.pack", json!({ "id": pack, "out": at("4.zst"), "pieces": [[at("h"), 0, 1, 1, blob(b"h"), false]] })).0, json!({ "changed": 0 }));
-        // scanned: kinds, a file's id (of one within `most`), a link's target, nothing there
-        std::fs::write(at("f"), &content).unwrap();
-        let (scan, e) = call(9210, "fs.scan", json!({ "paths": [at("f"), at("l"), at("none"), at("empty")], "hash": true, "most": 1_000_000 }));
-        assert_eq!(e, "");
-        assert_eq!((scan[0]["kind"].clone(), scan[0]["hash"].clone(), scan[0]["size"].clone()), (json!("file"), json!(id_f), json!(300_000)));
-        assert_eq!((scan[1]["kind"].clone(), scan[1]["link"].clone()), (json!("link"), json!("f")));
-        assert_eq!(scan[2], Value::Null);
-        assert_eq!(scan[3]["hash"], json!(blob(b"")));
-        assert!(scan[0]["dev"].as_u64().unwrap() > 0);
-        let (small, _) = call(9211, "fs.scan", json!({ "paths": [at("f"), at("l")], "hash": true, "most": 10 }));
-        assert_eq!(small[0]["hash"], Value::Null);
-        let (followed, _) = call(9212, "fs.scan", json!({ "paths": [at("l")], "follow": true }));
-        assert_eq!((followed[0]["kind"].clone(), followed[0]["link"].clone()), (json!("file"), Value::Null));
     }
     assert_eq!(call(9213, "pack.close", json!({ "id": pack })).1, "");
     assert_eq!(call(9214, "zstd.pack", json!({ "id": pack, "out": at("5.zst"), "pieces": [] })).1, format!("no handle {pack}"));
@@ -897,163 +870,11 @@ fn unpacks_zstd_whole_up_to_its_bound() {
 }
 
 #[test]
-fn attaches_a_database_another_process_keeps() {
-    let dir = TempDir::new();
-    let path = dir.path().join("station.db");
-    // the station's own connection, in WAL, holding it while the shell's is open beside it
-    let station = rusqlite::Connection::open(&path).unwrap();
-    station.execute_batch("PRAGMA journal_mode = WAL; CREATE TABLE t (k TEXT, n INTEGER); INSERT INTO t VALUES ('a', 1);").unwrap();
-    let shell = Shell::start(dir.path().join("shell"), complete, ctx()).unwrap();
-    let sync = |op: &str, json: &str| -> Value { serde_json::from_slice(&shell.call_sync(op, json.as_bytes())).unwrap() };
-    let at = serde_json::to_string(&path.display().to_string()).unwrap();
-    let id = sync("sql.attach", &format!(r#"{{"path":{at},"wait":0}}"#))["value"]["id"].as_u64().unwrap();
-    let rows = sync("sql.all", &format!(r#"{{"id":{id},"sql":"SELECT k, n FROM t","named":true}}"#));
-    assert_eq!(rows["value"], json!({ "columns": ["k", "n"], "rows": [["a", 1]] }));
-    // both write: neither holds it for itself
-    station.execute("INSERT INTO t VALUES ('b', 2)", []).unwrap();
-    let checkpoint = sync("sql.all", &format!(r#"{{"id":{id},"sql":"PRAGMA wal_checkpoint(PASSIVE)","named":true}}"#));
-    assert_eq!(checkpoint["value"]["columns"], json!(["busy", "log", "checkpointed"]));
-    // a path with no database is not made one
-    let missing = serde_json::to_string(&dir.path().join("none.db").display().to_string()).unwrap();
-    assert!(sync("sql.attach", &format!(r#"{{"path":{missing}}}"#))["error"].is_string());
-    assert!(!dir.path().join("none.db").exists());
-}
-
-#[test]
-fn writes_hashes_and_moves_the_station_programs_files() {
+fn answers_random_bytes() {
     let dir = TempDir::new();
     let shell = Shell::start(dir.path().join("shell"), complete, ctx()).unwrap();
-    let sync = |op: &str, a: Value| -> Value { serde_json::from_slice(&shell.call_sync(op, a.to_string().as_bytes())).unwrap() };
-    let at = |p: &str| dir.path().join(p).display().to_string();
-    // written whole, its folders made, nothing left beside it; zstd's frame of it read back as what it holds
-    let plain = sync("fs.write", json!({ "path": at("a/b/plain.txt"), "text": "中\n" }));
-    use sha2::Digest;
-    assert_eq!(plain["value"]["sha256"], json!(hex::encode(sha2::Sha256::digest("中\n".as_bytes()))));
-    assert_eq!(plain["value"]["size"], json!(4));
-    assert_eq!(std::fs::read(dir.path().join("a/b/plain.txt")).unwrap(), "中\n".as_bytes());
-    let packed = sync("fs.write", json!({ "path": at("a/packed.zst"), "text": "x".repeat(1000), "zstd": true }));
-    let bytes = std::fs::read(dir.path().join("a/packed.zst")).unwrap();
-    assert!(bytes.len() < 100);
-    assert_eq!(packed["value"], json!({ "sha256": hex::encode(sha2::Sha256::digest(&bytes)), "size": bytes.len() }));
-    assert_eq!(sync("fs.read", json!({ "path": at("a/packed.zst"), "zstd": true }))["value"], json!("x".repeat(1000)));
-    assert_eq!(std::fs::read_dir(dir.path().join("a")).unwrap().count(), 2);
-    assert_eq!(sync("fs.hash", json!({ "path": at("a/b/plain.txt") }))["value"], plain["value"]["sha256"]);
-    // a piece of a file as hex, a frame of it decompressed, and one that ends early
-    assert_eq!(sync("fs.bytes", json!({ "path": at("a/packed.zst"), "zstd": true }))["value"], json!(hex::encode("x".repeat(1000))));
-    let whole = sync("fs.bytes", json!({ "path": at("a/b/plain.txt") }))["value"].as_str().unwrap().to_string();
-    assert_eq!(sync("fs.bytes", json!({ "path": at("a/b/plain.txt"), "from": 1, "length": 2 }))["value"], json!(whole[2..6]));
-    assert!(sync("fs.bytes", json!({ "path": at("a/b/plain.txt"), "from": 1, "length": 1_000_000, "exact": true }))["error"].is_string());
-    assert_eq!(sync("fs.bytes", json!({ "path": at("none") }))["value"], Value::Null);
-    assert_eq!(sync("fs.hash", json!({ "path": at("none") }))["value"], Value::Null);
-    // a program's output, and one that fails, runs too long or writes too much; a link as lstat says it
-    #[cfg(unix)]
-    {
-        assert_eq!(sync("proc.run", json!({ "command": "printf", "args": ["a\\nb"] }))["value"], json!("a\nb"));
-        assert_eq!(sync("proc.run", json!({ "command": "false" }))["value"], Value::Null);
-        assert_eq!(sync("proc.run", json!({ "command": "sleep", "args": ["5"], "timeoutMs": 50 }))["value"], Value::Null);
-        assert_eq!(sync("proc.run", json!({ "command": "printf", "args": ["abcdef"], "maxBytes": 3 }))["value"], Value::Null);
-        assert_eq!(sync("proc.run", json!({ "command": "/no/such/program" }))["value"], Value::Null);
-        std::os::unix::fs::symlink(at("a/b/plain.txt"), at("a/link")).unwrap();
-        assert_eq!(sync("fs.stat", json!({ "path": at("a/link"), "lstat": true }))["value"], json!("link"));
-        assert_eq!(sync("fs.stat", json!({ "path": at("a/link") }))["value"], json!("file"));
-        std::fs::remove_file(at("a/link")).unwrap();
-        // what lstat says, a link made, a mode set, a hard link once, a Git blob id (`printf '中\n' | git hash-object --stdin`)
-        let st = sync("fs.lstat", json!({ "path": at("a/b/plain.txt") }))["value"].clone();
-        assert_eq!((st["kind"].clone(), st["size"].clone()), (json!("file"), json!(4)));
-        assert!(st["ino"].as_u64().unwrap() > 0 && st["mtimeMs"].as_f64().unwrap() > 0.0 && st["ctimeMs"].as_f64().unwrap() > 0.0);
-        assert_eq!(sync("fs.symlink", json!({ "target": "b/plain.txt", "path": at("a/rel") }))["value"], Value::Null);
-        assert_eq!(sync("fs.lstat", json!({ "path": at("a/rel") }))["value"]["kind"], json!("link"));
-        assert_eq!(sync("fs.chmod", json!({ "path": at("a/b/plain.txt"), "mode": 0o755 }))["value"], Value::Null);
-        assert_eq!(sync("fs.lstat", json!({ "path": at("a/b/plain.txt") }))["value"]["mode"].as_u64().unwrap() & 0o777, 0o755);
-        assert_eq!(sync("fs.link", json!({ "from": at("a/b/plain.txt"), "to": at("a/hard") }))["value"], json!(true));
-        assert_eq!(sync("fs.link", json!({ "from": at("a/b/plain.txt"), "to": at("a/hard") }))["value"], json!(false));
-        assert_eq!(sync("fs.gitblob", json!({ "path": at("a/b/plain.txt"), "size": 4 }))["value"], json!("74088efd486cfe7ecada1b668aa911b8f767b99a"));
-        assert!(sync("fs.gitblob", json!({ "path": at("a/b/plain.txt"), "size": 5 }))["error"].is_string());
-        assert_eq!(sync("fs.lstat", json!({ "path": at("nothing") }))["value"], Value::Null);
-        assert_eq!(sync("proc.run", json!({ "command": "sh", "args": ["-c", "printf '\\001'; exit 1"], "hex": true, "code": true }))["value"], json!({ "code": 1, "out": "01" }));
-        assert_eq!(sync("proc.run", json!({ "command": "sh", "args": ["-c", "printf %s \"$X\""], "env": { "X": "y" } }))["value"], json!("y"));
-        std::fs::remove_file(at("a/rel")).unwrap();
-        std::fs::remove_file(at("a/hard")).unwrap();
-    }
-    // copied, renamed, a folder made, then let go with what it holds; nothing there is no failure
-    assert_eq!(sync("fs.copy", json!({ "from": at("a/b/plain.txt"), "to": at("a/copy.txt") }))["value"], Value::Null);
-    assert_eq!(sync("fs.rename", json!({ "from": at("a/copy.txt"), "to": at("a/moved.txt") }))["value"], Value::Null);
-    assert_eq!(std::fs::read(dir.path().join("a/moved.txt")).unwrap(), "中\n".as_bytes());
-    assert_eq!(sync("fs.mkdir", json!({ "path": at("c/d") }))["value"], Value::Null);
-    assert!(dir.path().join("c/d").is_dir());
-    // fs.mkdir with recursive=false is atomic and returns EEXIST when the directory already exists;
-    // recursive=true / omitted remains idempotent.
-    assert_eq!(sync("fs.mkdir", json!({ "path": at("c/d") }))["value"], Value::Null);
-    assert_eq!(sync("fs.mkdir", json!({ "path": at("c/d"), "recursive": true }))["value"], Value::Null);
-    assert_eq!(sync("fs.mkdir", json!({ "path": at("c/lock"), "recursive": false }))["value"], Value::Null);
-    assert!(dir.path().join("c/lock").is_dir());
-    let eexist = sync("fs.mkdir", json!({ "path": at("c/lock"), "recursive": false }))["error"]
-        .as_str()
-        .expect("non-recursive mkdir on existing dir must error")
-        .to_string();
-    assert!(eexist.contains("EEXIST"), "expected EEXIST in error, got: {eexist}");
-    // fs.utimes updates mtimeMs on both regular files and directories (OAuth lock heartbeat target).
-    let target_ms = 1_700_000_123_456.0_f64;
-    assert_eq!(sync("fs.utimes", json!({ "path": at("a/moved.txt"), "mtimeMs": target_ms }))["value"], Value::Null);
-    let file_mtime = sync("fs.lstat", json!({ "path": at("a/moved.txt") }))["value"]["mtimeMs"].as_f64().unwrap();
-    assert!((file_mtime - target_ms).abs() < 2.0, "file mtimeMs expected ~{target_ms}, got {file_mtime}");
-    assert_eq!(sync("fs.utimes", json!({ "path": at("c/lock"), "mtimeMs": target_ms }))["value"], Value::Null);
-    let dir_mtime = sync("fs.lstat", json!({ "path": at("c/lock") }))["value"]["mtimeMs"].as_f64().unwrap();
-    assert!((dir_mtime - target_ms).abs() < 2.0, "dir mtimeMs expected ~{target_ms}, got {dir_mtime}");
-    assert!(sync("fs.utimes", json!({ "path": at("c/missing"), "mtimeMs": target_ms }))["error"].is_string());
-    assert!(sync("fs.remove", json!({ "path": at("a") }))["error"].is_string());
-    assert_eq!(sync("fs.remove", json!({ "path": at("a"), "recursive": true }))["value"], Value::Null);
-    assert!(!dir.path().join("a").exists());
-    assert_eq!(sync("fs.remove", json!({ "path": at("a") }))["value"], Value::Null);
-    assert_eq!(sync("crypto.random", json!({ "bytes": 4 }))["value"].as_str().unwrap().len(), 8);
-    // a database of the program's own, made with `create`
-    assert!(sync("sql.attach", json!({ "path": at("own.db") }))["error"].is_string());
-    assert!(sync("sql.attach", json!({ "path": at("own.db"), "create": true }))["value"]["id"].is_u64());
-    assert!(dir.path().join("own.db").exists());
-}
-
-#[test]
-fn keeps_an_accounts_database() {
-    let dir = TempDir::new();
-    let shell = Shell::start(dir.path().to_path_buf(), complete, ctx()).unwrap();
-    let sync = |op: &str, json: &str| -> Value { serde_json::from_slice(&shell.call_sync(op, json.as_bytes())).unwrap() };
-    let id = sync("sql.open", r#"{"name":"account-a"}"#)["value"]["id"].as_u64().unwrap();
-    assert!(dir.path().join("databases/account-a.db").exists());
-    assert_eq!(sync("sql.exec", &format!(r#"{{"id":{id},"sql":"CREATE TABLE t (k TEXT PRIMARY KEY, n INTEGER, x REAL, j TEXT)"}}"#))["value"], Value::Null);
-    assert_eq!(sync("sql.run", &format!(r#"{{"id":{id},"sql":"INSERT INTO t VALUES (?, ?, ?, ?)","params":["a",1,1.5,"{{\"x\":\"中\"}}"]}}"#))["value"], json!(1));
-    assert_eq!(sync("sql.run", &format!(r#"{{"id":{id},"sql":"INSERT INTO t VALUES (?, ?, ?, ?)","params":["b",null,null,null]}}"#))["value"], json!(1));
-    let rows = sync("sql.all", &format!(r#"{{"id":{id},"sql":"SELECT k, n, x, j FROM t ORDER BY k","params":[]}}"#));
-    assert_eq!(rows["value"], json!([["a", 1, 1.5, "{\"x\":\"中\"}"], ["b", null, null, null]]));
-    let bad = sync("sql.run", &format!(r#"{{"id":{id},"sql":"INSERT INTO t VALUES (?, 1, 1, 1)","params":["a"]}}"#));
-    assert!(bad["error"].as_str().unwrap().contains("UNIQUE"));
-    assert_eq!(sync("sql.inTransaction", &format!(r#"{{"id":{id}}}"#))["value"], json!(false));
-    assert_eq!(sync("sql.exec", &format!(r#"{{"id":{id},"sql":"BEGIN IMMEDIATE"}}"#))["value"], Value::Null);
-    assert_eq!(sync("sql.inTransaction", &format!(r#"{{"id":{id}}}"#))["value"], json!(true));
-    assert_eq!(sync("sql.exec", &format!(r#"{{"id":{id},"sql":"COMMIT"}}"#))["value"], Value::Null);
-    assert_eq!(sync("sql.inTransaction", &format!(r#"{{"id":{id}}}"#))["value"], json!(false));
-    assert_eq!(sync("sql.close", &format!(r#"{{"id":{id}}}"#))["value"], Value::Null);
-    assert!(sync("sql.all", &format!(r#"{{"id":{id},"sql":"SELECT 1"}}"#))["error"].is_string());
-    assert_eq!(sync("sql.delete", r#"{"name":"account-a"}"#)["value"], Value::Null);
-    assert!(!dir.path().join("databases/account-a.db").exists());
-    assert!(sync("sql.open", r#"{"name":"../x"}"#)["error"].is_string());
-    let memory = sync("sql.open", r#"{"name":":memory:"}"#)["value"]["id"].as_u64().unwrap();
-    assert_eq!(sync("sql.all", &format!(r#"{{"id":{memory},"sql":"SELECT 2"}}"#))["value"], json!([[2]]));
-}
-
-#[test]
-fn a_window_of_its_own_finds_an_accounts_database_held_busy_at_once() {
-    let dir = TempDir::new();
-    let app = Shell::start_waiting(dir.path().to_path_buf(), complete, ctx(), DB_WAIT).unwrap();
-    let window = Shell::start_waiting(dir.path().to_path_buf(), complete, ctx(), std::time::Duration::ZERO).unwrap();
-    let sync = |shell: &Shell, op: &str, json: &str| -> Value { serde_json::from_slice(&shell.call_sync(op, json.as_bytes())).unwrap() };
-    assert!(sync(&app, "sql.open", r#"{"name":"account-a"}"#)["value"]["id"].is_u64());
-    // held by the app's run: busy, said at once (not after DB_WAIT)
-    let asked = std::time::Instant::now();
-    let busy = sync(&window, "sql.open", r#"{"name":"account-a"}"#);
-    assert!(busy["error"].as_str().unwrap().contains("locked"), "{busy}");
-    assert!(asked.elapsed() < DB_WAIT / 5, "{:?}", asked.elapsed());
-    // one no one holds: opened as ever
-    assert!(sync(&window, "sql.open", r#"{"name":"account-b"}"#)["value"]["id"].is_u64());
+    let out: Value = serde_json::from_slice(&shell.call_sync("crypto.random", br#"{"bytes":4}"#)).unwrap();
+    assert_eq!(out["value"].as_str().unwrap().len(), 8);
 }
 
 #[test]
@@ -1101,79 +922,6 @@ fn counts_calls_by_operation() {
     assert_eq!(stats["calls"]["test.op"], json!([2, 1]));
 }
 
-#[test]
-fn stats_json_does_not_block_on_sqls_lock() {
-    let dir = TempDir::new();
-    let shell = Shell::start(dir.path().to_path_buf(), complete, ctx()).unwrap();
-    let opened = shell.inner.sql("sql.open", &json!({ "name": ":memory:" })).unwrap();
-    let id = opened["id"].as_u64().unwrap();
-    assert_eq!(shell.inner.sqls_count.load(Ordering::Acquire), 1);
-
-    // Hold `inner.sqls` (as a slow `sql.open`/`sql.exec`/`sql.close` WAL checkpoint does).
-    // `stats_json()` must return without waiting for `inner.sqls`, and `tally()` must not stall behind `STATS`.
-    let sqls_guard = shell.inner.sqls.lock().unwrap();
-    let (tx, rx) = std::sync::mpsc::channel();
-    let worker = std::thread::spawn(move || {
-        let stats = stats_json();
-        crate::tally("test.stats.nonblocking");
-        let _ = tx.send(stats);
-    });
-    let stats = rx
-        .recv_timeout(std::time::Duration::from_secs(2))
-        .expect("stats_json blocked while inner.sqls lock was held");
-    assert!(stats["sqls"].as_u64().unwrap() >= 1);
-    drop(sqls_guard);
-    worker.join().unwrap();
-
-    shell.inner.sql("sql.close", &json!({ "id": id })).unwrap();
-    assert_eq!(shell.inner.sqls_count.load(Ordering::Acquire), 0);
-}
-
-#[test]
-fn stats_json_tracks_sqls_count_across_lifecycle() {
-    let dir = TempDir::new();
-    let shell = Shell::start(dir.path().to_path_buf(), complete, ctx()).unwrap();
-    let check_sync = |expected: usize| {
-        assert_eq!(shell.inner.sqls_count.load(Ordering::Acquire), expected);
-        assert_eq!(shell.inner.sqls.lock().unwrap().len(), expected);
-    };
-    check_sync(0);
-
-    let mem_id = shell.inner.sql("sql.open", &json!({ "name": ":memory:" })).unwrap()["id"].as_u64().unwrap();
-    check_sync(1);
-
-    let file_id = shell.inner.sql("sql.open", &json!({ "name": "acct_a" })).unwrap()["id"].as_u64().unwrap();
-    check_sync(2);
-
-    let attach_path = dir.path().join("attached.db");
-    let attach_id = shell
-        .inner
-        .sql("sql.attach", &json!({ "path": attach_path.to_string_lossy(), "create": true, "wait": 0 }))
-        .unwrap()["id"]
-        .as_u64()
-        .unwrap();
-    check_sync(3);
-    assert!(stats_json()["sqls"].as_u64().unwrap() >= 3);
-
-    // Closing an unknown id must not drift the count.
-    shell.inner.sql("sql.close", &json!({ "id": 999_999_999 })).unwrap();
-    check_sync(3);
-
-    // Deleting `acct_a` drops its open connection and decrements the count.
-    shell.inner.sql("sql.delete", &json!({ "name": "acct_a" })).unwrap();
-    check_sync(2);
-
-    // Closing the already-deleted id is a no-op.
-    shell.inner.sql("sql.close", &json!({ "id": file_id })).unwrap();
-    check_sync(2);
-
-    shell.inner.sql("sql.close", &json!({ "id": attach_id })).unwrap();
-    check_sync(1);
-
-    shell.inner.sql("sql.close", &json!({ "id": mem_id })).unwrap();
-    check_sync(0);
-}
-
 // The DHT's lines as the core takes them: none kept until it takes with `keep`, none once it takes without.
 #[test]
 fn dht_said() {
@@ -1200,6 +948,56 @@ fn answers_of_a_closed_endpoint() {
         let addr = json!({ "id": hex::encode(endpoint.id().as_bytes()), "ips": ["127.0.0.1:1"] });
         assert!(inner.run("iroh.connect", json!({ "id": id, "addr": addr }), Some(b"stillfail/test".to_vec())).await.is_err());
         assert!(inner.run("iroh.close", json!({ "id": id }), None).await.is_ok());
+    });
+}
+
+#[test]
+fn closing_with_an_unanswered_dial_notifies_the_peer_and_releases_the_port() {
+    use std::time::{Duration, Instant};
+    use tokio::time::timeout;
+
+    let dir = TempDir::new();
+    let shell = Shell::start(dir.path().to_path_buf(), complete, ctx()).unwrap();
+    let inner = shell.inner.clone();
+    shell.runtime.block_on(async move {
+        let alpn = b"stillfail/test";
+        let key = [41u8; 32];
+        let bind = |at: &str| inner.run("iroh.bind", json!({ "relayUrls": [], "alpns": [hex::encode(alpn)], "bindAddr": at }), Some(key.to_vec()));
+        let id = bind("127.0.0.1:0").await.unwrap().json["id"].as_u64().unwrap();
+        let sockets = inner.run_sync("iroh.sockets", &json!({ "id": id })).unwrap();
+        let fixed = sockets.as_array().unwrap().iter().filter_map(Value::as_str).find(|s| s.starts_with("127.0.0.1:")).unwrap();
+        let addr = endpoint_addr(&json!({ "id": hex::encode(SecretKey::from_bytes(&key).public().as_bytes()), "ips": [fixed] })).unwrap();
+        let peer = mesh_transport::pq_endpoint_builder().relay_mode(RelayMode::Disabled).bind().await.unwrap();
+        let (accepted, connected) = tokio::join!(inner.run("iroh.accept", json!({ "id": id }), None), peer.connect(addr, alpn));
+        let taken = accepted.unwrap().json["id"].as_u64().unwrap();
+        let established = connected.unwrap();
+
+        // Observe the actual Initial before closing. The bound socket never replies.
+        let quiet = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let silent = json!({ "id": hex::encode(SecretKey::from_bytes(&[42; 32]).public().as_bytes()), "ips": [quiet.local_addr().unwrap().to_string()] });
+        let dial = tokio::spawn({
+            let inner = inner.clone();
+            async move { inner.run("iroh.connect", json!({ "id": id, "addr": silent }), Some(alpn.to_vec())).await }
+        });
+        let mut buf = [0u8; 2048];
+        let (size, from) = timeout(Duration::from_secs(2), quiet.recv_from(&mut buf)).await.unwrap().unwrap();
+        assert!(size >= 1200);
+        assert_eq!(from.to_string(), fixed);
+        assert!(!dial.is_finished());
+        assert!(established.close_reason().is_none());
+
+        let start = Instant::now();
+        inner.run("iroh.close", json!({ "id": id, "forget": true }), None).await.unwrap();
+        let elapsed = start.elapsed();
+        assert!(elapsed < Duration::from_millis(250), "endpoint close took {elapsed:?}");
+        let again = bind(fixed).await.unwrap().json["id"].as_u64().unwrap();
+        assert!(inner.run_sync("iroh.sockets", &json!({ "id": again })).unwrap().as_array().unwrap().contains(&json!(fixed)));
+        assert!(matches!(inner.handle(taken), Ok(Handle::Gone { .. })));
+        assert_eq!(dial.await.unwrap().err().as_deref(), Some("the endpoint is closed"));
+        let reason = timeout(Duration::from_secs(1), established.closed()).await.unwrap();
+        assert!(matches!(reason, iroh::endpoint::ConnectionError::ApplicationClosed(_)), "{reason:?}");
+        inner.run("iroh.close", json!({ "id": again, "forget": true }), None).await.unwrap();
+        peer.close().await;
     });
 }
 
@@ -3006,67 +2804,6 @@ fn ws_open_preserves_handshake_refusal_words() {
         open(96_405, "/message-field"),
         Err("websocket refused (400): line one line two".to_string())
     );
-}
-
-#[test]
-fn rotates_a_log_in_place_keeping_its_tail_and_inode() {
-    let dir = TempDir::new();
-    let shell = Shell::start(dir.path().join("shell"), complete, ctx()).unwrap();
-    let rotate = |id: u64, args: Value| -> Value {
-        shell.call(id, "fs.rotate".into(), args.to_string().as_bytes(), None);
-        let (json, error, _) = answer(id);
-        assert_eq!(error, "");
-        serde_json::from_str::<Value>(&json).unwrap()
-    };
-
-    // Missing file returns false.
-    let missing = dir.path().join("missing.log");
-    assert_eq!(rotate(96_501, json!({ "path": missing.display().to_string(), "cap": 100 })), json!(false));
-
-    // File at or below cap returns false and leaves no .1 or .1.tmp behind.
-    let log = dir.path().join("job.log");
-    let backup = dir.path().join("job.log.1");
-    let tmp = dir.path().join("job.log.1.tmp");
-    std::fs::write(&log, vec![b'a'; 100]).unwrap();
-    assert_eq!(rotate(96_502, json!({ "path": log.display().to_string(), "cap": 100.0 })), json!(false));
-    assert!(!backup.exists() && !tmp.exists());
-    assert_eq!(std::fs::metadata(&log).unwrap().len(), 100);
-
-    // File past cap (> 64 KiB so the streaming buffer loops) with custom keep < cap (as floats).
-    let data: Vec<u8> = (0..150_000u32).map(|i| (i % 251) as u8).collect();
-    std::fs::write(&log, &data).unwrap();
-    #[cfg(unix)]
-    let ino_before = {
-        use std::os::unix::fs::MetadataExt;
-        std::fs::metadata(&log).unwrap().ino()
-    };
-    assert_eq!(
-        rotate(96_503, json!({ "path": log.display().to_string(), "cap": 100_000.0, "keep": 80_000.0 })),
-        json!(true)
-    );
-    assert_eq!(std::fs::metadata(&log).unwrap().len(), 0);
-    assert!(!tmp.exists());
-    assert_eq!(std::fs::read(&backup).unwrap(), &data[data.len() - 80_000..]);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::{MetadataExt, PermissionsExt};
-        assert_eq!(std::fs::metadata(&log).unwrap().ino(), ino_before);
-        assert_eq!(std::fs::metadata(&backup).unwrap().permissions().mode() & 0o777, 0o600);
-    }
-
-    // Default keep (omitted) equals cap.
-    let data2: Vec<u8> = (0..120_000u32).map(|i| ((i * 3) % 251) as u8).collect();
-    std::fs::write(&log, &data2).unwrap();
-    assert_eq!(rotate(96_504, json!({ "path": log.display().to_string(), "cap": 70_000 })), json!(true));
-    assert_eq!(std::fs::metadata(&log).unwrap().len(), 0);
-    assert!(!tmp.exists());
-    assert_eq!(std::fs::read(&backup).unwrap(), &data2[data2.len() - 70_000..]);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::{MetadataExt, PermissionsExt};
-        assert_eq!(std::fs::metadata(&log).unwrap().ino(), ino_before);
-        assert_eq!(std::fs::metadata(&backup).unwrap().permissions().mode() & 0o777, 0o600);
-    }
 }
 
 #[test]
@@ -4890,46 +4627,14 @@ fn listen_close_cancels_in_flight_tcp_accept_and_releases_port() {
 }
 
 #[test]
-fn fs_write_respects_mode_and_lstat_follow_follows_symlink() {
+fn unix_listen_respects_mode() {
     let dir = TempDir::new();
     let shell = Shell::start(dir.path().to_path_buf(), complete, ctx()).unwrap();
     let inner = shell.inner.clone();
 
-    let target = dir.path().join("secret.json");
-    let res = inner
-        .run_sync("fs.write", &json!({ "path": target.to_string_lossy(), "text": "{\"k\":1}", "mode": 0o600 }))
-        .unwrap();
-    assert_eq!(res["size"], 7);
-    assert_eq!(std::fs::read_to_string(&target).unwrap(), "{\"k\":1}");
-
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;
-        let meta = std::fs::symlink_metadata(&target).unwrap();
-        assert_eq!(meta.mode() & 0o777, 0o600, "fs.write with mode 0o600 must create 0600 file");
-
-        // Explicit invalid `mode` values must fail before touching disk and leave existing 0600 file intact.
-        for bad_mode in [json!("0600"), json!(-1), json!(0o1000), json!(null), json!(true)] {
-            let err = inner
-                .run_sync("fs.write", &json!({ "path": target.to_string_lossy(), "text": "overwritten", "mode": bad_mode }))
-                .unwrap_err();
-            assert!(err.contains("mode"), "expected mode validation error for {bad_mode}, got: {err}");
-        }
-        assert_eq!(std::fs::read_to_string(&target).unwrap(), "{\"k\":1}");
-        assert_eq!(std::fs::symlink_metadata(&target).unwrap().mode() & 0o777, 0o600);
-
-        let link = dir.path().join("secret-link.json");
-        std::os::unix::fs::symlink(&target, &link).unwrap();
-        let ls = inner.run_sync("fs.lstat", &json!({ "path": link.to_string_lossy() })).unwrap();
-        assert_eq!(ls["kind"], "link");
-        let st = inner.run_sync("fs.lstat", &json!({ "path": link.to_string_lossy(), "follow": true })).unwrap();
-        assert_eq!(st["kind"], "file");
-        assert_eq!(st["size"], 7);
-
-        let follow_err = inner
-            .run_sync("fs.lstat", &json!({ "path": link.to_string_lossy(), "follow": "true" }))
-            .unwrap_err();
-        assert!(follow_err.contains("follow"), "expected follow validation error, got: {follow_err}");
 
         // `unix.listen` with explicit `mode` applies permissions before listening and rejects invalid modes.
         let sock_path = dir.path().join("agent.sock");
@@ -4998,12 +4703,6 @@ fn fs_write_respects_mode_and_lstat_follow_follows_symlink() {
         });
     }
 
-    // `write_temp_exclusive` must never delete a pre-existing file when `create_new` hits `AlreadyExists`.
-    let existing = dir.path().join("preexisting.tmp");
-    std::fs::write(&existing, b"keep-me").unwrap();
-    let e = crate::fs_ops::write_temp_exclusive(&existing, b"new", Some(0o600)).unwrap_err();
-    assert_eq!(e.kind(), std::io::ErrorKind::AlreadyExists);
-    assert_eq!(std::fs::read(&existing).unwrap(), b"keep-me", "pre-existing temp file must remain intact");
 }
 
 #[test]
@@ -5214,6 +4913,69 @@ fn iroh_relay_token_rides_every_relay_config() {
 }
 
 #[test]
+fn iroh_qad_disabled_for_lookup_clients_and_preserved_for_stations() {
+    let url: iroh::RelayUrl = "https://relay-qad.invalid/".parse().unwrap();
+    assert!(crate::iroh_ops::relay_config(&url, std::iter::empty(), Some("tok"), false).quic.is_none());
+    assert!(crate::iroh_ops::relay_config(&url, std::iter::empty(), Some("tok"), true).quic.is_some());
+
+    let prod: Vec<Arc<iroh::RelayConfig>> = iroh::defaults::prod::default_relay_map().relays();
+    assert!(!prod.is_empty());
+    let prod_url = prod[0].url.to_string();
+    for config in &prod {
+        assert_eq!(crate::iroh_ops::public_relay_config(config.clone(), true).quic, config.quic);
+        assert!(crate::iroh_ops::public_relay_config(config.clone(), false).quic.is_none());
+    }
+
+    let dir = TempDir::new();
+    let shell = Shell::start(dir.path().to_path_buf(), complete, ctx()).unwrap();
+    let call = |id: u64, op: &str, a: Value, bytes: Option<Vec<u8>>| {
+        shell.call(id, op.into(), a.to_string().as_bytes(), bytes);
+        let (json, error, _) = answer(id);
+        assert_eq!(error, "", "{op}");
+        serde_json::from_str::<Value>(&json).unwrap()
+    };
+    let endpoint_of = |ep: u64| match shell.inner.handles.lock().unwrap().get(&ep) {
+        Some(Handle::Endpoint(endpoint, _)) => endpoint.clone(),
+        _ => panic!("expected endpoint handle"),
+    };
+    let taken = |endpoint: &iroh::Endpoint, url: &str| shell.runtime.block_on(endpoint.remove_relay(&url.parse().unwrap())).expect("relay in the map");
+
+    let r1 = "https://r1.invalid/";
+    let r2 = "https://r2.invalid/";
+    // Client endpoint (`lookup: true`): QAD disabled on bind, insertRelay, and publicRelays.
+    let client = call(
+        97_220,
+        "iroh.bind",
+        json!({ "relayUrls": [r1], "alpns": [], "lookup": true, "dht": false, "relayOnly": true }),
+        Some(vec![11; 32]),
+    );
+    let client_id = client["id"].as_u64().unwrap();
+    let client_ep = endpoint_of(client_id);
+    assert!(taken(&client_ep, r1).quic.is_none());
+    call(97_221, "iroh.insertRelay", json!({ "id": client_id, "url": r2 }), None);
+    assert!(taken(&client_ep, r2).quic.is_none());
+    call(97_222, "iroh.publicRelays", json!({ "id": client_id, "on": true }), None);
+    assert!(taken(&client_ep, &prod_url).quic.is_none());
+    call(97_223, "iroh.close", json!({ "id": client_id, "forget": true }), None);
+
+    // Station endpoint (`lookup: false`): QAD preserved on bind, insertRelay, and publicRelays.
+    let station = call(
+        97_224,
+        "iroh.bind",
+        json!({ "relayUrls": [r1], "alpns": [], "lookup": false, "dht": false, "relayOnly": true }),
+        Some(vec![12; 32]),
+    );
+    let station_id = station["id"].as_u64().unwrap();
+    let station_ep = endpoint_of(station_id);
+    assert!(taken(&station_ep, r1).quic.is_some());
+    call(97_225, "iroh.insertRelay", json!({ "id": station_id, "url": r2 }), None);
+    assert!(taken(&station_ep, r2).quic.is_some());
+    call(97_226, "iroh.publicRelays", json!({ "id": station_id, "on": true }), None);
+    assert!(taken(&station_ep, &prod_url).quic.is_some());
+    call(97_227, "iroh.close", json!({ "id": station_id, "forget": true }), None);
+}
+
+#[test]
 fn minimal_net_report_omits_http_ping_and_captive_portal_probes() {
     use iroh::Watcher as _;
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
@@ -5306,78 +5068,6 @@ fn minimal_net_report_omits_http_ping_and_captive_portal_probes() {
     });
 }
 
-#[test]
-fn fs_write_and_rename_sync_dir_validation_and_durability() {
-    let dir = TempDir::new();
-    let shell = Shell::start(dir.path().to_path_buf(), complete, ctx()).unwrap();
-    let inner = shell.inner.clone();
-
-    let target = dir.path().join("durable/batch.zst");
-    let res = inner
-        .run_sync("fs.write", &json!({ "path": target.to_string_lossy(), "text": "v1", "zstd": true }))
-        .unwrap();
-    assert!(res["size"].as_u64().unwrap_or(0) > 0);
-    assert_eq!(res["sha256"].as_str().unwrap_or("").len(), 64);
-
-    // Explicit syncDir: false succeeds (used for intermediate .writing staging before durable rename).
-    let staged = dir.path().join("durable/batch.writing");
-    inner
-        .run_sync("fs.write", &json!({ "path": staged.to_string_lossy(), "text": "v2", "syncDir": false }))
-        .unwrap();
-    assert_eq!(std::fs::read_to_string(&staged).unwrap(), "v2");
-
-    // Non-boolean syncDir on fs.write fails closed before touching disk.
-    for bad in [json!("true"), json!(1), json!(null)] {
-        let err = inner
-            .run_sync("fs.write", &json!({ "path": staged.to_string_lossy(), "text": "clobbered", "syncDir": bad }))
-            .unwrap_err();
-        assert!(err.contains("syncDir"), "expected syncDir error for {bad}, got: {err}");
-    }
-    assert_eq!(std::fs::read_to_string(&staged).unwrap(), "v2");
-
-    // Non-boolean syncDir on fs.rename fails closed without moving the file.
-    let final_same = dir.path().join("durable/batch-final.txt");
-    for bad in [json!("false"), json!(0), json!(null)] {
-        let err = inner
-            .run_sync("fs.rename", &json!({ "from": staged.to_string_lossy(), "to": final_same.to_string_lossy(), "syncDir": bad }))
-            .unwrap_err();
-        assert!(err.contains("syncDir"), "expected syncDir error for {bad}, got: {err}");
-    }
-    assert!(staged.exists());
-    assert!(!final_same.exists());
-
-    // Durable rename within the same directory and across sibling directories both succeed.
-    inner
-        .run_sync("fs.rename", &json!({ "from": staged.to_string_lossy(), "to": final_same.to_string_lossy(), "syncDir": true }))
-        .unwrap();
-    assert!(!staged.exists());
-    assert_eq!(std::fs::read_to_string(&final_same).unwrap(), "v2");
-
-    let other_dir = dir.path().join("other");
-    std::fs::create_dir_all(&other_dir).unwrap();
-    let final_cross = other_dir.join("batch-moved.txt");
-    inner
-        .run_sync("fs.rename", &json!({ "from": final_same.to_string_lossy(), "to": final_cross.to_string_lossy(), "syncDir": true }))
-        .unwrap();
-    assert!(!final_same.exists());
-    assert_eq!(std::fs::read_to_string(&final_cross).unwrap(), "v2");
-
-    // On Unix, a write+exec-only parent directory (0o300, unreadable for O_RDONLY dir open -> EACCES)
-    // must still succeed after rename completes rather than failing the completed atomic write.
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let wo_dir = dir.path().join("write-only");
-        std::fs::create_dir_all(&wo_dir).unwrap();
-        std::fs::set_permissions(&wo_dir, std::fs::Permissions::from_mode(0o300)).unwrap();
-        let wo_file = wo_dir.join("ok.txt");
-        let wo_res = inner.run_sync("fs.write", &json!({ "path": wo_file.to_string_lossy(), "text": "wo" }));
-        std::fs::set_permissions(&wo_dir, std::fs::Permissions::from_mode(0o755)).unwrap();
-        wo_res.unwrap();
-        assert_eq!(std::fs::read_to_string(&wo_file).unwrap(), "wo");
-    }
-}
-
 /// An Android TV that takes the TCP connection and never answers the TLS handshake keeps `atv.tls` waiting with no
 /// timeout of the shell's own: only the station's deadline ends it, cancelling it (`fetch.cancel`), which drops its
 /// socket and keeps nothing.
@@ -5442,4 +5132,362 @@ async fn a_silent_tv_keeps_the_tls_handshake_waiting_past_ten_seconds_until_it_i
     // timer: test assertion deadline for the socket the cancelled handshake drops
     let closed = tokio::time::timeout(std::time::Duration::from_secs(5), hearing.recv()).await.expect("socket closed");
     assert_eq!(closed, Some(None));
+}
+
+/// A call whose arguments are not JSON is refused with the parser's reason, not run as `null`; no arguments at all
+/// (an empty slice) are still `null`.
+#[test]
+fn malformed_args_json_is_refused_and_empty_args_are_null() {
+    let dir = TempDir::new();
+    let shell = Shell::start(dir.path().to_path_buf(), complete, ctx()).unwrap();
+
+    shell.call(97_301, "storage.path".into(), b"{bad", None);
+    let (json, error, bytes) = answer(97_301);
+    assert_eq!(json, "");
+    assert!(error.starts_with("invalid args json: "), "unexpected error: {error}");
+    assert!(bytes.is_none());
+
+    let out: Value = serde_json::from_slice(&shell.call_sync("storage.path", b"{bad")).unwrap();
+    let error = out["error"].as_str().unwrap_or_default();
+    assert!(error.starts_with("invalid args json: "), "unexpected answer: {out}");
+    assert!(out.get("value").is_none());
+
+    assert_eq!(crate::parse_args_json(&[]), Ok(Value::Null));
+    assert_eq!(crate::parse_args_json(br#"{"key":"k"}"#), Ok(json!({ "key": "k" })));
+    // An empty slice reaches the op as `null`, as before: `conn.remoteId` answers its own refusal, not a parse error.
+    let out: Value = serde_json::from_slice(&shell.call_sync("conn.remoteId", &[])).unwrap();
+    assert!(!out["error"].as_str().unwrap_or_default().starts_with("invalid args json"), "unexpected answer: {out}");
+    shell.call(97_302, "conn.remoteId".into(), &[], None);
+    let (_, error, _) = answer(97_302);
+    assert!(!error.starts_with("invalid args json"), "unexpected error: {error}");
+}
+
+#[test]
+fn ws_open_bounds_default_and_validate_max_frames_and_max_bytes() {
+    use crate::net::{DEFAULT_WS_BOUNDS, ws_bounds_of};
+
+    let b = ws_bounds_of(&json!({ "url": "ws://x" })).unwrap();
+    assert_eq!((b.max_frames, b.max_bytes), (DEFAULT_WS_BOUNDS.max_frames, DEFAULT_WS_BOUNDS.max_bytes));
+    let b = ws_bounds_of(&json!({ "maxFrames": null, "maxBytes": null })).unwrap();
+    assert_eq!((b.max_frames, b.max_bytes), (256, 16 * 1024 * 1024));
+    let b = ws_bounds_of(&json!({ "maxFrames": 2048 })).unwrap();
+    assert_eq!((b.max_frames, b.max_bytes), (2048, 16 * 1024 * 1024));
+    let b = ws_bounds_of(&json!({ "maxFrames": 1, "maxBytes": 65536 })).unwrap();
+    assert_eq!((b.max_frames, b.max_bytes), (1, 65536));
+    let b = ws_bounds_of(&json!({ "maxFrames": 4096, "maxBytes": 64 * 1024 * 1024 })).unwrap();
+    assert_eq!((b.max_frames, b.max_bytes), (4096, 64 * 1024 * 1024));
+
+    for bad in [json!(0), json!(-1), json!(4097), json!(2048.5), json!(1.0), json!("2048"), json!(true), json!([1])] {
+        let e = ws_bounds_of(&json!({ "maxFrames": bad })).err().unwrap_or_else(|| panic!("maxFrames {bad} must be refused"));
+        assert!(e.contains("maxFrames must be a whole number from 1 to 4096"), "unexpected error: {e}");
+    }
+    for bad in [json!(0), json!(65535), json!(64 * 1024 * 1024 + 1), json!(-65536), json!(65536.5), json!("65536")] {
+        let e = ws_bounds_of(&json!({ "maxBytes": bad })).err().unwrap_or_else(|| panic!("maxBytes {bad} must be refused"));
+        assert!(e.contains("maxBytes must be a whole number from 65536 to 67108864"), "unexpected error: {e}");
+    }
+
+    // `ws.open` refuses them before it dials.
+    let dir = TempDir::new();
+    let shell = Shell::start(dir.path().to_path_buf(), complete, ctx()).unwrap();
+    let inner = shell.inner.clone();
+    shell.runtime.block_on(async move {
+        let e = inner.run("ws.open", json!({ "url": "ws://127.0.0.1:9/ws", "maxFrames": 0 }), None).await.err().unwrap();
+        assert!(e.contains("maxFrames must be a whole number"), "unexpected error: {e}");
+    });
+}
+
+/// A socket opened with `maxFrames: 2048` takes a 400-frame burst its consumer has not read yet into its queue whole
+/// (the Hub outbox may hold 2048 frames), where the default 256 parks its reading at 256.
+#[test]
+fn ws_open_max_frames_takes_a_burst_beyond_the_default_bound() {
+    use futures::StreamExt;
+    use tokio::net::TcpListener;
+
+    const BURST: usize = 400;
+    let dir = TempDir::new();
+    let shell = Shell::start(dir.path().to_path_buf(), complete, ctx()).unwrap();
+    let inner = shell.inner.clone();
+
+    shell.runtime.block_on(async move {
+        for (max_frames, whole) in [(Some(2048), true), (None, false)] {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let port = listener.local_addr().unwrap().port();
+            // The burst, then a Close: the client answers the Close only once its reading has taken every frame before it.
+            let server = tokio::spawn(async move {
+                let (tcp, _) = listener.accept().await.unwrap();
+                let mut ws = tokio_tungstenite::accept_async(tcp).await.unwrap();
+                for i in 0..BURST {
+                    ws.send(Message::binary((i as u32).to_be_bytes().to_vec())).await.unwrap();
+                }
+                ws.send(Message::Close(None)).await.unwrap();
+                loop {
+                    match ws.next().await {
+                        Some(Ok(Message::Close(_))) | None => return,
+                        Some(Err(e)) => panic!("expected the client's Close, got error: {e}"),
+                        Some(Ok(_)) => continue,
+                    }
+                }
+            });
+
+            let mut args = json!({ "url": format!("ws://127.0.0.1:{port}/ws"), "binary": true });
+            if let Some(n) = max_frames {
+                args["maxFrames"] = json!(n);
+            }
+            let bounds = crate::net::ws_bounds_of(&args).unwrap();
+            assert_eq!(bounds.max_frames, max_frames.unwrap_or(256));
+            let parked = Arc::new(tokio::sync::Notify::new());
+            let parked_wait = parked.notified();
+            tokio::pin!(parked_wait);
+            parked_wait.as_mut().enable();
+            let opened = inner.ws_open_with_bounds(&args, bounds, Some(parked.clone())).await.unwrap();
+            let wid = opened.json["id"].as_u64().unwrap();
+            let incoming_bytes = match inner.handle(wid).unwrap() {
+                Handle::Ws { incoming_bytes, .. } => incoming_bytes,
+                _ => unreachable!(),
+            };
+
+            if whole {
+                // timer: test assertion deadline for the client's reading to take the whole burst and answer the Close
+                tokio::time::timeout(std::time::Duration::from_secs(5), server)
+                    .await
+                    .expect("a 2048-frame bound must take the whole 400-frame burst unread and answer the Close")
+                    .unwrap();
+                assert_eq!(incoming_bytes.load(Ordering::Acquire), BURST * 4, "every frame of the burst queued unread");
+            } else {
+                // timer: test assertion deadline for the default bound's reading to park on its full queue
+                tokio::time::timeout(std::time::Duration::from_secs(5), &mut parked_wait)
+                    .await
+                    .expect("the default 256-frame bound must park before the 400-frame burst is queued");
+                assert_eq!(incoming_bytes.load(Ordering::Acquire), 256 * 4, "reading parks with 256 frames queued");
+            }
+            for i in 0..BURST {
+                let a = inner.run("ws.next", json!({ "id": wid }), None).await.unwrap_or_else(|e| panic!("frame {i}: {e}"));
+                assert_eq!(a.json, json!({ "binary": true }), "frame {i}");
+                assert_eq!(a.bytes.unwrap(), (i as u32).to_be_bytes().to_vec(), "frame {i}");
+            }
+            inner.run("ws.close", json!({ "id": wid }), None).await.unwrap();
+        }
+    });
+}
+
+#[test]
+fn happy_eyeballs_interleaves_address_families_per_rfc_8305() {
+    use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+    let v6_1 = SocketAddr::new(IpAddr::V6(Ipv6Addr::new(0x2001, 0xdb8, 0, 0, 0, 0, 0, 1)), 443);
+    let v6_2 = SocketAddr::new(IpAddr::V6(Ipv6Addr::new(0x2001, 0xdb8, 0, 0, 0, 0, 0, 2)), 443);
+    let v6_3 = SocketAddr::new(IpAddr::V6(Ipv6Addr::new(0x2001, 0xdb8, 0, 0, 0, 0, 0, 3)), 443);
+    let v4_1 = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(192, 0, 2, 1)), 443);
+    let v4_2 = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(192, 0, 2, 2)), 443);
+
+    assert_eq!(crate::net::interleave_happy_eyeballs(vec![]), vec![]);
+    assert_eq!(
+        crate::net::interleave_happy_eyeballs(vec![v6_1, v6_2, v6_3, v4_1, v4_2]),
+        vec![v6_1, v4_1, v6_2, v4_2, v6_3]
+    );
+    assert_eq!(
+        crate::net::interleave_happy_eyeballs(vec![v4_1, v4_2, v6_1]),
+        vec![v4_1, v6_1, v4_2]
+    );
+    assert_eq!(crate::net::interleave_happy_eyeballs(vec![v6_1, v6_2]), vec![v6_1, v6_2]);
+}
+
+#[test]
+fn happy_eyeballs_virtual_clock_stagger_fast_fail_and_cancellation() {
+    use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::time::Duration;
+
+    struct DropFlag(Arc<AtomicBool>);
+    impl Drop for DropFlag {
+        fn drop(&mut self) {
+            self.0.store(true, Ordering::Release);
+        }
+    }
+
+    let rt = tokio::runtime::Builder::new_current_thread().enable_time().start_paused(true).build().unwrap();
+    rt.block_on(async {
+        let v6_1 = SocketAddr::new(IpAddr::V6(Ipv6Addr::new(0x2001, 0xdb8, 0, 0, 0, 0, 0, 1)), 443);
+        let v6_2 = SocketAddr::new(IpAddr::V6(Ipv6Addr::new(0x2001, 0xdb8, 0, 0, 0, 0, 0, 2)), 443);
+        let v4_1 = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(192, 0, 2, 1)), 443);
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let cancelled_for_dial = cancelled.clone();
+
+        // 1. Two blackholed AAAA records before one reachable IPv4:
+        // interleaving puts v4_1 second, so virtual clock advances exactly 250 ms and cancels v6_1.
+        let started = tokio::time::Instant::now();
+        let winner = crate::net::race_happy_eyeballs(
+            vec![v6_1, v6_2, v4_1],
+            crate::net::HAPPY_EYEBALLS_DELAY,
+            "no address",
+            move |addr| {
+                let flag = cancelled_for_dial.clone();
+                async move {
+                    if addr.is_ipv6() {
+                        let _guard = DropFlag(flag);
+                        std::future::pending::<Result<SocketAddr, String>>().await
+                    } else {
+                        Ok(addr)
+                    }
+                }
+            },
+        )
+        .await
+        .expect("should select v4_1 at exact 250 ms virtual stagger");
+        assert_eq!(winner, v4_1);
+        assert_eq!(started.elapsed(), crate::net::HAPPY_EYEBALLS_DELAY, "exact 250 ms virtual stagger");
+        tokio::task::yield_now().await;
+        assert!(cancelled.load(Ordering::Acquire), "blackholed loser must be cancelled immediately");
+
+        // 2. Fast-fail on first address respects RFC 8305 §5 10 ms minimum attempt delay (not 250 ms stagger).
+        let fast_started = tokio::time::Instant::now();
+        let winner2 = crate::net::race_happy_eyeballs(
+            vec![v6_1, v4_1],
+            crate::net::HAPPY_EYEBALLS_DELAY,
+            "no address",
+            |addr| async move {
+                if addr.is_ipv6() {
+                    Err("connection refused".to_string())
+                } else {
+                    Ok(addr)
+                }
+            },
+        )
+        .await
+        .expect("fast-fail should advance after 10 ms min delay");
+        assert_eq!(winner2, v4_1);
+        assert_eq!(fast_started.elapsed(), crate::net::HAPPY_EYEBALLS_MIN_DELAY, "fast-fail must honor 10 ms min delay");
+
+        // 3. Consecutive fast failures space each attempt by exactly 10 ms (0 -> 10 -> 20 ms).
+        let burst_started = tokio::time::Instant::now();
+        let launch_times = Arc::new(std::sync::Mutex::new(Vec::<Duration>::new()));
+        let lt = launch_times.clone();
+        let winner3 = crate::net::race_happy_eyeballs(
+            vec![v6_1, v6_2, v4_1],
+            crate::net::HAPPY_EYEBALLS_DELAY,
+            "no address",
+            move |addr| {
+                let lt = lt.clone();
+                async move {
+                    lt.lock().unwrap().push(burst_started.elapsed());
+                    if addr == v6_2 {
+                        Ok(addr)
+                    } else {
+                        Err("connection refused".to_string())
+                    }
+                }
+            },
+        )
+        .await
+        .expect("third attempt should win after two fast fails");
+        assert_eq!(winner3, v6_2);
+        assert_eq!(
+            *launch_times.lock().unwrap(),
+            vec![Duration::ZERO, Duration::from_millis(10), Duration::from_millis(20)],
+            "consecutive fast failures must be rate-limited by 10 ms min delay"
+        );
+
+        // 4. Winner arriving during the 10 ms rate-limit wait returns immediately without waiting for the 10 ms timer.
+        let win_during_wait_started = tokio::time::Instant::now();
+        let third_launched = Arc::new(AtomicBool::new(false));
+        let tl = third_launched.clone();
+        let winner4 = crate::net::race_happy_eyeballs(
+            vec![v6_1, v6_2, v4_1],
+            crate::net::HAPPY_EYEBALLS_DELAY,
+            "no address",
+            move |addr| {
+                let tl = tl.clone();
+                async move {
+                    if addr == v6_1 {
+                        // Fails 5 ms after v4_1 launches at 250 ms (i.e. at t=255 ms), triggering a 5 ms remaining min_delay wait.
+                        tokio::time::sleep(Duration::from_millis(255)).await;
+                        Err("late v6_1 fail".to_string())
+                    } else if addr == v4_1 {
+                        // Succeeds at t=257 ms (2 ms into the 5 ms remaining min_delay wait).
+                        tokio::time::sleep(Duration::from_millis(7)).await;
+                        Ok(addr)
+                    } else {
+                        tl.store(true, Ordering::Release);
+                        Ok(addr)
+                    }
+                }
+            },
+        )
+        .await
+        .expect("in-flight v4_1 must win during 10 ms min-delay wait");
+        assert_eq!(winner4, v4_1);
+        assert_eq!(win_during_wait_started.elapsed(), Duration::from_millis(257), "must return immediately on winner during wait");
+        assert!(!third_launched.load(Ordering::Acquire), "must not launch third attempt after winner arrives");
+
+        // 5. Late failure of an older attempt while a newer attempt is < 10 ms old still respects 10 ms since last_started.
+        let late_started = tokio::time::Instant::now();
+        let third_at = Arc::new(std::sync::Mutex::new(None::<Duration>));
+        let ta = third_at.clone();
+        let winner5 = crate::net::race_happy_eyeballs(
+            vec![v6_1, v6_2, v4_1],
+            crate::net::HAPPY_EYEBALLS_DELAY,
+            "no address",
+            move |addr| {
+                let ta = ta.clone();
+                async move {
+                    if addr == v6_1 {
+                        // Fails at t=253 ms, only 3 ms after v4_1 launched at t=250 ms.
+                        tokio::time::sleep(Duration::from_millis(253)).await;
+                        Err("late v6_1 fail".to_string())
+                    } else if addr == v4_1 {
+                        std::future::pending::<Result<SocketAddr, String>>().await
+                    } else {
+                        *ta.lock().unwrap() = Some(late_started.elapsed());
+                        Ok(addr)
+                    }
+                }
+            },
+        )
+        .await
+        .expect("v6_2 should launch at 260 ms and win");
+        assert_eq!(winner5, v6_2);
+        assert_eq!(*third_at.lock().unwrap(), Some(Duration::from_millis(260)), "late failure must wait until 10 ms after v4_1 started");
+
+        // 6. All failures propagate the error cleanly.
+        let err = crate::net::race_happy_eyeballs::<SocketAddr, _, _>(
+            vec![v6_1, v4_1],
+            crate::net::HAPPY_EYEBALLS_DELAY,
+            "no address",
+            |addr| async move { Err(format!("failed {addr}")) },
+        )
+        .await
+        .unwrap_err();
+        assert!(err.contains("failed"), "unexpected error: {err}");
+    });
+}
+
+#[test]
+fn happy_eyeballs_connects_real_loopback_with_nodelay() {
+    use std::net::{IpAddr, Ipv6Addr, SocketAddr};
+    use std::time::Duration;
+
+    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+    rt.block_on(async {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let v4_ok = listener.local_addr().unwrap();
+        let accept = tokio::spawn(async move { listener.accept().await.unwrap() });
+        let v6_refused = SocketAddr::new(IpAddr::V6(Ipv6Addr::new(0x2001, 0xdb8, 0, 0, 0, 0, 0, 1)), v4_ok.port());
+
+        let stream = crate::net::race_happy_eyeballs(
+            vec![v6_refused, v4_ok],
+            crate::net::HAPPY_EYEBALLS_DELAY,
+            "no address",
+            |addr| async move {
+                if addr.is_ipv6() {
+                    Err("connection refused".to_string())
+                } else {
+                    crate::net::dial_tcp_keepalive_dscp(addr, None, Some(Duration::from_secs(10))).await
+                }
+            },
+        )
+        .await
+        .expect("should connect to real IPv4 loopback listener");
+        assert_eq!(stream.peer_addr().unwrap(), v4_ok);
+        assert!(stream.nodelay().unwrap(), "TCP_NODELAY preserved");
+        let _ = accept.await.unwrap();
+    });
 }

@@ -22,7 +22,7 @@ fn signed_out_run() -> Unit {
   r.attach()
   sfcore::listen(sfapp::core_taking())
   let t = ui::Tester::new(sfreplay::app, tree=sfreplay::app_tree, loc="src/sfreplay/flows/replay_test.mbt:15:11-15:66@stillfail")
-  // posted to mbui's queue, taken by the next frame as it begins
+  // posted to Invar's queue, taken by the next frame as it begins
   if !(r.deliver(to=fn(json, bytes) { t.post("core", json, bytes?=bytes) }) == 1) { panic("assert_eq failed at replay_test.mbt:17") }
   if !(t.find("登录") is Option::None) { panic("assertion failed at replay_test.mbt:18: expected true") }
   t.draw()

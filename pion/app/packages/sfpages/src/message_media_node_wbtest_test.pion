@@ -7,6 +7,7 @@ import "sfbase"
 import "signals"
 import "ui"
 import "utf16"
+import "view"
 
 // A message's picture as nodes (message_media_node.mbt): its box its data's before it is here; what stands in for it
 // breathing while it is asked, whole once it is here, brushed in from the moment it is decoded; how far it has come
@@ -32,7 +33,7 @@ fn media_one() -> sfbase::Attachment {
 ///|
 /// A message with the picture in a column 390 wide, its picture asked of its station through `images` (each asking
 /// kept in `asks`, answered when the test says), `calls` what the core is asked.
-fn media_tester(images : sfbase::ChatImages, asks : Array[((codec::Json) -> Unit, (Result[(codec::Json, Option[Bytes]), codec::Json]) -> Unit)], platform? : Int, share? : Option[MessageShare], h? : Double) -> ui::Tester {
+fn media_tester(images : sfbase::ChatImages, asks : Array[((codec::Json) -> Unit, (Result[(codec::Json, Option[Bytes]), codec::Json]) -> Unit)], platform? : Int, share? : Option[MessageShare], h? : Double, paired_comma? : Bool) -> ui::Tester {
   let platform = match platform { Some(x) => x, None => 0 }
   let share = match share { Some(x) => x, None => Option::None }
   let h = match h { Some(x) => x, None => 400.0 }
@@ -52,11 +53,12 @@ fn media_tester(images : sfbase::ChatImages, asks : Array[((codec::Json) -> Unit
       sf::presented(c)
     })
   }, tree=fn(root) {
+    if paired_comma is Some(comma) { sf::set_comma_look(comma) }
     ui::set_tree_theme(sf::ui_theme_now)
     let col = root.box(fn(v) { v.width(.Is(Some(390.0)), loc="src/sfpages/message_media_node_wbtest.mbt:54:34-54:58@stillfail") |> ignore }, loc="src/sfpages/message_media_node_wbtest.mbt:54:17-54:71@stillfail")
     let popup = root.box(fn(v) { v.over(.Is(true), loc="src/sfpages/message_media_node_wbtest.mbt:55:36-55:52@stillfail") |> ignore }, loc="src/sfpages/message_media_node_wbtest.mbt:55:19-55:65@stillfail")
     let tips = sf::TipLayer::new(fn() { Some(popup) })
-    message_files_node(col, src, tips, MessageFilesAt::{ ..files_place(), share: fn() { share } }, fn() { [media_one()] }, fn() { false }, fn() { Option::None }, fn() { "" })
+    message_files_node(col, src, tips, MessageFilesAt::{ ..files_place(), share: fn() { share } }, fn() { if paired_comma is Some(_) { [media_one(), video_one()] } else { [media_one()] } }, fn() { false }, fn() { Option::None }, fn() { "" })
     sf::presented_nodes(root, loc="src/sfpages/message_media_node_wbtest.mbt:58:7-58:32@stillfail")
   }, w=430.0, h=h, platform=platform, images=[("mem:media/pic.png", 800, 600)], loc="src/sfpages/message_media_node_wbtest.mbt:43:11-64:4@stillfail")
   t.draw()
@@ -327,4 +329,547 @@ test "coming_pill shows a compact circular spinner badge past 300ms before first
   t.run_for(sf::reveal_ms + media_test_hair)
   if !(pills_now().length() == 0 && t.find("35%") is Option::None) { panic("expected coming pill cleared on resolve") }
   if !(t.audit() == []) { panic("audit failed after resolve") }
+}
+
+///|
+test "comma look: sent image border follows the flying image on every mid-flight frame and lands in its own pass" {
+  for dark in [false, true] {
+    sfbase::file_viewer_reset()
+    let show = signals::signal(false)
+    let att = sfbase::Attachment::{ ..media_one(), path: "upload:u1", upload: "u1" }
+    let from_rect = (24.0, 520.0, 56.0, 56.0)
+    let t = ui::Tester::new(fn(c) {
+      sf::begin(c) |> ignore
+      c.with_theme(sf::ui_theme(), fn() {
+        ui::old_views_here(c)
+        sf::presented(c)
+      })
+    }, tree=fn(root) {
+      sfbase::sent_reset()
+      sf::set_comma_look(true)
+      sf::set_dark(Some(dark))
+      sfbase::sent_picture_kept("upload\u{1}u1", "sent-pic")
+      ui::set_tree_theme(sf::ui_theme_now)
+      let col = root.box(fn(v) { v.width(.Is(Some(390.0)), loc="src/sfpages/message_media_node_wbtest_test.pion@stillfail") |> ignore }, loc="src/sfpages/message_media_node_wbtest_test.pion@stillfail")
+      let popup = root.box(fn(v) { v.over(.Is(true), loc="src/sfpages/message_media_node_wbtest_test.pion@stillfail") |> ignore }, loc="src/sfpages/message_media_node_wbtest_test.pion@stillfail")
+      let tips = sf::TipLayer::new(fn() { Some(popup) })
+      let fly = SentFly::{
+        flight: sent_flight(0.0),
+        delay: 0.0,
+        lead: sfbase::file_key(att),
+        led: fn(_) { },
+        dy_told: fn(_) { },
+        stack: Option::None,
+      }
+      col.show(at_once=true, fn() { show.get() }, fn(slot) {
+        message_files_node(
+          slot,
+          files_src(),
+          tips,
+          files_place(),
+          fn() { [att] },
+          fn() { true },
+          fn() { Option::None },
+          fn() { "o:local:1/f" },
+          flies_of=fn(part) { if part == sfbase::file_key(att) { Some(from_rect) } else { Option::None } },
+          fly=fly,
+        )
+      }, loc="src/sfpages/message_media_node_wbtest_test.pion@stillfail")
+      col.show(at_once=true, fn() { !show.get() }, fn(b) {
+        sf::button_node(b, fn() { "send" }, fn() { show.set(true) }, loc="src/sfpages/message_media_node_wbtest_test.pion@stillfail") |> ignore
+      }, loc="src/sfpages/message_media_node_wbtest_test.pion@stillfail")
+      sf::presented_nodes(root, loc="src/sfpages/message_media_node_wbtest_test.pion@stillfail")
+    }, w=430.0, h=640.0, platform=0, images=[("sent-pic", 800, 600)], loc="src/sfpages/message_media_node_wbtest_test.pion@stillfail")
+    t.draw()
+    t.tap_text("send")
+    t.draw()
+    let border_rects = fn() {
+      collections::arr_filter(t.drawn_instances(), fn(a) {
+        // (the frame's 1 pt edge, scaled with the picture it rims while it flies small: a thumbnail-sized picture has
+        // a thumbnail-thin edge)
+        a[5] == 0.0 && a[6] > 0.0 && a[15] > 0.5 && a[2] > 20.0 && a[3] > 20.0
+      })
+    }
+    let mut saw_mid_flight = false
+    for _ in 0..<8 {
+      t.run_for(40.0)
+      let imgs = collections::arr_filter(t.drawn_images(), fn(i) { i[2] > 20.0 && i[3] > 20.0 })
+      let borders = border_rects()
+      if !(imgs.length() == 1 && borders.length() == 1) {
+        sf::set_dark(Option::None)
+        sf::set_comma_look(false)
+        panic("expected 1 image and 1 border during flight (dark=\{dark}), got imgs=\{imgs.length()} borders=\{borders.length()}")
+      }
+      let img = imgs[0]
+      let brd = borders[0]
+      if (img[0] - brd[0]).abs() > 0.5 || (img[1] - brd[1]).abs() > 0.5 || (img[2] - brd[2]).abs() > 0.5 || (img[3] - brd[3]).abs() > 0.5 {
+        sf::set_dark(Option::None)
+        sf::set_comma_look(false)
+        panic("sent image border misaligned mid-flight (dark=\{dark}): img=(\{img[0]},\{img[1]},\{img[2]},\{img[3]}) border=(\{brd[0]},\{brd[1]},\{brd[2]},\{brd[3]})")
+      }
+      // (a sent picture's line is a surface's, half a point: sf::comma_surface_edge_w, scaled with it)
+      if (brd[6] - sf::comma_surface_edge_w * img[2] / media_test_w).abs() > 0.02 {
+        sf::set_dark(Option::None)
+        sf::set_comma_look(false)
+        panic("sent image border not scaled with the image mid-flight (dark=\{dark}): edge=\{brd[6]} scale=\{sf::comma_surface_edge_w * img[2] / media_test_w}")
+      }
+      if (img[1] - 0.0).abs() > 20.0 && (img[2] - media_test_w).abs() > 10.0 {
+        saw_mid_flight = true
+      }
+    }
+    if !saw_mid_flight {
+      sf::set_dark(Option::None)
+      sf::set_comma_look(false)
+      panic("expected image to fly from composer tile to message slot (dark=\{dark})")
+    }
+    t.run_for(comma_send_duration_ms + 100.0)
+    // (at rest the line is taken into the picture's own pass (invar 6ee3a0a): no border drawn apart, the picture's
+    // instance holding a surface's half point round its own box)
+    let imgs = collections::arr_filter(t.drawn_images(), fn(i) { i[2] > 20.0 && i[3] > 20.0 })
+    let borders = border_rects()
+    let pics = collections::arr_filter(t.drawn_instances(), fn(a) { a[5] == 4.0 && a[2] > 20.0 && a[3] > 20.0 })
+    if !(imgs.length() == 1 && borders.length() == 0 && pics.length() == 1) {
+      sf::set_dark(Option::None)
+      sf::set_comma_look(false)
+      panic("expected 1 image holding its border at rest (dark=\{dark}), got imgs=\{imgs.length()} borders=\{borders.length()} pictures=\{pics.length()}")
+    }
+    let img = imgs[0]
+    let pic = pics[0]
+    if (img[2] - media_test_w).abs() > 0.5 || (img[3] - media_test_h).abs() > 0.5 || (img[0] - pic[0]).abs() > 0.5 || (img[1] - pic[1]).abs() > 0.5 || (img[2] - pic[2]).abs() > 0.5 || (img[3] - pic[3]).abs() > 0.5 {
+      sf::set_dark(Option::None)
+      sf::set_comma_look(false)
+      panic("sent image misplaced at rest (dark=\{dark}): img=(\{img[0]},\{img[1]},\{img[2]},\{img[3]}) picture=(\{pic[0]},\{pic[1]},\{pic[2]},\{pic[3]})")
+    }
+    if (pic[6] - sf::comma_surface_edge_w).abs() > 0.01 || !(pic[21] > 0.0) {
+      sf::set_dark(Option::None)
+      sf::set_comma_look(false)
+      panic("sent image's border not a surface's half point at rest (dark=\{dark}): edge=\{pic[6]} alpha=\{pic[21]}")
+    }
+    if !(t.audit() == []) {
+      sf::set_dark(Option::None)
+      sf::set_comma_look(false)
+      panic("audit failed after comma sent image flight (dark=\{dark})")
+    }
+  }
+  sf::set_dark(Option::None)
+  sf::set_comma_look(false)
+}
+
+///|
+test "missing metadata image falls back to decoded natural dimensions and start crop for tall and wide images" {
+  // 1. 1170x2532 tall image with width=0, height=0, thumbhash="": 240x160 before decode -> 160x300 with top crop (v0 == 0.0) after decode.
+  {
+    sfbase::file_viewer_reset()
+    let images = sfbase::ChatImages::new()
+    let asks : Array[((codec::Json) -> Unit, (Result[(codec::Json, Option[Bytes]), codec::Json]) -> Unit)] = []
+    let src : sfbase::Source = sfbase::Source::{ ..files_src(), file: fn(station, key, fname) {
+      images.get(station, sfbase::file_image_id(station, key, fname), "pv/" + fname, fn(heard, done) {
+        asks.push((heard, done))
+      })
+    }, images: images }
+    let att = files_one("tall-no-meta.png")
+    let id = sfbase::file_image_id("st", "ag", "tall-no-meta.png")
+    let t = ui::Tester::new(fn(c) {
+      sf::begin(c) |> ignore
+      c.with_theme(sf::ui_theme(), fn() {
+        ui::old_views_here(c)
+        sf::presented(c)
+      })
+    }, tree=fn(root) {
+      ui::set_tree_theme(sf::ui_theme_now)
+      let col = root.box(fn(v) { v.width(.Is(Some(390.0)), loc="src/sfpages/message_media_node_wbtest_test.pion@stillfail") |> ignore }, loc="src/sfpages/message_media_node_wbtest_test.pion@stillfail")
+      let popup = root.box(fn(v) { v.over(.Is(true), loc="src/sfpages/message_media_node_wbtest_test.pion@stillfail") |> ignore }, loc="src/sfpages/message_media_node_wbtest_test.pion@stillfail")
+      let tips = sf::TipLayer::new(fn() { Some(popup) })
+      message_files_node(col, src, tips, files_place(), fn() { [att] }, fn() { false }, fn() { Option::None }, fn() { "" })
+      sf::presented_nodes(root, loc="src/sfpages/message_media_node_wbtest_test.pion@stillfail")
+    }, w=430.0, h=420.0, platform=0, images=[("pv/tall-no-meta.png", 1170, 2532)], loc="src/sfpages/message_media_node_wbtest_test.pion@stillfail")
+    t.draw()
+    if !(collections::arr_iter(t.drawn_rects()).any(fn(r) { (r.2 - 240.0).abs() < 0.5 && (r.3 - 160.0).abs() < 0.5 })) {
+      panic("expected 240x160 placeholder before decode")
+    }
+    if images.key_told(id) != "" { panic("key_told should be empty before arrival") }
+    images.whole(id, "pv/tall-no-meta.png")
+    t.run_for(sf::reveal_ms + media_test_hair)
+    if images.key_told(id) != "pv/tall-no-meta.png" { panic("key_told should reflect arrived key") }
+    let imgs = collections::arr_filter(t.drawn_images(), fn(i) { i[2] > 1.0 })
+    if imgs.length() != 1 { panic("expected 1 drawn tall image, got \{imgs.length()}") }
+    let img = imgs[0]
+    if (img[2] - 160.0).abs() > 0.5 || (img[3] - 300.0).abs() > 0.5 {
+      panic("tall image without metadata expected 160x300 after decode, got \{dmath::format_double_shortest(img[2])}x\{dmath::format_double_shortest(img[3])}")
+    }
+    if img[5].abs() > 0.01 || img[7] >= 0.99 {
+      panic("tall image without metadata expected top start-crop (v0==0, vh<1), got v0=\{dmath::format_double_shortest(img[5])} vh=\{dmath::format_double_shortest(img[7])}")
+    }
+    if !(t.audit() == []) { panic("tall fallback audit failed") }
+  }
+  // 2. 2888x640 wide image with width=0, height=0, thumbhash="": self-heals to 360x160 with left crop (u0 == 0.0).
+  {
+    sfbase::file_viewer_reset()
+    let images = sfbase::ChatImages::new()
+    let asks : Array[((codec::Json) -> Unit, (Result[(codec::Json, Option[Bytes]), codec::Json]) -> Unit)] = []
+    let src : sfbase::Source = sfbase::Source::{ ..files_src(), file: fn(station, key, fname) {
+      images.get(station, sfbase::file_image_id(station, key, fname), "pv/" + fname, fn(heard, done) {
+        asks.push((heard, done))
+      })
+    }, images: images }
+    let att = files_one("wide-no-meta.png")
+    let id = sfbase::file_image_id("st", "ag", "wide-no-meta.png")
+    let t = ui::Tester::new(fn(c) {
+      sf::begin(c) |> ignore
+      c.with_theme(sf::ui_theme(), fn() {
+        ui::old_views_here(c)
+        sf::presented(c)
+      })
+    }, tree=fn(root) {
+      ui::set_tree_theme(sf::ui_theme_now)
+      let col = root.box(fn(v) { v.width(.Is(Some(390.0)), loc="src/sfpages/message_media_node_wbtest_test.pion@stillfail") |> ignore }, loc="src/sfpages/message_media_node_wbtest_test.pion@stillfail")
+      let popup = root.box(fn(v) { v.over(.Is(true), loc="src/sfpages/message_media_node_wbtest_test.pion@stillfail") |> ignore }, loc="src/sfpages/message_media_node_wbtest_test.pion@stillfail")
+      let tips = sf::TipLayer::new(fn() { Some(popup) })
+      message_files_node(col, src, tips, files_place(), fn() { [att] }, fn() { false }, fn() { Option::None }, fn() { "" })
+      sf::presented_nodes(root, loc="src/sfpages/message_media_node_wbtest_test.pion@stillfail")
+    }, w=430.0, h=420.0, platform=0, images=[("pv/wide-no-meta.png", 2888, 640)], loc="src/sfpages/message_media_node_wbtest_test.pion@stillfail")
+    t.draw()
+    images.whole(id, "pv/wide-no-meta.png")
+    t.run_for(sf::reveal_ms + media_test_hair)
+    let imgs = collections::arr_filter(t.drawn_images(), fn(i) { i[2] > 1.0 })
+    if imgs.length() != 1 { panic("expected 1 drawn wide image, got \{imgs.length()}") }
+    let img = imgs[0]
+    if (img[2] - 360.0).abs() > 0.5 || (img[3] - 160.0).abs() > 0.5 {
+      panic("wide image without metadata expected 360x160 after decode, got \{dmath::format_double_shortest(img[2])}x\{dmath::format_double_shortest(img[3])}")
+    }
+    if img[4].abs() > 0.01 || img[6] >= 0.99 {
+      panic("wide image without metadata expected left start-crop (u0==0, uw<1), got u0=\{dmath::format_double_shortest(img[4])} uw=\{dmath::format_double_shortest(img[6])}")
+    }
+    if !(t.audit() == []) { panic("wide fallback audit failed") }
+  }
+  // 3. Existing width/height is never overridden by decoded natural dimensions.
+  {
+    sfbase::file_viewer_reset()
+    let images = sfbase::ChatImages::new()
+    let asks : Array[((codec::Json) -> Unit, (Result[(codec::Json, Option[Bytes]), codec::Json]) -> Unit)] = []
+    let src : sfbase::Source = sfbase::Source::{ ..files_src(), file: fn(station, key, fname) {
+      images.get(station, sfbase::file_image_id(station, key, fname), "pv/" + fname, fn(heard, done) {
+        asks.push((heard, done))
+      })
+    }, images: images }
+    let att = files_one("known.png", width=800.0, height=600.0)
+    let id = sfbase::file_image_id("st", "ag", "known.png")
+    let t = ui::Tester::new(fn(c) {
+      sf::begin(c) |> ignore
+      c.with_theme(sf::ui_theme(), fn() {
+        ui::old_views_here(c)
+        sf::presented(c)
+      })
+    }, tree=fn(root) {
+      ui::set_tree_theme(sf::ui_theme_now)
+      let col = root.box(fn(v) { v.width(.Is(Some(390.0)), loc="src/sfpages/message_media_node_wbtest_test.pion@stillfail") |> ignore }, loc="src/sfpages/message_media_node_wbtest_test.pion@stillfail")
+      let popup = root.box(fn(v) { v.over(.Is(true), loc="src/sfpages/message_media_node_wbtest_test.pion@stillfail") |> ignore }, loc="src/sfpages/message_media_node_wbtest_test.pion@stillfail")
+      let tips = sf::TipLayer::new(fn() { Some(popup) })
+      message_files_node(col, src, tips, files_place(), fn() { [att] }, fn() { false }, fn() { Option::None }, fn() { "" })
+      sf::presented_nodes(root, loc="src/sfpages/message_media_node_wbtest_test.pion@stillfail")
+    }, w=430.0, h=420.0, platform=0, images=[("pv/known.png", 1170, 2532)], loc="src/sfpages/message_media_node_wbtest_test.pion@stillfail")
+    t.draw()
+    images.whole(id, "pv/known.png")
+    t.run_for(sf::reveal_ms + media_test_hair)
+    let imgs = collections::arr_filter(t.drawn_images(), fn(i) { i[2] > 1.0 })
+    if imgs.length() != 1 || (imgs[0][2] - 360.0).abs() > 0.5 || (imgs[0][3] - 270.0).abs() > 0.5 {
+      panic("image with declared dimensions should keep 360x270")
+    }
+  }
+  // 4. Corrupt thumbhash with width=0, height=0 self-heals to 160x300 with top start-crop after decode.
+  {
+    sfbase::file_viewer_reset()
+    let images = sfbase::ChatImages::new()
+    let asks : Array[((codec::Json) -> Unit, (Result[(codec::Json, Option[Bytes]), codec::Json]) -> Unit)] = []
+    let src : sfbase::Source = sfbase::Source::{ ..files_src(), file: fn(station, key, fname) {
+      images.get(station, sfbase::file_image_id(station, key, fname), "pv/" + fname, fn(heard, done) {
+        asks.push((heard, done))
+      })
+    }, images: images }
+    let att = sfbase::Attachment::{ ..files_one("bad-hash.png"), thumbhash: "AA==" }
+    let id = sfbase::file_image_id("st", "ag", "bad-hash.png")
+    let t = ui::Tester::new(fn(c) {
+      sf::begin(c) |> ignore
+      c.with_theme(sf::ui_theme(), fn() {
+        ui::old_views_here(c)
+        sf::presented(c)
+      })
+    }, tree=fn(root) {
+      ui::set_tree_theme(sf::ui_theme_now)
+      let col = root.box(fn(v) { v.width(.Is(Some(390.0)), loc="src/sfpages/message_media_node_wbtest_test.pion@stillfail") |> ignore }, loc="src/sfpages/message_media_node_wbtest_test.pion@stillfail")
+      let popup = root.box(fn(v) { v.over(.Is(true), loc="src/sfpages/message_media_node_wbtest_test.pion@stillfail") |> ignore }, loc="src/sfpages/message_media_node_wbtest_test.pion@stillfail")
+      let tips = sf::TipLayer::new(fn() { Some(popup) })
+      message_files_node(col, src, tips, files_place(), fn() { [att] }, fn() { false }, fn() { Option::None }, fn() { "" })
+      sf::presented_nodes(root, loc="src/sfpages/message_media_node_wbtest_test.pion@stillfail")
+    }, w=430.0, h=420.0, platform=0, images=[("pv/bad-hash.png", 1170, 2532)], loc="src/sfpages/message_media_node_wbtest_test.pion@stillfail")
+    t.draw()
+    images.whole(id, "pv/bad-hash.png")
+    t.run_for(sf::reveal_ms + media_test_hair)
+    let imgs = collections::arr_filter(t.drawn_images(), fn(i) { i[2] > 1.0 })
+    if imgs.length() != 1 || (imgs[0][2] - 160.0).abs() > 0.5 || (imgs[0][3] - 300.0).abs() > 0.5 || imgs[0][5].abs() > 0.01 {
+      panic("corrupt thumbhash image should self-heal to 160x300 top-cropped")
+    }
+    if !(t.audit() == []) { panic("corrupt thumbhash audit failed") }
+  }
+  // 5. Quoted image (quote_picture_node) without metadata self-heals to 160x300 with top start-crop after decode.
+  {
+    sfbase::file_viewer_reset()
+    let images = sfbase::ChatImages::new()
+    let asks : Array[((codec::Json) -> Unit, (Result[(codec::Json, Option[Bytes]), codec::Json]) -> Unit)] = []
+    let src : sfbase::Source = sfbase::Source::{ ..files_src(), file: fn(station, key, fname) {
+      images.get(station, sfbase::file_image_id(station, key, fname), "pv/" + fname, fn(heard, done) {
+        asks.push((heard, done))
+      })
+    }, images: images }
+    let att = files_one("quoted-tall.png")
+    let id = sfbase::file_image_id("st", "ag", "quoted-tall.png")
+    let q = sfbase::Quote::{ author: "Ana", text: "看这张长截图", comment: "", ts: "ts2", role: "person", file: "quoted-tall.png" }
+    let t = ui::Tester::new(fn(c) {
+      sf::begin(c) |> ignore
+      c.with_theme(sf::ui_theme(), fn() {
+        ui::old_views_here(c)
+        sf::presented(c)
+      })
+    }, tree=fn(root) {
+      ui::set_tree_theme(sf::ui_theme_now)
+      let col = root.box(fn(v) { v.width(.Is(Some(390.0)), loc="src/sfpages/message_media_node_wbtest_test.pion@stillfail") |> ignore }, loc="src/sfpages/message_media_node_wbtest_test.pion@stillfail")
+      let popup = root.box(fn(v) { v.over(.Is(true), loc="src/sfpages/message_media_node_wbtest_test.pion@stillfail") |> ignore }, loc="src/sfpages/message_media_node_wbtest_test.pion@stillfail")
+      let tips = sf::TipLayer::new(fn() { Some(popup) })
+      let here = MessageNodeHere::{
+        station: "st",
+        session: "s1",
+        view: fn() { files_here().view },
+        width: fn() { 390.0 },
+        tips: tips,
+        stint: fn() { 0 },
+        jump: Option::None,
+        picture: Option::None,
+      }
+      message_quotes_node(col, src, here, fn() { [q] }, fn() { [att] }, false, fn() { "m:ts5" })
+      sf::presented_nodes(root, loc="src/sfpages/message_media_node_wbtest_test.pion@stillfail")
+    }, w=430.0, h=500.0, platform=0, images=[("pv/quoted-tall.png", 1170, 2532)], loc="src/sfpages/message_media_node_wbtest_test.pion@stillfail")
+    t.draw()
+    images.whole(id, "pv/quoted-tall.png")
+    t.run_for(sf::reveal_ms + media_test_hair)
+    let imgs = collections::arr_filter(t.drawn_images(), fn(i) { i[2] > 1.0 })
+    if imgs.length() != 1 { panic("expected 1 drawn quoted image, got \{imgs.length()}") }
+    let img = imgs[0]
+    if (img[2] - 160.0).abs() > 0.5 || (img[3] - 300.0).abs() > 0.5 || img[5].abs() > 0.01 || img[7] >= 0.99 {
+      panic("quoted tall image without metadata expected 160x300 top-cropped, got \{dmath::format_double_shortest(img[2])}x\{dmath::format_double_shortest(img[3])} v0=\{dmath::format_double_shortest(img[5])}")
+    }
+    if !(t.audit() == []) { panic("quoted tall image audit failed") }
+  }
+  // 6. Markdown side-by-side images (`![](a.png) ![](b.png)`) without metadata self-heal ratio and top start-crop after decode.
+  {
+    sfbase::file_viewer_reset()
+    let images = sfbase::ChatImages::new()
+    let asks : Array[((codec::Json) -> Unit, (Result[(codec::Json, Option[Bytes]), codec::Json]) -> Unit)] = []
+    let src : sfbase::Source = sfbase::Source::{ ..files_src(), file: fn(station, key, fname) {
+      images.get(station, sfbase::file_image_id(station, key, fname), "pv/" + fname, fn(heard, done) {
+        asks.push((heard, done))
+      })
+    }, images: images }
+    let s = fn(x : String) { codec::Json::String(x) }
+    let img_node = fn(name : String) {
+      codec::Json::Array([s("img"), codec::Json::Object(collections::ordered_map_from_array([("src", s(name))]))])
+    }
+    let md = codec::Json::Array([codec::Json::Array([s("p"), codec::Json::Array([img_node("a.png"), s(" "), img_node("b.png")])])])
+    let att_json = fn(name : String) {
+      codec::Json::Object(collections::ordered_map_from_array([
+        ("name", s(name)),
+        ("path", s("/w/uploads/" + name)),
+        ("size", codec::Json::Number(12345.0, Option::None)),
+        ("owner", s("ag")),
+      ]))
+    }
+    let msg = sfbase::message_of(codec::Json::Object(collections::ordered_map_from_array([
+      ("seq", codec::Json::Number(1.0, Option::None)),
+      ("thread", codec::Json::Number(7.0, Option::None)),
+      ("ts", s("ts9")),
+      ("authorKind", s("agent")),
+      ("author", s("claude")),
+      ("text", s("![](a.png) ![](b.png)")),
+      ("md", md),
+      ("by", codec::Json::Object(collections::ordered_map_from_array([("name", s("Claude")), ("agent", s("ag"))]))),
+      ("placed", codec::Json::Array([s("a.png"), s("b.png")])),
+      ("attachments", codec::Json::Array([att_json("a.png"), att_json("b.png")])),
+      ("createdAt", codec::Json::Number(1.0, Option::None)),
+    ])))
+    let id_a = sfbase::file_image_id("st", "ag", "a.png")
+    let id_b = sfbase::file_image_id("st", "ag", "b.png")
+    let t = ui::Tester::new(fn(c) {
+      sf::begin(c) |> ignore
+      c.with_theme(sf::ui_theme(), fn() {
+        ui::old_views_here(c)
+        sf::presented(c)
+      })
+    }, tree=fn(root) {
+      ui::set_tree_theme(sf::ui_theme_now)
+      let col = root.box(fn(v) { v.width(.Is(Some(390.0)), loc="src/sfpages/message_media_node_wbtest_test.pion@stillfail") |> ignore }, loc="src/sfpages/message_media_node_wbtest_test.pion@stillfail")
+      let popup = root.box(fn(v) { v.over(.Is(true), loc="src/sfpages/message_media_node_wbtest_test.pion@stillfail") |> ignore }, loc="src/sfpages/message_media_node_wbtest_test.pion@stillfail")
+      let tips = sf::TipLayer::new(fn() { Some(popup) })
+      let here = MessageNodeHere::{
+        station: "st",
+        session: "s1",
+        view: fn() { files_here().view },
+        width: fn() { 390.0 },
+        tips: tips,
+        stint: fn() { 0 },
+        jump: Option::None,
+        picture: Option::None,
+      }
+      agent_prose_node(col, src, here, fn() { msg })
+      sf::presented_nodes(root, loc="src/sfpages/message_media_node_wbtest_test.pion@stillfail")
+    }, w=430.0, h=420.0, platform=0, images=[("pv/a.png", 1170, 2532), ("pv/b.png", 1170, 2532)], loc="src/sfpages/message_media_node_wbtest_test.pion@stillfail")
+    t.draw()
+    images.whole(id_a, "pv/a.png")
+    images.whole(id_b, "pv/b.png")
+    t.run_for(sf::reveal_ms + media_test_hair)
+    let imgs = collections::arr_filter(t.drawn_images(), fn(i) { i[2] > 1.0 })
+    if imgs.length() != 2 { panic("expected 2 drawn side-by-side images, got \{imgs.length()}") }
+    for img in imgs {
+      if !(img[3] > img[2] * 1.7) || img[5].abs() > 0.01 || img[7] >= 0.99 {
+        panic("side-by-side tall image expected portrait ratio (~160:300) and top start-crop, got \{dmath::format_double_shortest(img[2])}x\{dmath::format_double_shortest(img[3])} v0=\{dmath::format_double_shortest(img[5])}")
+      }
+    }
+    if !(t.audit() == []) { panic("side-by-side tall images audit failed") }
+  }
+}
+
+///|
+/// What is drawn of a picture in Comma's look as `make` puts it in a column 390 wide: the picture's instance and
+/// any rim drawn round it apart from it (its half-point edge), each as the frame drew it.
+fn comma_rim_drawn(make : (view::View, sf::TipLayer, sfbase::Source) -> Unit, waiting : Bool, scale : Double) -> (Array[Double], Option[Array[Double]]) {
+  sfbase::file_viewer_reset()
+  let images = sfbase::ChatImages::new()
+  let asks : Array[((codec::Json) -> Unit, (Result[(codec::Json, Option[Bytes]), codec::Json]) -> Unit)] = []
+  let src : sfbase::Source = sfbase::Source::{ ..files_src(), poster: fn(_, _, _) { "video/still.png" }, file: fn(station, key, name) {
+    images.get(station, sfbase::file_image_id(station, key, name), "mem:media/" + name, fn(heard, done) { asks.push((heard, done)) })
+  }, images: images }
+  let t = ui::Tester::new(fn(c) {
+    sf::begin(c) |> ignore
+    c.with_theme(sf::ui_theme(), fn() { ui::old_views_here(c) })
+  }, tree=fn(root) {
+    sf::set_comma_look(true)
+    sf::set_dark(Some(true))
+    ui::set_tree_theme(sf::ui_theme_now)
+    let col = root.box(fn(v) { v.width(.Is(Some(390.0)), loc="src/sfpages/message_media_node_wbtest_test.pion@stillfail") |> ignore }, loc="src/sfpages/message_media_node_wbtest_test.pion@stillfail")
+    make(col, sf::TipLayer::new(fn() { Some(root) }), src)
+  }, w=430.0, h=500.0, platform=0, scale=scale, images=[("mem:media/pic.png", 800, 600), ("video/still.png", 1280, 720)], loc="src/sfpages/message_media_node_wbtest_test.pion@stillfail")
+  t.draw()
+  if waiting {
+    let nodes = collections::opt_unwrap(ui::view_tree()).drawn()
+    let cuts = collections::arr_filter(nodes, fn(d) { d.clips && d.radius == sf::comma_quote_picture_corner })
+    let preview = collections::arr_iter(nodes).any(fn(d) { match d.image { Some((k, _, _)) => k.starts_with("mem:wait-picture/"), None => false } })
+    if asks.length() != 1 || !preview || cuts.length() != 1 || cuts[0].edge.0 != sf::comma_surface_edge_w {
+      panic("waiting quote has \{cuts.length()} rounded clips, preview=\{preview}")
+    }
+  }
+  for ask in asks {
+    (ask.1)(Ok((codec::Json::Object(collections::ordered_map_new()), Some(media_bytes()))))
+  }
+  t.run_for(sf::reveal_ms * 3.0)
+  let drawn = t.drawn_instances()
+  let faults = t.audit()
+  sf::set_comma_look(false)
+  sf::set_dark(Option::None)
+  if !(faults == []) { panic("audit: " + faults.join(" | ")) }
+  let pic = collections::arr_iter(drawn).find_first(fn(a) { a[5] == 4.0 && a[2] > 100.0 })
+  let rim = collections::arr_iter(drawn).find_first(fn(a) { a[5] == 0.0 && a[6] > 0.0 && a[2] > 100.0 })
+  match pic {
+    Some(p) => (p, rim)
+    Option::None => panic("picture \{pic is Some(_)}, rim \{rim is Some(_)}")
+  }
+}
+
+///|
+fn check_comma_media_rim(file : sfbase::Attachment, waiting : Bool, scale : Double) -> Unit {
+  for quote in [true, false] {
+    let (p, rim) = comma_rim_drawn(fn(col, tips, src) {
+      if quote {
+        let here : MessageNodeHere = MessageNodeHere::{ station: "st", session: "s1", view: fn() { said_view() }, width: fn() { 390.0 }, tips: tips, stint: fn() { 0 }, jump: Option::None, picture: Option::None }
+        quote_picture_node(col, src, here, files_place(), fn() { Some(file) }, fn() { "ts5/q:0" })
+      } else {
+        message_files_node(col, src, tips, files_place(), fn() { [file] }, fn() { true }, fn() { Option::None }, fn() { "" })
+      }
+    }, waiting && quote, scale)
+    // (the rim, a surface's half-point line, taken into the picture's own pass (invar 6ee3a0a): its width, its alpha and
+    // its corner the picture's own, so no rim of its own drawn over the picture's edge and nothing of the picture shows
+    // past its arc)
+    let ring_in = (p[6] - sf::comma_surface_edge_w).abs() < 0.01 && p[21] > 0.0 && p[4] > 0.0 && (p[4] - p[36]).abs() < 0.01
+    // (and the picture cut by no box of its own corner: its soft edge never faded twice)
+    let cut_once = (p[16] > 1.0e8 || p[18] > 1.0e8) && p[24] == 0.0 && p[25] == 0.0 && p[26] == 0.0 && p[27] == 0.0
+    if !(ring_in && cut_once && rim is Option::None) {
+      panic("\{file.name}: picture ring \{p[6]} alpha \{p[21]} r\{p[4]}/\{p[36]}, its cut \{p[16]},\{p[17]},\{p[18]},\{p[19]}; a rim of its own \{rim is Some(_)}")
+    }
+  }
+}
+
+///|
+test "comma media rim: a waiting quote clips its ThumbHash once and the decoded picture includes its rim" {
+  for scale in [1.5, 2.0] {
+    check_comma_media_rim(sfbase::Attachment::{ ..media_one(), thumbhash: "y/cBBIAwV3yaZ4eWZ3OfdviqSQ==" }, true, scale)
+  }
+}
+
+///|
+test "comma media rim: video posters include the rim in messages and quotes" {
+  for scale in [1.5, 2.0] {
+    check_comma_media_rim(video_one(), false, scale)
+  }
+}
+
+///|
+test "comma media rim: a letterboxed video keeps its matte inside a single rounded frame" {
+  let video = sfbase::Attachment::{ ..video_one(), width: 1280.0, height: 180.0 }
+  let (p, _) = comma_rim_drawn(fn(col, tips, src) {
+    message_files_node(col, src, tips, files_place(), fn() { [video] }, fn() { true }, fn() { Option::None }, fn() { "" })
+  }, false, 1.5)
+  if p[22] != 1.0 || p[4] <= 0.0 || p[24] != 0.0 { panic("expected a matte and one rounded edge") }
+}
+
+///|
+test "waiting image and video share one neutral layer and matching outlines and badge insets" {
+  for comma in [false, true] {
+    let t = media_tester(sfbase::ChatImages::new(), [], h=800.0, paired_comma=comma)
+    let rings = fn() {
+      collections::arr_filter(t.drawn_rect_corners(), fn(r) { (r.2 - coming_pill_h).abs() < 0.01 && (r.3 - coming_pill_h).abs() < 0.01 })
+    }
+    t.run_for(coming_after_ms - media_test_hair)
+    if !rings().is_empty() || !t.all(.ProgressBar).is_empty() { panic("waiting badge flashed before 300ms") }
+    t.run_for(coming_in_ms + media_test_hair * 2.0)
+    if rings().length() != 1 { panic("only the picture should have a standalone waiting badge") }
+    let nodes = collections::opt_unwrap(ui::view_tree()).drawn()
+    let (vw, vh) = video_box()
+    for size in [(media_test_w, media_test_h), (vw, vh)] {
+      let faces = collections::arr_filter(nodes, fn(d) { (d.w - size.0).abs() < 1.0 && (d.h - size.1).abs() < 1.0 })
+      let neutral = collections::arr_filter(faces, fn(d) { d.ground == ui::tree_theme().color(.Neutral) })
+      let outlined = collections::arr_filter(faces, fn(d) { d.edge.0 == 0.5 })
+      let radius = if comma { 16.0 } else { sf::message_file_corner }
+      if neutral.length() != 1 || outlined.length() != (if comma { 1 } else { 0 }) ||
+      !collections::arr_iter(faces).any(fn(d) { d.radius == radius }) {
+        panic("comma=\{comma} media=\{size.0}x\{size.1} neutral=\{neutral.length()} outlines=\{outlined.length()}")
+      }
+    }
+    let inset = if comma { 4.0 } else { 14.0 }
+    let shade = match sf::video_shade { .Data(v) => v, _ => panic("expected capsule shade") }
+    let badges = collections::arr_filter(t.drawn_rect_corners(), fn(r) { r.4 == shade })
+    for size in [(media_test_w, media_test_h), (vw, vh)] {
+      let face = collections::arr_filter(nodes, fn(d) { (d.w - size.0).abs() < 1.0 && (d.h - size.1).abs() < 1.0 && d.ground == ui::tree_theme().color(.Neutral) })[0]
+      if !collections::arr_iter(badges).any(fn(r) { (r.0 - face.x - inset).abs() < 1.0 && (face.y + face.h - r.1 - r.3 - inset).abs() < 1.0 }) {
+        panic("missing bottom badge at \{inset}pt on \{size.0}x\{size.1}")
+      }
+      if size.1 == vh {
+        let mark = t.get(.ProgressBar, label=sf::t("web-main.projects.loading")).rect
+        let video_badges = collections::arr_filter(badges, fn(r) { r.1 >= face.y && r.1 < face.y + face.h })
+        if video_badges.length() != 1 { panic("expected just the video duration capsule") }
+        let badge = video_badges[0]
+        if (mark.2 - 12.0).abs() > 0.5 || (mark.0 + mark.2 / 2.0 - badge.0 - badge.3 / 2.0).abs() > 0.5 ||
+        (mark.1 + mark.3 / 2.0 - badge.1 - badge.3 / 2.0).abs() > 0.5 { panic("video spinner outside the leading icon slot") }
+      }
+    }
+    if t.audit() != [] { panic(t.audit().join("; ")) }
+    if media_coming_room_style(sf::quote_picture_corner, coming_pill_h) != ui::style(w=.Full, h=.Full, justify=.JCenter, align=.ACenter) { panic("quoted picture badge must stay centered") }
+    sf::set_comma_look(false)
+  }
 }

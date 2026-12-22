@@ -2,15 +2,16 @@ import "cellbuf"
 import "input"
 import "codec"
 import "richtext"
+import "tui_words"
 import "widgets"
 
 fn Workbench::toggle_sidebar(self : Workbench) -> Unit {
   if self.cols < 85 {
-    self.layout.pane = if self.layout.pane is widgets::Pane::Sidebar { widgets::Pane::Chat } else { widgets::Pane::Sidebar }
+    self.layout.pane = if self.layout.pane is widgets::Pane::Sidebar { widgets::Pane::Main } else { widgets::Pane::Sidebar }
     self.layout.focus = false
   } else if self.layout.pane is widgets::Pane::Sidebar {
     self.layout.sidebar = false
-    self.layout.pane = widgets::Pane::Chat
+    self.layout.pane = widgets::Pane::Main
   } else {
     self.layout.sidebar = true
     self.layout.pane = widgets::Pane::Sidebar
@@ -21,7 +22,7 @@ fn Workbench::toggle_sidebar(self : Workbench) -> Unit {
 fn Workbench::toggle_inspector(self : Workbench) -> Unit {
   if self.layout.pane is widgets::Pane::Inspector {
     if self.cols >= 130 { self.layout.inspector = false }
-    self.layout.pane = widgets::Pane::Chat
+    self.layout.pane = widgets::Pane::Main
   } else {
     self.layout.inspector = true
     self.layout.pane = widgets::Pane::Inspector
@@ -107,14 +108,14 @@ fn Workbench::overlay_key(self : Workbench, key : Int, mods : Int, event : input
     Overlay::Find => {
       if key == 13 {
         let query = self.field.text.trim()
-        if query == "" { self.result = "输入搜索词。"; return [] }
+        if query == "" { self.result = tui_words::tr("tui.ui.find.queryRequired"); return [] }
         if let Some(target) = self.target {
           let thread = number(field(self.chat, "thread"), "id")
           if thread > 0L {
             self.search_text = query
             self.find_hits = []
             self.find_index = -1
-            self.result = "正在查找…"
+            self.result = tui_words::tr("tui.ui.find.searching")
             return [call("chat.find", [("station", str(target.station)), ("thread", int(thread)), ("query", str(query)), ("bring", bool(true))])]
           }
         }
@@ -278,7 +279,7 @@ pub fn Workbench::render(self : Workbench, screen : cellbuf::ScreenBuf) -> Unit 
   screen.fill(root, widgets::style(theme.text, theme.background, 0))
   self.hits.clear()
   if self.mode is Mode::Loading {
-    widgets::label(screen, root.inset(1, 0), 1, "正在连接 Monoid…", widgets::style(theme.muted, theme.background, 0))
+    widgets::label(screen, root.inset(1, 0), 1, tui_words::tr("tui.ui.status.connecting"), widgets::style(theme.muted, theme.background, 0))
     return
   }
   if self.mode is Mode::Safe || self.mode is Mode::Auth {
@@ -303,17 +304,17 @@ pub fn Workbench::render(self : Workbench, screen : cellbuf::ScreenBuf) -> Unit 
   let glyph = field(self.chats, "glyph")
   let online = number(glyph, "online")
   let total = online + number(glyph, "dim") + number(glyph, "failing")
-  let mut status = online.to_string() + "/" + total.to_string() + " Station 在线"
-  if flag(self.lock_view, "locked") { status = status + "  ·  安全模式" }
+  let mut status = tui_words::fill("tui.ui.status.stationsOnline", [("online", online.to_string()), ("total", total.to_string())])
+  if flag(self.lock_view, "locked") { status = status + "  ·  " + tui_words::tr("tui.ui.status.safeMode") }
   if self.result != "" && self.overlay is Overlay::None { status = self.result }
-  widgets::status_bar(screen, panes.status, theme, status, if self.leader { "Ctrl+X  b 列表  i 详情  n 新建  z 聚焦  ? 帮助" } else { "Ctrl+P 命令  ·  Ctrl+X ? 快捷键" })
+  widgets::status_bar(screen, panes.status, theme, status, if self.leader { tui_words::tr("tui.ui.status.leaderHints") } else { tui_words::tr("tui.ui.status.defaultHints") })
   match self.overlay {
     Overlay::Commands => self.draw_commands(screen, root)
     Overlay::NewChat => self.draw_new(screen, root)
     Overlay::Keymap => self.draw_keymap(screen, root)
     Overlay::Card(seq) => self.draw_card(screen, root, self.message_for(seq))
     Overlay::Menu => {
-      let pane = widgets::modal(screen, root, theme, "对话操作", 48, 8)
+      let pane = widgets::modal(screen, root, theme, tui_words::tr("tui.ui.menu.title"), 48, 8)
       widgets::picker(screen, pane, theme, self.menu_options(), self.selection)
     }
     Overlay::Find | Overlay::Edit(_) | Overlay::Draft => self.draw_edit(screen, root)
@@ -327,13 +328,13 @@ fn Workbench::draw_divider(self : Workbench, screen : cellbuf::ScreenBuf, area :
 
 fn Workbench::draw_edit(self : Workbench, screen : cellbuf::ScreenBuf, root : cellbuf::Rect) -> Unit {
   let (title, input_visible) = match self.overlay {
-    Overlay::Find => ("会话内查找", true)
-    Overlay::Draft => ("待派发草稿", true)
+    Overlay::Find => (tui_words::tr("tui.ui.cmd.chatFind"), true)
+    Overlay::Draft => (tui_words::tr("tui.ui.edit.draftTitle"), true)
     Overlay::Edit(operation) => match operation {
-      "rename" => ("重命名对话", true)
-      "archive" => (if self.filter is Filter::Archived { "还原对话" } else { "归档对话" }, false)
-      "project" => ("设置项目", true)
-      _ => ("设置标签", true)
+      "rename" => (tui_words::tr("tui.ui.edit.renameTitle"), true)
+      "archive" => (if self.filter is Filter::Archived { tui_words::tr("tui.ui.chat.unarchive") } else { tui_words::tr("tui.ui.chat.archive") }, false)
+      "project" => (tui_words::tr("tui.ui.chat.setProject"), true)
+      _ => (tui_words::tr("tui.ui.chat.setTags"), true)
     }
     _ => ("", true)
   }
@@ -341,6 +342,6 @@ fn Workbench::draw_edit(self : Workbench, screen : cellbuf::ScreenBuf, root : ce
   if input_visible {
     self.field.draw(screen, cellbuf::Rect::new(pane.x, pane.y + 1, pane.w, if pane.h > 1 { 1 } else { 0 }), self.theme)
   }
-  widgets::label(screen, pane, 3, self.result, widgets::style(self.theme.need_human_amber, self.theme.panel, 0))
-  widgets::label(screen, pane, 4, "Enter  确认   Esc  返回", widgets::style(self.theme.muted, self.theme.panel, 0))
+  widgets::label(screen, pane, 3, self.result, widgets::style(self.theme.warning_amber, self.theme.panel, 0))
+  widgets::label(screen, pane, 4, tui_words::tr("tui.ui.edit.footer"), widgets::style(self.theme.muted, self.theme.panel, 0))
 }

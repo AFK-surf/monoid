@@ -16,7 +16,9 @@ use base64::Engine;
 use base64::engine::general_purpose::STANDARD as B64;
 use serde_json::{Value, json};
 
-const BIN: &str = env!("CARGO_BIN_EXE_stillfail-runner");
+fn bin() -> String {
+    std::env::var("STILLFAIL_RUNNER_TEST_BIN").unwrap_or_else(|_| env!("CARGO_BIN_EXE_stillfail-runner").into())
+}
 
 /// A short path: socket paths are limited to about 100 bytes.
 fn tmpdir(name: &str) -> PathBuf {
@@ -97,7 +99,7 @@ impl Runner {
 
     fn start_with(name: &str, extra: &[&str], script: &str) -> Runner {
         let dir = tmpdir(name);
-        let mut child = Command::new(BIN)
+        let mut child = Command::new(bin())
             .args(["--dir", dir.to_str().unwrap(), "--id", "a"])
             .args(extra)
             .args(["--", "/bin/sh", "-c", script])
@@ -547,7 +549,7 @@ fn after_the_exit_without_done_it_cleans_up_by_itself() {
 fn start_from_shell(dir: &Path, after: &str, own_group: bool) -> (Child, Value) {
     let mut command = Command::new("/bin/sh");
     command
-        .args(["-c", &format!("\"$@\" & {after}"), "sh", BIN, "--dir", dir.to_str().unwrap(), "--id", "a", "--", "/bin/sh", "-c", "read x; echo got $x"])
+        .args(["-c", &format!("\"$@\" & {after}"), "sh", &bin(), "--dir", dir.to_str().unwrap(), "--id", "a", "--", "/bin/sh", "-c", "read x; echo got $x"])
         .stdin(Stdio::null())
         .stdout(Stdio::piped());
     if own_group {
@@ -603,7 +605,7 @@ fn the_agent_survives_its_starter_killed_with_its_whole_group() {
 #[test]
 fn a_runner_started_as_a_group_leader_forks_to_leave_the_session() {
     let dir = tmpdir("leader");
-    let mut child = Command::new(BIN)
+    let mut child = Command::new(bin())
         .args(["--dir", dir.to_str().unwrap(), "--id", "a", "--", "/bin/sh", "-c", "read x; echo got $x"])
         .stdout(Stdio::piped())
         .process_group(0)
@@ -620,18 +622,18 @@ fn a_runner_started_as_a_group_leader_forks_to_leave_the_session() {
 #[test]
 fn a_start_that_fails_says_why_and_leaves_nothing() {
     let dir = tmpdir("fail");
-    let out = Command::new(BIN).args(["--dir", dir.to_str().unwrap(), "--id", "a", "--", "/nonexistent/agent"]).output().unwrap();
+    let out = Command::new(bin()).args(["--dir", dir.to_str().unwrap(), "--id", "a", "--", "/nonexistent/agent"]).output().unwrap();
     assert_eq!(out.status.code(), Some(1));
     assert!(out.stdout.is_empty());
     assert!(String::from_utf8_lossy(&out.stderr).contains("cannot start /nonexistent/agent"), "{}", String::from_utf8_lossy(&out.stderr));
     assert_eq!(fs::read_dir(&dir).unwrap().count(), 0);
     let _ = fs::remove_dir_all(&dir);
 
-    let usage = Command::new(BIN).args(["--id", "a", "--", "/bin/true"]).output().unwrap();
+    let usage = Command::new(bin()).args(["--id", "a", "--", "/bin/true"]).output().unwrap();
     assert_eq!(usage.status.code(), Some(2));
 
     // A group leader's failure is reported by the parent half too.
-    let out = Command::new(BIN).args(["--dir", dir.to_str().unwrap(), "--id", "a", "--", "/nonexistent/agent"]).process_group(0).output().unwrap();
+    let out = Command::new(bin()).args(["--dir", dir.to_str().unwrap(), "--id", "a", "--", "/nonexistent/agent"]).process_group(0).output().unwrap();
     assert_eq!(out.status.code(), Some(1));
     let _ = fs::remove_dir_all(&dir);
 }
@@ -643,7 +645,7 @@ fn a_pid_taken_by_a_later_process_does_not_hold_the_id() {
     let mut later = Command::new("/bin/sleep").args(["1000"]).stdin(Stdio::piped()).stdout(Stdio::null()).spawn().unwrap();
     // As a runner gone long ago left it, its pid given to a process started since.
     fs::write(dir.join("a.json"), json!({ "id": "a", "runner": later.id(), "startedAt": 1 }).to_string()).unwrap();
-    let mut child = Command::new(BIN).args(["--dir", dir.to_str().unwrap(), "--id", "a", "--"]).args(["/bin/sh", "-c", "read x"]).stdout(Stdio::piped()).spawn().unwrap();
+    let mut child = Command::new(bin()).args(["--dir", dir.to_str().unwrap(), "--id", "a", "--"]).args(["/bin/sh", "-c", "read x"]).stdout(Stdio::piped()).spawn().unwrap();
     let info = ready_line(child.stdout.take().unwrap());
     let runner = Runner { dir, info, child: Some(child) };
     assert_ne!(runner.pid("runner"), i64::from(later.id()));
@@ -654,9 +656,90 @@ fn a_pid_taken_by_a_later_process_does_not_hold_the_id() {
 #[test]
 fn a_second_runner_for_a_live_id_is_refused() {
     let runner = Runner::start("twice", "read x");
-    let out = Command::new(BIN).args(["--dir", runner.dir.to_str().unwrap(), "--id", "a", "--", "/bin/true"]).output().unwrap();
+    let out = Command::new(bin()).args(["--dir", runner.dir.to_str().unwrap(), "--id", "a", "--", "/bin/true"]).output().unwrap();
     assert_eq!(out.status.code(), Some(1));
     assert!(String::from_utf8_lossy(&out.stderr).contains("already"));
     assert!(alive(runner.pid("pid")));
     assert_eq!(runner.files().len(), 4);
+}
+
+#[test]
+fn draining_client_acks_does_not_deadlock_while_stdout_tx_is_backpressured() {
+    // Emit 1 MiB of stdout and let the child finish with zero acks so the entire 1 MiB sits ready
+    // in the runner's log; reattaching then immediately backpressures tx without any sleep.
+    let runner = Runner::start("fullduplex", "dd if=/dev/zero bs=4096 count=256 2>/dev/null | tr '\\0' 'a'");
+    let mut warm = runner.connect();
+    warm.send(json!({"op": "attach"}));
+    let (got, _) = warm.until_exit([0, 0]);
+    assert_eq!(got[0].len(), 1_048_576);
+    warm.leave();
+
+    let mut stream = UnixStream::connect(runner.info["socket"].as_str().unwrap()).unwrap();
+    stream.set_write_timeout(Some(std::time::Duration::from_secs(2))).unwrap();
+    stream.write_all(b"{\"op\":\"attach\"}\n").unwrap();
+    let mut reader = BufReader::new(stream.try_clone().unwrap());
+    let mut line = String::new();
+    reader.read_line(&mut line).unwrap();
+    let attached: Value = serde_json::from_str(&line).unwrap();
+    assert_eq!(attached["op"], "attached");
+
+    // Read the first replayed stdout frame to confirm replay is underway and capture a non-zero offset.
+    let first_end = loop {
+        line.clear();
+        assert!(reader.read_line(&mut line).unwrap() > 0);
+        let frame: Value = serde_json::from_str(&line).unwrap();
+        if frame["op"] == "out" && frame["stream"] == "out" {
+            let n = B64.decode(frame["data"].as_str().unwrap()).unwrap().len();
+            break frame["at"].as_u64().unwrap() + n as u64;
+        }
+    };
+    assert!(first_end > 1);
+
+    // Blast >64 KiB of ack lines (8x macOS's 8 KiB Unix socket buffer) while stdout replay is
+    // backpressured, advancing to `first_end` only on the very last line before half-closing.
+    let small_ack = b"{\"op\":\"ack\",\"out\":1,\"err\":0}\n";
+    for _ in 0..2399 {
+        stream.write_all(small_ack).unwrap();
+    }
+    let final_ack = format!("{{\"op\":\"ack\",\"out\":{first_end},\"err\":0}}\n");
+    stream.write_all(final_ack.as_bytes()).unwrap();
+    stream.shutdown(std::net::Shutdown::Write).unwrap();
+
+    // Drain until EOF: every frame delivered before close must remain valid JSON (no truncation).
+    loop {
+        line.clear();
+        if reader.read_line(&mut line).unwrap() == 0 {
+            break;
+        }
+        let frame: Value = serde_json::from_str(&line).unwrap();
+        assert!(frame["op"].is_string(), "expected valid frame: {frame}");
+    }
+    drop(reader);
+    drop(stream);
+
+    // Reconnect and verify the non-zero ack sent before half-close was processed, not dropped,
+    // and that all remaining stdout bytes + exit arrive intact from that offset.
+    let mut second = UnixStream::connect(runner.info["socket"].as_str().unwrap()).unwrap();
+    second.write_all(b"{\"op\":\"attach\"}\n").unwrap();
+    let mut second_reader = BufReader::new(second);
+    line.clear();
+    second_reader.read_line(&mut line).unwrap();
+    let reattached: Value = serde_json::from_str(&line).unwrap();
+    assert_eq!(reattached["op"], "attached");
+    assert_eq!(reattached["out"].as_u64(), Some(first_end));
+
+    let mut resumed = first_end as usize;
+    loop {
+        line.clear();
+        assert!(second_reader.read_line(&mut line).unwrap() > 0);
+        let frame: Value = serde_json::from_str(&line).unwrap();
+        match frame["op"].as_str() {
+            Some("out") if frame["stream"] == "out" => {
+                resumed += B64.decode(frame["data"].as_str().unwrap()).unwrap().len();
+            }
+            Some("exit") => break,
+            _ => {}
+        }
+    }
+    assert_eq!(resumed, 1_048_576);
 }

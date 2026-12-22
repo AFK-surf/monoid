@@ -164,7 +164,7 @@ async function openInApp(open, senderUrl, popup) {
   }
 }
 
-// The small window's page, a chat picked (web/src/mbui/share.ts openFromPopup).
+// The small window's page, a chat picked (web/src/app/share.ts openFromPopup).
 chrome.runtime.onMessageExternal.addListener((message, sender, reply) => {
   if (typeof message?.open !== "string") return false;
   openInApp(message.open, sender.url ?? sender.tab?.url, sender.tab?.windowId).then(() => reply({ ok: true }), (e) => reply({ ok: false, error: String(e) }));

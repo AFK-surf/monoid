@@ -1,5 +1,6 @@
 // Black-box parity of station/test/vault-elsewhere.test.ts: the plain library's workspace isolation on one station,
-// then a use's command run here with its value scrubbed, and one asked for a station of no roster refused, never run here.
+// then a use of the owner's vault (no security mode: her own lock's) run here with its value scrubbed, and one asked for
+// a station of no roster refused, never run here.
 import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
 import { mkdirSync, writeFileSync } from "node:fs";
@@ -9,6 +10,7 @@ import { test } from "node:test";
 import { loadAddon } from "../../../../station/src/mesh/endpoint.ts";
 import { adminRaw, makeGrantKeysAndSigner, openAdminConn } from "./member-door.ts";
 import { stationDir, plane, launch, given, readJson, binOf, fresh, setupRetireHarness, skip } from "./fault-replica-retire-harness.ts";
+import { grantFor, openSaved, person, personalVault, writePersonChains } from "./personal-vault-helper.mjs";
 
 setupRetireHarness();
 
@@ -119,11 +121,15 @@ test("blackbox HTTP: /vault/plain isolates secrets strictly between w1 and w2 wo
     mkdirSync(join(a2.data, "mesh"), { recursive: true });
     writeFileSync(join(a2.data, "mesh", "cloud.json"), JSON.stringify({ ...membership2, station: a2.id, origin: p2.origin, revocations: [] }));
 
+    // (no security mode: the owner's vault goes by her own lock, her app on the device her door comes through)
+    const ownerApp = person("u-o", "w1");
+    writePersonChains(a2.data, [ownerApp]);
     const bin = binOf("vault-elsewhere");
     const stA = await launch(a2.data, a2.app, { PATH: bin, FAKE_OUT: fresh("out-a"), FAKE_STATION: "alpha", STILLFAIL_MESH_BIND_ADDR: "127.0.0.1:0" });
-    const epA = await addon.bind({ secretKey: randomBytes(32), relayUrls: [], alpns: [], discovery: false, dht: false, bindAddr: "127.0.0.1:0" });
+    const epA = await addon.bind({ secretKey: ownerApp.seed, relayUrls: [], alpns: [], discovery: false, dht: false, bindAddr: "127.0.0.1:0" });
     const a = a2;
     const signMemberJwt = sign2;
+    let dbA: DatabaseSync | null = null;
     try {
     const portA = await given("mesh A listening", () => stA.meshPort(), stA.err);
     await given("A online", () => readJson(join(a.data, "run", "presence.json"))?.online === true, stA.err);
@@ -147,13 +153,10 @@ test("blackbox HTTP: /vault/plain isolates secrets strictly between w1 and w2 wo
 
     const sA = await askA("POST", "/sessions", { runtime: "claude", profile: "cc", model: "claude-opus-5-5", title: "Vault Run Scrub" });
     assert.equal(sA.status, 200, sA.text);
-    const dbA = new DatabaseSync(join(a.data, "stillfail.db"), { readOnly: true, timeout: 5000 });
-    let tokenA = "";
-    try {
-      tokenA = (dbA.prepare("SELECT token FROM sessions WHERE key = ?").get(sA.json.key as string) as { token: string }).token;
-    } finally {
-      dbA.close();
-    }
+    dbA = new DatabaseSync(join(a.data, "stillfail.db"), { timeout: 5000 });
+    const tokenA = (dbA.prepare("SELECT token FROM sessions WHERE key = ?").get(sA.json.key as string) as { token: string }).token;
+    const vault = personalVault(dbA!, ownerApp);
+    const waitingA = async (id: string) => ((await askA("GET", "/vault/requests")).json?.requests as any[]).find((x) => x.id === id) ?? assert.fail(`request ${id} not waiting`);
     const callMcp = async (name: string, args: Record<string, unknown>) => {
       const res = await fetch(`http://127.0.0.1:${mcpA.port}/mcp`, {
         method: "POST",
@@ -175,10 +178,10 @@ test("blackbox HTTP: /vault/plain isolates secrets strictly between w1 and w2 wo
     });
     const saveReqId = /\(request (r_[A-Z0-9]+)\)/.exec(saveOut)?.[1];
     assert.ok(saveReqId, `expected save request id: ${saveOut}`);
-    assert.equal((await askA("POST", "/vault/plain/saves", { request: saveReqId })).status, 200);
-    const plainList = await askA("GET", "/vault/plain");
-    const itemId = (plainList.json?.items ?? []).find((x: any) => x.name === "remote-token")?.id as string;
-    assert.ok(itemId, `expected saved remote-token: ${plainList.text}`);
+    const saveReq = await waitingA(saveReqId);
+    const item = vault.put({ id: saveReq.item, name: "remote-token", about: "Token for scrubbed secret_run", fields: openSaved(ownerApp, saveReq) });
+    assert.equal((await askA("POST", "/vault/saves", { request: saveReqId, vault: vault.id })).status, 200);
+    const itemId = item.id;
 
     // 1. Requesting remote station fails closed rather than running locally.
     const remoteRefused = await callMcp("secret_use", {
@@ -195,9 +198,9 @@ test("blackbox HTTP: /vault/plain isolates secrets strictly between w1 and w2 wo
     const reqId = /\(request (r_[A-Z0-9]+)\)/.exec(useOut)?.[1];
     assert.ok(reqId, `expected request id from secret_use: ${useOut}`);
 
-    const grant = await askA("POST", "/vault/plain/grants", { request: reqId, scope: "once" });
+    const grant = await askA("POST", "/vault/grants", grantFor(ownerApp, await waitingA(reqId), item, { scope: "once" }));
     assert.equal(grant.status, 200, grant.text);
-    const grantId = (grant.json?.grant?.id ?? grant.json?.id ?? reqId) as string;
+    const grantId = reqId;
 
     const runOut = await callMcp("secret_run", {
       grant: grantId,
@@ -207,6 +210,7 @@ test("blackbox HTTP: /vault/plain isolates secrets strictly between w1 and w2 wo
     assert.ok(runOut.includes("ran_len=31"), runOut);
     assert.ok(!runOut.includes("SUPER_SECRET_REMOTE_TOKEN_98765"), `secret_run must scrub secret value from output: ${runOut}`);
     } finally {
+      dbA?.close();
       await epA.close();
       await stA.stop();
     }

@@ -12,7 +12,7 @@ test "rig_card_home: external Comma thread is handed its plain-text notice and t
   let ddl =
   "DROP TABLE IF EXISTS sessions;" +
   "CREATE TABLE sessions (key TEXT PRIMARY KEY, workspace TEXT NOT NULL, ws TEXT, archived_at INTEGER, archived_by TEXT, title TEXT, created_by TEXT, conv TEXT);" +
-  "CREATE TABLE threads (id INTEGER PRIMARY KEY AUTOINCREMENT, surface TEXT NOT NULL, channel TEXT NOT NULL, thread_ts TEXT NOT NULL, title TEXT, created_by TEXT, created_at INTEGER NOT NULL, home TEXT, hidden_at INTEGER, hidden_by TEXT);" +
+  "CREATE TABLE threads (id INTEGER PRIMARY KEY AUTOINCREMENT, surface TEXT NOT NULL, channel TEXT NOT NULL, thread_ts TEXT NOT NULL, title TEXT, auto_title TEXT, created_by TEXT, created_at INTEGER NOT NULL, home TEXT, hidden_at INTEGER, hidden_by TEXT);" +
   "CREATE TABLE thread_sessions (thread INTEGER NOT NULL, session TEXT NOT NULL, connect TEXT NOT NULL, joined_at INTEGER NOT NULL, left_at INTEGER, PRIMARY KEY (thread, session));" +
   "CREATE TABLE entries (thread INTEGER NOT NULL, n INTEGER NOT NULL, kind TEXT NOT NULL, ts TEXT NOT NULL, author_kind TEXT NOT NULL, author TEXT NOT NULL, text TEXT NOT NULL, at INTEGER NOT NULL, card TEXT, PRIMARY KEY (thread, n));" +
   "CREATE TABLE deliveries (thread INTEGER NOT NULL, n INTEGER NOT NULL, session TEXT NOT NULL, delivered_at INTEGER);"
@@ -111,7 +111,8 @@ test "rig_card_home: external Comma thread is handed its plain-text notice and t
 // the number it is put at is the thread's next as it is written. The other writer takes the next number where a writer
 // reading it first would have read it (`numbered`, between the statement made and run): one that read it before writing
 // is refused there, as the card was lost.
-test "rig_card_home: a card is written at the thread's next number though another writer took it after it was read" {
+test "rig_card_home: a card is written at the thread's next number though another writer took it after it was read" (w : World) {
+  station_sys::set_world(w)
   let path = station_sys::tmpdir() + "/sf-rig-card-n-" + station_sys::random_hex(6).unwrap_or("1") + ".db"
   let store = match DevicesStore::open(path, "st-host-1") { Ok(s) => s; Err(e) => panic("open DevicesStore: " + e) }
   debug_assert(store.db.exec(
@@ -136,7 +137,8 @@ test "rig_card_home: a card is written at the thread's next number though anothe
 
 // A card whose write SQLite refuses as the statement ends (its row given first: rollback journal mode, another
 // connection reading) is no card: nothing kept, and why told.
-test "rig_card_home: a card refused as its statement ends is not taken for written" {
+test "rig_card_home: a card refused as its statement ends is not taken for written" (w : World) {
+  station_sys::set_world(w)
   let path = station_sys::tmpdir() + "/sf-rig-card-busy-" + station_sys::random_hex(6).unwrap_or("1") + ".db"
   let db = match sqlite_ffi::Db::open(path, sqlite_ffi::default_rw_flags(), 0) { Ok(d) => d; Err(e) => panic(e.message) }
   debug_assert(db.exec(
@@ -161,7 +163,8 @@ test "rig_card_home: a card refused as its statement ends is not taken for writt
 
 // Known, as Node's: a card's ts is the millisecond it is written, and a thread keeps one entry a ts. Two written in one
 // millisecond: the second is refused and said so, nothing of it kept.
-test "rig_card_home: a second card in the same millisecond of a thread is refused whole" {
+test "rig_card_home: a second card in the same millisecond of a thread is refused whole" (w : World) {
+  station_sys::set_world(w)
   let path = station_sys::tmpdir() + "/sf-rig-card-ts-" + station_sys::random_hex(6).unwrap_or("1") + ".db"
   let store = match DevicesStore::open(path, "st-host-1") { Ok(s) => s; Err(e) => panic("open DevicesStore: " + e) }
   debug_assert(store.db.exec(

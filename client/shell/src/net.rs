@@ -105,6 +105,29 @@ const DUPLEX_WS_INCOMING: WsBounds = WsBounds {
     ..DEFAULT_WS_BOUNDS
 };
 const WS_INCOMING_OVERFLOW: &str = "websocket incoming queue overflow";
+/// `ws.open`'s `maxFrames` range: at least one frame, at most what a Hub's outbox may hold twice over.
+const WS_MAX_FRAMES_RANGE: std::ops::RangeInclusive<u64> = 1..=4096;
+/// `ws.open`'s `maxBytes` range: one 64 KiB message at least, 64 MiB at most.
+const WS_MAX_BYTES_RANGE: std::ops::RangeInclusive<u64> = 65536..=64 * 1024 * 1024;
+
+/// A WebSocket's bounds from `ws.open`'s `maxFrames` and `maxBytes` (absent or `null`: `DEFAULT_WS_BOUNDS`), each a whole
+/// number within its range; a socket whose other side sends in bursts (a Hub's single multiplexed socket) asks for the
+/// bound its sender keeps, so a burst the sender allowed does not overflow here and close the socket.
+pub(crate) fn ws_bounds_of(a: &Value) -> Result<WsBounds, String> {
+    fn bound(a: &Value, key: &str, range: std::ops::RangeInclusive<u64>, default: usize) -> Result<usize, String> {
+        match a.get(key) {
+            None | Some(Value::Null) => Ok(default),
+            Some(v) => match v.as_u64() {
+                Some(n) if range.contains(&n) => Ok(n as usize),
+                _ => Err(format!("websocket: {key} must be a whole number from {} to {}, not {v}", range.start(), range.end())),
+            },
+        }
+    }
+    Ok(WsBounds {
+        max_frames: bound(a, "maxFrames", WS_MAX_FRAMES_RANGE, DEFAULT_WS_BOUNDS.max_frames)?,
+        max_bytes: bound(a, "maxBytes", WS_MAX_BYTES_RANGE, DEFAULT_WS_BOUNDS.max_bytes)?,
+    })
+}
 
 /// Signals `SocketClose` when the last `Handle::Ws` reference is dropped (e.g. on `Shell` teardown)
 /// so the WebSocket background task always exits promptly without leaking.
@@ -270,6 +293,8 @@ pub(crate) fn http_client(tls: &rustls::ClientConfig, follow: bool) -> reqwest::
 
 fn http_builder(tls: &rustls::ClientConfig, follow: bool) -> reqwest::ClientBuilder {
     use std::time::Duration;
+    // Note: reqwest 0.13 delegates TCP dialing to hyper-util's HttpConnector, which enables
+    // RFC 8305 Happy Eyeballs by default (300 ms stagger) and does not expose a ClientBuilder setter.
     reqwest::Client::builder()
         .tls_backend_preconfigured(tls.clone())
         .connect_timeout(Duration::from_secs(15))
@@ -287,6 +312,8 @@ fn custom_http_client(
     proxy: Option<&str>,
     ca_pem: Option<&str>,
     entry: Option<(String, u16)>,
+    local_addr: Option<std::net::IpAddr>,
+    dns_server: Option<std::net::IpAddr>,
 ) -> Result<reqwest::Client, String> {
     let owned_tls;
     let tls = match ca_pem {
@@ -296,15 +323,203 @@ fn custom_http_client(
         }
         None => default_tls,
     };
+    if local_addr.is_some() && entry.is_some() {
+        return Err("localAddr cannot be combined with cloud entry resolver".into());
+    }
     let mut builder = http_builder(tls, follow);
-    builder = match proxy {
-        Some(proxy_url) => builder.proxy(reqwest::Proxy::all(proxy_url).map_err(http_error)?),
-        None => builder.no_proxy(),
-    };
+    if let Some(ip) = local_addr {
+        if let Some(dns_ip) = dns_server {
+            if ip.is_ipv4() != dns_ip.is_ipv4() {
+                return Err("source_ip and dns_server address families do not match".into());
+            }
+        }
+        builder = builder
+            .local_address(ip)
+            .no_proxy()
+            .dns_resolver(Arc::new(BoundDnsResolver { local_ip: ip, dns_ip: dns_server }));
+    } else {
+        builder = match proxy {
+            Some(proxy_url) => builder.proxy(reqwest::Proxy::all(proxy_url).map_err(http_error)?),
+            None => builder.no_proxy(),
+        };
+    }
     if let Some((host, port)) = entry {
         builder = builder.dns_resolver(Arc::new(EntryResolver { host, port }));
     }
     builder.build().map_err(http_error)
+}
+
+/// DNS resolver for `local_address`-bound HTTP clients.
+/// Enforces address-family match with `local_ip` (preventing hyper/reqwest from silently falling back to an unbound
+/// socket when a target resolves to the opposite IP family). When `dns_ip` is set, sends a single UDP A/AAAA query
+/// to `dns_ip:53` from a socket explicitly bound to `local_ip`, never falling back to system DNS.
+struct BoundDnsResolver {
+    local_ip: std::net::IpAddr,
+    dns_ip: Option<std::net::IpAddr>,
+}
+
+fn encode_bound_dns_query(id: u16, host: &str, qtype: u16) -> Result<Vec<u8>, std::io::Error> {
+    let mut pkt = Vec::with_capacity(64);
+    pkt.extend_from_slice(&id.to_be_bytes());
+    pkt.extend_from_slice(&0x0100u16.to_be_bytes()); // standard query, RD=1
+    pkt.extend_from_slice(&1u16.to_be_bytes()); // QDCOUNT=1
+    pkt.extend_from_slice(&[0u8; 6]);
+    for label in host.trim_end_matches('.').split('.') {
+        let b = label.as_bytes();
+        if b.is_empty() || b.len() > 63 {
+            return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "invalid DNS hostname"));
+        }
+        pkt.push(b.len() as u8);
+        pkt.extend_from_slice(b);
+    }
+    pkt.push(0);
+    pkt.extend_from_slice(&qtype.to_be_bytes());
+    pkt.extend_from_slice(&1u16.to_be_bytes()); // IN
+    Ok(pkt)
+}
+
+fn skip_bound_dns_name(buf: &[u8], mut off: usize) -> Option<usize> {
+    for _ in 0..128 {
+        let len = *buf.get(off)? as usize;
+        if len == 0 {
+            return Some(off + 1);
+        }
+        if (len & 0xc0) == 0xc0 {
+            return (off + 2 <= buf.len()).then_some(off + 2);
+        }
+        off = off.checked_add(1 + len)?;
+    }
+    None
+}
+
+enum BoundDnsParse {
+    Ignore,
+    ErrCode(u16),
+    Addr(std::net::IpAddr),
+}
+
+fn parse_bound_dns_answer(buf: &[u8], expected_id: u16, qtype: u16) -> BoundDnsParse {
+    if buf.len() < 12 || u16::from_be_bytes([buf[0], buf[1]]) != expected_id {
+        return BoundDnsParse::Ignore;
+    }
+    let flags = u16::from_be_bytes([buf[2], buf[3]]);
+    // QR bit (0x8000) must be set for a DNS response.
+    if (flags & 0x8000) == 0 {
+        return BoundDnsParse::Ignore;
+    }
+    let rcode = flags & 0x0f;
+    if rcode != 0 {
+        return BoundDnsParse::ErrCode(rcode);
+    }
+    let qdcount = u16::from_be_bytes([buf[4], buf[5]]) as usize;
+    let ancount = u16::from_be_bytes([buf[6], buf[7]]) as usize;
+    let mut off = 12usize;
+    for _ in 0..qdcount {
+        let Some(next) = skip_bound_dns_name(buf, off) else { return BoundDnsParse::Ignore };
+        let Some(after) = next.checked_add(4) else { return BoundDnsParse::Ignore };
+        if after > buf.len() {
+            return BoundDnsParse::Ignore;
+        }
+        off = after;
+    }
+    for _ in 0..ancount {
+        let Some(next) = skip_bound_dns_name(buf, off) else { return BoundDnsParse::Ignore };
+        off = next;
+        if off + 10 > buf.len() {
+            return BoundDnsParse::Ignore;
+        }
+        let rtype = u16::from_be_bytes([buf[off], buf[off + 1]]);
+        let rdlen = u16::from_be_bytes([buf[off + 8], buf[off + 9]]) as usize;
+        off += 10;
+        if off + rdlen > buf.len() {
+            return BoundDnsParse::Ignore;
+        }
+        if rtype == qtype && qtype == 1 && rdlen == 4 {
+            return BoundDnsParse::Addr(std::net::IpAddr::V4(std::net::Ipv4Addr::new(buf[off], buf[off + 1], buf[off + 2], buf[off + 3])));
+        }
+        if rtype == qtype && qtype == 28 && rdlen == 16 {
+            let mut octets = [0u8; 16];
+            octets.copy_from_slice(&buf[off..off + 16]);
+            return BoundDnsParse::Addr(std::net::IpAddr::V6(std::net::Ipv6Addr::from(octets)));
+        }
+        off += rdlen;
+    }
+    BoundDnsParse::ErrCode(0)
+}
+
+impl reqwest::dns::Resolve for BoundDnsResolver {
+    fn resolve(&self, name: reqwest::dns::Name) -> reqwest::dns::Resolving {
+        let local_ip = self.local_ip;
+        let dns_ip = self.dns_ip;
+        let host = name.as_str().to_string();
+        Box::pin(async move {
+            let trimmed = host.trim_start_matches('[').trim_end_matches(']');
+            if let Ok(ip) = trimmed.parse::<std::net::IpAddr>() {
+                if ip.is_ipv4() != local_ip.is_ipv4() {
+                    return Err(Box::new(std::io::Error::new(
+                        std::io::ErrorKind::InvalidInput,
+                        format!("target IP literal ({ip}) does not match localAddr ({local_ip}) address family"),
+                    )) as Box<dyn std::error::Error + Send + Sync>);
+                }
+                return Ok(Box::new(std::iter::once(std::net::SocketAddr::new(ip, 0))) as reqwest::dns::Addrs);
+            }
+            let Some(dns_ip) = dns_ip else {
+                let addrs: Vec<std::net::SocketAddr> = tokio::net::lookup_host((trimmed, 0))
+                    .await?
+                    .filter(|sa| sa.ip().is_ipv4() == local_ip.is_ipv4())
+                    .collect();
+                if addrs.is_empty() {
+                    return Err(Box::new(std::io::Error::new(
+                        std::io::ErrorKind::AddrNotAvailable,
+                        format!("no address matching localAddr ({local_ip}) family for {trimmed}"),
+                    )) as Box<dyn std::error::Error + Send + Sync>);
+                }
+                return Ok(Box::new(addrs.into_iter()) as reqwest::dns::Addrs);
+            };
+            if local_ip.is_ipv4() != dns_ip.is_ipv4() {
+                return Err(Box::new(std::io::Error::new(
+                    std::io::ErrorKind::InvalidInput,
+                    "source_ip and dns_server address families do not match",
+                )) as Box<dyn std::error::Error + Send + Sync>);
+            }
+            let qtype: u16 = if local_ip.is_ipv6() { 28 } else { 1 };
+            let mut id_bytes = [0u8; 2];
+            getrandom::fill(&mut id_bytes).map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e.to_string()))?;
+            let id = u16::from_be_bytes(id_bytes);
+            let query = encode_bound_dns_query(id, trimmed, qtype)?;
+            let expected_src = std::net::SocketAddr::new(dns_ip, 53);
+            let sock = tokio::net::UdpSocket::bind(std::net::SocketAddr::new(local_ip, 0)).await?;
+            sock.send_to(&query, expected_src).await?;
+            let mut buf = [0u8; 1500];
+            let deadline = tokio::time::Instant::now() + std::time::Duration::from_millis(RESOLVE_WITHIN_MS);
+            loop {
+                let (n, src) = tokio::time::timeout_at(deadline, sock.recv_from(&mut buf))
+                    .await
+                    .map_err(|_| std::io::Error::new(std::io::ErrorKind::TimedOut, "bound DNS lookup timed out"))??;
+                if src != expected_src {
+                    continue;
+                }
+                match parse_bound_dns_answer(&buf[..n], id, qtype) {
+                    BoundDnsParse::Ignore => continue,
+                    BoundDnsParse::ErrCode(0) => {
+                        return Err(Box::new(std::io::Error::new(
+                            std::io::ErrorKind::Other,
+                            "bound DNS returned no matching record",
+                        )) as Box<dyn std::error::Error + Send + Sync>);
+                    }
+                    BoundDnsParse::ErrCode(rc) => {
+                        return Err(Box::new(std::io::Error::new(
+                            std::io::ErrorKind::Other,
+                            format!("bound DNS error rcode={rc}"),
+                        )) as Box<dyn std::error::Error + Send + Sync>);
+                    }
+                    BoundDnsParse::Addr(ip) => {
+                        return Ok(Box::new(std::iter::once(std::net::SocketAddr::new(ip, 0))) as reqwest::dns::Addrs);
+                    }
+                }
+            }
+        })
+    }
 }
 
 /// Every name resolved to a cloud entry (its host and port): the TCP goes there, while TLS (its server name, the
@@ -322,6 +537,37 @@ impl reqwest::dns::Resolve for EntryResolver {
             Ok(Box::new(addrs.into_iter()) as reqwest::dns::Addrs)
         })
     }
+}
+
+/// Most addresses `dns.resolve` answers, and how long it waits by default.
+const RESOLVE_ADDRS_MOST: usize = 32;
+const RESOLVE_WITHIN_MS: u64 = 5000;
+
+/// `dns.resolve`: the addresses `host` resolves to (an IP literal, bracketed or not, to itself without asking), each
+/// once, `RESOLVE_ADDRS_MOST` at most.
+async fn resolve_addrs(a: &Value) -> Result<Vec<String>, String> {
+    let host = a.get("host").and_then(Value::as_str).filter(|h| !h.is_empty() && h.len() <= 253).ok_or("dns.resolve needs a host")?;
+    let bare = host.strip_prefix('[').and_then(|h| h.strip_suffix(']')).unwrap_or(host);
+    if let Ok(ip) = bare.parse::<std::net::IpAddr>() {
+        return Ok(vec![ip.to_string()]);
+    }
+    let within = ms_of(a, "timeoutMs").unwrap_or(std::time::Duration::from_millis(RESOLVE_WITHIN_MS));
+    // timer: a deadline on the system resolver, which may never answer
+    let found = tokio::time::timeout(within, tokio::net::lookup_host((bare, 0)))
+        .await
+        .map_err(|_| format!("{bare} did not resolve within {} ms", within.as_millis()))?
+        .map_err(err)?;
+    let mut out: Vec<String> = Vec::new();
+    for addr in found {
+        let ip = addr.ip().to_string();
+        if !out.contains(&ip) && out.len() < RESOLVE_ADDRS_MOST {
+            out.push(ip);
+        }
+    }
+    if out.is_empty() {
+        return Err(format!("no address for {bare}"));
+    }
+    Ok(out)
 }
 
 /// A request's cloud entry (`{"entry": {"host", "port"}}`), where it says one.
@@ -354,10 +600,57 @@ fn port_of(a: &Value) -> Result<u16, String> {
     Ok(p as u16)
 }
 
-/// Per-address connect timeout when DNS resolves to multiple addresses (aligned with
-/// `station/src/main.ts` `setDefaultAutoSelectFamilyAttemptTimeout(2_000)`), preventing a single
-/// blackholed IPv6 address from consuming the entire connection budget before IPv4 is tried.
-const TCP_MULTI_ADDR_ATTEMPT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(2);
+/// Per-address connect deadline during multi-address RFC 8305 Happy Eyeballs concurrent racing:
+/// short enough to fail fast when all addresses are blackholed (vs OS ~75 s SYN timeout), yet
+/// generous enough (10 s) not to abort slow 2–5 s links once 250 ms staggered racing already
+/// prevents blackholed IPv6 from blocking IPv4.
+const TCP_HAPPY_EYEBALLS_ATTEMPT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// RFC 8305 Happy Eyeballs v2 connection attempt stagger delay.
+pub(crate) const HAPPY_EYEBALLS_DELAY: std::time::Duration = std::time::Duration::from_millis(250);
+
+/// RFC 8305 §5 minimum connection attempt delay (10 ms) to prevent SYN flooding on rapid failures.
+pub(crate) const HAPPY_EYEBALLS_MIN_DELAY: std::time::Duration = std::time::Duration::from_millis(10);
+
+/// RFC 8305 §4 address interleaving: alternate IPv6 and IPv4 starting with the family of the first DNS result.
+pub(crate) fn interleave_happy_eyeballs(addrs: Vec<std::net::SocketAddr>) -> Vec<std::net::SocketAddr> {
+    let Some(first) = addrs.first().copied() else {
+        return Vec::new();
+    };
+    let prefer_v6 = first.is_ipv6();
+    let mut primary = Vec::new();
+    let mut secondary = Vec::new();
+    for addr in addrs {
+        if addr.is_ipv6() == prefer_v6 {
+            primary.push(addr);
+        } else {
+            secondary.push(addr);
+        }
+    }
+    let mut out = Vec::with_capacity(primary.len() + secondary.len());
+    let mut p = primary.into_iter();
+    let mut s = secondary.into_iter();
+    loop {
+        match (p.next(), s.next()) {
+            (Some(a), Some(b)) => {
+                out.push(a);
+                out.push(b);
+            }
+            (Some(a), None) => {
+                out.push(a);
+                out.extend(p);
+                break;
+            }
+            (None, Some(b)) => {
+                out.push(b);
+                out.extend(s);
+                break;
+            }
+            (None, None) => break,
+        }
+    }
+    out
+}
 
 /// Dial a TCP connection to `(host, port)` with `SO_KEEPALIVE` (first probe after 30 s idle) and `TCP_NODELAY`.
 pub(crate) async fn tcp_connect_keepalive(host: &str, port: u16) -> Result<tokio::net::TcpStream, String> {
@@ -411,40 +704,132 @@ fn set_tcp_dscp(socket: &tokio::net::TcpSocket, dscp: u8, ipv4: bool) -> Result<
     }
 }
 
-/// Dial a TCP connection to `(host, port)` with `SO_KEEPALIVE`, `TCP_NODELAY`, and optional pre-connect DSCP mark.
+pub(crate) async fn dial_tcp_keepalive_dscp(
+    addr: std::net::SocketAddr,
+    dscp: Option<u8>,
+    attempt_timeout: Option<std::time::Duration>,
+) -> Result<tokio::net::TcpStream, String> {
+    let socket = if addr.is_ipv4() { tokio::net::TcpSocket::new_v4() } else { tokio::net::TcpSocket::new_v6() }.map_err(err)?;
+    if let Some(d) = dscp {
+        set_tcp_dscp(&socket, d, addr.is_ipv4())?;
+    }
+    socket.set_keepalive(true).map_err(err)?;
+    keep_idle(&socket);
+    let stream = match attempt_timeout {
+        Some(limit) => {
+            // timer: per-address connect deadline when racing multiple addresses, avoiding blackhole IPv6 exhaustion
+            tokio::time::timeout(limit, socket.connect(addr))
+                .await
+                .map_err(|_| format!("connect {addr} timed out within {} ms", limit.as_millis()))?
+                .map_err(err)?
+        }
+        None => socket.connect(addr).await.map_err(err)?,
+    };
+    stream.set_nodelay(true).map_err(err)?;
+    Ok(stream)
+}
+
+/// RFC 8305 Happy Eyeballs staggered concurrent racer: interleaves address families, launches attempts
+/// `stagger` apart (or after RFC 8305 §5 `HAPPY_EYEBALLS_MIN_DELAY` when an in-flight attempt fails fast),
+/// cancels all losers as soon as the first attempt succeeds, and returns the last error if all attempts fail.
+pub(crate) async fn race_happy_eyeballs<T, F, Fut>(
+    addrs: Vec<std::net::SocketAddr>,
+    stagger: std::time::Duration,
+    empty_err: &str,
+    mut dial: F,
+) -> Result<T, String>
+where
+    T: Send + 'static,
+    F: FnMut(std::net::SocketAddr) -> Fut,
+    Fut: std::future::Future<Output = Result<T, String>> + Send + 'static,
+{
+    let ordered = interleave_happy_eyeballs(addrs);
+    if ordered.is_empty() {
+        return Err(empty_err.to_string());
+    }
+    if ordered.len() == 1 {
+        return dial(ordered[0]).await;
+    }
+    let min_delay = HAPPY_EYEBALLS_MIN_DELAY.min(stagger);
+    let mut set = tokio::task::JoinSet::new();
+    let mut next_idx = 0usize;
+    let mut last_err: Option<String> = None;
+
+    set.spawn(dial(ordered[next_idx]));
+    next_idx += 1;
+    let mut last_started = tokio::time::Instant::now();
+    let mut next_launch_at = last_started + stagger;
+
+    while !set.is_empty() || next_idx < ordered.len() {
+        if next_idx < ordered.len() {
+            let now = tokio::time::Instant::now();
+            if now >= next_launch_at {
+                set.spawn(dial(ordered[next_idx]));
+                next_idx += 1;
+                last_started = now;
+                next_launch_at = last_started + stagger;
+                continue;
+            }
+            // timer: RFC 8305 Happy Eyeballs stagger (250 ms) or minimum attempt delay (10 ms) after fast failure
+            let delay = tokio::time::sleep_until(next_launch_at);
+            tokio::pin!(delay);
+            tokio::select! {
+                res = set.join_next(), if !set.is_empty() => {
+                    match res {
+                        Some(Ok(Ok(val))) => {
+                            drop(set);
+                            return Ok(val);
+                        }
+                        Some(Ok(Err(e))) => {
+                            last_err = Some(e);
+                            let min_at = last_started + min_delay;
+                            if min_at < next_launch_at {
+                                next_launch_at = min_at;
+                            }
+                        }
+                        Some(Err(join_err)) => {
+                            last_err = Some(join_err.to_string());
+                            let min_at = last_started + min_delay;
+                            if min_at < next_launch_at {
+                                next_launch_at = min_at;
+                            }
+                        }
+                        None => {}
+                    }
+                }
+                _ = &mut delay => {
+                    set.spawn(dial(ordered[next_idx]));
+                    next_idx += 1;
+                    last_started = tokio::time::Instant::now();
+                    next_launch_at = last_started + stagger;
+                }
+            }
+        } else {
+            match set.join_next().await {
+                Some(Ok(Ok(val))) => {
+                    drop(set);
+                    return Ok(val);
+                }
+                Some(Ok(Err(e))) => last_err = Some(e),
+                Some(Err(join_err)) => last_err = Some(join_err.to_string()),
+                None => break,
+            }
+        }
+    }
+    Err(last_err.unwrap_or_else(|| empty_err.to_string()))
+}
+
+/// Dial a TCP connection to `(host, port)` with `SO_KEEPALIVE`, `TCP_NODELAY`, optional pre-connect DSCP mark,
+/// and RFC 8305 Happy Eyeballs address-family interleaving + 250 ms staggered racing.
 pub(crate) async fn tcp_connect_keepalive_dscp(host: &str, port: u16, dscp: Option<u8>) -> Result<tokio::net::TcpStream, String> {
     let host = host.strip_prefix('[').and_then(|h| h.strip_suffix(']')).unwrap_or(host);
     let addrs: Vec<std::net::SocketAddr> = tokio::net::lookup_host((host, port)).await.map_err(err)?.collect();
-    let mut failed: Option<String> = None;
-    for (idx, addr) in addrs.iter().copied().enumerate() {
-        let socket = if addr.is_ipv4() { tokio::net::TcpSocket::new_v4() } else { tokio::net::TcpSocket::new_v6() }.map_err(err)?;
-        if let Some(d) = dscp {
-            set_tcp_dscp(&socket, d, addr.is_ipv4())?;
-        }
-        socket.set_keepalive(true).map_err(err)?;
-        keep_idle(&socket);
-        let is_last = idx + 1 == addrs.len();
-        let connected = if !is_last {
-            // timer: per-address connect deadline when multiple addresses exist, avoiding blackhole IPv6 exhaustion
-            match tokio::time::timeout(TCP_MULTI_ADDR_ATTEMPT_TIMEOUT, socket.connect(addr)).await {
-                Ok(res) => res.map_err(err),
-                Err(_) => Err(format!("connect {addr} timed out within {} ms", TCP_MULTI_ADDR_ATTEMPT_TIMEOUT.as_millis())),
-            }
-        } else {
-            socket.connect(addr).await.map_err(err)
-        };
-        match connected {
-            Ok(stream) => {
-                stream.set_nodelay(true).map_err(err)?;
-                return Ok(stream);
-            }
-            Err(e) => failed = Some(e),
-        }
-    }
-    Err(match failed {
-        Some(e) => e,
-        None => format!("{host} has no address"),
+    let timeout = (addrs.len() > 1).then_some(TCP_HAPPY_EYEBALLS_ATTEMPT_TIMEOUT);
+    let empty_err = format!("{host} has no address");
+    race_happy_eyeballs(addrs, HAPPY_EYEBALLS_DELAY, &empty_err, move |addr| {
+        dial_tcp_keepalive_dscp(addr, dscp, timeout)
     })
+    .await
 }
 
 fn http_error(error: reqwest::Error) -> String {
@@ -1082,8 +1467,16 @@ impl Inner {
         let follow = a.get("redirect").and_then(Value::as_str) == Some("follow");
         let proxy = a.get("proxy").and_then(Value::as_str).filter(|s| !s.is_empty());
         let ca_pem = a.get("caPem").and_then(Value::as_str).filter(|s| !s.is_empty());
+        let local_addr = match a.get("localAddr").and_then(Value::as_str).filter(|s| !s.is_empty()) {
+            Some(s) => Some(s.parse::<std::net::IpAddr>().map_err(|_| format!("invalid localAddr: {s}"))?),
+            None => None,
+        };
+        let dns_server = match a.get("dnsServer").and_then(Value::as_str).filter(|s| !s.is_empty()) {
+            Some(s) => Some(s.parse::<std::net::IpAddr>().map_err(|_| format!("invalid dnsServer: {s}"))?),
+            None => None,
+        };
         let entry = entry_of(a)?;
-        let client = if proxy.is_none() && ca_pem.is_none() {
+        let client = if proxy.is_none() && ca_pem.is_none() && local_addr.is_none() {
             match entry {
                 None if follow => self.http_follow.lock().unwrap().clone(),
                 None => self.http.lock().unwrap().clone(),
@@ -1100,9 +1493,21 @@ impl Inner {
                 }
             }
         } else {
-            custom_http_client(&self.tls, follow, proxy, ca_pem, entry)?
+            custom_http_client(&self.tls, follow, proxy, ca_pem, entry, local_addr, dns_server)?
         };
-        let mut builder = client.request(method, str_of(a, "url")?);
+        let url_str = str_of(a, "url")?;
+        if let Some(local_ip) = local_addr {
+            let parsed = reqwest::Url::parse(url_str).map_err(err)?;
+            if let Some(host) = parsed.host_str() {
+                let trimmed = host.trim_start_matches('[').trim_end_matches(']');
+                if let Ok(target_ip) = trimmed.parse::<std::net::IpAddr>() {
+                    if target_ip.is_ipv4() != local_ip.is_ipv4() {
+                        return Err(format!("target IP literal ({target_ip}) does not match localAddr ({local_ip}) address family"));
+                    }
+                }
+            }
+        }
+        let mut builder = client.request(method, url_str);
         for pair in a.get("headers").and_then(Value::as_array).into_iter().flatten() {
             if let (Some(k), Some(v)) = (pair.get(0).and_then(Value::as_str), pair.get(1).and_then(Value::as_str)) {
                 builder = builder.header(k, v);
@@ -1228,9 +1633,10 @@ impl Inner {
     }
 
     async fn ws_open(self: &Arc<Self>, a: &Value) -> Done {
+        let bounds = ws_bounds_of(a)?;
         self.ws_open_with_bounds(
             a,
-            DEFAULT_WS_BOUNDS,
+            bounds,
             #[cfg(test)]
             None,
         )
@@ -1339,7 +1745,15 @@ impl Inner {
     where
         S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
     {
-        let incoming_bounds = if duplex { DUPLEX_WS_INCOMING } else { bounds };
+        // A duplex socket's receive side holds at least `DUPLEX_WS_INCOMING`, more where its caller asked for more.
+        let incoming_bounds = if duplex {
+            WsBounds {
+                max_frames: bounds.max_frames.max(DUPLEX_WS_INCOMING.max_frames),
+                max_bytes: bounds.max_bytes.max(DUPLEX_WS_INCOMING.max_bytes),
+            }
+        } else {
+            bounds
+        };
         let (incoming_tx, incoming) = tokio::sync::mpsc::channel::<Result<WsFrame, String>>(incoming_bounds.max_frames.max(1));
         let (outgoing, mut outgoing_rx) = tokio::sync::mpsc::channel::<WsWrite>(bounds.max_frames.max(1));
         let incoming_bytes = Arc::new(AtomicUsize::new(0));
@@ -1643,6 +2057,10 @@ impl Inner {
                 })
             }
             "ws.open" => self.ws_open(a).await,
+            // A name's addresses (`{host, timeoutMs?}` → `{addrs}`), each once, in the system resolver's order: a
+            // caller that must judge where it connects checks them and then connects to one (`fetch`'s and `ws.open`'s
+            // `entry`), so nothing resolves the name again in between.
+            "dns.resolve" => Ok(Answer::json(json!({ "addrs": resolve_addrs(a).await? }))),
             "ws.next" => {
                 let Handle::Ws { incoming, incoming_bytes, incoming_space, close, .. } = self.handle(id_of(a)?)? else { return Err("not a socket".into()) };
                 if close.is_closed() {
@@ -1780,18 +2198,24 @@ impl Inner {
                 Ok(Answer::json(json!({ "id": id })))
             }
             // The phone's own adb (adb.rs): paired once, its session held, a station's session on it read and written as a
-            // socket is.
+            // socket is. Only a phone has an adbd of its own to lend: elsewhere in the apps adb.rs and libadb are not built.
+            #[cfg(not(any(target_os = "android", feature = "station")))]
+            "adb.pair" | "adb.hold" | "adb.state" | "adb.open" => Err("adb is only supported on Android".to_string()),
+            #[cfg(any(target_os = "android", feature = "station"))]
             "adb.pair" => {
                 let port = a.get("port").and_then(Value::as_u64).ok_or("missing port")? as u16;
                 self.adb.pair(port, str_of(a, "code")?).await?;
                 Ok(Answer::json(json!({})))
             }
+            #[cfg(any(target_os = "android", feature = "station"))]
             "adb.hold" => {
                 let port = a.get("port").and_then(Value::as_u64).ok_or("missing port")? as u16;
                 self.adb.hold(port).await?;
                 Ok(Answer::json(json!({})))
             }
+            #[cfg(any(target_os = "android", feature = "station"))]
             "adb.state" => Ok(Answer::json(json!({ "port": self.adb.state().await }))),
+            #[cfg(any(target_os = "android", feature = "station"))]
             "adb.open" => {
                 let (read, write) = tokio::io::split(self.adb.open().await?);
                 let id = self.keep(Handle::tcp(read, write));
@@ -1824,7 +2248,7 @@ impl Inner {
                 #[cfg(unix)]
                 {
                     let path = str_of(a, "path")?;
-                    let mode = crate::fs_ops::optional_mode(a)?;
+                    let mode = crate::storage::optional_mode(a)?;
                     let listener = listen_unix(path, UNIX_LISTEN_BACKLOG, mode)?;
                     Ok(Answer::json(json!({ "id": self.keep(Handle::Listener { listener: Arc::new(Listener::Unix(listener)), close: SocketClose::new() }) })))
                 }
@@ -1999,6 +2423,20 @@ impl Inner {
 
 #[cfg(test)]
 mod tests {
+
+    #[tokio::test]
+    async fn dns_resolve_answers_literals_as_they_are_and_names_once_each() {
+        assert_eq!(super::resolve_addrs(&serde_json::json!({ "host": "127.0.0.1" })).await.unwrap(), vec!["127.0.0.1"]);
+        assert_eq!(super::resolve_addrs(&serde_json::json!({ "host": "[::1]" })).await.unwrap(), vec!["::1"]);
+        assert_eq!(super::resolve_addrs(&serde_json::json!({ "host": "2001:db8::5" })).await.unwrap(), vec!["2001:db8::5"]);
+        let local = super::resolve_addrs(&serde_json::json!({ "host": "localhost" })).await.unwrap();
+        assert!(!local.is_empty() && local.iter().all(|ip| ip.parse::<std::net::IpAddr>().unwrap().is_loopback()), "{local:?}");
+        let mut seen = local.clone();
+        seen.dedup();
+        assert_eq!(seen.len(), local.len(), "each address once");
+        assert!(super::resolve_addrs(&serde_json::json!({ "host": "" })).await.is_err());
+        assert!(super::resolve_addrs(&serde_json::json!({})).await.is_err());
+    }
     use super::*;
 
     /// A told connection whose other side is gone before its shutdown (ENOTCONN on macOS) told it; any other failure
@@ -2253,7 +2691,7 @@ not-valid-base64!!!
         assert_eq!(roots.len(), base_len + 1);
 
         let default_tls = tls::tls_config();
-        assert!(custom_http_client(&default_tls, false, Some("http://user:pass@127.0.0.1:8080"), Some(TEST_CA_PEM), None).is_ok());
-        assert!(custom_http_client(&default_tls, true, None, Some(TEST_CA_PEM), None).is_ok());
+        assert!(custom_http_client(&default_tls, false, Some("http://user:pass@127.0.0.1:8080"), Some(TEST_CA_PEM), None, None, None).is_ok());
+        assert!(custom_http_client(&default_tls, true, None, Some(TEST_CA_PEM), None, None, None).is_ok());
     }
 }

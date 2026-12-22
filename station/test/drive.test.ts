@@ -1,16 +1,18 @@
 // The station's drive (src/drive/drive.ts, api/routes/drive.ts): the roots it names, a path staying in its root (`..`,
 // links out, the station's own data), listings, parts of files read and written, and who may change what.
 import assert from "node:assert/strict";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
+import { createRequire, syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
-import { Drive, DriveError } from "../src/drive/drive.ts";
+import { Drive, DriveError, MOST_ROOTS, sessionWorkspaceDepth, stationDrive } from "../src/drive/drive.ts";
 import { routes } from "../src/api/routes/drive.ts";
 import { ConfigFile } from "../src/ops/config.ts";
 import type { Request } from "../src/api/request.ts";
 import { checkConfig } from "../src/accounts/check.ts";
 import { platform } from "../src/platform/index.ts";
+import { unixPaths, windowsPaths } from "../src/platform/paths.ts";
 import { randomBytes } from "node:crypto";
 import { crc32, deflateRawSync, inflateRawSync } from "node:zlib";
 import { direct } from "../src/drive/fs.ts";
@@ -132,6 +134,8 @@ test("mkdir, rename, remove: within the root, nothing replaced, the root itself 
   assert.equal(existsSync(join(root, "Season 2", "notes.md")), true);
   assert.equal(await code(drive.rename(root, "Season 2/notes.md", "Season 1/E2.mp4")), "exists");
   assert.equal(await code(drive.rename(root, "Season 2", "Season 2/extras/in")), "invalid_request");
+  assert.deepEqual(await drive.rename(root, "Season 2", "Season 2/extras/in").catch((e: DriveError) => e.errorCode), { key: "station.refused.drive.intoItself" });
+  assert.equal(await drive.rename(root, "Season 2", "Season 1/E2.mp4").catch((e: DriveError) => e.errorCode), undefined, "a name taken is `exists`, not intoItself");
   assert.equal(await code(drive.rename(root, "Season 2", "../away")), "path_escape");
   await drive.remove(root, "Season 2");
   assert.equal(existsSync(join(root, "Season 2")), false);
@@ -237,6 +241,19 @@ test("routes: folders pinned by any member who may write, kept in config.json; r
   assert.equal((await ask(table, request("PUT", "/drive/roots", {}, { roots: [data] }, "admin"))).json.code, "protected");
   assert.equal((await ask(table, request("PUT", "/drive/roots", {}, { roots: [join(base, "none")] }, "admin"))).json.code, "not_found");
   assert.equal((await ask(table, request("PUT", "/drive/roots", {}, { roots: ["relative"] }, "admin"))).json.code, "invalid_request");
+  // The words are the station's own as before; the code of what was refused comes right after them, then `code`.
+  const relative = await ask(table, request("PUT", "/drive/roots", {}, { roots: ["relative"] }, "admin"));
+  assert.equal(relative.status, 400);
+  assert.deepEqual(Object.keys(relative.json), ["error", "errorCode", "code"]);
+  assert.deepEqual(relative.json.errorCode, { key: "station.refused.drive.rootNotAbsolute", args: { path: "relative" } });
+  const many = await ask(table, request("PUT", "/drive/roots", {}, { roots: Array.from({ length: MOST_ROOTS + 1 }, (_, i) => join(base, `r${i}`)) }, "admin"));
+  assert.equal(many.status, 400);
+  assert.deepEqual(many.json.errorCode, { key: "station.refused.drive.tooManyRoots", args: { limit: MOST_ROOTS } });
+  assert.deepEqual(Object.keys(many.json), ["error", "errorCode", "code"]);
+  const odd = await ask(table, request("PUT", "/drive/roots", {}, { roots: [1] }, "admin"));
+  assert.deepEqual([odd.status, odd.json.code, "errorCode" in odd.json], [400, "invalid_request", false], "a list that is not paths says no code");
+  const none = await ask(table, request("PUT", "/drive/roots", {}, { roots: [join(base, "none")] }, "admin"));
+  assert.equal("errorCode" in none.json, false);
   const set = await ask(table, request("PUT", "/drive/roots", {}, { roots: [root, root] }, "owner"));
   assert.equal(set.status, 200);
   assert.deepEqual(set.json.roots, [{ path: root, name: "root", state: "ok" }]);
@@ -309,7 +326,7 @@ test("stage: a file copied among the uploads for a message to send; not a folder
   assert.equal((await ask(table, request("POST", "/drive/stage", {}, { root, path: "notes.md" }, "viewer"))).status, 403);
   assert.equal((await ask(table, request("POST", "/drive/stage", {}, { root: base, path: "outside.txt" }))).json.name, "outside.txt");
   // Staged media files carry dimensions (and video duration/frames) so messages never jump from 240x160 on send.
-  const { film, jpeg } = await import("../../client/core-ts/test/media-bytes.ts");
+  const { film, jpeg } = await import("./media-bytes.ts");
   const mp4 = film(720, 1652, { at: "end", ms: 11_500, frames: 345 });
   const jpg = jpeg(1140, 2616);
   writeFileSync(join(root, "clip.mp4"), mp4);
@@ -507,14 +524,34 @@ test("zipFolder: the station's thread waits on no file, and nothing is deflated 
   writeFileSync(join(dir, "a.txt"), "hello ".repeat(100_000));
   writeFileSync(join(dir, "sub", "b.bin"), randomBytes(ZIP_CHUNK + 1));
   writeFileSync(join(dir, "sub", "c"), "");
+  const zlib = createRequire(import.meta.url)("node:zlib") as Record<string, unknown>;
+  const originals = new Map<string, unknown>();
+  const zlibSync: string[] = [];
   const timed = timeFiles();
   try {
+    for (const [name, original] of Object.entries(zlib)) {
+      if (!name.endsWith("Sync") || typeof original !== "function") continue;
+      originals.set(name, original);
+      zlib[name] = function (this: unknown, ...args: unknown[]) {
+        zlibSync.push(name);
+        return Reflect.apply(original, this, args);
+      };
+    }
+    syncBuiltinESMExports();
+    // Check that the named ESM import sees the wrapped function.
+    deflateRawSync("probe");
+    assert.deepEqual(zlibSync, ["deflateRawSync"]);
+    zlibSync.length = 0;
+    timed.take();
+
     await zipFolder(dir, join(base, "f.zip"), 1 << 30, noSkip);
     assert.equal(timed.take().calls, 0);
+    assert.deepEqual(zlibSync, []);
   } finally {
+    for (const [name, original] of originals) zlib[name] = original;
+    syncBuiltinESMExports();
     timed.stop();
   }
-  assert.ok(!readFileSync(new URL("../src/drive/zip.ts", import.meta.url), "utf8").includes("Sync("));
 });
 
 test("concurrent upload(replace=false) and rename to same target never overwrite winner", async () => {
@@ -554,4 +591,226 @@ test("concurrent upload(replace=false) and rename to same target never overwrite
     assert.equal(existsSync(join(root, "src-b.txt")), false);
     assert.equal(readFileSync(join(root, "src-a.txt"), "utf8"), "ALPHA");
   }
+});
+
+/// A home holding a station's data directory with a chat's working folder in it (`<data>/sessions/chat/c-1/workspace`)
+/// beside what is the station's own around it, and links out of the working folder into the rest of the data.
+function station(dataVia?: (data: string, base: string) => string) {
+  const base = realpathSync(mkdtempSync(join(tmpdir(), "drive-ws-")));
+  const home = join(base, "home");
+  const data = join(home, ".stillfail");
+  const configPath = join(data, "config.json");
+  const profileHome = join(data, "homes", "p1");
+  const session = join(data, "sessions", "chat", "c-1");
+  const ws = join(session, "workspace");
+  for (const d of [profileHome, join(data, "agent", "skills"), join(ws, "sub"), join(session, "tmp")]) mkdirSync(d, { recursive: true });
+  writeFileSync(configPath, "{}");
+  writeFileSync(join(profileHome, ".credentials.json"), "secret");
+  writeFileSync(join(data, "agent", "skills", "SKILL.md"), "skill");
+  writeFileSync(join(session, "archive.lock"), "lock");
+  writeFileSync(join(session, "workspace.tar.zst"), "tar");
+  writeFileSync(join(session, "workspace-locks.json"), "{}");
+  writeFileSync(join(ws, "a.txt"), "hi");
+  writeFileSync(join(ws, "sub", "b.txt"), "bee");
+  symlinkSync(configPath, join(ws, "cfg-link"));
+  symlinkSync(join(session, "archive.lock"), join(ws, "lock-link"));
+  symlinkSync(join(data, "agent"), join(ws, "agent-link"));
+  const config = { drive: { roots: [home] } } as any;
+  const named = dataVia ? dataVia(data, base) : data;
+  const drive = new Drive({ config: () => config, data: named, protect: () => [configPath, profileHome], home: base });
+  return { base, home, data, named, configPath, profileHome, session, ws, drive };
+}
+
+const WS_REL = ".stillfail/sessions/chat/c-1/workspace";
+
+test("sessionWorkspaceDepth: only <data>/sessions/<connect>/<session>/workspace and what is in it", () => {
+  const d = "/d";
+  const depth = (p: string) => sessionWorkspaceDepth(p, d, unixPaths);
+  assert.equal(depth("/d/sessions/chat/c-1/workspace"), 4);
+  assert.equal(depth("/d/sessions/chat/c-1/workspace/a"), 5);
+  assert.equal(depth("/d/sessions/chat/c-1/workspace/a/b"), 6);
+  for (const p of ["/d", "/d/sessions", "/d/sessions/chat", "/d/sessions/chat/c-1", "/d/sessions/chat/c-1/tmp", "/d/sessions/chat/c-1/archive.lock", "/d/sessions/chat/c-1/workspace.tar.zst", "/d/sessions/chat/c-1/workspace-locks.json", "/d/Sessions/chat/c-1/workspace", "/d/sessions/chat/c-1/Workspace", "/d/sessions/chat/c-1/workspace/../../x", "/d/sessions/chat/./workspace", "/e/sessions/chat/c-1/workspace", "/dd/sessions/chat/c-1/workspace", "/d/homes/chat/c-1/workspace"]) {
+    assert.equal(depth(p), -1, p);
+  }
+  // Windows: case aside, either separator.
+  const win = (p: string) => sessionWorkspaceDepth(p, "C:\\Users\\a\\.stillfail", windowsPaths);
+  assert.equal(win("c:\\users\\A\\.stillfail\\Sessions\\chat\\c-1\\WORKSPACE"), 4);
+  assert.equal(win("C:\\Users\\a\\.stillfail\\sessions\\chat\\c-1\\workspace\\x"), 5);
+  assert.equal(win("C:\\Users\\a\\.stillfail\\sessions\\chat\\c-1"), -1);
+  assert.equal(win("C:\\Users\\a\\.stillfail\\sessions\\chat\\c-1\\archive.lock"), -1);
+  assert.equal(win("C:/Users/a/.stillfail/sessions\\chat/c-1\\workspace/x"), 5, "either separator");
+  // A `.` or `..` part is refused as it is, never worked out (Windows' relative path would).
+  assert.equal(sessionWorkspaceDepth("C:\\d\\sessions\\chat\\c-1\\workspace\\..\\workspace", "C:\\d", windowsPaths), -1);
+  assert.equal(sessionWorkspaceDepth("C:\\d\\sessions\\chat\\c-1\\.\\workspace", "C:\\d", windowsPaths), -1);
+  assert.equal(win("C:\\Users\\a\\.stillfail\\sessions\\chat\\c-1\\workspace.tar.zst"), -1);
+  // The data directory named with a separator at its end.
+  assert.equal(sessionWorkspaceDepth("C:\\Users\\a\\.stillfail\\sessions\\chat\\c-1\\workspace", "C:\\Users\\a\\.stillfail\\", windowsPaths), 4);
+  assert.equal(sessionWorkspaceDepth("/d/sessions/chat/c-1/workspace", "/d/", unixPaths), 4);
+  // On Unix a `\` is part of a name: `chat\c-1` is one part, not two.
+  assert.equal(depth("/d/sessions/chat\\c-1/workspace"), -1);
+  assert.equal(depth("/d/sessions/chat\\c-1/workspace/x"), -1);
+  assert.equal(depth("/d/sessions/chat/c-1/workspace\\x"), -1, "a name beside the working folder");
+  assert.equal(depth("/d/sessions/chat/c-1/workspace/a\\b"), 5);
+});
+
+for (const [name, via] of [["named as it is", undefined], ["named through a link", (data: string, base: string) => (symlinkSync(data, join(base, "data-link")), join(base, "data-link"))]] as const) {
+  test(`a chat's working folder in the data directory: reached by who reaches every folder, from it or from above (data ${name})`, async () => {
+    const { base, home, named, ws, drive } = station(via);
+    const wsNamed = join(named, "sessions", "chat", "c-1", "workspace");
+    for (const [root, at] of [[ws, ""], [wsNamed, ""], [home, WS_REL]] as const) {
+      const p = (rel: string) => (at === "" ? rel : rel === "" ? at : `${at}/${rel}`);
+      const listed = await drive.list(root, p(""), true);
+      // The links out of it into the rest of the data are left out.
+      assert.deepEqual(listed.entries.map((e) => e.name), ["sub", "a.txt"], root);
+      assert.equal((await drive.stat(root, p("a.txt"), true)).size, 2);
+      assert.equal((await drive.read(root, p("a.txt"), 0, 10, true)).bytes.toString(), "hi");
+      assert.equal((await drive.stat(root, p(""), true)).dir, true);
+      assert.equal((await drive.upload(root, p("up.txt"), "u1", 0, 3, Buffer.from("new"), false, true)).have, 3);
+      assert.equal(readFileSync(join(ws, "up.txt"), "utf8"), "new");
+      assert.equal((await drive.mkdir(root, p("made"), true)).dir, true);
+      assert.equal((await drive.rename(root, p("up.txt"), p("made/moved.txt"), true)).name, "moved.txt");
+      assert.equal(readFileSync(join(ws, "made", "moved.txt"), "utf8"), "new");
+      await drive.remove(root, p("made"), true, true);
+      assert.equal(existsSync(join(ws, "made")), false);
+      const zip = await drive.zip(root, p(""), 1 << 20, true);
+      const zipped = readFileSync(join(zip.root, zip.path)).toString("latin1");
+      assert.equal(zipped.includes("a.txt") && zipped.includes("sub/b.txt"), true);
+      // Links into the station's own data are not followed into the zip.
+      assert.equal(zipped.includes("cfg-link") || zipped.includes("lock-link") || zipped.includes("SKILL.md"), false);
+      const uploads = mkdtempSync(join(base, "uploads-"));
+      const staged = await drive.stage(root, p("a.txt"), (n) => ({ safe: n, path: join(uploads, n) }), 1 << 20, true);
+      assert.equal(readFileSync(staged.path, "utf8"), "hi");
+      const stagedZip = await drive.stage(root, p("sub"), (n) => ({ safe: n, path: join(uploads, n) }), 1 << 20, true, true);
+      assert.equal(stagedZip.name, "sub.zip");
+      assert.equal(await drive.folderToWatch(root, p("sub"), true), join(ws, "sub"));
+      // Links out of it into the station's own data: refused every way.
+      for (const link of ["cfg-link", "lock-link"]) {
+        assert.equal(await code(drive.read(root, p(link), 0, 10, true)), "protected", link);
+        assert.equal(await code(drive.stat(root, p(link), true)), "protected", link);
+        assert.equal(await code(drive.upload(root, p(link), "u2", 0, 1, Buffer.from("x"), true, true)), "protected", link);
+        assert.equal(await code(drive.mkdir(root, p(link), true)), "protected", link);
+      }
+      assert.equal(await code(drive.list(root, p("agent-link"), true)), "protected");
+      assert.equal(await code(drive.mkdir(root, p("agent-link/new"), true)), "protected");
+      assert.equal(await code(drive.read(root, p("agent-link/skills/SKILL.md"), 0, 10, true)), "protected");
+      assert.equal(await code(drive.rename(root, p("a.txt"), p("agent-link/a.txt"), true)), "protected");
+      assert.equal(existsSync(join(ws, "a.txt")), true);
+    }
+  });
+}
+
+test("around a chat's working folder the station's data stays its own: the session's folder, its archive and locks, config, profiles, agent", async () => {
+  const { home, data, ws, drive } = station();
+  for (const rel of [".stillfail", ".stillfail/config.json", ".stillfail/sessions", ".stillfail/sessions/chat", ".stillfail/sessions/chat/c-1", ".stillfail/sessions/chat/c-1/archive.lock", ".stillfail/sessions/chat/c-1/workspace.tar.zst", ".stillfail/sessions/chat/c-1/workspace-locks.json", ".stillfail/sessions/chat/c-1/tmp", ".stillfail/homes/p1", ".stillfail/homes/p1/.credentials.json", ".stillfail/agent/skills", ".stillfail/agent/skills/SKILL.md"]) {
+    assert.equal(await code(drive.stat(home, rel, true)), "protected", rel);
+  }
+  assert.equal(await code(drive.list(data, "", true)), "protected");
+  assert.equal(await code(drive.read(data, "config.json", 0, 10, true)), "protected");
+  assert.equal(await code(drive.mkdir(home, ".stillfail/sessions/chat/c-2", true)), "protected");
+  assert.equal(await code(drive.upload(home, ".stillfail/sessions/chat/c-1/archive.lock", "u3", 0, 1, Buffer.from("x"), true, true)), "protected");
+  assert.equal((await drive.list(home, "", true)).entries.some((e) => e.name === ".stillfail"), false);
+  // The working folder itself is neither removed nor renamed, from above it or as a root; nor is what holds it.
+  assert.equal(await code(drive.remove(home, WS_REL, true, true)), "protected");
+  assert.equal(await code(drive.remove(home, WS_REL, true)), "protected");
+  assert.equal(await code(drive.rename(home, WS_REL, `${WS_REL}2`, true)), "protected");
+  assert.equal(await code(drive.rename(home, `${WS_REL}/sub`, WS_REL, true)), "protected");
+  assert.equal(await code(drive.remove(ws, "", true, true)), "invalid_request");
+  assert.equal(await code(drive.remove(dirname(home), "home", true, true)), "protected");
+  assert.equal(await code(drive.rename(dirname(home), "home", "home2", true)), "protected");
+  assert.equal(existsSync(join(ws, "a.txt")), true);
+});
+
+test("a chat's working folder is not reached by a read-only member, nor pinned, nor offered by the folder picker", async () => {
+  const { home, data, session, ws, drive } = station();
+  assert.equal(await code(drive.list(home, WS_REL, false)), "protected");
+  assert.equal(await code(drive.read(home, `${WS_REL}/a.txt`, 0, 10, false)), "protected");
+  assert.equal(await code(drive.stat(home, WS_REL, false)), "protected");
+  assert.equal((await drive.list(home, "", false)).entries.some((e) => e.name === ".stillfail"), false);
+  // Asked as a root of its own it is no pinned one.
+  assert.equal(await code(drive.list(ws, "", false)), "not_a_root");
+  for (const p of [ws, data, session, join(ws, "sub")]) assert.equal(await code(drive.checkRoot(p)), "protected", p);
+  const picked = await drive.folders(session, home);
+  assert.deepEqual(picked.entries.map((e) => e.name), []);
+  const above = await drive.folders(join(data, "sessions", "chat"), home);
+  assert.deepEqual(above.entries.map((e) => e.name), []);
+});
+
+test("routes: a chat's working folder opened by a member who may write, refused a viewer, never pinned", async () => {
+  const { home, data, ws, drive } = station();
+  const config = new ConfigFile(mkdtempSync(join(tmpdir(), "drive-config-")));
+  const scoped = new Drive({ config: () => config.raw(), data, protect: () => [join(data, "config.json"), join(data, "homes", "p1")] });
+  const table = routes({ drive: scoped, config, home });
+  assert.deepEqual((await ask(table, request("GET", "/drive/list", { root: ws, path: "" }))).json.entries.map((e: any) => e.name), ["sub", "a.txt"]);
+  assert.deepEqual((await ask(table, request("GET", "/drive/list", { root: home, path: WS_REL }))).json.entries.map((e: any) => e.name), ["sub", "a.txt"]);
+  config.update((raw) => (raw.drive = { roots: [home] }));
+  assert.equal((await ask(table, request("GET", "/drive/list", { root: home, path: WS_REL }, null, "viewer"))).json.code, "protected");
+  assert.equal((await ask(table, request("PUT", "/drive/roots", {}, { roots: [ws] }))).json.code, "protected");
+  assert.equal((await ask(table, request("PUT", "/drive/roots", {}, { roots: [data] }))).json.code, "protected");
+  void drive;
+});
+
+test("routes: a member of a workspace the station joined never reaches the home workspace's chats' working folders", async () => {
+  const { home, data, ws } = station();
+  const config = new ConfigFile(mkdtempSync(join(tmpdir(), "drive-config-")));
+  const drive = new Drive({ config: () => config.raw(), data, protect: () => [join(data, "config.json")] });
+  const table = routes({ drive, config, home });
+  const theirs = (r: Request, role = "member") => ({ ...r, viewer: { ...r.viewer, role, workspace: "w2", home: false } });
+  // Theirs reaches the machine as the home workspace's members do, but not the station's data.
+  assert.equal((await ask(table, theirs(request("GET", "/drive/list", { root: home, path: "" })))).status, 200);
+  assert.equal((await ask(table, theirs(request("GET", "/drive/list", { root: ws, path: "" })))).json.code, "protected");
+  assert.equal((await ask(table, theirs(request("GET", "/drive/list", { root: home, path: WS_REL })))).json.code, "protected");
+  assert.equal((await ask(table, theirs(request("GET", "/drive/read", { root: ws, path: "a.txt" })))).json.code, "protected");
+  assert.equal((await ask(table, theirs(request("GET", "/drive/list", { root: home, path: "" })))).json.entries.some((e: any) => e.name === ".stillfail"), false);
+  // The home workspace's member does.
+  assert.deepEqual((await ask(table, request("GET", "/drive/list", { root: ws, path: "" }))).json.entries.map((e: any) => e.name), ["sub", "a.txt"]);
+});
+
+test("what the data directory holds is never removed or renamed through a link to it from outside", async () => {
+  const { base, data, session, ws, drive } = station();
+  const outside = join(base, "outside");
+  const ext = join(base, "ext");
+  mkdirSync(outside);
+  mkdirSync(ext);
+  writeFileSync(join(ext, "e.txt"), "ext");
+  writeFileSync(join(outside, "f.txt"), "f");
+  symlinkSync(data, join(outside, "jump"));
+  symlinkSync(session, join(outside, "jump-session"));
+  symlinkSync(ext, join(data, "some-link"));
+  symlinkSync(ext, join(session, "lnk"));
+  for (const rel of ["jump/some-link", "jump-session/lnk", "jump/sessions/chat/c-1/lnk", "jump-session/workspace"]) {
+    assert.equal(await code(drive.remove(outside, rel, true, true)), "protected", rel);
+    assert.equal(await code(drive.remove(outside, rel, true)), "protected", rel);
+    assert.equal(await code(drive.rename(outside, rel, "moved", true)), "protected", rel);
+  }
+  for (const rel of ["jump/new-link", "jump-session/new", "jump-session/lnk"]) assert.equal(await code(drive.rename(outside, "f.txt", rel, true)), "protected", rel);
+  assert.equal(lstatSync(join(data, "some-link")).isSymbolicLink() && lstatSync(join(session, "lnk")).isSymbolicLink(), true);
+  assert.equal(readFileSync(join(ext, "e.txt"), "utf8") + readFileSync(join(outside, "f.txt"), "utf8") + readFileSync(join(ws, "a.txt"), "utf8"), "extfhi");
+  // Into the working folder through such a link, what is in it goes as from anywhere else.
+  writeFileSync(join(ws, "gone.txt"), "g");
+  await drive.remove(outside, "jump-session/workspace/gone.txt", true, true);
+  assert.equal(existsSync(join(ws, "gone.txt")), false);
+  assert.equal((await drive.rename(outside, "jump-session/workspace/sub", "jump-session/workspace/sub2", true)).name, "sub2");
+});
+
+test("a chat's working folder is watched for who reaches every folder, never for a read-only member or a joined workspace's", async () => {
+  const { home, ws, drive } = station();
+  assert.equal(await drive.folderToWatch(home, `${WS_REL}/sub`, true), join(ws, "sub"));
+  assert.equal(await drive.folderToWatch(ws, "", true), ws);
+  assert.equal(await code(drive.folderToWatch(home, WS_REL, false)), "protected");
+  assert.equal(await code(drive.scoped("w2").folderToWatch(home, WS_REL, true)), "protected");
+  assert.equal(await code(drive.scoped("w2").folderToWatch(ws, "", true)), "protected");
+  assert.equal(await code(drive.folderToWatch(home, ".stillfail/sessions/chat/c-1", true)), "protected");
+});
+
+test("stationDrive: the data directory reached only in the chats' working folders, its config and profiles never", async (t) => {
+  if (process.env.STILLFAIL_CONFIG) return t.skip("STILLFAIL_CONFIG names another config file");
+  const { home, data, configPath, profileHome, ws } = station();
+  writeFileSync(configPath, JSON.stringify({ drive: { roots: [home] } }));
+  const drive = stationDrive(new ConfigFile(data), () => [profileHome], null);
+  assert.equal((await drive.read(home, `${WS_REL}/a.txt`, 0, 10, true)).bytes.toString(), "hi");
+  assert.equal((await drive.read(ws, "a.txt", 0, 10, true)).bytes.toString(), "hi");
+  assert.equal(await code(drive.read(home, ".stillfail/config.json", 0, 10, true)), "protected");
+  assert.equal(await code(drive.stat(home, ".stillfail/homes/p1", true)), "protected");
+  assert.equal(await code(drive.stat(home, ".stillfail/sessions/chat/c-1", true)), "protected");
+  assert.equal(await code(drive.read(home, `${WS_REL}/a.txt`, 0, 10, false)), "protected");
 });

@@ -1,0 +1,27 @@
+// Real SQLite is linked by the host. Standalone sql_db tests run without the shell library.
+import "host_shim"
+import "sql_db"
+
+test "each_row_while stops before the next step and releases the statement on success and error" (w : World) {
+  host_shim::set_world(w)
+  let db = match sql_db::Db::create_isolated(":memory:") {
+    Ok(d) => d
+    Err(e) => panic(e.message)
+  }
+  db.set_kept_most(1)
+  let sql = "SELECT 1 UNION ALL SELECT 2 UNION ALL SELECT abs(-9223372036854775808)"
+  let seen : Array[Int64] = []
+  for i in 0..<2 {
+    let result = db.each_row_while(sql, [], fn(cur : sql_db::RowCursor) -> Bool {
+      ds_must(db.first("SELECT 42", []).is_ok(), "nested read")
+      seen.push(cur.opt_i64(0).unwrap_or(0L))
+      seen.length() < i + 1
+    })
+    ds_must(result.is_ok(), "early stop")
+  }
+  ds_must(seen == [1L, 1L], "reset to first row")
+  ds_must(db.each_row_while(sql, [], fn(_ : sql_db::RowCursor) -> Bool { true }).is_err(), "step error")
+  ds_must(db.each_row_while(sql, [], fn(_ : sql_db::RowCursor) -> Bool { false }).is_ok(), "reusable after error")
+  ds_must(db.each_row_while("SELECT FROM", [], fn(_ : sql_db::RowCursor) -> Bool { true }).is_err(), "prepare error")
+  db.close()
+}

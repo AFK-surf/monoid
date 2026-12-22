@@ -7,6 +7,9 @@ import { tr, stationLang } from "../ops/i18n.ts";
 
 export type Json = any;
 
+/// A multi-session connect's session for one thread.
+export const sessionKey = (connect: string, channel: string, threadTs: string) => `${connect}:${channel}:${threadTs}`;
+
 /// `replyTo`: a message of the conversation the post answers under, in its thread (Feishu: the agent's `reply_to`);
 /// a surface that has no such threads posts where the conversation is.
 export type ThreadRef = { channel: string; threadTs: string; replyTo?: string };
@@ -96,7 +99,22 @@ export type ChatEvent =
   | { type: "stop"; channel: string; threadTs: string; ts: string; localAt?: number | null }
   /// A login card's field answered (Slack): what its page gave (a code), for the login the card at `ts` is of. Never a
   /// message of the thread: the code goes to the login's command alone. Throws what refused it, said to that person.
-  | { type: "loginCode"; channel: string; threadTs: string; ts: string; user: string; code: string };
+  | { type: "loginCode"; channel: string; threadTs: string; ts: string; user: string; code: string }
+  /// A cap-queue card's action button pressed (Feishu/Lark or Slack): retry (jump queue) or reassign (switch account).
+  /// Never recorded as a chat message. Throws `CapActionStale` when the queue notice is no longer active.
+  | { type: "capAction"; channel: string; threadTs: string; ts: string; user: string; action: "retry" | "reassign"; session: string; turn: string };
+
+/// Raised by a `capAction` handler when the target cap-queue notice is no longer active, already acted on, or invalid.
+export class CapActionStale extends Error {
+  readonly capStale = true;
+  constructor(message = "cap action is no longer active") {
+    super(message);
+    this.name = "CapActionStale";
+  }
+}
+
+export const isCapActionStale = (error: unknown): boolean =>
+  error instanceof CapActionStale || (typeof error === "object" && error !== null && (error as { capStale?: unknown }).capStale === true);
 
 /// A channel or group a bot is in. `kind`: a Slack channel (a new thread in it); a Feishu topic group (a new topic); a
 /// Feishu group (the group's conversation, taken over:「会话怎么分」); a group connect's space (a new topic of its own).
@@ -114,6 +132,10 @@ export type Person = { name: string; email: string; picture?: string; bot?: bool
 
 /// A platform's event; it must finish keeping it before it resolves: the platform is acknowledged only after.
 export type Handler = (event: ChatEvent) => Promise<void>;
+
+/// The events a handler gave up after they failed over and over (Telegram: the hub passes them, `passOrHold`). They resolve
+/// as taken, but a button press so passed must not show its card as answered.
+export const passedEvents = new WeakSet<object>();
 
 export interface ChatSurface {
   /// The bot's own user id, once started.
@@ -137,6 +159,9 @@ export interface ChatSurface {
   /// carry files refuse them. `card`: the question it asks (an options or text card, chat_post's), where `cards` says
   /// the platform shows them.
   post(thread: ThreadRef, message: string, files: Attachment[], card?: Json | null): Promise<string>;
+  /// Whether a failed `post` is one the platform can never take (a chat that is gone, a bot kicked): the hub passes an
+  /// update whose notice fails so, where it keeps one that may go later. Absent: no post fails so.
+  undeliverable?(error: unknown): boolean;
   /// The answer cards it shows (options and text; Slack's and Feishu's buttons and fields): absent, none but the
   /// station's chats.
   cards?: boolean;
@@ -157,6 +182,8 @@ export interface ChatSurface {
   answerFiles?(answer: Json): InboundFile[];
   /// A person's display name, or null if unknown.
   userName?(user: string): Promise<string | null>;
+  /// How a person is told apart in their name's parentheses instead of their id (Telegram's `@username`), or null.
+  userHandle?(user: string): Promise<string | null>;
   /// Says in the thread what the agent working for it is doing ("" when it is done), best effort, never waited on.
   /// `messageTs`: the message that started the work; `page`: the session's page in still.fail, where there is one.
   working?(thread: ThreadRef, messageTs: string | null, status: string, page?: string | null): void;

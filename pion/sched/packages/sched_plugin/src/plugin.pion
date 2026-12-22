@@ -36,6 +36,7 @@ pub struct CompiledSchedPlugin {
   fuel_per_call : Int64
   filter : Bool
   score : Bool
+  decide : Bool
   // what each of its calls is told it runs under (`plugin_proto::handshake_fields`), as the request's last fields:
   // `,"hostApi":…,"capabilities":[…]`
   said : String
@@ -51,6 +52,10 @@ pub fn CompiledSchedPlugin::has_filter(self : CompiledSchedPlugin) -> Bool {
 
 pub fn CompiledSchedPlugin::has_score(self : CompiledSchedPlugin) -> Bool {
   self.score
+}
+
+pub fn CompiledSchedPlugin::has_decide(self : CompiledSchedPlugin) -> Bool {
+  self.decide
 }
 
 pub fn CompiledSchedPlugin::fuel_per_call(self : CompiledSchedPlugin) -> Int64 {
@@ -92,11 +97,11 @@ pub fn compile_sched_plugin(manifest_text : String, wasm : Bytes) -> Result[Comp
     Some(i) => return Err("manifest refused: " + issues_text([i]))
     None => ()
   }
-  let (filter, score) = match m.contributes.sched {
-    Some(s) => (s.filter, s.score)
+  let (filter, score, decide) = match m.contributes.sched {
+    Some(s) => (s.filter, s.score, s.decide)
     None => return Err("manifest refused: " + m.id + " contributes no schedule hooks (contributes.sched.hooks)")
   }
-  if !filter && !score {
+  if !filter && !score && !decide {
     return Err("manifest refused: " + m.id + " names no schedule hook")
   }
   let report = proto::audit_wasm(m, wasm, crypto::sha256_hex(wasm))
@@ -129,12 +134,13 @@ pub fn compile_sched_plugin(manifest_text : String, wasm : Bytes) -> Result[Comp
     Ok(md) => md
     Err(e) => return Err("module refused: " + e)
   }
-  let said = proto::json_text(proto::obj(proto::handshake_fields(m, proto::OP_SCHED_FILTER, proto::api_supports_of("sched"), true)))
+  let op = if decide { proto::OP_SCHED_DECIDE } else if filter { proto::OP_SCHED_FILTER } else { proto::OP_SCHED_SCORE }
+  let said = proto::json_text(proto::obj(proto::handshake_fields(m, op, proto::api_supports_of("sched"), true)))
   if said.length() > MAX_SAID_BYTES {
     return Err("manifest refused: " + m.id + " would be told " + said.length().to_string() + " bytes of handshake, more than " + MAX_SAID_BYTES.to_string())
   }
   let said = "," + said.slice(1, said.length() - 1)
-  let p = CompiledSchedPlugin::{ id: m.id, manifest: m, module, wasm_cfg, fuel_per_call: fuel, filter, score, said }
+  let p = CompiledSchedPlugin::{ id: m.id, manifest: m, module, wasm_cfg, fuel_per_call: fuel, filter, score, decide, said }
   match p.instantiate() {
     Ok(_) => Ok(p)
     Err(e) => Err(e)

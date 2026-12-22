@@ -1,0 +1,1272 @@
+import "paint"
+import "sf"
+import "sfbase"
+import "signals"
+import "ui"
+import "utf16"
+import "view"
+
+// Zero-Slop 2026 Christmas Recap Annual Poster & Native 3x PNG Export:
+// - Official Monoid logo (`recap_monoid_logo_shapes`)
+// - 5 exact OKLCH solid-color Bento containers with same-OKLCH-hue darker clipped vector icons
+// - 4 natural asymmetric two-layer Bezier snowdrifts resting on window & card edges
+// - Recessed dark data wells for model distribution + top 3 chats + 30-day OKLCH heatmap
+// - 3x PNG save/download (`ui::take_picture(..., scale=3.0)`) and desktop/web clipboard copy
+
+let poster_stage_bg : Int64 = 0x060A10FFL
+let poster_card_bg : Int64 = 0x0B1117FFL
+let poster_card_border : Int64 = 0xFFFFFF18L
+let poster_well_bg : Int64 = 0x101822FFL
+let poster_well_border : Int64 = 0xFFFFFF12L
+let poster_hairline : Int64 = 0xFFFFFF12L
+let poster_title_ink : Int64 = 0xF5F7FAFFL
+let poster_muted_ink : Int64 = 0x94A3B8FFL
+let poster_subtle_ink : Int64 = 0x64748BFFL
+
+// Exact OKLCH Bento solid fills & same-hue darker (L - 0.13..0.14) clip icon colors
+let oklch_holly_bg : Int64 = 0xC13B42FFL
+let oklch_holly_clip : Int64 = 0x8D081EFFL
+let oklch_holly_ink : Int64 = 0xFDF8F0FFL
+
+let oklch_pine_bg : Int64 = 0x1A6B48FFL
+let oklch_pine_clip : Int64 = 0x004527FFL
+let oklch_pine_ink : Int64 = 0xFCF8F0FFL
+
+let oklch_gold_bg : Int64 = 0xF0C36FFFL
+let oklch_gold_clip : Int64 = 0xC89937FFL
+let oklch_gold_ink : Int64 = 0x1F1403FFL
+
+let oklch_frost_bg : Int64 = 0xC3DBEFFFL
+let oklch_frost_clip : Int64 = 0x91B2CFFFL
+let oklch_frost_ink : Int64 = 0x0B1928FFL
+
+let oklch_cream_bg : Int64 = 0xEFE7D6FFL
+let oklch_cream_clip : Int64 = 0xCDBFA4FFL
+let oklch_cream_ink : Int64 = 0x1F170BFFL
+
+///|
+fn poster_heatmap_ink(v : Double) -> Int64 {
+  if v <= 0.001 {
+    0x16202CFFL
+  } else if v <= 0.30 {
+    0x124732FFL
+  } else if v <= 0.60 {
+    0x1A6B48FFL
+  } else if v < 0.92 {
+    0x2F9468FFL
+  } else {
+    0xF0C36FFFL
+  }
+}
+
+///|
+fn poster_monthly_bars(monthly : Array[Double], daily : Array[Double]) -> Array[Double] {
+  if monthly.length() == 12 {
+    return monthly
+  }
+  let out : Array[Double] = []
+  let n = daily.length()
+  if n == 0 {
+    return out
+  }
+  let buckets : Array[Double] = Array::make(12, 0.0)
+  for i in 0..<n {
+    let bi = i * 12 / n
+    let idx = if bi >= 12 { 11 } else { bi }
+    buckets[idx] = buckets[idx] + daily[i]
+  }
+  let mut mx = 0.0
+  for m in 0..<12 {
+    if buckets[m] > mx {
+      mx = buckets[m]
+    }
+  }
+  for m in 0..<12 {
+    out.push(if mx > 0.0 { buckets[m] / mx } else { 0.0 })
+  }
+  out
+}
+
+///|
+fn poster_stage_dot(parent : view::View, left_e : Option[Double], top_e : Option[Double], right_e : Option[Double], bottom_e : Option[Double], sz : Double, ink : Int64) -> Unit {
+  parent.box(fn(dot) {
+    dot
+    .over(.Is(true), edges=(left_e, top_e, right_e, bottom_e), loc="src/sfnoel/recap_poster.pion@stillfail")
+    .width(.Is(Some(sz)), loc="src/sfnoel/recap_poster.pion@stillfail")
+    .height(.Is(Some(sz)), loc="src/sfnoel/recap_poster.pion@stillfail")
+    .radius(.Is(sz / 2.0), loc="src/sfnoel/recap_poster.pion@stillfail")
+    .ground(.Is(ink), loc="src/sfnoel/recap_poster.pion@stillfail")
+    .presses(.Is(false))
+    |> ignore
+  }, loc="src/sfnoel/recap_poster.pion@stillfail")
+  |> ignore
+}
+
+///|
+fn poster_clip_icon(parent : view::View, w : Double, h : Double, shapes : Array[paint::Shape]) -> Unit {
+  parent.box(fn(ic) {
+    ic
+    .over(.Is(true), edges=(Option::None, Option::None, Some(0.0), Some(0.0)), loc="src/sfnoel/recap_poster.pion@stillfail")
+    .width(.Is(Some(w)), loc="src/sfnoel/recap_poster.pion@stillfail")
+    .height(.Is(Some(h)), loc="src/sfnoel/recap_poster.pion@stillfail")
+    .shapes(.Is(shapes), loc="src/sfnoel/recap_poster.pion@stillfail")
+    .presses(.Is(false))
+    |> ignore
+  }, loc="src/sfnoel/recap_poster.pion@stillfail")
+  |> ignore
+}
+
+///|
+fn poster_snowdrift_overlay(
+  parent : view::View,
+  left_e : Option[Double],
+  top_e : Option[Double],
+  right_e : Option[Double],
+  w : Double,
+  h : Double,
+  variant : Int,
+  shadow_ink : Int64,
+) -> Unit {
+  parent.box(fn(sd) {
+    sd
+    .over(.Is(true), edges=(left_e, top_e, right_e, Option::None), loc="src/sfnoel/recap_poster.pion@stillfail")
+    .width(.Is(Some(w)), loc="src/sfnoel/recap_poster.pion@stillfail")
+    .height(.Is(Some(h + 3.5)), loc="src/sfnoel/recap_poster.pion@stillfail")
+    .shapes(.Is(recap_snowdrift_shapes(w, h, variant, shadow_ink)), loc="src/sfnoel/recap_poster.pion@stillfail")
+    .presses(.Is(false))
+    |> ignore
+  }, loc="src/sfnoel/recap_poster.pion@stillfail")
+  |> ignore
+}
+
+///|
+fn poster_compact_tile(
+  parent : view::View,
+  bg : Int64,
+  ink : Int64,
+  sub_ink : Int64,
+  clip_shapes : Array[paint::Shape],
+  label_key : String,
+  value : String,
+  sub_text : String,
+  snow_left : Bool,
+  compact_v : Bool,
+  inner_r : Double,
+  frost_key~ : String = "",
+) -> Unit {
+  let pad_x = if compact_v { 6.0 } else { 12.0 }
+  let pad_y = if compact_v { 4.0 } else { 12.0 }
+  let lbl_sz = if compact_v { 8.5 } else { 11.0 }
+  let lbl_ln = if compact_v { 12.0 } else { 14.0 }
+  let val_sz = if compact_v { 12.5 } else { 16.0 }
+  let val_ln = if compact_v { 16.0 } else { 20.0 }
+  let sub_sz = if compact_v { 9.5 } else { 11.0 }
+  let sub_ln = if compact_v { 12.5 } else { 14.0 }
+  parent.box(fn(tile) {
+    tile
+    .grow(.Is(1.0), loc="src/sfnoel/recap_poster.pion@stillfail")
+    .basis(.Is(Some(0.0)), loc="src/sfnoel/recap_poster.pion@stillfail")
+    .ground(.Is(bg), loc="src/sfnoel/recap_poster.pion@stillfail")
+    .radius(.Is(inner_r), loc="src/sfnoel/recap_poster.pion@stillfail")
+    .clips(.Is(true), loc="src/sfnoel/recap_poster.pion@stillfail")
+    .padding(.Is((pad_x, pad_y, pad_x, pad_y)), loc="src/sfnoel/recap_poster.pion@stillfail")
+    .gap(.Is(if compact_v { 2.0 } else { 4.0 }), loc="src/sfnoel/recap_poster.pion@stillfail")
+    |> ignore
+    if frost_key != "" {
+      snow_frost_card(tile, frost_key, radius=inner_r, lane=ws_lane_recap)
+    }
+    poster_clip_icon(tile, if compact_v { 58.0 } else { 74.0 }, if compact_v { 58.0 } else { 74.0 }, clip_shapes)
+    if snow_left {
+      poster_snowdrift_overlay(tile, Option::None, Some(0.0), Some(0.0), if compact_v { 40.0 } else { 52.0 }, if compact_v { 14.0 } else { 17.0 }, 3, 0x7A571036L)
+    }
+    tile.box(fn(lbl) {
+      lbl
+      .min_height(.By(fn() { Some(lbl_ln * sf::dmax(1.0, ui::font_scale())) }), loc="src/sfnoel/recap_poster.pion@stillfail")
+      .lies_along(.Is(.Middle), loc="src/sfnoel/recap_poster.pion@stillfail")
+      .words(
+        .By(fn() { sf::t(label_key) }),
+        ink=sub_ink,
+        look=view::WordsLook::{ ..view::words_plain, size: lbl_sz, weight: 600, line: lbl_ln, wrap: false },
+        loc="src/sfnoel/recap_poster.pion@stillfail",
+      )
+      |> ignore
+    }, loc="src/sfnoel/recap_poster.pion@stillfail")
+    |> ignore
+    tile.box(fn(vb) {
+      vb
+      .min_height(.By(fn() { Some(val_ln * sf::dmax(1.0, ui::font_scale())) }), loc="src/sfnoel/recap_poster.pion@stillfail")
+      .lies_along(.Is(.Middle), loc="src/sfnoel/recap_poster.pion@stillfail")
+      .words(
+        .Is(value),
+        ink=ink,
+        look=view::WordsLook::{ ..view::words_plain, size: val_sz, weight: 700, line: val_ln, wrap: false },
+        loc="src/sfnoel/recap_poster.pion@stillfail",
+      )
+      |> ignore
+    }, loc="src/sfnoel/recap_poster.pion@stillfail")
+    |> ignore
+    if sub_text != "" {
+      tile.box(fn(sb) {
+        sb
+        .words(
+          .Is(sub_text),
+          ink=sub_ink,
+          look=view::WordsLook::{ ..view::words_plain, size: sub_sz, weight: 500, line: sub_ln, wrap: false },
+          loc="src/sfnoel/recap_poster.pion@stillfail",
+        )
+        |> ignore
+      }, loc="src/sfnoel/recap_poster.pion@stillfail")
+      |> ignore
+    }
+  }, loc="src/sfnoel/recap_poster.pion@stillfail")
+  |> ignore
+}
+
+///|
+/// Pure poster canvas node used both in the live overlay and for 3x PNG export (`export_mode = true`).
+/// When `export_mode` is true, renders on a `#060A10` winter night canvas with 28pt outer padding and no action bar.
+pub fn recap_poster_canvas_node(
+  parent : view::View,
+  s : RecapSummary,
+  export_mode : Bool,
+  avail_w~ : Option[() -> Double] = Option::None,
+  frosted~ : Bool = false,
+) -> Unit {
+  // (the live year summary's cards frosted over, to be wiped clear: never an exported poster's)
+  let frost = frosted && !export_mode
+  let frost_key = fn(k : String) -> String { if frost { k } else { "" } }
+  let model_colors : Array[Int64] = [oklch_holly_bg, oklch_gold_bg, oklch_pine_bg, oklch_frost_bg, oklch_cream_bg]
+  let has_hero_left = !s.is_example && (s.estimated_cost != "" || s.total_tokens_label != "")
+  let has_hero_right_days = !s.is_example && s.active_days > 0
+  let has_hero_row = has_hero_left || has_hero_right_days
+  let eff_w_fn = fn() -> Double {
+    match avail_w {
+      Some(f) => f()
+      Option::None => parent.window().0 - 32.0
+    }
+  }
+  let eff_w = eff_w_fn()
+  let (_, win_h) = parent.window()
+  let narrow = !export_mode && eff_w > 0.0 && eff_w < 340.0
+  let compact_v = !export_mode && (narrow || (win_h > 0.0 && win_h < 620.0))
+
+  parent.box(fn(canvas) {
+    if export_mode {
+      canvas
+      .width(.Is(Some(536.0)), loc="src/sfnoel/recap_poster.pion@stillfail")
+      .grow(.Is(1.0), loc="src/sfnoel/recap_poster.pion@stillfail")
+      .ground(.Is(poster_stage_bg), loc="src/sfnoel/recap_poster.pion@stillfail")
+      .padding(.Is((28.0, 28.0, 28.0, 28.0)), loc="src/sfnoel/recap_poster.pion@stillfail")
+      .lies_along(.Is(.Middle), loc="src/sfnoel/recap_poster.pion@stillfail")
+      .lines_up(.Is(Some(.Middle)), loc="src/sfnoel/recap_poster.pion@stillfail")
+      |> ignore
+      poster_stage_dot(canvas, Some(20.0), Some(18.0), Option::None, Option::None, 4.0, 0xF0C36F36L)
+      poster_stage_dot(canvas, Option::None, Some(22.0), Some(24.0), Option::None, 3.0, 0xFFFFFF24L)
+      poster_stage_dot(canvas, Some(18.0), Option::None, Option::None, Some(20.0), 3.0, 0xFFFFFF20L)
+      poster_stage_dot(canvas, Option::None, Option::None, Some(22.0), Some(18.0), 4.0, 0xF0C36F30L)
+    } else {
+      canvas
+      .width(.By(fn() {
+        Some(sf::dmin(480.0, sf::dmax(264.0, eff_w_fn())))
+      }), loc="src/sfnoel/recap_poster.pion@stillfail")
+      |> ignore
+    }
+
+    // Outer wrapper reserving top headspace for asymmetric window snowdrifts (zero negative margins)
+    canvas.box(fn(shell) {
+      shell
+      .width(.Is(Some(480.0)), loc="src/sfnoel/recap_poster.pion@stillfail")
+      .padding(.Is((0.0, if compact_v { 4.0 } else { 8.0 }, 0.0, 0.0)), loc="src/sfnoel/recap_poster.pion@stillfail")
+      |> ignore
+      if !export_mode {
+        shell
+        .width(.By(fn() {
+          Some(sf::dmin(480.0, sf::dmax(264.0, eff_w_fn())))
+        }), loc="src/sfnoel/recap_poster.pion@stillfail")
+        |> ignore
+      }
+
+      // Main poster card (`r=24` normal / `r=18` compact so concentric inner r=10 matches pad=8 on ladder [42,26,24,18,10])
+      let card_pad = if compact_v { 8.0 } else { 12.0 }
+      let card_radius = if compact_v { 18.0 } else { 24.0 }
+      let inner_r = if compact_v { 10.0 } else { 12.0 }
+      let card_gap = if compact_v { 6.0 } else { 12.0 }
+      let win_in_sub = s.has_usage && compact_v
+      shell.box(fn(card) {
+        card
+        .ground(.Is(poster_card_bg), loc="src/sfnoel/recap_poster.pion@stillfail")
+        .border(poster_card_border, 1.0, loc="src/sfnoel/recap_poster.pion@stillfail")
+        .radius(.Is(card_radius), loc="src/sfnoel/recap_poster.pion@stillfail")
+        .padding(.Is((card_pad, card_pad, card_pad, card_pad)), loc="src/sfnoel/recap_poster.pion@stillfail")
+        .gap(.Is(card_gap), loc="src/sfnoel/recap_poster.pion@stillfail")
+        |> ignore
+
+        // 1. Header: Official Monoid Logo + Title/Username + Clean Window Label
+        let logo_sz = if compact_v { 30.0 } else { 36.0 }
+        card.box(fn(head) {
+          head
+          .row(.Is(true), loc="src/sfnoel/recap_poster.pion@stillfail")
+          .lines_up(.Is(Some(.Middle)), loc="src/sfnoel/recap_poster.pion@stillfail")
+          .gap(.Is(if compact_v { 8.0 } else { 12.0 }), loc="src/sfnoel/recap_poster.pion@stillfail")
+          .padding(.Is((0.0, if compact_v { 0.0 } else { 4.0 }, 0.0, 0.0)), loc="src/sfnoel/recap_poster.pion@stillfail")
+          |> ignore
+          head.box(fn(logo) {
+            logo
+            .width(.Is(Some(logo_sz)), loc="src/sfnoel/recap_poster.pion@stillfail")
+            .height(.Is(Some(logo_sz)), loc="src/sfnoel/recap_poster.pion@stillfail")
+            .shapes(.Is(recap_monoid_logo_shapes(logo_sz)), loc="src/sfnoel/recap_poster.pion@stillfail")
+            |> ignore
+          }, loc="src/sfnoel/recap_poster.pion@stillfail")
+          |> ignore
+          head.box(fn(meta) {
+            meta
+            .grow(.Is(1.0), loc="src/sfnoel/recap_poster.pion@stillfail")
+            .gap(.Is(2.0), loc="src/sfnoel/recap_poster.pion@stillfail")
+            |> ignore
+            meta.box(fn(title_row) {
+              title_row
+              .row(.Is(true), loc="src/sfnoel/recap_poster.pion@stillfail")
+              .lines_up(.Is(Some(.Middle)), loc="src/sfnoel/recap_poster.pion@stillfail")
+              .gap(.Is(if compact_v { 6.0 } else { 8.0 }), loc="src/sfnoel/recap_poster.pion@stillfail")
+              |> ignore
+              title_row.box(fn(tb) {
+                tb
+                .grow(.Is(1.0), loc="src/sfnoel/recap_poster.pion@stillfail")
+                .words(
+                  .By(fn() { sf::t("web-main.recap.title") }),
+                  ink=poster_title_ink,
+                  look=view::WordsLook::{ ..view::words_plain, size: if compact_v { 15.0 } else { 19.0 }, weight: 700, line: if compact_v { 17.0 } else { 21.0 }, wrap: false },
+                  loc="src/sfnoel/recap_poster.pion@stillfail",
+                )
+                |> ignore
+              }, loc="src/sfnoel/recap_poster.pion@stillfail")
+              |> ignore
+              if s.has_usage && !win_in_sub {
+                let win_key = if s.usage_partial { "web-main.recap.windowYearPartial" } else { "web-main.recap.windowYear" }
+                title_row.box(fn(win_lbl) {
+                  win_lbl
+                  .words(
+                    .By(fn() { sf::t(win_key) }),
+                    ink=poster_muted_ink,
+                    look=view::WordsLook::{ ..view::words_plain, size: if compact_v { 10.0 } else { 12.0 }, weight: 500, line: if compact_v { 13.0 } else { 16.0 }, wrap: false },
+                    loc="src/sfnoel/recap_poster.pion@stillfail",
+                  )
+                  |> ignore
+                }, loc="src/sfnoel/recap_poster.pion@stillfail")
+                |> ignore
+              }
+            }, loc="src/sfnoel/recap_poster.pion@stillfail")
+            |> ignore
+            let sub_name = if s.name != "" { s.name } else { "Monoid" }
+            if win_in_sub {
+              meta.box(fn(sub_row) {
+                sub_row
+                .row(.Is(true), loc="src/sfnoel/recap_poster.pion@stillfail")
+                .lines_up(.Is(Some(.Middle)), loc="src/sfnoel/recap_poster.pion@stillfail")
+                .gap(.Is(6.0), loc="src/sfnoel/recap_poster.pion@stillfail")
+                |> ignore
+                sub_row.box(fn(wb) {
+                  wb
+                  .grow(.Is(1.0), loc="src/sfnoel/recap_poster.pion@stillfail")
+                  .words(
+                    .Is(sub_name),
+                    ink=0xCBD5E1FFL,
+                    look=view::WordsLook::{ ..view::words_plain, size: 10.5, weight: 500, line: 12.0, wrap: false },
+                    loc="src/sfnoel/recap_poster.pion@stillfail",
+                  )
+                  |> ignore
+                }, loc="src/sfnoel/recap_poster.pion@stillfail")
+                |> ignore
+                sub_row.box(fn(win_lbl) {
+                  win_lbl
+                  .words(
+                    .By(fn() { sf::t(if s.usage_partial { "web-main.recap.windowYearPartial" } else { "web-main.recap.windowYear" }) }),
+                    ink=poster_muted_ink,
+                    look=view::WordsLook::{ ..view::words_plain, size: 10.0, weight: 500, line: 13.0, wrap: false },
+                    loc="src/sfnoel/recap_poster.pion@stillfail",
+                  )
+                  |> ignore
+                }, loc="src/sfnoel/recap_poster.pion@stillfail")
+                |> ignore
+              }, loc="src/sfnoel/recap_poster.pion@stillfail")
+              |> ignore
+            } else {
+              meta.box(fn(wb) {
+                wb
+                .words(
+                  .Is(sub_name),
+                  ink=0xCBD5E1FFL,
+                  look=view::WordsLook::{ ..view::words_plain, size: if compact_v { 10.5 } else { 12.0 }, weight: 500, line: if compact_v { 12.0 } else { 14.0 }, wrap: false },
+                  loc="src/sfnoel/recap_poster.pion@stillfail",
+                )
+                |> ignore
+              }, loc="src/sfnoel/recap_poster.pion@stillfail")
+              |> ignore
+            }
+          }, loc="src/sfnoel/recap_poster.pion@stillfail")
+          |> ignore
+        }, loc="src/sfnoel/recap_poster.pion@stillfail")
+        |> ignore
+
+        if s.is_example || !has_hero_row {
+          card.box(fn(note_well) {
+            note_well
+            .ground(.Is(poster_well_bg), loc="src/sfnoel/recap_poster.pion@stillfail")
+            .border(poster_well_border, 1.0, loc="src/sfnoel/recap_poster.pion@stillfail")
+            .radius(.Is(inner_r), loc="src/sfnoel/recap_poster.pion@stillfail")
+            .padding(.Is((16.0, 14.0, 16.0, 14.0)), loc="src/sfnoel/recap_poster.pion@stillfail")
+            |> ignore
+            note_well.box(fn(nt) {
+              nt
+              .words(
+                .By(fn() {
+                  if s.usage_reading {
+                    sf::t("web-main.recap.loading")
+                  } else if s.usage_partial {
+                    sf::t("web-main.recap.usageUnavailable")
+                  } else {
+                    sf::t("web-main.recap.noPersonalUsage")
+                  }
+                }),
+                ink=poster_title_ink,
+                look=view::WordsLook::{ ..view::words_plain, size: 13.5, weight: 400, line: 20.0, wrap: true },
+                loc="src/sfnoel/recap_poster.pion@stillfail",
+              )
+              |> ignore
+            }, loc="src/sfnoel/recap_poster.pion@stillfail")
+            |> ignore
+          }, loc="src/sfnoel/recap_poster.pion@stillfail")
+          |> ignore
+        } else {
+          // 2. Bento Row 1: Hero 1 (Holly Red + Snowflake clip) & Hero 2 (Evergreen Pine + Pine Tree clip)
+          let hero_pad_x = if compact_v { 8.0 } else { 12.0 }
+          let hero_pad_y = if compact_v { 8.0 } else { 12.0 }
+          let hero_val_sz = if compact_v { 21.0 } else { 28.0 }
+          let hero_val_ln = if compact_v { 25.0 } else { 33.0 }
+          let hero_sub_sz = if compact_v { 10.0 } else { 11.5 }
+          let hero_sub_ln = if compact_v { 13.0 } else { 15.0 }
+          let bar_h = if compact_v { 14.0 } else { 20.0 }
+          card.box(fn(row1) {
+            row1
+            .row(.Is(true), loc="src/sfnoel/recap_poster.pion@stillfail")
+            .gap(.Is(if compact_v { 6.0 } else { 12.0 }), loc="src/sfnoel/recap_poster.pion@stillfail")
+            |> ignore
+
+            if has_hero_left {
+              let left_key = if s.estimated_cost != "" { "web-main.recap.usageLabel" } else { "web-main.recap.totalTokens" }
+              let left_val = if s.estimated_cost != "" { s.estimated_cost } else { s.total_tokens_label }
+              let left_sub = if s.total_calls_label != "" { s.total_calls_label } else { "" }
+              let left_val_sz = if compact_v && utf16::len(left_val) >= 8 { 17.5 } else { hero_val_sz }
+              let left_val_ln = if compact_v && utf16::len(left_val) >= 8 { 22.0 } else { hero_val_ln }
+              row1.box(fn(h1) {
+                h1
+                .grow(.Is(1.0), loc="src/sfnoel/recap_poster.pion@stillfail")
+                .basis(.Is(Some(0.0)), loc="src/sfnoel/recap_poster.pion@stillfail")
+                .ground(.Is(oklch_holly_bg), loc="src/sfnoel/recap_poster.pion@stillfail")
+                .radius(.Is(inner_r), loc="src/sfnoel/recap_poster.pion@stillfail")
+                .clips(.Is(true), loc="src/sfnoel/recap_poster.pion@stillfail")
+                .padding(.Is((hero_pad_x, hero_pad_y, hero_pad_x, hero_pad_y)), loc="src/sfnoel/recap_poster.pion@stillfail")
+                .gap(.Is(if compact_v { 2.0 } else { 4.0 }), loc="src/sfnoel/recap_poster.pion@stillfail")
+                |> ignore
+                if frost {
+                  snow_frost_card(h1, "h1", radius=inner_r, lane=ws_lane_recap)
+                }
+                poster_clip_icon(h1, 100.0, 100.0, recap_snowflake_shapes(oklch_holly_clip))
+                // Volumetric corner-hugging snowdrift on Hero 1 Holly Red top-right
+                poster_snowdrift_overlay(h1, Option::None, Some(0.0), Some(0.0), 84.0, 21.0, 2, 0x4A081048L)
+                h1.box(fn(k) {
+                  k
+                  .min_height(.By(fn() { Some(hero_sub_ln * sf::dmax(1.0, ui::font_scale())) }), loc="src/sfnoel/recap_poster.pion@stillfail")
+                  .lies_along(.Is(.Middle), loc="src/sfnoel/recap_poster.pion@stillfail")
+                  .words(
+                    .By(fn() { sf::t(left_key) }),
+                    ink=0xFDF8F0C8L,
+                    look=view::WordsLook::{ ..view::words_plain, size: hero_sub_sz, weight: 600, line: hero_sub_ln, wrap: false },
+                    loc="src/sfnoel/recap_poster.pion@stillfail",
+                  )
+                  |> ignore
+                }, loc="src/sfnoel/recap_poster.pion@stillfail")
+                |> ignore
+                h1.box(fn(v) {
+                  v
+                  .min_height(.By(fn() { Some(left_val_ln * sf::dmax(1.0, ui::font_scale())) }), loc="src/sfnoel/recap_poster.pion@stillfail")
+                  .lies_along(.Is(.Middle), loc="src/sfnoel/recap_poster.pion@stillfail")
+                  .words(
+                    .Is(left_val),
+                    ink=oklch_holly_ink,
+                    look=view::WordsLook::{ ..view::words_plain, size: left_val_sz, weight: 700, line: left_val_ln, wrap: false },
+                    loc="src/sfnoel/recap_poster.pion@stillfail",
+                  )
+                  |> ignore
+                }, loc="src/sfnoel/recap_poster.pion@stillfail")
+                |> ignore
+                if left_sub != "" {
+                  h1.box(fn(sb) {
+                    sb
+                    .min_height(.By(fn() { Some(hero_sub_ln * sf::dmax(1.0, ui::font_scale())) }), loc="src/sfnoel/recap_poster.pion@stillfail")
+                    .lies_along(.Is(.Middle), loc="src/sfnoel/recap_poster.pion@stillfail")
+                    .words(
+                      .Is(left_sub),
+                      ink=0xFDF8F0CCL,
+                      look=view::WordsLook::{ ..view::words_plain, size: hero_sub_sz, weight: 500, line: hero_sub_ln, wrap: false },
+                      loc="src/sfnoel/recap_poster.pion@stillfail",
+                    )
+                    |> ignore
+                  }, loc="src/sfnoel/recap_poster.pion@stillfail")
+                  |> ignore
+                }
+                let mini = poster_monthly_bars(s.monthly_bars, s.daily_bars)
+                if !mini.is_empty() {
+                  let bar_gap = if narrow { 2.0 } else { 3.0 }
+                  let row1_gap = if compact_v { 6.0 } else { 12.0 }
+                  let card_w_est = if export_mode { 480.0 } else { sf::dmin(480.0, sf::dmax(264.0, eff_w)) }
+                  let h1_inner_w = {
+                    let row_inner = card_w_est - card_pad * 2.0
+                    let tile_w = if has_hero_right_days { (row_inner - row1_gap) / 2.0 } else { row_inner }
+                    sf::dmax(40.0, tile_w - hero_pad_x * 2.0)
+                  }
+                  h1.box(fn(bars_wrap) {
+                    bars_wrap
+                    .padding(.Is((0.0, if compact_v { 2.0 } else { 4.0 }, 0.0, 0.0)), loc="src/sfnoel/recap_poster.pion@stillfail")
+                    |> ignore
+                    bars_wrap.box(fn(bars) {
+                      bars
+                      .width(.Is(Some(h1_inner_w)), loc="src/sfnoel/recap_poster.pion@stillfail")
+                      .height(.Is(Some(bar_h)), loc="src/sfnoel/recap_poster.pion@stillfail")
+                      .shapes(.Is(recap_monthly_bars_shapes(mini, h1_inner_w, bar_h, bar_gap, oklch_holly_ink)), loc="src/sfnoel/recap_poster.pion@stillfail")
+                      |> ignore
+                    }, loc="src/sfnoel/recap_poster.pion@stillfail")
+                    |> ignore
+                  }, loc="src/sfnoel/recap_poster.pion@stillfail")
+                  |> ignore
+                }
+              }, loc="src/sfnoel/recap_poster.pion@stillfail")
+              |> ignore
+            }
+
+            if has_hero_right_days {
+              row1.box(fn(h2) {
+                h2
+                .grow(.Is(1.0), loc="src/sfnoel/recap_poster.pion@stillfail")
+                .basis(.Is(Some(0.0)), loc="src/sfnoel/recap_poster.pion@stillfail")
+                .ground(.Is(oklch_pine_bg), loc="src/sfnoel/recap_poster.pion@stillfail")
+                .radius(.Is(inner_r), loc="src/sfnoel/recap_poster.pion@stillfail")
+                .clips(.Is(true), loc="src/sfnoel/recap_poster.pion@stillfail")
+                .padding(.Is((hero_pad_x, hero_pad_y, hero_pad_x, hero_pad_y)), loc="src/sfnoel/recap_poster.pion@stillfail")
+                .gap(.Is(if compact_v { 2.0 } else { 4.0 }), loc="src/sfnoel/recap_poster.pion@stillfail")
+                |> ignore
+                if frost {
+                  snow_frost_card(h2, "h2", radius=inner_r, lane=ws_lane_recap)
+                }
+                poster_clip_icon(h2, 92.0, 104.0, recap_pine_tree_shapes(oklch_pine_clip))
+                // Volumetric corner-hugging snowdrift on Hero 2 Evergreen Pine top-right
+                poster_snowdrift_overlay(h2, Option::None, Some(0.0), Some(0.0), 88.0, 22.0, 2, 0x022A1848L)
+                h2.box(fn(k) {
+                  k
+                  .min_height(.By(fn() { Some(hero_sub_ln * sf::dmax(1.0, ui::font_scale())) }), loc="src/sfnoel/recap_poster.pion@stillfail")
+                  .lies_along(.Is(.Middle), loc="src/sfnoel/recap_poster.pion@stillfail")
+                  .words(
+                    .By(fn() { sf::t("web-main.recap.activeDaysLabel") }),
+                    ink=0xFCF8F0C8L,
+                    look=view::WordsLook::{ ..view::words_plain, size: hero_sub_sz, weight: 600, line: hero_sub_ln, wrap: false },
+                    loc="src/sfnoel/recap_poster.pion@stillfail",
+                  )
+                  |> ignore
+                }, loc="src/sfnoel/recap_poster.pion@stillfail")
+                |> ignore
+                h2.box(fn(v) {
+                  v
+                  .min_height(.By(fn() { Some(hero_val_ln * sf::dmax(1.0, ui::font_scale())) }), loc="src/sfnoel/recap_poster.pion@stillfail")
+                  .lies_along(.Is(.Middle), loc="src/sfnoel/recap_poster.pion@stillfail")
+                  .words(
+                    .By(fn() { sf::t("web-main.recap.bentoDaysUnit", args=[("n", recap_format_count(s.active_days))]) }),
+                    ink=oklch_pine_ink,
+                    look=view::WordsLook::{ ..view::words_plain, size: hero_val_sz, weight: 700, line: hero_val_ln, wrap: false },
+                    loc="src/sfnoel/recap_poster.pion@stillfail",
+                  )
+                  |> ignore
+                }, loc="src/sfnoel/recap_poster.pion@stillfail")
+                |> ignore
+                if s.streak_days >= 2 {
+                  h2.box(fn(sub) {
+                    sub
+                    .min_height(.By(fn() { Some(hero_sub_ln * sf::dmax(1.0, ui::font_scale())) }), loc="src/sfnoel/recap_poster.pion@stillfail")
+                    .lies_along(.Is(.Middle), loc="src/sfnoel/recap_poster.pion@stillfail")
+                    .words(
+                      .By(fn() { sf::t("web-main.recap.streakDays", args=[("n", recap_format_count(s.streak_days))]) }),
+                      ink=0xFCF8F0CCL,
+                      look=view::WordsLook::{ ..view::words_plain, size: hero_sub_sz, weight: 500, line: hero_sub_ln, wrap: false },
+                      loc="src/sfnoel/recap_poster.pion@stillfail",
+                    )
+                    |> ignore
+                  }, loc="src/sfnoel/recap_poster.pion@stillfail")
+                  |> ignore
+                }
+                let lit_n = {
+                  let base = if s.streak_days > 0 { s.streak_days } else { s.active_days }
+                  if base >= 7 { 7 } else if base <= 1 { 1 } else { base }
+                }
+                h2.box(fn(lights) {
+                  lights
+                  .row(.Is(true), loc="src/sfnoel/recap_poster.pion@stillfail")
+                  .height(.Is(Some(bar_h)), loc="src/sfnoel/recap_poster.pion@stillfail")
+                  .lines_up(.Is(Some(.End)), loc="src/sfnoel/recap_poster.pion@stillfail")
+                  .gap(.Is(if narrow { 3.0 } else { 4.0 }), loc="src/sfnoel/recap_poster.pion@stillfail")
+                  .padding(.Is((0.0, if compact_v { 2.0 } else { 4.0 }, 0.0, 0.0)), loc="src/sfnoel/recap_poster.pion@stillfail")
+                  |> ignore
+                  for i in 0..<7 {
+                    lights.box(fn(pill) {
+                      pill
+                      .grow(.Is(1.0), loc="src/sfnoel/recap_poster.pion@stillfail")
+                      .basis(.Is(Some(0.0)), loc="src/sfnoel/recap_poster.pion@stillfail")
+                      .height(.Is(Some(if compact_v { 6.0 } else { 8.0 })), loc="src/sfnoel/recap_poster.pion@stillfail")
+                      .radius(.Is(4.0), loc="src/sfnoel/recap_poster.pion@stillfail")
+                      .ground(.Is(if i < lit_n { oklch_gold_bg } else { 0xFCF8F036L }), loc="src/sfnoel/recap_poster.pion@stillfail")
+                      |> ignore
+                    }, loc="src/sfnoel/recap_poster.pion@stillfail")
+                    |> ignore
+                  }
+                }, loc="src/sfnoel/recap_poster.pion@stillfail")
+                |> ignore
+              }, loc="src/sfnoel/recap_poster.pion@stillfail")
+              |> ignore
+            }
+          }, loc="src/sfnoel/recap_poster.pion@stillfail")
+          |> ignore
+
+          // 3. Bento Row 2: 3 OKLCH Compact Cards (Gold + Star, Frost + Bell, Cream + Gift)
+          let show_model = s.top_model != ""
+          let show_busiest = s.busiest_date != ""
+          let show_tokens = s.estimated_cost != "" && s.total_tokens_label != ""
+          if show_model || show_busiest || show_tokens {
+            card.box(fn(row2) {
+              row2
+              .row(.Is(true), loc="src/sfnoel/recap_poster.pion@stillfail")
+              .gap(.Is(if compact_v { 6.0 } else { 12.0 }), loc="src/sfnoel/recap_poster.pion@stillfail")
+              |> ignore
+              if show_model {
+                let pct_i = (s.top_model_pct + 0.5).floor().to_int()
+                let pct_str = if pct_i > 0 { recap_format_count(pct_i) + "%" } else { "" }
+                poster_compact_tile(
+                  row2,
+                  oklch_gold_bg,
+                  oklch_gold_ink,
+                  0x1F1403B0L,
+                  recap_north_star_shapes(oklch_gold_clip),
+                  "web-main.recap.topModelLabel",
+                  s.top_model,
+                  pct_str,
+                  true,
+                  compact_v,
+                  inner_r,
+                  frost_key=frost_key("gold"),
+                )
+              }
+              if show_busiest {
+                poster_compact_tile(
+                  row2,
+                  oklch_frost_bg,
+                  oklch_frost_ink,
+                  0x0B1928A8L,
+                  recap_bell_shapes(oklch_frost_clip),
+                  "web-main.recap.bentoBusiest",
+                  s.busiest_date,
+                  s.busiest_cost,
+                  false,
+                  compact_v,
+                  inner_r,
+                  frost_key=frost_key("frost"),
+                )
+              }
+              if show_tokens {
+                poster_compact_tile(
+                  row2,
+                  oklch_cream_bg,
+                  oklch_cream_ink,
+                  0x1F170BA8L,
+                  recap_gift_box_shapes(oklch_cream_clip),
+                  "web-main.recap.totalTokens",
+                  s.total_tokens_label,
+                  "",
+                  false,
+                  compact_v,
+                  inner_r,
+                  frost_key=frost_key("cream"),
+                )
+              }
+            }, loc="src/sfnoel/recap_poster.pion@stillfail")
+            |> ignore
+          }
+
+          // 4. Recessed Data Well 1: Model Distribution Stacked Bar + Top-3 Breakdown with Cost
+          let well_pad_x = if compact_v { 8.0 } else { 12.0 }
+          let well_pad_y = if compact_v { 4.0 } else { 12.0 }
+          let well_row_sz = if compact_v { 10.5 } else { 12.0 }
+          let well_row_ln = if compact_v { 13.5 } else { 16.0 }
+          if !s.models.is_empty() {
+            card.box(fn(well1) {
+              well1
+              .ground(.Is(poster_well_bg), loc="src/sfnoel/recap_poster.pion@stillfail")
+              .border(poster_well_border, 1.0, loc="src/sfnoel/recap_poster.pion@stillfail")
+              .radius(.Is(inner_r), loc="src/sfnoel/recap_poster.pion@stillfail")
+              .clips(.Is(true), loc="src/sfnoel/recap_poster.pion@stillfail")
+              .padding(.Is((well_pad_x, well_pad_y, well_pad_x, well_pad_y)), loc="src/sfnoel/recap_poster.pion@stillfail")
+              .gap(.Is(if compact_v { 4.0 } else { 8.0 }), loc="src/sfnoel/recap_poster.pion@stillfail")
+              |> ignore
+              if frost {
+                snow_frost_card(well1, "well1", radius=inner_r, lane=ws_lane_recap)
+              }
+              // Mid-right snowdrift in the open gap between "模型分布" and top model name
+              poster_snowdrift_overlay(well1, Option::None, Some(0.0), Some(if compact_v { 84.0 } else { 112.0 }), if compact_v { 56.0 } else { 76.0 }, if compact_v { 12.0 } else { 16.0 }, 4, 0x040B1458L)
+              well1.box(fn(mh) {
+                mh
+                .row(.Is(true), loc="src/sfnoel/recap_poster.pion@stillfail")
+                .lines_up(.Is(Some(.Middle)), loc="src/sfnoel/recap_poster.pion@stillfail")
+                |> ignore
+                mh.box(fn(ml) {
+                  ml
+                  .grow(.Is(1.0), loc="src/sfnoel/recap_poster.pion@stillfail")
+                  .words(
+                    .By(fn() { sf::t("web-main.recap.bentoModelDist") }),
+                    ink=poster_muted_ink,
+                    look=view::WordsLook::{ ..view::words_plain, size: 11.5, weight: 600, line: 15.0, wrap: false },
+                    loc="src/sfnoel/recap_poster.pion@stillfail",
+                  )
+                  |> ignore
+                }, loc="src/sfnoel/recap_poster.pion@stillfail")
+                |> ignore
+                mh.box(fn(mr) {
+                  mr
+                  .words(
+                    .Is(s.top_model),
+                    ink=poster_title_ink,
+                    look=view::WordsLook::{ ..view::words_plain, size: 12.0, weight: 700, line: 15.0, wrap: false },
+                    loc="src/sfnoel/recap_poster.pion@stillfail",
+                  )
+                  |> ignore
+                }, loc="src/sfnoel/recap_poster.pion@stillfail")
+                |> ignore
+              }, loc="src/sfnoel/recap_poster.pion@stillfail")
+              |> ignore
+              // 5-color OKLCH Christmas stacked bar
+              well1.box(fn(bar) {
+                bar
+                .row(.Is(true), loc="src/sfnoel/recap_poster.pion@stillfail")
+                .height(.Is(Some(8.0)), loc="src/sfnoel/recap_poster.pion@stillfail")
+                .radius(.Is(4.0), loc="src/sfnoel/recap_poster.pion@stillfail")
+                .clips(.Is(true), loc="src/sfnoel/recap_poster.pion@stillfail")
+                .gap(.Is(2.0), loc="src/sfnoel/recap_poster.pion@stillfail")
+                |> ignore
+                let mut idx = 0
+                for m in s.models {
+                  let ci = if idx < model_colors.length() { model_colors[idx] } else { model_colors[model_colors.length() - 1] }
+                  bar.box(fn(seg) {
+                    seg
+                    .grow(.Is(sf::dmax(1.0, m.1)), loc="src/sfnoel/recap_poster.pion@stillfail")
+                    .basis(.Is(Some(0.0)), loc="src/sfnoel/recap_poster.pion@stillfail")
+                    .height(.Is(Some(8.0)), loc="src/sfnoel/recap_poster.pion@stillfail")
+                    .ground(.Is(ci), loc="src/sfnoel/recap_poster.pion@stillfail")
+                    |> ignore
+                  }, loc="src/sfnoel/recap_poster.pion@stillfail")
+                  |> ignore
+                  idx += 1
+                }
+              }, loc="src/sfnoel/recap_poster.pion@stillfail")
+              |> ignore
+              // Top-3 model rows with percentage + cost breakdown
+              well1.box(fn(rows) {
+                rows
+                .gap(.Is(if compact_v { 2.0 } else { 6.0 }), loc="src/sfnoel/recap_poster.pion@stillfail")
+                |> ignore
+                let mut idx = 0
+                for m in s.models {
+                  if idx >= 3 {
+                    break
+                  }
+                  let ci = model_colors[idx]
+                  let pct_i = (m.1 + 0.5).floor().to_int()
+                  let pct_s = recap_format_count(pct_i) + "%"
+                  let cost_s = m.2
+                  rows.box(fn(r) {
+                    r
+                    .row(.Is(true), loc="src/sfnoel/recap_poster.pion@stillfail")
+                    .lines_up(.Is(Some(.Middle)), loc="src/sfnoel/recap_poster.pion@stillfail")
+                    .gap(.Is(if compact_v { 6.0 } else { 8.0 }), loc="src/sfnoel/recap_poster.pion@stillfail")
+                    |> ignore
+                    r.box(fn(dot) {
+                      dot
+                      .width(.Is(Some(6.0)), loc="src/sfnoel/recap_poster.pion@stillfail")
+                      .height(.Is(Some(6.0)), loc="src/sfnoel/recap_poster.pion@stillfail")
+                      .radius(.Is(3.0), loc="src/sfnoel/recap_poster.pion@stillfail")
+                      .ground(.Is(ci), loc="src/sfnoel/recap_poster.pion@stillfail")
+                      |> ignore
+                    }, loc="src/sfnoel/recap_poster.pion@stillfail")
+                    |> ignore
+                    r.box(fn(nm) {
+                      nm
+                      .grow(.Is(1.0), loc="src/sfnoel/recap_poster.pion@stillfail")
+                      .words(
+                        .Is(m.0),
+                        ink=poster_title_ink,
+                        look=view::WordsLook::{ ..view::words_plain, size: well_row_sz, weight: 500, line: well_row_ln, wrap: false },
+                        loc="src/sfnoel/recap_poster.pion@stillfail",
+                      )
+                      |> ignore
+                    }, loc="src/sfnoel/recap_poster.pion@stillfail")
+                    |> ignore
+                    r.box(fn(ps) {
+                      ps
+                      .row(.Is(true), loc="src/sfnoel/recap_poster.pion@stillfail")
+                      .lies_along(.Is(.End), loc="src/sfnoel/recap_poster.pion@stillfail")
+                      .lines_up(.Is(Some(.Middle)), loc="src/sfnoel/recap_poster.pion@stillfail")
+                      .min_width(.Is(Some(if compact_v { 28.0 } else { 36.0 })), loc="src/sfnoel/recap_poster.pion@stillfail")
+                      |> ignore
+                      ps.box(fn(pt) {
+                        pt
+                        .words(
+                          .Is(pct_s),
+                          ink=poster_muted_ink,
+                          look=view::WordsLook::{ ..view::words_plain, size: well_row_sz, weight: 500, line: well_row_ln, wrap: false },
+                          loc="src/sfnoel/recap_poster.pion@stillfail",
+                        )
+                        |> ignore
+                      }, loc="src/sfnoel/recap_poster.pion@stillfail")
+                      |> ignore
+                    }, loc="src/sfnoel/recap_poster.pion@stillfail")
+                    |> ignore
+                    if cost_s != "" {
+                      r.box(fn(cs) {
+                        cs
+                        .row(.Is(true), loc="src/sfnoel/recap_poster.pion@stillfail")
+                        .lies_along(.Is(.End), loc="src/sfnoel/recap_poster.pion@stillfail")
+                        .lines_up(.Is(Some(.Middle)), loc="src/sfnoel/recap_poster.pion@stillfail")
+                        .min_width(.Is(Some(if compact_v { 48.0 } else { 64.0 })), loc="src/sfnoel/recap_poster.pion@stillfail")
+                        |> ignore
+                        cs.box(fn(ct) {
+                          ct
+                          .words(
+                            .Is(cost_s),
+                            ink=poster_title_ink,
+                            look=view::WordsLook::{ ..view::words_plain, size: well_row_sz, weight: 600, line: well_row_ln, wrap: false },
+                            loc="src/sfnoel/recap_poster.pion@stillfail",
+                          )
+                          |> ignore
+                        }, loc="src/sfnoel/recap_poster.pion@stillfail")
+                        |> ignore
+                      }, loc="src/sfnoel/recap_poster.pion@stillfail")
+                      |> ignore
+                    }
+                  }, loc="src/sfnoel/recap_poster.pion@stillfail")
+                  |> ignore
+                  idx += 1
+                }
+              }, loc="src/sfnoel/recap_poster.pion@stillfail")
+              |> ignore
+            }, loc="src/sfnoel/recap_poster.pion@stillfail")
+            |> ignore
+          }
+
+          // 5. Recessed Data Well 2: Top 3 Chats + Hairline + 30-Day OKLCH Activity Heatmap
+          if !s.top_chats.is_empty() || !s.daily_bars.is_empty() {
+            card.box(fn(well2) {
+              well2
+              .ground(.Is(poster_well_bg), loc="src/sfnoel/recap_poster.pion@stillfail")
+              .border(poster_well_border, 1.0, loc="src/sfnoel/recap_poster.pion@stillfail")
+              .radius(.Is(inner_r), loc="src/sfnoel/recap_poster.pion@stillfail")
+              .clips(.Is(true), loc="src/sfnoel/recap_poster.pion@stillfail")
+              .padding(.Is((well_pad_x, well_pad_y, well_pad_x, well_pad_y)), loc="src/sfnoel/recap_poster.pion@stillfail")
+              .gap(.Is(if compact_v { 4.0 } else { 8.0 }), loc="src/sfnoel/recap_poster.pion@stillfail")
+              |> ignore
+              if frost {
+                snow_frost_card(well2, "well2", radius=inner_r, lane=ws_lane_recap)
+              }
+              // Volumetric corner-hugging snowdrift on Top Chats well top-right
+              poster_snowdrift_overlay(well2, Option::None, Some(0.0), Some(0.0), 86.0, 20.0, 2, 0x040B1458L)
+
+              if !s.top_chats.is_empty() {
+                well2.box(fn(chats_sec) {
+                  chats_sec
+                  .gap(.Is(if compact_v { 2.0 } else { 6.0 }), loc="src/sfnoel/recap_poster.pion@stillfail")
+                  |> ignore
+                  chats_sec.box(fn(ch) {
+                    ch
+                    .words(
+                      .By(fn() { sf::t("web-main.recap.topChatsTitle") }),
+                      ink=poster_muted_ink,
+                      look=view::WordsLook::{ ..view::words_plain, size: if compact_v { 10.0 } else { 11.5 }, weight: 600, line: if compact_v { 13.0 } else { 15.0 }, wrap: false },
+                      loc="src/sfnoel/recap_poster.pion@stillfail",
+                    )
+                    |> ignore
+                  }, loc="src/sfnoel/recap_poster.pion@stillfail")
+                  |> ignore
+                  let mut rank = 1
+                  for item in s.top_chats {
+                    let rank_s = recap_format_count(rank)
+                    chats_sec.box(fn(row) {
+                      row
+                      .row(.Is(true), loc="src/sfnoel/recap_poster.pion@stillfail")
+                      .lines_up(.Is(Some(.Middle)), loc="src/sfnoel/recap_poster.pion@stillfail")
+                      .gap(.Is(if compact_v { 6.0 } else { 8.0 }), loc="src/sfnoel/recap_poster.pion@stillfail")
+                      |> ignore
+                      row.box(fn(rk) {
+                        rk
+                        .width(.Is(Some(14.0)), loc="src/sfnoel/recap_poster.pion@stillfail")
+                        .words(
+                          .Is(rank_s),
+                          ink=if rank == 1 { oklch_gold_bg } else { poster_subtle_ink },
+                          look=view::WordsLook::{ ..view::words_plain, size: well_row_sz, weight: 700, line: well_row_ln, wrap: false },
+                          loc="src/sfnoel/recap_poster.pion@stillfail",
+                        )
+                        |> ignore
+                      }, loc="src/sfnoel/recap_poster.pion@stillfail")
+                      |> ignore
+                      row.box(fn(tt) {
+                        tt
+                        .grow(.Is(1.0), loc="src/sfnoel/recap_poster.pion@stillfail")
+                        .words(
+                          .Is(item.0),
+                          ink=poster_title_ink,
+                          look=view::WordsLook::{ ..view::words_plain, size: well_row_sz, weight: 500, line: well_row_ln, wrap: false },
+                          loc="src/sfnoel/recap_poster.pion@stillfail",
+                        )
+                        |> ignore
+                      }, loc="src/sfnoel/recap_poster.pion@stillfail")
+                      |> ignore
+                      if item.1 != "" {
+                        row.box(fn(ct) {
+                          ct
+                          .row(.Is(true), loc="src/sfnoel/recap_poster.pion@stillfail")
+                          .lies_along(.Is(.End), loc="src/sfnoel/recap_poster.pion@stillfail")
+                          .lines_up(.Is(Some(.Middle)), loc="src/sfnoel/recap_poster.pion@stillfail")
+                          .words(
+                            .Is(item.1),
+                            ink=poster_muted_ink,
+                            look=view::WordsLook::{ ..view::words_plain, size: well_row_sz, weight: 600, line: well_row_ln, wrap: false },
+                            loc="src/sfnoel/recap_poster.pion@stillfail",
+                          )
+                          |> ignore
+                        }, loc="src/sfnoel/recap_poster.pion@stillfail")
+                        |> ignore
+                      }
+                    }, loc="src/sfnoel/recap_poster.pion@stillfail")
+                    |> ignore
+                    rank += 1
+                  }
+                }, loc="src/sfnoel/recap_poster.pion@stillfail")
+                |> ignore
+              }
+
+              if !s.top_chats.is_empty() && !s.daily_bars.is_empty() {
+                well2.box(fn(div) {
+                  div
+                  .height(.Is(Some(1.0)), loc="src/sfnoel/recap_poster.pion@stillfail")
+                  .ground(.Is(poster_hairline), loc="src/sfnoel/recap_poster.pion@stillfail")
+                  |> ignore
+                }, loc="src/sfnoel/recap_poster.pion@stillfail")
+                |> ignore
+              }
+
+              if !s.daily_bars.is_empty() {
+                let hm_gap = if compact_v { 1.0 } else if narrow { 1.5 } else { 2.0 }
+                let card_w = if export_mode { 480.0 } else { sf::dmin(480.0, sf::dmax(264.0, eff_w)) }
+                let hm_w = sf::dmax(180.0, card_w - 2.0 * (card_pad + well_pad_x))
+                let hm_shown = if s.ends_today && s.daily_bars.length() >= 300 && s.daily_bars.length() < s.year_days {
+                  s.daily_bars.length()
+                } else {
+                  0
+                }
+                let hm_h = recap_year_heatmap_height(s.start_weekday, s.year_days, hm_w, hm_gap, shown_days=hm_shown)
+                let hm_shapes = recap_year_heatmap_shapes(s.daily_bars, s.start_weekday, s.year_days, hm_w, hm_gap, ends_today=s.ends_today)
+                well2.box(fn(hm) {
+                  hm
+                  .gap(.Is(4.0), loc="src/sfnoel/recap_poster.pion@stillfail")
+                  |> ignore
+                  hm.box(fn(grid) {
+                    grid
+                    .width(.Is(Some(hm_w)), loc="src/sfnoel/recap_poster.pion@stillfail")
+                    .height(.Is(Some(hm_h)), loc="src/sfnoel/recap_poster.pion@stillfail")
+                    .shapes(.Is(hm_shapes), loc="src/sfnoel/recap_poster.pion@stillfail")
+                    |> ignore
+                  }, loc="src/sfnoel/recap_poster.pion@stillfail")
+                  |> ignore
+                  let tick_sz = if compact_v { 9.5 } else { 10.5 }
+                  let tick_ln = if compact_v { 12.0 } else { 13.0 }
+                  let end_tick_key = if s.ends_today { "web-main.recap.today" } else { "web-main.recap.monthDec" }
+                  hm.box(fn(ticks) {
+                    ticks
+                    .row(.Is(true), loc="src/sfnoel/recap_poster.pion@stillfail")
+                    .padding(.Is((0.0, 2.0, 0.0, 0.0)), loc="src/sfnoel/recap_poster.pion@stillfail")
+                    |> ignore
+                    let tick_keys : Array[String] = [
+                      "web-main.recap.monthJan",
+                      "web-main.recap.monthApr",
+                      "web-main.recap.monthJul",
+                      "web-main.recap.monthOct",
+                      end_tick_key,
+                    ]
+                    for ti in 0..<tick_keys.length() {
+                      let tk = tick_keys[ti]
+                      let is_last = ti == tick_keys.length() - 1
+                      ticks.box(fn(tb) {
+                        if !is_last {
+                          tb.grow(.Is(1.0), loc="src/sfnoel/recap_poster.pion@stillfail") |> ignore
+                        }
+                        tb
+                        .words(
+                          .By(fn() { sf::t(tk) }),
+                          ink=poster_subtle_ink,
+                          look=view::WordsLook::{ ..view::words_plain, size: tick_sz, weight: 500, line: tick_ln, wrap: false },
+                          loc="src/sfnoel/recap_poster.pion@stillfail",
+                        )
+                        |> ignore
+                      }, loc="src/sfnoel/recap_poster.pion@stillfail")
+                      |> ignore
+                    }
+                  }, loc="src/sfnoel/recap_poster.pion@stillfail")
+                  |> ignore
+                }, loc="src/sfnoel/recap_poster.pion@stillfail")
+                |> ignore
+              }
+            }, loc="src/sfnoel/recap_poster.pion@stillfail")
+            |> ignore
+          }
+        }
+      }, loc="src/sfnoel/recap_poster.pion@stillfail")
+      |> ignore
+
+      // Volumetric corner-hugging snowdrifts resting on main poster top-left & top-right r=24 corners
+      poster_snowdrift_overlay(shell, Some(0.0), Some(0.0), Option::None, if compact_v { 104.0 } else { 132.0 }, if compact_v { 16.0 } else { 24.0 }, 0, 0x040B1458L)
+      poster_snowdrift_overlay(shell, Option::None, Some(0.0), Some(0.0), if compact_v { 76.0 } else { 92.0 }, if compact_v { 15.0 } else { 23.0 }, 1, 0x040B1458L)
+    }, loc="src/sfnoel/recap_poster.pion@stillfail")
+    |> ignore
+  }, loc="src/sfnoel/recap_poster.pion@stillfail")
+  |> ignore
+}
+
+///|
+/// Exports the 2026 Christmas Recap poster as a 3x PNG (`scale=3.0`) for download/album save or clipboard copy.
+fn recap_export_poster_3x(sess : RecapSession, copy_only : Bool) -> Unit {
+  if sess.exporting.untracked() {
+    return
+  }
+  if sess.summary.usage_reading {
+    sfbase::toast_later(sf::t("web-main.recap.loading"))
+    return
+  }
+  if sess.summary.is_example || sess.summary.viewer_scope_key == "" {
+    if sess.summary.usage_partial {
+      sfbase::toast_later(sf::t("web-main.recap.usageUnavailable"))
+    } else {
+      sfbase::toast_later(sf::t("web-main.recap.noPersonalUsage"))
+    }
+    return
+  }
+  sess.exporting.set(true)
+  let summary = sess.summary
+  ui::take_picture(
+    "christmas-recap/poster-3x",
+    536.0,
+    fn(paper) { recap_poster_canvas_node(paper, summary, true) },
+    fn(png) {
+      sess.exporting.set(false)
+      match png {
+        Some(bytes) => {
+          if copy_only {
+            ui::clipboard_set_png(bytes, label=sf::product())
+            sess.copied.set(true)
+            if !ui::copy_shown() {
+              sfbase::toast_later(sf::t("common.copied"))
+            }
+          } else {
+            sfbase::keep_bytes_now("monoid-2026-christmas-3x.png", "image/png", bytes)
+          }
+        }
+        Option::None => sfbase::toast_later(sf::t("web-main.recap.saveFailed"))
+      }
+    },
+    scale=3.0,
+  )
+}
+
+///|
+fn recap_action_pill(
+  parent : view::View,
+  label : () -> String,
+  icon_name : Option[String],
+  primary : Bool,
+  on_press : () -> Unit,
+  over_scene~ : Bool = false,
+  compact~ : Bool = false,
+) -> Unit {
+  let bg = if primary { 0xF5F3EEFFL } else if over_scene { recap_btn_dark_bg } else { 0xFFFFFF12L }
+  let border = if over_scene { recap_btn_dark_border } else { 0xFFFFFF22L }
+  let ink = if primary { 0x14181FFFL } else if over_scene { recap_ivory_ink } else { 0xF5F7FAFFL }
+  let weight = if primary { 600 } else { 500 }
+  let h = if compact { 32.0 } else { 36.0 }
+  let px = if compact { 8.0 } else { 12.0 }
+  let sz = if compact { 11.0 } else { 13.0 }
+  let ln = if compact { 15.0 } else { 18.0 }
+  sf::action_box_node(
+    parent,
+    label,
+    fn(_) { on_press() },
+    fn(btn) {
+      btn
+      .row(.Is(true), loc="src/sfnoel/recap_poster.pion@stillfail")
+      .height(.Is(Some(h)), loc="src/sfnoel/recap_poster.pion@stillfail")
+      .padding(.Is((px, 0.0, px, 0.0)), loc="src/sfnoel/recap_poster.pion@stillfail")
+      .radius(.Is(h / 2.0), loc="src/sfnoel/recap_poster.pion@stillfail")
+      .ground(.Is(bg), loc="src/sfnoel/recap_poster.pion@stillfail")
+      .lines_up(.Is(Some(.Middle)), loc="src/sfnoel/recap_poster.pion@stillfail")
+      .lies_along(.Is(.Middle), loc="src/sfnoel/recap_poster.pion@stillfail")
+      .gap(.Is(if compact { 4.0 } else { 6.0 }), loc="src/sfnoel/recap_poster.pion@stillfail")
+      |> ignore
+      if !primary {
+        btn.border(border, 1.0, loc="src/sfnoel/recap_poster.pion@stillfail") |> ignore
+      }
+      match icon_name {
+        Some(ic) => sf::icon_node(btn, ic, if compact { 12.0 } else { 14.0 }, .Is(ink), loc="src/sfnoel/recap_poster.pion@stillfail") |> ignore
+        Option::None => ()
+      }
+      btn.box(fn(lbl) {
+        lbl
+        .words(
+          .By(label),
+          ink=ink,
+          look=view::WordsLook::{ ..view::words_plain, size: sz, weight: weight, line: ln, wrap: false },
+          loc="src/sfnoel/recap_poster.pion@stillfail",
+        )
+        .presses(.Is(false))
+        |> ignore
+      }, loc="src/sfnoel/recap_poster.pion@stillfail")
+      |> ignore
+    },
+    loc="src/sfnoel/recap_poster.pion@stillfail",
+  )
+  |> ignore
+}
+
+///|
+fn recap_fallback_card_node(parent : view::View, src : sfbase::Source, sess : RecapSession, sides : () -> (Double, Double)) -> Unit {
+  let is_narrow = fn() -> Bool {
+    let w = parent.window().0
+    w > 0.0 && w < 360.0
+  }
+  parent.box(fn(wrap) {
+    wrap
+    .grow(.Is(1.0), loc="src/sfnoel/recap_poster.pion@stillfail")
+    .ground(.Is(poster_stage_bg), loc="src/sfnoel/recap_poster.pion@stillfail")
+    .lines_up(.Is(Some(.Middle)), loc="src/sfnoel/recap_poster.pion@stillfail")
+    .lies_along(.Is(.Middle), loc="src/sfnoel/recap_poster.pion@stillfail")
+    .gap(.By(fn() { if is_narrow() { 6.0 } else { 12.0 } }), loc="src/sfnoel/recap_poster.pion@stillfail")
+    .padding(.By(fn() {
+      let narrow = is_narrow()
+      let (l, r) = sides()
+      (l + 16.0, if narrow { 2.0 } else { 4.0 }, r + 16.0, if narrow { 4.0 } else { 8.0 })
+    }), loc="src/sfnoel/recap_poster.pion@stillfail")
+    |> ignore
+
+    // Wide-screen dark "2026" watermark & subtle ambient snow dots + 2 faint vector snowflakes
+    wrap.show(fn() { parent.window().0 >= 680.0 }, fn(bg) {
+      bg
+      .over(.Is(true), edges=(Some(0.0), Some(0.0), Some(0.0), Some(0.0)), loc="src/sfnoel/recap_poster.pion@stillfail")
+      .lines_up(.Is(Some(.Middle)), loc="src/sfnoel/recap_poster.pion@stillfail")
+      .lies_along(.Is(.Middle), loc="src/sfnoel/recap_poster.pion@stillfail")
+      .presses(.Is(false))
+      |> ignore
+      bg.box(fn(wm) {
+        wm
+        .words(
+          .Is("2026"),
+          ink=0xFFFFFF0AL,
+          look=view::WordsLook::{ ..view::words_plain, size: 220.0, weight: 700, line: 230.0, wrap: false },
+          loc="src/sfnoel/recap_poster.pion@stillfail",
+        )
+        .presses(.Is(false))
+        |> ignore
+      }, loc="src/sfnoel/recap_poster.pion@stillfail")
+      |> ignore
+      bg.box(fn(sf1) {
+        sf1
+        .over(.Is(true), edges=(Some(88.0), Some(96.0), Option::None, Option::None), loc="src/sfnoel/recap_poster.pion@stillfail")
+        .width(.Is(Some(104.0)), loc="src/sfnoel/recap_poster.pion@stillfail")
+        .height(.Is(Some(104.0)), loc="src/sfnoel/recap_poster.pion@stillfail")
+        .shapes(.Is(recap_snowflake_shapes(0xFFFFFF0BL)), loc="src/sfnoel/recap_poster.pion@stillfail")
+        .presses(.Is(false))
+        |> ignore
+      }, loc="src/sfnoel/recap_poster.pion@stillfail")
+      |> ignore
+      bg.box(fn(sf2) {
+        sf2
+        .over(.Is(true), edges=(Option::None, Option::None, Some(96.0), Some(108.0)), loc="src/sfnoel/recap_poster.pion@stillfail")
+        .width(.Is(Some(104.0)), loc="src/sfnoel/recap_poster.pion@stillfail")
+        .height(.Is(Some(104.0)), loc="src/sfnoel/recap_poster.pion@stillfail")
+        .shapes(.Is(recap_snowflake_shapes(0xFFFFFF09L)), loc="src/sfnoel/recap_poster.pion@stillfail")
+        .presses(.Is(false))
+        |> ignore
+      }, loc="src/sfnoel/recap_poster.pion@stillfail")
+      |> ignore
+      poster_stage_dot(bg, Some(160.0), Some(64.0), Option::None, Option::None, 4.0, 0xF0C36F2EL)
+      poster_stage_dot(bg, Some(220.0), Some(250.0), Option::None, Option::None, 3.0, 0xFFFFFF22L)
+      poster_stage_dot(bg, Some(128.0), Option::None, Option::None, Some(156.0), 4.0, 0xFFFFFF1EL)
+      poster_stage_dot(bg, Option::None, Some(88.0), Some(152.0), Option::None, 5.0, 0xF0C36F2CL)
+      poster_stage_dot(bg, Option::None, Some(236.0), Some(210.0), Option::None, 3.0, 0xFFFFFF20L)
+      poster_stage_dot(bg, Option::None, Option::None, Some(260.0), Some(72.0), 3.5, 0xF0C36F28L)
+    }, loc="src/sfnoel/recap_poster.pion@stillfail")
+
+    // Main poster canvas (reactive to late-arriving `workspaces`/`accounts`, personal `usage`, and window resize)
+    wrap.pick(fn() {
+      let (ww, wh) = parent.window()
+      sess.summary_sig.get() + "|" + (ww.floor().to_int() / 4).to_string() + "x" + (wh.floor().to_int() / 4).to_string()
+    }, fn(c, _) {
+      recap_poster_canvas_node(c, sess.summary, false)
+    }, loc="src/sfnoel/recap_poster.pion@stillfail")
+
+    // Action bar below poster: Save 3x PNG + Copy (desktop/web when not narrow) + Replay + Close
+    wrap.pick(is_narrow, fn(ac, narrow) {
+      ac.box(fn(actions) {
+        actions
+        .row(.Is(true), loc="src/sfnoel/recap_poster.pion@stillfail")
+        .lies_along(.Is(.Middle), loc="src/sfnoel/recap_poster.pion@stillfail")
+        .gap(.Is(if narrow { 6.0 } else { 8.0 }), loc="src/sfnoel/recap_poster.pion@stillfail")
+        |> ignore
+        recap_action_pill(
+          actions,
+          fn() { if sess.exporting.get() { sf::t("web-main.recap.saving") } else { sf::t("web-main.recap.savePoster3x") } },
+          Some("download"),
+          true,
+          fn() { recap_export_poster_3x(sess, false) },
+          compact=narrow,
+        )
+        if !sf::picture_to_album() && !narrow {
+          recap_action_pill(
+            actions,
+            fn() { if sess.copied.get() { sf::t("web-main.recap.copiedImage") } else { sf::t("web-main.recap.copyImage") } },
+            Some("copy"),
+            false,
+            fn() { recap_export_poster_3x(sess, true) },
+            compact=narrow,
+          )
+        }
+        recap_action_pill(
+          actions,
+          fn() { sf::t("web-pages.experimental.christmasRecap.replay") },
+          Option::None,
+          false,
+          fn() { recap_open_with(src) },
+          compact=narrow,
+        )
+        recap_action_pill(
+          actions,
+          fn() { sf::t("web-main.recap.close") },
+          Option::None,
+          false,
+          fn() { recap_close(src=Some(src), mark_seen=true) },
+          compact=narrow,
+        )
+      }, loc="src/sfnoel/recap_poster.pion@stillfail")
+      |> ignore
+    }, loc="src/sfnoel/recap_poster.pion@stillfail")
+  }, loc="src/sfnoel/recap_poster.pion@stillfail")
+  |> ignore
+}

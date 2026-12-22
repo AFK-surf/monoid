@@ -1,3 +1,4 @@
+import "station_sys"
 // Parity tests for:
 // - station/test/chat-archive.test.ts (post-archive chat_read, peer archive_for_peer_at, cross-workspace refusal)
 // - station/test/chat-configure.test.ts (cross-station peer_configure_at adopt/release, mirror title refresh,
@@ -7,7 +8,8 @@ import "base_codec"
 import "sql_db"
 import "station_store"
 
-test "parity(chat-archive): post-archive chat_read, peer archive_for_peer_at success/repeat/cross-workspace refusal" {
+test "parity(chat-archive): post-archive chat_read, peer archive_for_peer_at success/repeat/cross-workspace refusal" (w : World) {
+  station_sys::set_world(w)
   let dir = ltb_tmp_dir("chat-archive-peer")
   let db = match sql_db::Db::create(dir + "/stillfail.db") { Ok(d) => d; Err(e) => panic(e.message) }
   debug_assert(station_store::init_schema(db, 1).is_ok(), "schema")
@@ -66,7 +68,8 @@ test "parity(chat-archive): post-archive chat_read, peer archive_for_peer_at suc
   ltb_rm_dir(dir)
 }
 
-test "parity(chat-configure): cross-station peer_configure_at adopt/release, mirror title refresh, cycle rejection, leadMirror guards, and legacy peer refusal" {
+test "parity(chat-configure): cross-station peer_configure_at adopt/release, mirror title refresh, cycle rejection, leadMirror guards, and legacy peer refusal" (w : World) {
+  station_sys::set_world(w)
   let near_dir = ltb_tmp_dir("chat-cfg-near")
   let far_dir = ltb_tmp_dir("chat-cfg-far")
   let near_db = match sql_db::Db::create(near_dir + "/stillfail.db") { Ok(d) => d; Err(e) => panic(e.message) }

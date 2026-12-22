@@ -143,7 +143,8 @@ test "parity(browser-video-encode): screen_avc Annex-B parsing, AVCC sample desc
   debug_assert(delta[0].to_int() == 0 && delta.length() == 9 + 4 + 3, "delta sample flag == 0")
 }
 
-test "parity(browser-signin-revocation): BrowserGrantLedger durable save/reload, fail-closed on corrupt file, engine-switch preservation, and chrome_context lifecycle" {
+test "parity(browser-signin-revocation): BrowserGrantLedger durable save/reload, fail-closed on corrupt file, engine-switch preservation, and chrome_context lifecycle" (w : World) {
+  station_sys::set_world(w)
   let data = bsv_tmp("ledger")
   debug_assert(station_sys::mkdir_p(data + "/browser"), "mkdir browser dir")
 

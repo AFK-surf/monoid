@@ -34,13 +34,6 @@ fn rd_compile(xs : Array[(String, Bool)]) -> Array[(regex::Regex, Bool)] {
   out
 }
 
-/// The words a secret's name holds (`api[_-]?key|apikey|secret|token|passw(?:or)?d|passwd|pwd|private[_-]?key|
-/// access[_-]?key|client[_-]?secret|authorization`), each as `/i` reads it.
-let RD_KEY_WORDS : Array[String] = [
-  "api_key", "api-key", "apikey", "secret", "token", "password", "passwd", "pwd", "private_key", "private-key", "privatekey",
-  "access_key", "access-key", "accesskey", "client_secret", "client-secret", "clientsecret", "authorization",
-]
-
 /// The code point at byte `i` of `s`.
 fn rd_cp(s : String, i : Int) -> Int {
   let b = s.code_unit_at(i)
@@ -119,7 +112,7 @@ fn rd_url_password(s : String, p : Int) -> Option[Int] {
     return None
   }
   let user = rd_run_back(s, p - 1, fn(cp : Int) -> Bool { !rd_space(cp) && cp != 47 && cp != 58 && cp != 64 })
-  if user == p - 1 || user < 3 || s.slice(user - 3, user) != "://" {
+  if user == p - 1 || user < 3 || s.code_unit_at(user - 3) != 58 || s.code_unit_at(user - 2) != 47 || s.code_unit_at(user - 1) != 47 {
     return None
   }
   let scheme = rd_run_back(s, user - 3, fn(cp : Int) -> Bool { rd_ascii_word(cp) && cp != 95 || cp == 43 || cp == 46 || cp == 45 })
@@ -176,7 +169,17 @@ fn rd_name_char(cp : Int) -> Bool {
   rd_ascii_word(cp) || cp == 46 || cp == 45
 }
 
-let RD_KEY_LONGEST : Int = 14
+fn rd_lower_byte(c : Int) -> Int {
+  if c >= 65 && c <= 90 { c + 32 } else { c }
+}
+
+fn rd_eq_lower(s : String, at : Int, end : Int, word : String) -> Bool {
+  if end - at < word.length() { return false }
+  for j in 1..<word.length() {
+    if rd_lower_byte(s.code_unit_at(at + j)) != word.code_unit_at(j) { return false }
+  }
+  true
+}
 
 /// Whether the name run `start..i` holds a secret's word that begins at or after a word's edge in it (`\b` then
 /// `[A-Za-z0-9_.-]*`), read once.
@@ -188,17 +191,18 @@ fn rd_named(s : String, start : Int, i : Int) -> Bool {
       break
     }
   }
-  if edge < 0 {
-    return false
-  }
-  let mut at = i - 1
+  if edge < 0 || i - edge < 3 { return false }
+  let mut at = i - 3
   while at >= edge {
-    let tail = tp_lower_ascii(s.slice(at, if at + RD_KEY_LONGEST < i { at + RD_KEY_LONGEST } else { i }))
-    for w in RD_KEY_WORDS {
-      if tail.starts_with(w) {
-        return true
-      }
+    let hit = match rd_lower_byte(s.code_unit_at(at)) {
+      97 => rd_eq_lower(s, at, i, "api_key") || rd_eq_lower(s, at, i, "api-key") || rd_eq_lower(s, at, i, "apikey") || rd_eq_lower(s, at, i, "access_key") || rd_eq_lower(s, at, i, "access-key") || rd_eq_lower(s, at, i, "accesskey") || rd_eq_lower(s, at, i, "authorization")
+      99 => rd_eq_lower(s, at, i, "client_secret") || rd_eq_lower(s, at, i, "client-secret") || rd_eq_lower(s, at, i, "clientsecret")
+      112 => rd_eq_lower(s, at, i, "password") || rd_eq_lower(s, at, i, "passwd") || rd_eq_lower(s, at, i, "pwd") || rd_eq_lower(s, at, i, "private_key") || rd_eq_lower(s, at, i, "private-key") || rd_eq_lower(s, at, i, "privatekey")
+      115 => rd_eq_lower(s, at, i, "secret")
+      116 => rd_eq_lower(s, at, i, "token")
+      _ => false
     }
+    if hit { return true }
     at -= 1
   }
   false
@@ -256,7 +260,7 @@ fn rd_looks(v : String) -> Bool {
 /// Every match of a shape (`next`: the first at or after a byte, its start and end) replaced by `mark` but one that is
 /// it, holds it, or `looks` does not take.
 fn rd_each(text : String, mark : String, next : (Int) -> Option[(Int, Int)], looks : (String) -> Bool, count : Array[Int]) -> String {
-  let sb = StringBuilder::new()
+  let mut builder : Option[StringBuilder] = None
   let mut kept = 0
   let mut from = 0
   while from <= text.length() {
@@ -266,6 +270,10 @@ fn rd_each(text : String, mark : String, next : (Int) -> Option[(Int, Int)], loo
     }
     let found = text.slice(s, e)
     if found != mark && !found.contains(mark) && looks(found) {
+      let sb = match builder {
+        Some(b) => b
+        None => { let b = StringBuilder::new(); builder = Some(b); b }
+      }
       sb.write_string(text.slice(kept, s))
       sb.write_string(mark)
       kept = e
@@ -273,21 +281,9 @@ fn rd_each(text : String, mark : String, next : (Int) -> Option[(Int, Int)], loo
     }
     from = if e > s { e } else if s < text.length() { s + tp_char_len(text.code_unit_at(s)) } else { s + 1 }
   }
+  let sb = match builder { Some(b) => b; None => return text }
   sb.write_string(text.slice(kept, text.length()))
   sb.to_string()
-}
-
-/// The first position at or after `from` where `at` finds a match.
-fn rd_scan(text : String, from : Int, at : (Int) -> Option[Int]) -> Option[(Int, Int)] {
-  let mut p = from
-  while p < text.length() {
-    match at(p) {
-      Some(e) => return Some((p, e))
-      None => ()
-    }
-    p += tp_char_len(text.code_unit_at(p))
-  }
-  None
 }
 
 /// A word shape's first match at or after `from`, begun (and, `ends`, ended) at a word's edge.
@@ -306,44 +302,136 @@ fn rd_word_match(text : String, from : Int, re : regex::Regex, ends : Bool) -> O
   None
 }
 
+struct RdFlags {
+  begin : Bool
+  shapes : Int
+  scheme : Bool
+  at_sign : Bool
+  bearer : Bool
+  colons : Array[Int]
+  seps : Array[Int]
+}
+
+fn rd_prefix(s : String, i : Int, prefix : String) -> Bool {
+  if s.length() - i < prefix.length() { return false }
+  for j in 0..<prefix.length() {
+    if s.code_unit_at(i + j) != prefix.code_unit_at(j) { return false }
+  }
+  true
+}
+
+// Bits follow RD_WORD_SHAPES in replacement order. No substring or regex per byte.
+fn rd_scan_flags(s : String) -> RdFlags {
+  let mut begin = false
+  let mut shapes = 0
+  let mut scheme = false
+  let mut at_sign = false
+  let mut bearer = false
+  let colons : Array[Int] = []
+  let seps : Array[Int] = []
+  for i in 0..<s.length() {
+    match s.code_unit_at(i) {
+      58 => { colons.push(i); seps.push(i); if rd_prefix(s, i, "://") { scheme = true } }
+      61 => seps.push(i)
+      64 => at_sign = true
+      45 => if rd_prefix(s, i, "-----BEGIN ") { begin = true }
+      66 => if rd_prefix(s, i, "Bearer") { bearer = true }
+      115 | 114 | 112 => {
+        if rd_prefix(s, i, "sk-") {
+          shapes = shapes | (1 << 1)
+          if rd_prefix(s, i+3, "ant-") { shapes = shapes | 1 }
+        } else if rd_prefix(s, i+1, "k_") { shapes = shapes | (1 << 9) }
+      }
+      103 => {
+        if rd_prefix(s, i, "gh") && i + 3 < s.length() && s.code_unit_at(i+3) == 95 {
+          match s.code_unit_at(i+2) { 112 | 111 | 117 | 115 | 114 => shapes = shapes | (1 << 2); _ => () }
+        }
+        if rd_prefix(s, i, "github_pat_") { shapes = shapes | (1 << 3) }
+        if rd_prefix(s, i, "glpat-") { shapes = shapes | (1 << 4) }
+      }
+      120 => {
+        if rd_prefix(s, i, "xox") && i + 4 < s.length() && s.code_unit_at(i+4) == 45 {
+          match s.code_unit_at(i+3) { 97 | 98 | 112 | 111 | 115 | 114 => shapes = shapes | (1 << 5); _ => () }
+        }
+        if rd_prefix(s, i, "xapp-") { shapes = shapes | (1 << 6) }
+      }
+      65 => {
+        if rd_prefix(s, i, "AKIA") { shapes = shapes | (1 << 7) }
+        if rd_prefix(s, i, "AIza") { shapes = shapes | (1 << 8) }
+      }
+      110 => if rd_prefix(s, i, "npm_") { shapes = shapes | (1 << 10) }
+      104 => if rd_prefix(s, i, "hf_") { shapes = shapes | (1 << 11) }
+      121 => if rd_prefix(s, i, "ya29.") { shapes = shapes | (1 << 12) }
+      101 => if rd_prefix(s, i, "eyJ") { shapes = shapes | (1 << 13) }
+      _ => ()
+    }
+  }
+  RdFlags::{ begin, shapes, scheme, at_sign, bearer, colons, seps }
+}
+
 /// `redact`: `text` with what looks like a secret replaced by `mark`, and how many were.
 pub fn redact(text : String, mark : String) -> (String, Int) {
   let count = [0]
   let any = fn(_ : String) -> Bool { true }
   let mut out = text
-  let first = out
-  out = rd_each(first, mark, fn(from : Int) -> Option[(Int, Int)] {
-    match g_rd_private.find_at(first, from) {
-      Some(m) => Some((m.start, m.end))
-      None => None
-    }
-  }, any, count)
-  for shape in g_rd_word_shapes {
+  let mut flags = rd_scan_flags(text)
+  if !flags.begin && flags.shapes == 0 && !flags.bearer && flags.seps.length() == 0 { return (text, 0) }
+  if flags.begin {
+    let prev = count[0]
+    let first = out
+    out = rd_each(first, mark, fn(from : Int) -> Option[(Int, Int)] {
+      match g_rd_private.find_at(first, from) {
+        Some(m) => Some((m.start, m.end))
+        None => None
+      }
+    }, any, count)
+    if count[0] > prev { flags = rd_scan_flags(out) }
+  }
+  // A mark can introduce the prefix of any later rule, even across its edges.
+  for idx in 0..<g_rd_word_shapes.length() {
+    if (flags.shapes & (1 << idx)) == 0 { continue }
+    let shape = g_rd_word_shapes[idx]
+    let prev = count[0]
     let t = out
     out = rd_each(t, mark, fn(from : Int) -> Option[(Int, Int)] { rd_word_match(t, from, shape.0, shape.1) }, any, count)
+    if count[0] > prev { flags = rd_scan_flags(out) }
   }
-  let u = out
-  out = rd_each(u, mark, fn(from : Int) -> Option[(Int, Int)] { rd_scan(u, from, fn(p : Int) -> Option[Int] { rd_url_password(u, p) }) }, any, count)
-  let bearers = rd_bearers(out)
-  let next_bearer = [0]
-  out = rd_each(out, mark, fn(from : Int) -> Option[(Int, Int)] {
-    while next_bearer[0] < bearers.length() {
-      let m = bearers[next_bearer[0]]
-      next_bearer[0] = next_bearer[0] + 1
-      if m.0 >= from {
-        return Some(m)
+  if flags.scheme && flags.at_sign {
+    let prev = count[0]
+    let u = out
+    let colons = flags.colons
+    let cursor = [0]
+    out = rd_each(u, mark, fn(from : Int) -> Option[(Int, Int)] {
+      while cursor[0] < colons.length() {
+        let p = colons[cursor[0]] + 1
+        cursor[0] = cursor[0] + 1
+        if p < u.length() && p >= from {
+          match rd_url_password(u, p) { Some(end) => return Some((p, end)); None => () }
+        }
       }
-    }
-    None
-  }, any, count)
-  let k = out
-  let seps : Array[Int] = []
-  for i in 0..<k.length() {
-    let c = k.code_unit_at(i)
-    if c == 58 || c == 61 {
-      seps.push(i)
-    }
+      None
+    }, any, count)
+    if count[0] > prev { flags = rd_scan_flags(out) }
   }
+  if flags.bearer {
+    let prev = count[0]
+    let bearers = rd_bearers(out)
+    let next_bearer = [0]
+    out = rd_each(out, mark, fn(from : Int) -> Option[(Int, Int)] {
+      while next_bearer[0] < bearers.length() {
+        let m = bearers[next_bearer[0]]
+        next_bearer[0] = next_bearer[0] + 1
+        if m.0 >= from {
+          return Some(m)
+        }
+      }
+      None
+    }, any, count)
+    if count[0] > prev { flags = rd_scan_flags(out) }
+  }
+  let k = out
+  let seps = flags.seps
+  if seps.length() == 0 { return (out, count[0]) }
   let next_sep = [0]
   out = rd_each(k, mark, fn(from : Int) -> Option[(Int, Int)] { rd_key_value_next(k, seps, next_sep, from) }, rd_looks, count)
   (out, count[0])

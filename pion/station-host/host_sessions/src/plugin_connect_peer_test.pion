@@ -38,6 +38,7 @@ fn pcp_db(path : String) -> sql_db::Db {
 fn pcp_station(root : String, name : String) -> PcpStation {
   let data = root + "/" + name
   pcx_ck(station_sys::mkdir_p(data + "/mesh"), "data")
+  pcx_ck(station_sys::write_file_atomic(data + "/config.json", "{\"profiles\":[{\"id\":\"cc\",\"runtime\":\"claude\",\"enabled\":true}]}".to_bytes(), 384), "seed profile config")
   pcx_ck(station_sys::write_file_mode(data + "/mesh/cloud.json", ("{\"station\":\"" + name + "\",\"workspace\":\"ws_a\"}").to_bytes(), 384, false), "cloud.json")
   let db = pcp_db(data + "/stillfail.db")
   let wasm = pcx_file(["host_plugins/testdata/connect_echo_demo.wasm"])
@@ -83,7 +84,8 @@ fn pcp_asked(b : PcpStation, from : String, runs : Bool, heard : Array[String], 
   }
 }
 
-test "plugin connect between stations: drained, one holder at every step, no message taken twice, its chat going on" {
+test "plugin connect between stations: drained, one holder at every step, no message taken twice, its chat going on" (w : World) {
+  station_sys::set_world(w)
   let root = station_sys::tmpdir() + "/host-sessions-plugin-hand-" + clock_monotonic_us().to_string()
   let (a, b) = (pcp_station(root, "st_a"), pcp_station(root, "st_b"))
   pcp_claim(a.data, "st_a", 1L)
@@ -153,7 +155,8 @@ test "plugin connect between stations: drained, one holder at every step, no mes
   let _ = (station_jobs::sys_fs().remove_dir_all)(root)
 }
 
-test "plugin connect between stations: cut short before its claim is written, it is this station's as before" {
+test "plugin connect between stations: cut short before its claim is written, it is this station's as before" (w : World) {
+  station_sys::set_world(w)
   let root = station_sys::tmpdir() + "/host-sessions-plugin-hand-cut-" + clock_monotonic_us().to_string()
   let (a, b) = (pcp_station(root, "st_a"), pcp_station(root, "st_b"))
   pcp_claim(a.data, "st_a", 1L)
@@ -197,7 +200,8 @@ test "plugin connect: what goes out of a card is its own words alone; a part's c
   }
 }
 
-test "plugin connect: a card answered in its thread is told the plugin holding it (OP_CONNECT_CARD), by a press or by its words" {
+test "plugin connect: a card answered in its thread is told the plugin holding it (OP_CONNECT_CARD), by a press or by its words" (w : World) {
+  station_sys::set_world(w)
   let root = station_sys::tmpdir() + "/host-sessions-plugin-card-" + clock_monotonic_us().to_string()
   let a = pcp_station(root, "st_a")
   pcp_claim(a.data, "st_a", 1L)
@@ -209,8 +213,9 @@ test "plugin connect: a card answered in its thread is told the plugin holding i
     match a.db.tx(fn(t : sql_db::Db) -> Result[(Int64, Bool), sql_db::SqlError] { station_store::insert_message_in_tx(t, msg) }) { Ok((n, _)) => n; Err(e) => panic(e.message) }
   }
   let key_run = plugin_connect_key("ws_a", PCP_ECHO, "r1")
-  PLUGIN_CONNECTS.lock().set(key_run, PluginConnectRun::{ serial: 1, inbox: a.inbox, stop: a.stop, hard: host_runtime::CancelToken::new(), ended: Channel::new(1) })
-  PLUGIN_CONNECTS.unlock()
+  PLUGIN_CONNECTS.with_lock(fn(items) {
+    items.set(key_run, PluginConnectRun::{ serial: 1, inbox: a.inbox, stop: a.stop, hard: host_runtime::CancelToken::new(), ended: Channel::new(1) })
+  })
   let told : Array[String] = []
   let tell = fn() { tell_plugin_cards(a.data, "st_a", fn(to, rq) { told.push(to + " " + base_codec::json_stringify(rq)) }) }
   tell()
@@ -254,8 +259,7 @@ test "plugin connect: a card answered in its thread is told the plugin holding i
   pcp_claim(b.data, "st_b", 2L)
   let rq = match base_codec::json_parse(told[0].slice(5, told[0].length())) { Ok(j) => j; Err(e) => panic(e) }
   pcx_ck(plugin_connect_call(b.data, "st_b", "ws_a", PCP_ECHO, rq) is Ok(_) && given() == ["room-1 red " + out], "its driver is told")
-  let _ = PLUGIN_CONNECTS.lock().remove(key_run)
-  PLUGIN_CONNECTS.unlock()
+  PLUGIN_CONNECTS.with_lock(fn(items) { let _ = items.remove(key_run) })
   a.d.drain()
   a.db.close()
   b.db.close()
@@ -277,19 +281,21 @@ test "plugin connect between stations: a claimed user's station gone, its own ro
   let _ = thread_route_finish(rkey)
   let opened : Result[host_runtime::Mailbox[Request], String] = host_runtime::Mailbox::new(4)
   let box = match opened { Ok(b) => b; Err(e) => panic(e) }
-  let item = PendingInboundItem::Direct(ev, None)
+  let item = PendingInboundItem::Direct(ev, None, QuotedSnap::none())
   pcx_ck(thread_route_try_enter(rkey, item), "its turn")
   let job = PeerConnectRouteJob::{
     plane: host_mesh::PlaneInbox::new(), stop: host_runtime::CancelToken::new(), box, data: "/data", home_ws: ws, here: "st_b", ws, connect_id: cid, kind: "plugin",
-    existing_target: target, is_message: true, is_mention: true, auto_mode: false, raw_allow: [], route_key: rkey, routed_ts: routed, request: base_codec::json_null(), local_item: item, ev,
+    existing_target: target, is_message: true, is_mention: true, auto_mode: false, raw_allow: [], route_key: rkey, routed_ts: routed, request: "null", local_item: item, ev,
     on_done: None, groups: None, plugins: None, policy: SchedPolicy::none(), runtime: "claude", model: "", here_refused: "",
+    unconfirmed: false, hand_to: "", attempt: 0, next: RouteNext::Single, dropping: false,
   }
   pcx_ck(job.look_again(), "looked at again, never begun here as it is")
   match box.receive() {
-    Some(Request::ConnectRouteSettled(k, c, ch, tts, pin, drop_old)) => {
+    Some(Request::ConnectRouteSettled(k, c, ch, tts, pin, drop_old, _)) => {
       pcx_ck(k == rkey && tts == routed && pin == "" && drop_old, "that very route dropped: " + tts)
       let again : Array[String] = []
-      settle_connect_route_core(db, k, c, ch, tts, pin, drop_old, fn(e) { panic(e) }, fn(_i) { panic("nothing begun here") }, fn(i) { match i { PendingInboundItem::Direct(e, _) => again.push(e.message_ts); _ => () } }, fn(_i) { panic("nothing failed") })
+      let _ = route_intents_ensure(db)
+      settle_connect_route_core(db, k, c, ch, tts, pin, drop_old, fn(e) { panic(e) }, fn(_i) { panic("nothing begun here") }, fn(i) { match i { PendingInboundItem::Direct(e, _, _) => again.push(e.message_ts); _ => () } }, fn(_i) { panic("nothing failed") })
       pcx_ck(again == ["p-1"] && !thread_route_is_active(rkey), "the message looked at again, once")
     }
     _ => panic("not settled")

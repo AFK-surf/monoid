@@ -1,0 +1,298 @@
+import "base_codec"
+import "sql_db"
+import "station_jobs"
+import "station_store"
+import "station_sys"
+
+fn unposted_test_db(dir : String) -> sql_db::Db {
+  let db = match sql_db::Db::create(dir + "/stillfail.db") { Ok(d) => d; Err(e) => panic(e.message) }
+  match station_store::init_schema(db, 1) { Ok(_) => (); Err(e) => panic(e.message) }
+  let run = fn(sql : String) -> Unit { match db.exec(sql) { Ok(_) => (); Err(e) => panic(e.message) } }
+  run("INSERT INTO sessions (key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at) VALUES ('s1','chat','all','claude','p1','/w','tok-1',1,1)")
+  run("INSERT INTO threads (id,surface,channel,thread_ts,created_at,home) VALUES (10,'chat','CHAT','100.1',1,'s1')")
+  run("INSERT INTO thread_sessions (thread,session,connect,joined_at) VALUES (10,'s1','chat',1)")
+  run("INSERT INTO entries (thread,n,kind,author_kind,author,text,at,ts) VALUES (10,1,'message','person','ada@x.com','验证集进度如何？',900,'100.1')")
+  run("INSERT INTO turns (id,session_key,kind,started_at,person,thread) VALUES ('t1','s1','input',1000,'ada@x.com',10)")
+  db
+}
+
+fn live_text_start(key : String, id : String, subagent~ : Bool = false) -> String {
+  let sub = if subagent { ",\"subagent\":true" } else { "" }
+  "{\"type\":\"step\",\"event\":{\"kind\":\"start\",\"id\":\"" + id + "\",\"step\":\"text\"" + sub + "},\"key\":\"" + key + "\"}"
+}
+
+fn live_text_delta(key : String, id : String, text : String) -> String {
+  "{\"type\":\"step\",\"event\":{\"kind\":\"delta\",\"id\":\"" + id + "\",\"field\":\"text\",\"text\":" + base_codec::json_stringify(base_codec::json_str(text)) + "},\"key\":\"" + key + "\"}"
+}
+
+test "chat_state(all_done) refuses when ordinary assistant text was streamed without chat_post, and allows after chat_post or with about" (w : World) {
+  station_sys::set_world(w)
+  let dir = scratch("unposted-all-done-refuse")
+  let db = unposted_test_db(dir)
+  let owner = wt_test_owner(dir)
+  owner.active.set("s1", r2_make_run("p1", "t1", ["p1"]))
+
+  // Subagent text does NOT trigger the unposted-text guard.
+  note_live_said(owner, "s1", live_text_start("s1", "sub-1", subagent=true))
+  note_live_said(owner, "s1", live_text_delta("s1", "sub-1", "subagent notes"))
+  debug_assert(!has_unposted_said(owner, "s1", "t1"), "subagent text ignored")
+
+  // Top-level assistant text marks the turn as having unposted ordinary output.
+  note_live_said(owner, "s1", live_text_start("s1", "txt-1"))
+  note_live_said(owner, "s1", live_text_delta("s1", "txt-1", "已经查到了，总数 62 条。"))
+  debug_assert(has_unposted_said(owner, "s1", "t1"), "top-level text recorded")
+
+  // Bare chat_state(all_done) is refused.
+  let done_args = base_codec::json_obj([
+    ("kind", base_codec::json_str("all_done")),
+    ("done", base_codec::json_str("回答了验证集 62 题进度")),
+  ])
+  let refused = post_state_at(db, owner, "s1", done_args, false, 1100L, now_mono_ms=1100L)
+  debug_assert(prop(refused, "isError") is Bool(true), "expected error: " + base_codec::json_stringify(refused))
+  debug_assert(base_codec::json_stringify(refused).contains("ordinary output is not visible"), "reason: " + base_codec::json_stringify(refused))
+
+  // Explicit `about` escape hatch succeeds.
+  let about_args = base_codec::json_obj([
+    ("kind", base_codec::json_str("all_done")),
+    ("done", base_codec::json_str("回答了验证集 62 题进度")),
+    ("about", base_codec::json_str("100.1")),
+  ])
+  let ok_about = post_state_at(db, owner, "s1", about_args, false, 1110L, now_mono_ms=1110L)
+  debug_assert(!(prop(ok_about, "isError") is Bool(true)), "explicit about allowed: " + base_codec::json_stringify(ok_about))
+
+  // Reset turn declared back to NULL, post via chat_post, then chat_state(all_done) succeeds.
+  let _ = db.exec("UPDATE turns SET declared=NULL, about_thread=NULL, about_n=NULL, about_ts=NULL WHERE id='t1'")
+  let post_args = base_codec::json_obj([
+    ("to", base_codec::json_str("CHAT/100.1")),
+    ("text", base_codec::json_str("已经查到了，总数 62 条。")),
+  ])
+  let posted = post_state_at(db, owner, "s1", post_args, true, 1200L, now_mono_ms=1200L)
+  debug_assert(!(prop(posted, "isError") is Bool(true)), "chat_post succeeded: " + base_codec::json_stringify(posted))
+  debug_assert(!has_unposted_said(owner, "s1", "t1"), "chat_post clears unposted state")
+  let ok_after = post_state_at(db, owner, "s1", done_args, false, 1210L, now_mono_ms=1210L)
+  debug_assert(!(prop(ok_after, "isError") is Bool(true)), "chat_state after chat_post allowed: " + base_codec::json_stringify(ok_after))
+
+  db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
+
+test "chat_state(all_done) allows title, job, system:auto, and mcp_only turns even with ordinary text" (w : World) {
+  station_sys::set_world(w)
+  let dir = scratch("unposted-all-done-exempt")
+  let db = unposted_test_db(dir)
+  let owner = wt_test_owner(dir)
+  let done_args = base_codec::json_obj([
+    ("kind", base_codec::json_str("all_done")),
+    ("done", base_codec::json_str("completed turn cleanly")),
+  ])
+
+  for case in [("title", "ada@x.com"), ("job", "system:auto"), ("input", "system:auto")] {
+    let _ = db.exec("UPDATE turns SET kind='" + case.0 + "', person='" + case.1 + "', declared=NULL WHERE id='t1'")
+    owner.active.set("s1", r2_make_run("p1", "t1", ["p1"]))
+    note_live_said(owner, "s1", live_text_start("s1", "txt-ex"))
+    note_live_said(owner, "s1", live_text_delta("s1", "txt-ex", "internal notes"))
+    let res = post_state_at(db, owner, "s1", done_args, false, 1300L, now_mono_ms=1300L)
+    debug_assert(!(prop(res, "isError") is Bool(true)), case.0 + "/" + case.1 + " allowed: " + base_codec::json_stringify(res))
+    clear_said_turn(owner, "s1")
+  }
+
+  // Host-isolated CMFT mcp_only session is exempt.
+  let _ = db.exec(
+    "CREATE TABLE IF NOT EXISTS cloud_channel_sessions (chat_key TEXT PRIMARY KEY, outbound_mode TEXT NOT NULL, updated_at INTEGER NOT NULL);" +
+    "INSERT INTO cloud_channel_sessions (chat_key, outbound_mode, updated_at) VALUES ('channel:iso1', 'mcp_only', 1);" +
+    "INSERT INTO sessions (key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at) VALUES ('channel:iso1','chat','all','claude','p1','/w','tok-iso',1,1);" +
+    "INSERT INTO threads (id,surface,channel,thread_ts,created_at,home) VALUES (11,'chat','CHAT','101.1',1,'channel:iso1');" +
+    "INSERT INTO thread_sessions (thread,session,connect,joined_at) VALUES (11,'channel:iso1','chat',1);" +
+    "INSERT INTO entries (thread,n,kind,author_kind,author,text,at,ts) VALUES (11,1,'message','person','ada@x.com','ping',900,'101.1');" +
+    "INSERT INTO turns (id,session_key,kind,started_at,person,thread) VALUES ('t-iso','channel:iso1','input',1000,'ada@x.com',11);",
+  )
+  owner.active.set("channel:iso1", r2_make_run("p1", "t-iso", ["p1"]))
+  note_live_said(owner, "channel:iso1", live_text_start("channel:iso1", "txt-iso"))
+  note_live_said(owner, "channel:iso1", live_text_delta("channel:iso1", "txt-iso", "answered via owner MCP"))
+  let iso_res = post_state_at(db, owner, "channel:iso1", done_args, false, 1310L, now_mono_ms=1310L)
+  debug_assert(!(prop(iso_res, "isError") is Bool(true)), "mcp_only allowed: " + base_codec::json_stringify(iso_res))
+  clear_said_turn(owner, "channel:iso1")
+
+  db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
+
+test "nudge_undeclared clears premature all_done when unposted ordinary text raced after chat_state (even after owner.active.remove)" (w : World) {
+  station_sys::set_world(w)
+  let dir = scratch("unposted-all-done-race")
+  let db = unposted_test_db(dir)
+  let owner = wt_test_owner(dir)
+  // Simulate race: all_done already committed in DB, then ordinary text arrived before turn end.
+  let _ = db.exec("UPDATE turns SET declared='all_done', need='回答了进度' WHERE id='t1'")
+  let run = r2_make_run("p1", "t1", ["p1"])
+  owner.active.set("s1", run)
+  note_live_said(owner, "s1", live_text_start("s1", "txt-race"))
+  note_live_said(owner, "s1", live_text_delta("s1", "txt-race", "完整进度：4/62 已验收。"))
+  // Match actor_handle_ended_with: owner.active.remove(key) runs BEFORE handle_undeclared_end -> nudge_undeclared.
+  let _ = owner.active.remove("s1")
+  // With maxNudges=0 (via config.json), nudge_undeclared clears declared and forwards fallback_reply once.
+  debug_assert(station_sys::write_file_mode(dir + "/config.json", "{\"maxNudges\":0}".to_bytes()), "write config")
+  let engine = r2_test_engine(dir, owner.events)
+  scope(w, fn(s : Scope) {
+    let nudged = nudge_undeclared(w, s, engine, db, owner, "s1", run)
+    debug_assert(!nudged, "maxNudges=0 falls back directly")
+  })
+  let t_row = match db.first("SELECT declared FROM turns WHERE id='t1'", []) { Ok(Some(r)) => r; _ => panic("missing t1") }
+  debug_assert(text_column(t_row, "declared") == "", "premature all_done cleared: " + text_column(t_row, "declared"))
+  let e_row = match db.first("SELECT text FROM entries WHERE thread=10 AND author_kind='agent' ORDER BY n DESC LIMIT 1", []) { Ok(Some(r)) => r; _ => panic("missing fallback reply") }
+  debug_assert(text_column(e_row, "text").contains("完整进度：4/62 已验收。"), "fallback posted unposted text: " + text_column(e_row, "text"))
+
+  run.input.release(w)
+  engine.close()
+  db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
+
+test "letter-only pending delivery following a person turn starts as automated system:auto and allows unposted all_done" (w : World) {
+  station_sys::set_world(w)
+  let dir = scratch("unposted-all-done-letter")
+  let db = unposted_test_db(dir)
+  let owner = wt_test_owner(dir)
+  // Finish the prior person turn and queue a letter-only delivery from another agent.
+  let _ = db.exec(
+    "UPDATE turns SET ended_at=1050, outcome='completed', declared='all_done' WHERE id='t1';" +
+    "INSERT INTO letters(thread,n,ts,author_kind,author,text,at,letter) VALUES(10,1,'1200.1','agent','peer-1','please check job',1200,'{}');" +
+    "INSERT INTO letter_deliveries(session,thread,n) VALUES('s1',10,1);",
+  )
+  let batches = match pending_batches(db, InboxNotices::new()) { Ok(bs) => bs; Err(e) => panic(e.message) }
+  debug_assert(batches.length() == 1, "expected 1 letter batch")
+  let batch = batches[0]
+  debug_assert(batch.person.is_none(), "letter-only batch has no person")
+  debug_assert(matches_null(batch.trigger), "letter-only batch has null trigger")
+  let by_fields : Array[(String, base_codec::Json)] = [("profile", base_codec::json_str("p1")), ("thread", batch.trigger)]
+  match batch.person { Some(p) => by_fields.push(("person", base_codec::json_str(p))); None => () }
+  let kind = if batch.person.is_none() { "input" } else { "message" }
+  let engine = r2_test_engine(dir, owner.events)
+  debug_assert(engine.start_turn_for(1300L, "t-letter", base_codec::json_str("s1"), kind, base_codec::json_obj(by_fields), quiet=true).is_ok(), "start letter turn")
+  let trow = match db.first("SELECT kind, person FROM turns WHERE id='t-letter'", []) { Ok(Some(r)) => r; _ => panic("missing t-letter") }
+  debug_assert(text_column(trow, "kind") == "input" && text_column(trow, "person") == "system:auto", "letter turn automated: " + text_column(trow, "kind") + "/" + text_column(trow, "person"))
+
+  // Ordinary output + bare chat_state(all_done) succeeds on this automated letter turn.
+  owner.active.set("s1", r2_make_run("p1", "t-letter", ["p1"]))
+  note_live_said(owner, "s1", live_text_start("s1", "txt-let"))
+  note_live_said(owner, "s1", live_text_delta("s1", "txt-let", "Replied to peer via session_send."))
+  let done_args = base_codec::json_obj([
+    ("kind", base_codec::json_str("all_done")),
+    ("done", base_codec::json_str("replied to peer via session_send")),
+  ])
+  let res = post_state_at(db, owner, "s1", done_args, false, 1350L, now_mono_ms=1350L)
+  debug_assert(!(prop(res, "isError") is Bool(true)), "letter turn all_done allowed: " + base_codec::json_stringify(res))
+
+  engine.close()
+  db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
+
+test "post-waiting wakeup nudge and resume refuse unposted all_done despite pre-wait progress post, while undeclared-end nudge sees same-chain post" (w : World) {
+  station_sys::set_world(w)
+  let dir = scratch("unposted-all-done-waiting")
+  let db = unposted_test_db(dir)
+  let owner = wt_test_owner(dir)
+  let done_args = base_codec::json_obj([
+    ("kind", base_codec::json_str("all_done")),
+    ("done", base_codec::json_str("build finished")),
+  ])
+
+  // Turn 1 posted a progress update at 1050 and ended with declared='waiting'.
+  let _ = db.exec(
+    "INSERT INTO entries (thread,n,kind,author_kind,author,text,at,ts) VALUES (10,2,'message','agent','s1','waiting for build',1050,'100.2');" +
+    "UPDATE turns SET ended_at=1100, outcome='completed', declared='waiting' WHERE id='t1';" +
+    "INSERT INTO turns (id,session_key,kind,started_at,person,thread) VALUES ('t2','s1','nudge',5000,'ada@x.com',10);",
+  )
+  owner.active.set("s1", r2_make_run("p1", "t2", ["p1"]))
+  note_live_said(owner, "s1", live_text_start("s1", "txt-w1"))
+  note_live_said(owner, "s1", live_text_delta("s1", "txt-w1", "Build passed: 62/62."))
+  let refused_nudge = post_state_at(db, owner, "s1", done_args, false, 5100L, now_mono_ms=5100L)
+  debug_assert(prop(refused_nudge, "isError") is Bool(true), "post-waiting nudge must refuse: " + base_codec::json_stringify(refused_nudge))
+
+  // Turn 2 ends undeclared -> Turn 3 (resume) still stops rolling back at Turn 1 (declared='waiting') and refuses.
+  let _ = db.exec(
+    "UPDATE turns SET ended_at=5200, outcome='failed', declared=NULL WHERE id='t2';" +
+    "INSERT INTO turns (id,session_key,kind,started_at,person,thread) VALUES ('t3','s1','resume',6000,'ada@x.com',10);",
+  )
+  owner.active.set("s1", r2_make_run("p1", "t3", ["p1"]))
+  note_live_said(owner, "s1", live_text_start("s1", "txt-w2"))
+  note_live_said(owner, "s1", live_text_delta("s1", "txt-w2", "Build passed: 62/62."))
+  let refused_resume = post_state_at(db, owner, "s1", done_args, false, 6100L, now_mono_ms=6100L)
+  debug_assert(prop(refused_resume, "isError") is Bool(true), "post-waiting resume must refuse: " + base_codec::json_stringify(refused_resume))
+
+  // Conversely, when Turn 1 ended undeclared (declared IS NULL) after posting at 1050, Turn 2 (nudge) rolls back and allows all_done.
+  let _ = db.exec(
+    "DELETE FROM turns WHERE id IN ('t2','t3');" +
+    "UPDATE turns SET declared=NULL WHERE id='t1';" +
+    "INSERT INTO turns (id,session_key,kind,started_at,person,thread) VALUES ('t-und','s1','nudge',2000,'ada@x.com',10);",
+  )
+  owner.active.set("s1", r2_make_run("p1", "t-und", ["p1"]))
+  note_live_said(owner, "s1", live_text_start("s1", "txt-u1"))
+  note_live_said(owner, "s1", live_text_delta("s1", "txt-u1", "Recording state now."))
+  let allowed_chain = post_state_at(db, owner, "s1", done_args, false, 2100L, now_mono_ms=2100L)
+  debug_assert(!(prop(allowed_chain, "isError") is Bool(true)), "undeclared-end chain nudge allowed: " + base_codec::json_stringify(allowed_chain))
+
+  db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
+
+test "StateWriteDone with posted=true clears has_unposted_said while posted=false preserves it" (w : World) {
+  station_sys::set_world(w)
+  let dir = scratch("unposted-all-done-state-write-done")
+  let db = unposted_test_db(dir)
+  let owner = wt_test_owner(dir)
+  owner.active.set("s1", r2_make_run("p1", "t1", ["p1"]))
+  note_live_said(owner, "s1", live_text_start("s1", "txt-swd"))
+  note_live_said(owner, "s1", live_text_delta("s1", "txt-swd", "Drafting reply."))
+  debug_assert(has_unposted_said(owner, "s1", "t1"), "ordinary text marked unposted")
+
+  // 1. StateWriteDone with posted=false (e.g., chat_state retry or withdraw) keeps has_unposted_said=true.
+  let box_r : Result[host_runtime::Mailbox[Request], String] = host_runtime::Mailbox::new(8)
+  let box = match box_r { Ok(m) => m; Err(e) => panic(e) }
+  let engine = r2_test_engine(dir, owner.events)
+  let rep_ch1 : Channel[host_http::Reply] = Channel::new(1)
+  debug_assert(box.send(Request::StateWriteDone("s1", "t1", "", 0L, false, false, false, 0L, 0L, "", Some((host_http::Pending::waiting(rep_ch1), reply(200, "{\"ok\":1}"))))), "enqueue posted=false")
+  let _ = settle_for_handover_at(None, engine, db, owner, box, fn() -> Int64 { 2000L }, wait_ms=20L)
+  debug_assert(has_unposted_said(owner, "s1", "t1"), "posted=false must not clear unposted state")
+
+  // 2. StateWriteDone with posted=true (external connect / StateWriteRetryJob chat_post) clears has_unposted_said.
+  let box2_r : Result[host_runtime::Mailbox[Request], String] = host_runtime::Mailbox::new(8)
+  let box2 = match box2_r { Ok(m) => m; Err(e) => panic(e) }
+  let rep_ch2 : Channel[host_http::Reply] = Channel::new(1)
+  debug_assert(box2.send(Request::StateWriteDone("s1", "t1", "", 0L, false, true, true, 0L, 1L, "", Some((host_http::Pending::waiting(rep_ch2), reply(200, "{\"ok\":2}"))))), "enqueue posted=true")
+  let _ = settle_for_handover_at(None, engine, db, owner, box2, fn() -> Int64 { 2010L }, wait_ms=20L)
+  debug_assert(!has_unposted_said(owner, "s1", "t1"), "posted=true must clear unposted state")
+
+  engine.close()
+  db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
+
+test "nudge_undeclared preserves all_done when only Request::Answer (heard_answer) was recorded without live streamed text" (w : World) {
+  station_sys::set_world(w)
+  let dir = scratch("unposted-all-done-answer-only")
+  let db = unposted_test_db(dir)
+  let owner = wt_test_owner(dir)
+  let _ = db.exec("UPDATE turns SET declared='all_done', need='completed task' WHERE id='t1'")
+  let run = r2_make_run("p1", "t1", ["p1"])
+  owner.active.set("s1", run)
+  // Simulate a Claude runner emitting only a result frame (`Request::Answer`) with no live text step.
+  heard_answer(owner, "s1", "t1", "done")
+  let _ = owner.active.remove("s1")
+  debug_assert(station_sys::write_file_mode(dir + "/config.json", "{\"maxNudges\":0}".to_bytes()), "write config")
+  let engine = r2_test_engine(dir, owner.events)
+  scope(w, fn(s : Scope) {
+    let nudged = nudge_undeclared(w, s, engine, db, owner, "s1", run)
+    debug_assert(!nudged, "no nudge when only Request::Answer was recorded")
+  })
+  let t_row = match db.first("SELECT declared FROM turns WHERE id='t1'", []) { Ok(Some(r)) => r; _ => panic("missing t1") }
+  debug_assert(text_column(t_row, "declared") == "all_done", "all_done preserved: " + text_column(t_row, "declared"))
+  let e_row = match db.first("SELECT text FROM entries WHERE thread=10 AND author_kind='agent' LIMIT 1", []) { Ok(r) => r; Err(e) => panic(e.message) }
+  debug_assert(e_row.is_none(), "no fallback reply posted for bare result frame")
+
+  run.input.release(w)
+  engine.close()
+  db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}

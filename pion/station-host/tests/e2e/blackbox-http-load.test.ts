@@ -9,15 +9,22 @@ import { randomBytes } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { test } from "node:test";
+import { after, test } from "node:test";
 import { loadAddon } from "../../../../station/src/mesh/endpoint.ts";
 import { summary as nodeSummary } from "../../../../station/src/jobs/load.ts";
 import { adminRaw, makeGrantKeysAndSigner, openAdminConn } from "./member-door.ts";
 import { stationDir, plane, launch, given, readJson, binOf, fresh, setupRetireHarness, skip } from "./fault-replica-retire-harness.ts";
 
+const hasTestFilter = process.execArgv.some(
+  (a) => a === "--test-name-pattern" || a.startsWith("--test-name-pattern=") || a === "--test-skip-pattern" || a.startsWith("--test-skip-pattern="),
+);
+let gpuBeatRun: Promise<void> | null = null;
+after(async () => { await gpuBeatRun?.catch(() => {}); });
+
 setupRetireHarness();
 
 test("blackbox HTTP: GET /host & GET /usage/workload return live machine telemetry, cache host sample & allow viewer", { skip, timeout: 60000 }, async () => {
+  if (!hasTestFilter && !gpuBeatSkip) startGpuBeatCase();
   const { grantKeys, signMemberJwt } = makeGrantKeysAndSigner();
   const a = stationDir({
     language: "en",
@@ -155,43 +162,55 @@ const MIB = 1024 * 1024;
 const A10 = (usedMib: number, busy: number) => ({ name: "NVIDIA A10", memoryTotalBytes: 23028 * MIB, memoryUsedBytes: usedMib * MIB, busy });
 const nvidiaOf = (gpus: any) => (Array.isArray(gpus) ? gpus.filter((g: any) => String(g?.name).startsWith("NVIDIA")) : []);
 
-test("blackbox HTTP: GPUs as nvidia-smi says them (unknown fields left out), kept ten seconds, the last answer given while a slow one is asked, asked again after a failure", { skip: skip || (process.platform !== "linux" ? "nvidia-smi faked on Linux" : false), timeout: 120000 }, async () => {
-  const s = await gpuStation([
-    `if [ "$N" = 1 ]; then echo "NVIDIA A10, 23028, 0, 0"; echo "Tesla T4, 15360, [N/A], [N/A]"; exit 0; fi`,
-    `if [ "$N" = 2 ]; then sleep 1; echo "NVIDIA A10, 23028, 2048, 90"; touch "$(dirname "$0")/answered-2"; exit 0; fi`,
-    `if [ "$N" = 3 ]; then echo "nvidia-smi failed" >&2; exit 1; fi`,
-    `echo "NVIDIA A10, 23028, 0, 70"`,
-  ].join("\n"));
-  try {
-    // 1. Every row as nvidia-smi prints it; [N/A] fields left out.
-    const first = await given("the GPUs read", async () => (nvidiaOf((await s.host()).gpus).length > 0 ? await s.host() : null), s.station.err);
-    assert.deepEqual(first.gpus.filter((g: any) => g.name === "NVIDIA A10" || g.name === "Tesla T4"), [A10(0, 0), { name: "Tesla T4", memoryTotalBytes: 15360 * MIB }], JSON.stringify(first.gpus));
-    // 2. Kept: reads in a row ask nvidia-smi again at most once (a beat of ten seconds may fall between them).
-    const before = s.asked();
-    const t0 = Date.now();
-    for (let i = 0; i < 6; i++) assert.deepEqual(nvidiaOf((await s.host()).gpus)[0], A10(0, 0));
-    assert.ok(s.asked() - before <= 1 + Math.floor((Date.now() - t0) / 10_000), `asked ${s.asked() - before} times over ${Date.now() - t0} ms`);
-    // 3. A slow answer (a second): the last one is given meanwhile, promptly, then the new one kept.
-    await given("nvidia-smi asked a second time", () => s.asked() >= 2, s.station.err, 30_000);
-    const t1 = Date.now();
-    const meanwhile = await s.host();
-    assert.ok(Date.now() - t1 < 1_000, `the sample waited ${Date.now() - t1} ms for the slow answer`);
-    // (read before the slow one has answered: the last answer)
-    if (!existsSync(join(s.bin, "answered-2"))) assert.deepEqual(nvidiaOf(meanwhile.gpus)[0], A10(0, 0), "the last answer given while the slow one is asked");
-    const slow = await given("the slow answer kept", async () => {
-      const g = nvidiaOf((await s.host()).gpus)[0];
-      return g?.busy === 0.9 ? g : null;
-    }, s.station.err, 30_000);
-    assert.deepEqual(slow, A10(2048, 0.9));
-    // 4. A failed asking, then asked again later: its answer kept.
-    const again = await given("asked again after the failure, its answer kept", async () => {
-      const g = nvidiaOf((await s.host()).gpus)[0];
-      return s.asked() >= 4 && g?.busy === 0.7 ? g : null;
-    }, s.station.err, 40_000);
-    assert.deepEqual(again, A10(0, 0.7));
-  } finally {
-    await s.stop();
-  }
+// Runs the 3 × 10 s GPU sample-beat case beside the shorter cases so their startups overlap its wall-clock beats
+// (started lazily from the first test when unfiltered, or on demand when filtered by --test-name-pattern).
+const gpuBeatSkip = skip || (process.platform !== "linux" ? "nvidia-smi faked on Linux" : false);
+const startGpuBeatCase = (): Promise<void> =>
+  (gpuBeatRun ??= (() => {
+    const run = (async () => {
+      const s = await gpuStation([
+        `if [ "$N" = 1 ]; then echo "NVIDIA A10, 23028, 0, 0"; echo "Tesla T4, 15360, [N/A], [N/A]"; exit 0; fi`,
+        `if [ "$N" = 2 ]; then sleep 1; echo "NVIDIA A10, 23028, 2048, 90"; touch "$(dirname "$0")/answered-2"; exit 0; fi`,
+        `if [ "$N" = 3 ]; then echo "nvidia-smi failed" >&2; exit 1; fi`,
+        `echo "NVIDIA A10, 23028, 0, 70"`,
+      ].join("\n"));
+      try {
+        // 1. Every row as nvidia-smi prints it; [N/A] fields left out.
+        const first = await given("the GPUs read", async () => (nvidiaOf((await s.host()).gpus).length > 0 ? await s.host() : null), s.station.err);
+        assert.deepEqual(first.gpus.filter((g: any) => g.name === "NVIDIA A10" || g.name === "Tesla T4"), [A10(0, 0), { name: "Tesla T4", memoryTotalBytes: 15360 * MIB }], JSON.stringify(first.gpus));
+        // 2. Kept: reads in a row ask nvidia-smi again at most once (a beat of ten seconds may fall between them).
+        const before = s.asked();
+        const t0 = Date.now();
+        for (let i = 0; i < 6; i++) assert.deepEqual(nvidiaOf((await s.host()).gpus)[0], A10(0, 0));
+        assert.ok(s.asked() - before <= 1 + Math.floor((Date.now() - t0) / 10_000), `asked ${s.asked() - before} times over ${Date.now() - t0} ms`);
+        // 3. A slow answer (a second): the last one is given meanwhile, promptly, then the new one kept.
+        await given("nvidia-smi asked a second time", () => s.asked() >= 2, s.station.err, 30_000);
+        const t1 = Date.now();
+        const meanwhile = await s.host();
+        assert.ok(Date.now() - t1 < 1_000, `the sample waited ${Date.now() - t1} ms for the slow answer`);
+        // (read before the slow one has answered: the last answer)
+        if (!existsSync(join(s.bin, "answered-2"))) assert.deepEqual(nvidiaOf(meanwhile.gpus)[0], A10(0, 0), "the last answer given while the slow one is asked");
+        const slow = await given("the slow answer kept", async () => {
+          const g = nvidiaOf((await s.host()).gpus)[0];
+          return g?.busy === 0.9 ? g : null;
+        }, s.station.err, 30_000);
+        assert.deepEqual(slow, A10(2048, 0.9));
+        // 4. A failed asking, then asked again later: its answer kept.
+        const again = await given("asked again after the failure, its answer kept", async () => {
+          const g = nvidiaOf((await s.host()).gpus)[0];
+          return s.asked() >= 4 && g?.busy === 0.7 ? g : null;
+        }, s.station.err, 40_000);
+        assert.deepEqual(again, A10(0, 0.7));
+      } finally {
+        await s.stop();
+      }
+    })();
+    run.catch(() => {});
+    return run;
+  })());
+
+test("blackbox HTTP: GPUs as nvidia-smi says them (unknown fields left out), kept ten seconds, the last answer given while a slow one is asked, asked again after a failure", { skip: gpuBeatSkip, timeout: 120000 }, async () => {
+  await startGpuBeatCase();
 });
 
 test("blackbox HTTP: a station without nvidia-smi says no NVIDIA GPU, and none at all on a Linux machine without a DRM card", { skip, timeout: 60000 }, async () => {
@@ -255,13 +274,14 @@ test("blackbox HTTP: the load a station tells the others is measured from its ho
     assert.ok(load.disk.freeBytes > 0 && load.disk.freeBytes <= load.disk.totalBytes);
     assert.deepEqual(nvidiaOf(load.gpus), [{ name: "NVIDIA RTX 4090", memoryTotalBytes: 24 * 1024 ** 3, memoryUsedBytes: 4 * 1024 ** 3, busy: 0.05 }]);
     assert.deepEqual(load.running, { remoteTasks: 0, jobs: 0, services: 0, turns: 0 });
-    assert.equal(load.relay, null, "off any relay: none");
+    assert.deepEqual(load.relay, { home: null, ping: null }, "on mesh with no relays: home and ping are null");
     assert.equal(typeof load.checkedAt, "number");
     // The CPUs followed a while: busy over the window, said with its span, in the line too.
     const later = await given("the CPUs' business over a window", async () => {
       const row = await list({ station: "a" });
       return row.load.cpuBusy && typeof row.load.cpuBusy.seconds === "number" ? row : null;
     }, s.station.err, 30_000);
+    assert.deepEqual(later.load.relay, { home: null, ping: null }, "on mesh with no relays: home and ping are null");
     const busy = later.load.cpuBusy;
     assert.ok(busy.share >= 0 && busy.share <= 1 && Number.isInteger(busy.seconds) && busy.seconds > 0 && busy.seconds <= 90, JSON.stringify(busy));
     assert.equal(later.summary, nodeSummary(later.load));

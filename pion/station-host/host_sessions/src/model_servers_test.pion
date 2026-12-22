@@ -116,8 +116,9 @@ test "model_servers: strict timeout bounds probe against stalled loopback socket
   debug_assert(elapsed < 2500L, "timeout bounded without hanging")
 }
 
-test "model_catalog: read_saved_catalog_etag restores persisted ETag from model-catalog.json" {
-  let dir = "/tmp/pion-model-catalog-test-" + (clock_monotonic_us() & 0xFFFFFFL).to_string()
+test "model_catalog: read_saved_catalog_etag restores persisted ETag from model-catalog.json" (w : World) {
+  station_sys::set_world(w)
+  let dir = station_sys::tmpdir() + "/pion-model-catalog-test-" + (clock_monotonic_us() & 0xFFFFFFL).to_string()
   let _ = station_sys::mkdir_mode(dir, 448)
   debug_assert(read_saved_catalog_etag(dir) == "", "missing catalog returns empty ETag")
   let cat = "{\"etag\":\"\\\"m-42\\\"\",\"models\":{\"m-1\":{}}}\n"
@@ -131,7 +132,8 @@ struct MsMockMode {
   mut mode : Int
 }
 
-test "model_servers: mock HTTP server real probe covers Ollama /api/version+/api/tags, OpenAI /v1/models, LM Studio greeting, redirect/error rejection, and model merge" {
+test "model_servers: mock HTTP server real probe covers Ollama /api/version+/api/tags, OpenAI /v1/models, LM Studio greeting, redirect/error rejection, and model merge" (w : World) {
+  station_sys::set_world(w)
   let dir = lrm_tmp_dir("model-servers-http")
   let home = dir + "/home"
   let lms_dir = home + "/.cache/lm-studio/.internal"

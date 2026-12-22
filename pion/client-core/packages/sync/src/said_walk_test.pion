@@ -147,6 +147,8 @@ test "said walk: on real SQLite the parts find what one statement finds, each bo
   let n2 = sw_count(core.db, SW_ST2)
   let queries : Array[Array[String]] = [["deploy"], ["deploy", "café"], ["café"], ["kelvin"], ["istanbul"], ["İstanbul"], ["zzz"], ["noir"]]
   for words in queries {
+    // (what matches is the same for every walk of these words: the walks write nothing)
+    let matching = if store::search_terms_need_unicode_filter(words) { 0 } else { sw_matching(core.db, words) }
     for exclude in ["", "c3", "skip"] {
       for led in [false, true] {
         for limit in [1, 6, 51] {
@@ -156,7 +158,7 @@ test "said walk: on real SQLite the parts find what one statement finds, each bo
             let got = sw_run(core.db, w, rows)
             let what = words.join(" ") + " exclude=" + exclude + " led=" + led.to_string() + " limit=" + limit.to_string() + " rows=" + rows.to_string()
             sw_must(sw_keys(got) == sw_keys(whole), what + ":\n" + sw_keys(got) + "\n--\n" + sw_keys(whole))
-            sw_must(store::search_terms_need_unicode_filter(words) || w.handed <= sw_matching(core.db, words) + w.parts, what + ": only what matches and where to go on handed back")
+            sw_must(store::search_terms_need_unicode_filter(words) || w.handed <= matching + w.parts, what + ": only what matches and where to go on handed back")
             sw_must(store::search_terms_need_unicode_filter(words) || w.handed <= (limit + 1) * w.parts, what + ": each part hands back its best and a cursor")
             sw_must(w.parts == (n1 + rows - 1) / rows + (n2 + rows - 1) / rows, what + ": parts " + w.parts.to_string())
           }

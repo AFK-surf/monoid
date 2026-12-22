@@ -56,7 +56,7 @@ fn fb44_drain_login_notice_stations(pool : WaitPool) -> Array[String] {
   for pj in ajq_drain_pool_jobs(pool) {
     match pj.work {
       PushLoginNotices(batches) => {
-        for b in batches { out.push(field(b.1, "title")) }
+        for b in login_notices_of(batches) { out.push(field(b.1, "title")) }
       }
       _ => ()
     }
@@ -64,7 +64,8 @@ fn fb44_drain_login_notice_stations(pool : WaitPool) -> Array[String] {
   out
 }
 
-test "parity(fb44-accounts-revoked): borrowed old-host stale ok suppression, upgraded host, mark_login_expired, mark_borrow_unavailable, and local recheck/429" {
+test "parity(fb44-accounts-revoked): borrowed old-host stale ok suppression, upgraded host, mark_login_expired, mark_borrow_unavailable, and local recheck/429" (w : World) {
+  station_sys::set_world(w)
   let dir = fo_temp("fb44-rev")
   let store = match station_store::Store::open(":memory:") { Ok(s) => s; Err(e) => panic(e.message) }
   let db = store.db
@@ -108,6 +109,8 @@ test "parity(fb44-accounts-revoked): borrowed old-host stale ok suppression, upg
   debug_assert(fb44_check_state(db, "sh-1") == "ok", "sh-1 starts ok")
   let (st1, _) = door.apply_borrowed_recheck_said(db, "sh-1", false, 1000L, old_said, Some(lent_prof("sh-1", "Host A")), Some(cloud), words, 1500L)
   debug_assert(st1 == "login" && fb44_check_state(db, "sh-1") == "login", "old-host stale ok revokes to login")
+  let _ = door.apply_placed_status(db, "sh-1", old_said, 1550L)
+  debug_assert(fb44_check_state(db, "sh-1") == "login", "a stale placement cannot undo a revoked login")
   let lost1 = fb44_drain_login_notice_stations(pool)
   debug_assert(lost1.length() == 1 && lost1[0] == "Host A", "managers notified once with Host A")
   for _ in 0..<3 {
@@ -213,7 +216,8 @@ test "parity(fb44-accounts-revoked): borrowed old-host stale ok suppression, upg
   let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
 }
 
-test "parity(fb44-auth-failover): multi-hop open/turn ProfileLoginOver & RenewRefused, ShareNotLent failover/stop, borrow handoff, all-dead, force recheck, and repick" {
+test "parity(fb44-auth-failover): multi-hop open/turn ProfileLoginOver & RenewRefused, ShareNotLent failover/stop, borrow handoff, all-dead, force recheck, and repick" (w : World) {
+  station_sys::set_world(w)
   let dir = fo_temp("fb44-fo")
   let now = 1700000000000L
   let store = match station_store::Store::open(dir + "/stillfail.db") { Ok(s) => s; Err(e) => panic(e.message) }
@@ -334,7 +338,7 @@ test "parity(fb44-auth-failover): multi-hop open/turn ProfileLoginOver & RenewRe
     Ok(())
   }
   debug_assert(
-    handle_open_failure_failover(None, None, eng, db, owner, snl_row, "s-snl", "t-snl", "hi", host_upkeep::NOT_LENT_EN, None, 1L, "", now, on_start=Some(snl_open)),
+    handle_open_failure_failover(None, None, eng, db, owner, snl_row, "s-snl", "t-snl", "hi", host_upkeep::not_lent_in(station_ops::Lang::En), None, 1L, "", now, on_start=Some(snl_open)),
     "P1-A: real Sharing::not_lent (en) fails over to healthy",
   )
   debug_assert(snl_started == ["healthy"], "not_lent(en) opened healthy")
@@ -348,7 +352,7 @@ test "parity(fb44-auth-failover): multi-hop open/turn ProfileLoginOver & RenewRe
   let snl_none_row = match db.first("SELECT * FROM sessions WHERE key='s-snl-none'", []) { Ok(Some(r)) => r; _ => panic("s-snl-none row") }
   let snl_none_started : Array[String] = []
   debug_assert(
-    !handle_open_failure_failover(None, None, eng, db, owner, snl_none_row, "s-snl-none", "t-snl2", "hi", host_upkeep::NOT_LENT_ZH, None, 1L, "", now, on_start=Some(fn(row, _, _, _) { snl_none_started.push(text_column(row, "profile")); Ok(()) })),
+    !handle_open_failure_failover(None, None, eng, db, owner, snl_none_row, "s-snl-none", "t-snl2", "hi", host_upkeep::not_lent_in(station_ops::Lang::Zh), None, 1L, "", now, on_start=Some(fn(row, _, _, _) { snl_none_started.push(text_column(row, "profile")); Ok(()) })),
     "P1-A: real Sharing::not_lent (zh) with no fallback stops cleanly once",
   )
   debug_assert(snl_none_started.length() == 0 && fb44_check_state(db, "borrowed-off") == "failed", "no extra opens and marked failed")

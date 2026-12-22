@@ -1,6 +1,7 @@
 import "host_runtime"
 import "host_http"
 import "host_mesh"
+import "readops_local"
 import "sql_db"
 import "station_store"
 import "station_sys"
@@ -14,10 +15,10 @@ import "host_native"
 fn capture_lane(data : String) -> MemberReadLane {
   let lane = MemberReadLane::{
     path: canonical_db_path(data + "/stillfail.db"),
-    fast: LaneQueue::new(0, LANE_FAST_MOST),
+    fast: LaneQueue::new(0, LANE_FAST_MOST, reserved=LANE_EVENTS_RESERVED),
     slow: LaneQueue::new(0, LANE_SLOW_MOST),
     stopped: AtomicInt::new(0),
-    stop_word: sql_db::stop_word(),
+    stop_word: stop_word_addr(sql_db::stop_word()),
     gate: Mutex::new(()),
     held_next: Mutex::new([]),
     held_in_sql: Mutex::new([]),
@@ -35,7 +36,11 @@ fn MemberReadLane::take(self : MemberReadLane) -> Option[LaneJob] {
   for q in [self.fast, self.slow] {
     match q.queue.try_recv() {
       Ok(Some(j)) => {
-        let _ = q.held.fetch_add(-1)
+        if j.is_events_internal() && q.reserved > 0 {
+          let _ = q.events_held.fetch_add(-1)
+        } else {
+          let _ = q.held.fetch_add(-1)
+        }
         return Some(j)
       }
       _ => ()
@@ -104,7 +109,8 @@ fn mrl_list_complete(db : sql_db::Db) -> Bool {
   }
 }
 
-test "read lane: bring_on takes at most its steps and its clock's 200 ms inline, then leaves the rest to the builder" {
+test "read lane: bring_on takes at most its steps and its clock's 200 ms inline, then leaves the rest to the builder" (w : World) {
+  host_shim::set_world(w)
   let missing = "session list index is still being prepared"
   // (no budget: as a wait pool's read, every step it needs)
   let db0 = mrl_unlisted_db()
@@ -113,16 +119,14 @@ test "read lane: bring_on takes at most its steps and its clock's 200 ms inline,
   db0.close()
   // (two steps allowed: the third is not taken, the read says not ready, the list is the builder's)
   let db1 = mrl_unlisted_db()
-  let path = "/tmp/read-lane-bring-" + host_shim::pid().to_string() + "/stillfail.db"
+  let path = station_sys::tmpdir() + "/read-lane-bring-" + host_shim::pid().to_string() + "/stillfail.db"
   let b = ReadIndexBuilder::new(path, host_runtime::CancelToken::new(), handover_open=false)
   set_active_read_index_builder(Some(b))
   let conn1 = ReadConn::{ ..ReadConn::of(db1), path: path }
   let two = BringBudget::{ ..BringBudget::with_clock(fn() -> Int64 { 0L }, false), steps: 2 }
   debug_assert(bring_on(conn1, missing, host_runtime::CancelToken::new(), Some(two)) == Err(BRING_OVER), "past its steps the read is not ready")
   debug_assert(!mrl_list_complete(db1), "the list is not complete after 2 of 3 steps")
-  let p = b.pending.lock()
-  let left = p.contains(KEY_SESSION_LIST)
-  b.pending.unlock()
+  let left = b.pending.with_lock(fn(p) { p.contains(KEY_SESSION_LIST) })
   debug_assert(left, "what is left is the builder's (KEY_SESSION_LIST pending)")
   set_active_read_index_builder(None)
   db1.close()
@@ -139,8 +143,9 @@ test "read lane: bring_on takes at most its steps and its clock's 200 ms inline,
   db2.close()
 }
 
-test "read lane: bring_on held off by another writer leaves the rest to the builder, the read not ready" {
-  let dir = "/tmp/read-lane-held-" + host_shim::pid().to_string()
+test "read lane: bring_on held off by another writer leaves the rest to the builder, the read not ready" (w : World) {
+  host_shim::set_world(w)
+  let dir = station_sys::tmpdir() + "/read-lane-held-" + host_shim::pid().to_string()
   debug_assert(station_sys::mkdir_p(dir), "mkdir")
   let file = dir + "/stillfail.db"
   let seeded = mrl_unlisted_db(file=file)
@@ -148,7 +153,7 @@ test "read lane: bring_on held off by another writer leaves the rest to the buil
   set_active_read_index_builder(Some(b))
   let rdb = match sql_db::Db::attach(file) { Ok(d) => d; Err(e) => panic(e.message) }
   // (the lane's connection: its writer opened at need, with its short wait)
-  let conn = ReadConn::{ db: rdb, path: file, writer: None, same: false, stop: None }
+  let conn = ReadConn::{ db: rdb, path: file, writer: None, same: false, stop: None, memory_cache: readops_local::MemoryCache::new() }
   let got : Array[Result[Bool, String]] = []
   // (another writer holds the store all through the read's bringing on)
   let held = seeded.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
@@ -159,9 +164,7 @@ test "read lane: bring_on held off by another writer leaves the rest to the buil
   debug_assert(held.is_ok(), "the holder's write")
   debug_assert(got.length() == 1 && got[0] == Err(BRING_OVER), "held off, the read is not ready (503), never failed: " + got.length().to_string())
   debug_assert(!mrl_list_complete(seeded), "nothing brought on while held")
-  let p = b.pending.lock()
-  let left = p.contains(KEY_SESSION_LIST)
-  b.pending.unlock()
+  let left = b.pending.with_lock(fn(p) { p.contains(KEY_SESSION_LIST) })
   debug_assert(left, "the list is the builder's (KEY_SESSION_LIST pending)")
   // (let go of, the same read brings it on)
   debug_assert(bring_on(conn, "session list index is still being prepared", host_runtime::CancelToken::new(), Some(BringBudget::with_clock(fn() -> Int64 { 0L }, true))) == Ok(true), "brought on once let go")
@@ -170,8 +173,9 @@ test "read lane: bring_on held off by another writer leaves the rest to the buil
   seeded.close()
 }
 
-test "read lane: only a shown read's writes go before the builder's background ones" {
-  let path = "/tmp/read-lane-fg-" + host_shim::pid().to_string() + "/stillfail.db"
+test "read lane: only a shown read's writes go before the builder's background ones" (w : World) {
+  host_shim::set_world(w)
+  let path = station_sys::tmpdir() + "/read-lane-fg-" + host_shim::pid().to_string() + "/stillfail.db"
   for shown in [true, false] {
     let db = mrl_unlisted_db()
     let b = ReadIndexBuilder::new(path, host_runtime::CancelToken::new(), handover_open=true)
@@ -196,12 +200,13 @@ test "read lane: a store in memory is refused, never read some other way" {
   debug_assert(ReadConn::attach("").is_err(), "no file refused")
 }
 
-test "read lane: an actor's read is kept till its ask is answered, handed to the queue its wait says, refused busy when full" {
-  let dir = "/tmp/read-lane-kept-" + host_shim::pid().to_string()
+test "read lane: an actor's read is kept till its ask is answered, handed to the queue its wait says, refused busy when full" (w : World) {
+  host_shim::set_world(w)
+  let dir = station_sys::tmpdir() + "/read-lane-kept-" + host_shim::pid().to_string()
   let _ = station_sys::mkdir_p(dir)
   let owner = wt_test_owner(dir)
   let inbox = host_mesh::PlaneInbox::new()
-  let v = host_mesh::Viewer::{ sub: "u1", email: "lin@example.com", name: "Lin", role: "owner", workspace: "w1", device: "d1", home: true, lock_base: None, lock_proof: None }
+  let v = host_mesh::Viewer::{ managed_by_org: false, org_mode: "", sub: "u1", email: "lin@example.com", name: "Lin", role: "owner", workspace: "w1", device: "d1", home: true, lock_base: None, lock_proof: None }
   let ask1 = host_mesh::MemberAsk::new(v, "GET", "/threads/1/entries?after=3", "{}", "", 1L, inbox)
   let r1 = read_later(owner, ask1, LaneAsked::Route("/threads/1/entries", "after=3", None), wait=read_wait_of("/threads/1/entries", "after=3"))
   debug_assert(is_later(r1) && r1.body == dir, "a kept read's reply is no answer")
@@ -254,9 +259,7 @@ test "read lane: what the actor's connection ran serving a read is told by the m
   turns.note(ran, whole)
   debug_assert(turns.gate.load() == 3 && turns.gate_most.load() == 3, "the gate's three: " + turns.gate.load().to_string())
   debug_assert(turns.reads.load() == 1 && turns.writes.load() == 1 && turns.lost.load() == 0, "one other read, one write")
-  let prints = turns.read_prints.lock()
-  let named = prints.get(sql_db::fingerprint_of("SELECT n FROM kept WHERE n > ?1"))
-  turns.read_prints.unlock()
+  let named = turns.read_prints.with_lock(fn(prints) { prints.get(sql_db::fingerprint_of("SELECT n FROM kept WHERE n > ?1")) })
   debug_assert(named is Some(_), "the other read named by its fingerprint")
   // (the statement just before the mark is not this read's, however close in time)
   let (all, _) = db.ran_since(before)
@@ -272,8 +275,9 @@ test "read lane: what the actor's connection ran serving a read is told by the m
   db.close()
 }
 
-test "read lane: once its stop word is said a lane's connections start nothing, the writer bring_on opens too" {
-  let dir = "/tmp/read-lane-stop-" + host_shim::pid().to_string()
+test "read lane: once its stop word is said a lane's connections start nothing, the writer bring_on opens too" (w : World) {
+  host_shim::set_world(w)
+  let dir = station_sys::tmpdir() + "/read-lane-stop-" + host_shim::pid().to_string()
   debug_assert(station_sys::mkdir_p(dir), "mkdir")
   let file = dir + "/stillfail.db"
   let seeded = mrl_unlisted_db(file=file)
@@ -298,7 +302,8 @@ test "read lane: once its stop word is said a lane's connections start nothing, 
   seeded.close()
 }
 
-test "read lane: SharedOf and SessionsOf use BringBudget::whole() so multi-step bring_on never fails with BRING_OVER 503" {
+test "read lane: SharedOf and SessionsOf use BringBudget::whole() so multi-step bring_on never fails with BRING_OVER 503" (w : World) {
+  host_shim::set_world(w)
   // 1) Verify the exact budget MemberReadLane::run passes to SharedOf/SessionsOf allows >BRING_STEPS and completes
   //    multi-step bring_on without hitting BRING_OVER (whereas a 200ms / 32-step lane budget would reject).
   let b = lane_events_bring_budget()
@@ -335,6 +340,7 @@ test "read lane: SharedOf and SessionsOf use BringBudget::whole() so multi-step 
   let box = match box_r { Ok(m) => m; Err(e) => panic(e) }
   let shared_reply : Channel[SharedOfDone] = Channel::new(1)
   let sjob = SharedOfJob::{
+    dirty_gen: 0L,
     data: dir,
     db_path: dir + "/stillfail.db",
     names: [].to_imm(),
@@ -399,5 +405,146 @@ test "read lane: SharedOf and SessionsOf use BringBudget::whole() so multi-step 
     panic("SessionsOfJob with lane_events_bring_budget must deliver summary for s0; got=" + last_told)
   }
   host_native::release_shell()
+  db.close()
+}
+
+test "read lane: SharedOf and SessionsOf use reserved slots when fast queue is full of user reads" (w : World) {
+  host_shim::set_world(w)
+  let dir = scratch("mrl-events-reserved")
+  let db = events_db(dir)
+  let ev = open_member_events(dir, db, None)
+  let (pool, box) = test_events_pool_box()
+  attach_test_lane(ev, pool, box)
+  let lane = match member_read_lane_for(dir) {
+    Some(l) => l
+    None => panic("capture_lane not registered")
+  }
+  let fast_held_of = fn(l : MemberReadLane) -> Int64 {
+    match station_store::json_i64(prop(prop(l.status_json(), "fast"), "held")) {
+      Some(n) => n
+      None => panic("status_json fast.held missing")
+    }
+  }
+  let v = s1a_viewer("u1", "lin@example.com")
+  let sse_inbox = host_mesh::PlaneInbox::new()
+  let sse_ask = host_mesh::MemberAsk::new(v, "GET", "/events?noping=1", "{\"stillfail-lang\":\"en\"}", "", 100L, sse_inbox)
+  ev.shared.told = Some(Map::new())
+  debug_assert(ev.open_ready(sse_ask, true, fn(_) { None }), "open SSE stream")
+  match sse_inbox.input.try_recv() {
+    Ok(Some(host_mesh::PlaneMessage::Streamed(_, 200, _, _, _))) => ()
+    _ => panic("expected initial SSE Streamed 200")
+  }
+
+  let user_inbox = host_mesh::PlaneInbox::new()
+  let make_read = fn(tok : Int64) -> LaneJob {
+    let ask = host_mesh::MemberAsk::new(v, "GET", "/chats", "{}", "", tok, user_inbox)
+    LaneJob::Read(LaneRead::{
+      what: LaneAsked::Route("/chats", "", None),
+      to: LaneTo::Member(ask, LaneAfter::Answer),
+      data: dir,
+      names: names_copy(Map::new()),
+      wait: ReadWait::WaitShown,
+      cancel: host_runtime::CancelToken::new(),
+    })
+  }
+  for i in 0..<LANE_FAST_MOST {
+    debug_assert(lane.submit(make_read((i + 1).to_int64())), "user read fits up to LANE_FAST_MOST")
+  }
+  debug_assert(lane.fast.held.load() == LANE_FAST_MOST, "held equals LANE_FAST_MOST")
+  debug_assert(lane.fast.events_held.load() == 0, "events_held still zero")
+  debug_assert(fast_held_of(lane) == LANE_FAST_MOST.to_int64(), "status_json fast.held matches")
+
+  // 33rd user read is refused with 503 station.refused.busy.
+  debug_assert(!lane.submit(make_read(99L)), "33rd user read refused")
+  let mut saw_busy = false
+  while true {
+    match user_inbox.input.try_recv() {
+      Ok(Some(host_mesh::PlaneMessage::Told(t, st, _, body))) if t == 99L && st == 503 => {
+        saw_busy = body.contains("\"key\":\"station.refused.busy\"")
+      }
+      Ok(Some(_)) => ()
+      _ => break
+    }
+  }
+  debug_assert(saw_busy, "33rd user read received 503 station.refused.busy")
+  debug_assert(lane.fast.refused.load() == 1, "refused incremented for user read")
+
+  // Internal event reads still succeed through reserved slots and do not trigger fail_shared().
+  ev.queue_shared_dirty(["home"], [], false)
+  ev.flush_shared()
+  ev.tell_sessions(["home"])
+  debug_assert(ev.shared.reading, "SharedOf submitted while fast queue is full")
+  debug_assert(ev.shared.sessions.reading, "SessionsOf submitted while fast queue is full")
+  debug_assert(ev.shared.told.is_some(), "shared.told preserved")
+  debug_assert(ev.clients.length() == 1, "SSE client stayed connected")
+  debug_assert(ev.listened > 0L, "listened stayed active")
+  debug_assert(lane.fast.held.load() == LANE_FAST_MOST, "user held unchanged")
+  debug_assert(lane.fast.events_held.load() == 2, "events_held tracks SharedOf + SessionsOf")
+  debug_assert(fast_held_of(lane) == (LANE_FAST_MOST + 2).to_int64(), "status_json fast.held sums held + events_held")
+  let mut saw_close = false
+  while true {
+    match sse_inbox.input.try_recv() {
+      Ok(Some(host_mesh::PlaneMessage::More(_, _, true))) => saw_close = true
+      Ok(Some(_)) => ()
+      _ => break
+    }
+  }
+  debug_assert(!saw_close, "SSE stream was not closed")
+
+  // Reserved cap itself is enforced cleanly.
+  let make_shared = fn(seq : Int64) -> LaneJob {
+    LaneJob::SharedOf(SharedOfJob::{
+      dirty_gen: 0L,
+      data: dir,
+      db_path: dir + "/s.db",
+      names: [].to_imm(),
+      sessions: ["home"].to_imm(),
+      threads: [].to_imm(),
+      whole: false,
+      seq: seq,
+      is_baseline: false,
+      box: box,
+      reply: Channel::new(1),
+      cancel: host_runtime::CancelToken::new(),
+    })
+  }
+  let make_sessions = fn(seq : Int64) -> LaneJob {
+    LaneJob::SessionsOf(SessionsOfJob::{
+      data: dir,
+      db_path: dir + "/s.db",
+      names: [].to_imm(),
+      keys: ["home"].to_imm(),
+      seq: seq,
+      box: box,
+      reply: Channel::new(1),
+      cancel: host_runtime::CancelToken::new(),
+    })
+  }
+  debug_assert(lane.submit(make_shared(10L), quiet=true), "reserved slot 3 fits")
+  debug_assert(lane.submit(make_sessions(11L), quiet=true), "reserved slot 4 fits")
+  debug_assert(!lane.submit(make_shared(12L), quiet=true), "reserved slot 5 refused")
+  debug_assert(lane.fast.events_held.load() == LANE_EVENTS_RESERVED, "events_held capped at LANE_EVENTS_RESERVED")
+  debug_assert(lane.fast.refused.load() == 2, "refused incremented for over-cap event read")
+
+  // Draining restores all counters to zero.
+  let mut user_taken = 0
+  let mut event_taken = 0
+  while true {
+    match lane.take() {
+      Some(LaneJob::Read(_)) => user_taken += 1
+      Some(j) if j.is_events_internal() => event_taken += 1
+      Some(_) => panic("unexpected job kind")
+      None => break
+    }
+  }
+  debug_assert(user_taken == LANE_FAST_MOST && event_taken == LANE_EVENTS_RESERVED, "all queued jobs drained")
+  debug_assert(lane.fast.held.load() == 0 && lane.fast.events_held.load() == 0, "counters zero after drain")
+  debug_assert(fast_held_of(lane) == 0L, "status_json fast.held zero after drain")
+
+  // Closed lane refuses internal event reads too.
+  lane.close()
+  debug_assert(!lane.submit(make_shared(20L), quiet=true), "SharedOf refused after close")
+  debug_assert(!lane.submit(make_sessions(21L), quiet=true), "SessionsOf refused after close")
+  debug_assert(lane.fast.events_held.load() == 0 && fast_held_of(lane) == 0L, "counters stay zero after close")
   db.close()
 }

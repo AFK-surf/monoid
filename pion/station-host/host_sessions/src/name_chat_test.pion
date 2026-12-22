@@ -1,3 +1,4 @@
+import "station_sys"
 import "base_codec"
 import "sql_db"
 import "station_store"
@@ -60,7 +61,8 @@ test "a chat that starts a watch may be renamed for it at once" {
   db.close()
 }
 
-test "an untitled chat is one nobody named that a person spoke in, none of its other agents at work" {
+test "an untitled chat is one nobody named that a person spoke in, none of its other agents at work" (w : World) {
+  station_sys::set_world(w)
   let db = nc_db()
   let owner = wt_test_owner(scratch("name-untitled"))
   debug_assert(untitled_chat(db, owner, "s1") == Some("CHAT/1.1"), "untitled")
@@ -97,7 +99,8 @@ fn nc_text(r : Option[base_codec::Json]) -> (String, Bool) {
   }
 }
 
-test "chat_post with only to and title names the chat and posts nothing, on a Slack thread too, with Node's refusals" {
+test "chat_post with only to and title names the chat and posts nothing, on a Slack thread too, with Node's refusals" (w : World) {
+  station_sys::set_world(w)
   let db = nc_db()
   let owner = wt_test_owner(scratch("name-title-alone"))
   let _ = db.exec("INSERT INTO threads(id, surface, channel, thread_ts, created_at) VALUES (2, 'slack:T1', 'C1', '2.2', 1); INSERT INTO thread_sessions(thread, session, connect, joined_at) VALUES (2, 's1', 'cl', 1);")

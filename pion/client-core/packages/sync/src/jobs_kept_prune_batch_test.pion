@@ -1,0 +1,129 @@
+// `store::prune_found` lets go of a step's jobs over in one statement (`jobs_kept.pion`), on real SQLite: what it let go of,
+// what it spared and the `rowid` it reached as the statements one by one left them.
+
+import "effect"
+import "sql"
+import "sqlite_shell"
+import "store"
+
+fn jpb_must(ok : Bool, what : String) -> Unit {
+  if !ok {
+    panic("jobs_kept_prune_batch: " + what)
+  }
+}
+
+fn jpb_db(name : String) -> (sqlite_shell::SqliteShell, sql::Sql) {
+  let sh = sqlite_shell::SqliteShell::new(effect::Runtime::new())
+  let db = match sql::Sql::open(sh.sh, name) {
+    sql::SqlResult::Ok(d) => d
+    sql::SqlResult::Err(_) => panic("jobs_kept_prune_batch: open")
+  }
+  match db.exec("CREATE TABLE job (station TEXT NOT NULL, id TEXT NOT NULL, session TEXT, open INTEGER NOT NULL DEFAULT 0, ord REAL NOT NULL DEFAULT 0, chat TEXT, json TEXT NOT NULL, PRIMARY KEY (station, id))") {
+    sql::SqlResult::Ok(_) => ()
+    sql::SqlResult::Err(_) => panic("jobs_kept_prune_batch: schema")
+  }
+  (sh, db)
+}
+
+// (`n` jobs over and `open` open ones after them, each its own `rowid`, 1 up)
+fn jpb_fill(db : sql::Sql, n : Int, open : Int) -> Unit {
+  for i in 0..<(n + open) {
+    let o = if i < n { 0 } else { 1 }
+    match db.run_typed("INSERT INTO job (station, id, open, json) VALUES (?, ?, ?, '{}')", params=[sql::SqlParam::Text(if i % 2 == 0 { "ws/a" } else { "ws/b" }), sql::SqlParam::Text("j" + i.to_string()), sql::SqlParam::Int(o)]) {
+      sql::SqlResult::Ok(_) => ()
+      sql::SqlResult::Err(_) => panic("jobs_kept_prune_batch: fill")
+    }
+  }
+}
+
+fn jpb_ids(db : sql::Sql) -> Array[String] {
+  let out : Array[String] = []
+  let _ = db.query_each("SELECT id FROM job ORDER BY rowid", [], fn(r : sql::SqlRow) -> Bool { out.push(r.col_text(0)); true })
+  out
+}
+
+fn jpb_deletes(sh : sqlite_shell::SqliteShell, from : Int) -> Int {
+  let mut n = 0
+  for i in from..<sh.ran.length() {
+    if sh.ran[i].starts_with("DELETE FROM job") { n += 1 }
+  }
+  n
+}
+
+// (what the statements one by one left: every job but those found and not spared)
+fn jpb_expected(all : Array[String], found : Array[store::ClosedFound], spared : (String, String) -> Bool) -> Array[String] {
+  let gone : Map[String, Bool] = Map::new()
+  for r in found {
+    if !spared(r.station, r.id) { gone.set(r.id, true) }
+  }
+  let out : Array[String] = []
+  for id in all {
+    if !gone.contains(id) { out.push(id) }
+  }
+  out
+}
+
+fn jpb_found(db : sql::Sql, most : Int) -> Array[store::ClosedFound] {
+  match store::closed_past(db, 0L, most) {
+    sql::SqlResult::Ok(Some(rows)) => rows
+    _ => panic("jobs_kept_prune_batch: nothing found")
+  }
+}
+
+test "jobs kept: 200 jobs over found, 5 spared, let go of by one DELETE, the step reaching the last found" {
+  let (sh, db) = jpb_db("jpb-200")
+  // (400 over: the latest 200 kept, the oldest 200 found)
+  jpb_fill(db, 400, 3)
+  let all = jpb_ids(db)
+  let found = jpb_found(db, store::CLOSED_JOBS_STEP)
+  jpb_must(found.length() == 200, "found " + found.length().to_string())
+  let spared = fn(st : String, id : String) -> Bool { st == "ws/a" && (id == "j0" || id == "j2" || id == "j40" || id == "j98" || id == "j198") }
+  let want = jpb_expected(all, found, spared)
+  let from = sh.ran.length()
+  let reached = match store::prune_closed_jobs(db, 0L, store::CLOSED_JOBS_STEP, spared) {
+    sql::SqlResult::Ok(store::PruneStep::Reached(v)) => v
+    _ => panic("jobs_kept_prune_batch: not reached")
+  }
+  jpb_must(jpb_deletes(sh, from) == 1, "one DELETE, got " + jpb_deletes(sh, from).to_string())
+  jpb_must(reached == found[found.length() - 1].rowid, "reached " + reached.to_string())
+  let left = jpb_ids(db)
+  jpb_must(left == want, "left " + left.length().to_string() + " of " + want.length().to_string())
+  jpb_must(left.length() == 208, "208 left: 200 kept, 5 spared, 3 open")
+  for id in ["j0", "j2", "j40", "j98", "j198"] {
+    jpb_must(left.contains(id), "spared " + id)
+  }
+  // (the next step finds only the spared, all of them kept again, no statement written)
+  let from2 = sh.ran.length()
+  match store::prune_closed_jobs(db, reached, store::CLOSED_JOBS_STEP, spared) {
+    sql::SqlResult::Ok(store::PruneStep::Over) => ()
+    _ => panic("jobs_kept_prune_batch: past the step, over")
+  }
+  jpb_must(jpb_deletes(sh, from2) == 0, "nothing after")
+  sh.dispose()
+}
+
+test "jobs kept: every one found spared writes no DELETE; one found not spared writes one by its key" {
+  let (sh, db) = jpb_db("jpb-few")
+  jpb_fill(db, 203, 0)
+  let all = jpb_ids(db)
+  let found = jpb_found(db, store::CLOSED_JOBS_STEP)
+  jpb_must(found.length() == 3, "found 3")
+  let from = sh.ran.length()
+  match store::prune_found(db, found, fn(_ : String, _ : String) -> Bool { true }) {
+    sql::SqlResult::Ok(v) => jpb_must(v == found[2].rowid, "reached the last found")
+    sql::SqlResult::Err(_) => panic("jobs_kept_prune_batch: none")
+  }
+  jpb_must(jpb_deletes(sh, from) == 0, "no DELETE where all are spared")
+  jpb_must(jpb_ids(db) == all, "nothing let go of")
+  let only = fn(_ : String, id : String) -> Bool { id != "j1" }
+  let want = jpb_expected(all, found, only)
+  let from2 = sh.ran.length()
+  match store::prune_found(db, found, only) {
+    sql::SqlResult::Ok(v) => jpb_must(v == found[2].rowid, "reached the last found")
+    sql::SqlResult::Err(_) => panic("jobs_kept_prune_batch: one")
+  }
+  jpb_must(jpb_deletes(sh, from2) == 1, "one DELETE")
+  jpb_must(sh.ran[sh.ran.length() - 1] == "DELETE FROM job WHERE rowid = ?", "by its key: " + sh.ran[sh.ran.length() - 1])
+  jpb_must(jpb_ids(db) == want, "j1 alone let go of")
+  sh.dispose()
+}

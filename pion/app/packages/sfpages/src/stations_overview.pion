@@ -1,16 +1,25 @@
 import "codec"
 import "collections"
+import "core_bus"
+import "paint"
 import "settings"
 import "sf"
 import "sfbase"
 import "signals"
+import "text"
 import "ui"
 import "utf16"
 import "view"
 
-// Stations overview page (Route::StationsOverview): shows every full station and tasks-only rig in the current
-// workspace together with its online status, every workspace it belongs to (home first), and each workspace's owner(s).
-// Clicking any station or rig opens its detail page.
+// Stations overview page (Route::StationsOverview): an operations desk of the workspace's machines, what the stations'
+// list beside it cannot say of them one by one. A status strip (machines online, chats at work, jobs carried out, how
+// many need a person), then the workload's three charts that scrub together (usage_node's: the chats, jobs and tasks
+// at work; the machines' CPU; their memory) on the page's own 7 or 30 days with its way to 用量, then the tasks and
+// resources board (every machine up with its work and what it has left, sorted by 负载, 任务, CPU, 内存 or 磁盘; the
+// others by name; every job), then what needs a person with what can be done of it in place (a chat's request for a
+// rig answered, a station short of room paused for new chats, the newer releases updated), then the machines the
+// workspace shares with others (each other workspace with its owners and its machines here, then how many are this
+// one's alone), and what the fleet is made of and how it is handed work. A row of a machine opens its page.
 
 ///|
 /// Concise one-line summary of the workspace's stations for the Stations sidebar `概览` row and narrow list entry.
@@ -67,31 +76,6 @@ pub fn stations_overview_summary(stations : Array[codec::Json], rigs : Array[cod
 }
 
 ///|
-/// Formats a workspace's owners from `WorkspaceView.members` as a fallback for regular members who do not receive
-/// cross-workspace `station_memberships`.
-fn workspace_owners_from_view(ws_view : Option[codec::Json]) -> String {
-  let parts : Array[String] = []
-  for m in settings::items(ws_view, "members") {
-    if settings::text(Some(m), "role") != "owner" {
-      continue
-    }
-    let name = utf16::trim(settings::text(Some(m), "name"), chars=" \t\n")
-    let email = utf16::trim(settings::text(Some(m), "email"), chars=" \t\n")
-    let shown = if name != "" && email != "" && utf16::to_lower(name) != utf16::to_lower(email) {
-      name + " (" + email + ")"
-    } else if name != "" {
-      name
-    } else {
-      email
-    }
-    if shown != "" {
-      parts.push(shown)
-    }
-  }
-  settings::join(parts, ", ")
-}
-
-///|
 /// Formats the note line for one workspace membership row: role/mode line, optional "当前" badge when in multiple
 /// workspaces, workspace owner(s), and station name there when it differs from `current_station_name`.
 pub fn station_workspace_note(w : Option[codec::Json], current_station_name : String, total_workspaces : Int) -> String {
@@ -115,43 +99,1234 @@ pub fn station_workspace_note(w : Option[codec::Json], current_station_name : St
 }
 
 ///|
-/// Stations overview page in node `v`, laid out by `width`: lists every full station (this machine first, then join
-/// order) and every tasks-only rig, each in its own card with a clickable header leading to the station's detail page
-/// and rows beneath showing every workspace it belongs to along with that workspace's owner(s).
-pub fn stations_overview_node(v : view::View, core : settings::Core, here : () -> settings::Here, on_back~ : () -> Unit, frame~ : () -> sf::PageFrame, open_station? : (String) -> Unit, bar_actions? : ((view::View) -> Unit, (sf::Look) -> Double) -> Unit, said? : (sf::PageSaid) -> Unit, width? : () -> Double, tips? : sf::TipLayer) -> Unit {
+/// How full station `st` stands: `up` (online), `reconnecting` (its figures last said, not now's), `updating` (gone for
+/// its update, back by itself), `offline` (not connected), or `unknown` where the list says nothing of whether it is
+/// online (never taken as offline). The list says nothing of a machine asleep, so none is taken as one.
+fn so_station_state(st : Option[codec::Json]) -> String {
+  match settings::field(st, "online") {
+    Some(codec::Json::True) => if settings::flag(st, "reconnecting") { "reconnecting" } else { "up" }
+    Some(codec::Json::False) => if settings::station_updating(st) { "updating" } else { "offline" }
+    _ => "unknown"
+  }
+}
+
+///|
+/// How rig `r` is reached, as its stations said it alone: `up` (reached), `offline` (not), `unknown` (no station said).
+fn so_rig_reach(r : Option[codec::Json]) -> String {
+  match settings::field(r, "reached") {
+    Some(codec::Json::True) => "up"
+    Some(codec::Json::False) => "offline"
+    _ => "unknown"
+  }
+}
+
+///|
+/// A state's words in a count (`1 台离线`).
+fn so_state_words(state : String) -> String {
+  match state {
+    "reconnecting" => sf::t("web-pages.stations.overview.stateReconnecting")
+    "updating" => sf::t("web-pages.stations.overview.stateUpdating")
+    "offline" => sf::t("web-pages.stations.overview.offline")
+    _ => sf::t("web-pages.stations.overview.stateUnknown")
+  }
+}
+
+///|
+/// What a count of machines says under it: every one of `states` any of them is in and how many, in that order
+/// (`1 台离线、1 台更新中`), `全部在线` where none is, `—` where there are none.
+fn so_count_sub(total : Int, counts : Array[(String, Int)]) -> String {
+  if total == 0 {
+    return "—"
+  }
+  let parts : Array[String] = []
+  for c in counts {
+    if c.1 > 0 {
+      parts.push(sf::t("web-pages.stations.overview.kpiStateCount", args=[("n", c.1.to_string()), ("state", so_state_words(c.0))]))
+    }
+  }
+  if parts.is_empty() {
+    sf::t("web-pages.stations.overview.allOnline")
+  } else {
+    settings::join(parts, sf::t("web-pages.stations.overview.listSep"))
+  }
+}
+
+///|
+/// Its running chats (the list's `overview.counts.running`), none where the list does not say it: never taken as 0.
+fn so_running(st : Option[codec::Json]) -> Option[Int] {
+  match settings::field(settings::field(settings::field(st, "overview"), "counts"), "running") {
+    Some(codec::Json::Number(n, _)) => Some(n.to_int())
+    _ => Option::None
+  }
+}
+
+///|
+/// A resource's word (0 CPU, 1 memory, 2 disk), as the page says it.
+fn so_kind_word(kind : Int) -> String {
+  match kind {
+    0 => sf::t("web-pages.stations.overview.resCpu")
+    1 => sf::t("web-pages.stations.overview.resMemory")
+    _ => sf::t("web-pages.stations.overview.resDisk")
+  }
+}
+
+///|
+/// The meter of `kind` (0 CPU, 1 memory, 2 disk) a machine's `host` says (a full station's, or a rig's that says its
+/// own), as this device says it (meters_said), only while it is `up`: what an away or reconnecting one said last is no
+/// figure to go by.
+fn so_meter_in(holder : Option[codec::Json], up : Bool, kind : Int, busy : Bool) -> Option[codec::Json] {
+  if !up {
+    return Option::None
+  }
+  let ms = settings::meters_said(settings::items(settings::field(holder, "host"), "meters"), busy)
+  // (by its name; by its place only where the meters are the three the core says: one alone is never another's)
+  if ms.length() >= 3 {
+    return sp_meter_of(ms, kind)
+  }
+  let names = match kind {
+    0 => ["CPU"]
+    1 => ["内存", "Mem", "Memory"]
+    _ => ["磁盘", "Disk"]
+  }
+  collections::arr_iter(ms).find_first(fn(m) { collections::arr_any(names, fn(n) { n == settings::text(Some(m), "short") }) })
+}
+
+///|
+/// Full station `st`'s meter of `kind`, while it is up.
+fn so_meter(st : Option[codec::Json], kind : Int, busy : Bool) -> Option[codec::Json] {
+  so_meter_in(st, so_station_state(st) == "up", kind, busy)
+}
+
+///|
+/// Rig `r`'s meter of `kind`, where it says its machine's (`host`) and a station reaches it.
+fn so_rig_meter(r : Option[codec::Json], kind : Int, busy : Bool) -> Option[codec::Json] {
+  so_meter_in(r, so_rig_reach(r) == "up", kind, busy)
+}
+
+///|
+/// A machine's disk or memory running short, the worse first (red before amber, disk before memory), as `meter` says
+/// them: its level and what is left (`磁盘剩余 21.1 GB（5%）`); none where neither is.
+fn so_room_short(meter : (Int) -> Option[codec::Json]) -> Option[(String, String)] {
+  for level in ["red", "amber"] {
+    for kind in [2, 1] {
+      match meter(kind) {
+        Some(m) if settings::text(Some(m), "level") == level => {
+          let pct = settings::number(Some(m), "left").to_int().to_string()
+          return Some((level, sf::t("web-pages.stations.overview.attnLeft", args=[("what", so_kind_word(kind)), ("left", sp_meter_wide(Some(m))), ("percent", pct)])))
+        }
+        _ => ()
+      }
+    }
+  }
+  Option::None
+}
+
+///|
+/// A meter's level by how bad it is: 2 red, 1 amber, 0 else.
+fn so_level_rank(level : String) -> Int {
+  match level {
+    "red" => 2
+    "amber" => 1
+    _ => 0
+  }
+}
+
+///|
+/// Its name, its address where it has none.
+fn so_name(st : Option[codec::Json], address : String) -> String {
+  let n = settings::text(st, "name")
+  if n != "" { n } else { address }
+}
+
+///|
+/// What the status strip says: the machines up of all (full stations and rigs) and what the others are (`1 台离线、1 台
+/// 状态未知`, every state any is in, in order), the full stations up that take new chats the workspace hands out of those
+/// up, the chats at work (`said` whether any station says them), how many run chats and how many up run none.
+#derive(Eq)
+struct SoGlance {
+  full_up : Int
+  full_total : Int
+  rig_up : Int
+  rig_total : Int
+  sub : String
+  auto_on : Int
+  auto_of : Int
+  running : Int
+  said : Bool
+  active : Int
+  idle : Int
+}
+
+///|
+/// The status strip of `stations` and `rigs`.
+fn so_glance(stations : Array[codec::Json], rigs : Array[codec::Json]) -> SoGlance {
+  let states : collections::OrderedMap[String, Int] = collections::ordered_map_new()
+  let note = fn(s : String) { states.set(s, collections::ordered_map_get_mapkey(states, s).unwrap_or(0) + 1) }
+  let mut full_up = 0
+  let mut auto_on = 0
+  let mut running = 0
+  let mut said = false
+  let mut active = 0
+  let mut idle = 0
+  for st in stations {
+    let sv = Some(st)
+    let state = so_station_state(sv)
+    note(state)
+    // (up alone: one reconnecting is said under the figure, so the states add up to all)
+    if state == "up" {
+      full_up += 1
+      if settings::flag(sv, "acceptAutoChats") {
+        auto_on += 1
+      }
+      match so_running(sv) {
+        Some(n) => {
+          said = true
+          running += n
+          if n > 0 { active += 1 } else { idle += 1 }
+        }
+        Option::None => ()
+      }
+    }
+  }
+  let mut rig_up = 0
+  for r in rigs {
+    let reach = so_rig_reach(Some(r))
+    note(reach)
+    if reach == "up" {
+      rig_up += 1
+    }
+  }
+  let count_of = fn(s : String) { collections::ordered_map_get_mapkey(states, s).unwrap_or(0) }
+  SoGlance::{
+    full_up: full_up,
+    full_total: stations.length(),
+    rig_up: rig_up,
+    rig_total: rigs.length(),
+    sub: so_count_sub(stations.length() + rigs.length(), [("offline", count_of("offline")), ("reconnecting", count_of("reconnecting")), ("updating", count_of("updating")), ("unknown", count_of("unknown"))]),
+    auto_on: auto_on,
+    auto_of: full_up,
+    running: running,
+    said: said,
+    active: active,
+    idle: idle,
+  }
+}
+
+///|
+/// What runs long on the workspace's machines (`longJobs {every}`: the viewer's `groups` and the others'
+/// `otherGroups`): `said` once the core answered, jobs at work and queued (what is being carried out, apart from the
+/// chats), services and watches, and each machine's jobs at work and queued and its services and watches, by its address.
+#derive(Eq)
+struct SoJobs {
+  said : Bool
+  running : Int
+  queued : Int
+  services : Int
+  watches : Int
+  by : Array[(String, Int, Int, Int)]
+}
+
+///|
+/// The jobs of `view` (the core's `longJobs`).
+fn so_jobs(view : Option[codec::Json]) -> SoJobs {
+  guard view is Some(codec::Json::Object(_)) else {
+    return SoJobs::{ said: false, running: 0, queued: 0, services: 0, watches: 0, by: [] }
+  }
+  let mut running = 0
+  let mut queued = 0
+  let mut services = 0
+  let mut watches = 0
+  let by : Array[(String, Int, Int, Int)] = []
+  // (`kind`: 0 at work, 1 queued, 2 a service or a watch)
+  let note = fn(job : codec::Json, kind : Int) {
+    let st = settings::text(Some(job), "station")
+    let add = (if kind == 0 { 1 } else { 0 }, if kind == 1 { 1 } else { 0 }, if kind == 2 { 1 } else { 0 })
+    match collections::arr_search_by(by, fn(x) { x.0 == st }) {
+      Some(i) => by[i] = (st, by[i].1 + add.0, by[i].2 + add.1, by[i].3 + add.2)
+      Option::None => by.push((st, add.0, add.1, add.2))
+    }
+  }
+  for list in ["groups", "otherGroups"] {
+    for g in settings::items(view, list) {
+      let jobs = settings::items(Some(g), "jobs")
+      match settings::text(Some(g), "key") {
+        "jobs" => {
+          running += jobs.length()
+          for j in jobs {
+            note(j, 0)
+          }
+        }
+        "queued" => {
+          queued += jobs.length()
+          for j in jobs {
+            note(j, 1)
+          }
+        }
+        "services" => {
+          services += jobs.length()
+          for j in jobs {
+            note(j, 2)
+          }
+        }
+        "watches" => {
+          watches += jobs.length()
+          for j in jobs {
+            note(j, 2)
+          }
+        }
+        _ => ()
+      }
+    }
+  }
+  SoJobs::{ said: true, running: running, queued: queued, services: services, watches: watches, by: by }
+}
+
+///|
+/// The jobs at work and queued on the machine at `address`.
+fn so_jobs_on(j : SoJobs, address : String) -> (Int, Int) {
+  match collections::arr_iter(j.by).find_first(fn(x) { x.0 == address }) {
+    Some(x) => (x.1, x.2)
+    Option::None => (0, 0)
+  }
+}
+
+///|
+/// What needs a person, one row each: `key` stable while it stands, `kind` its order (0 a chat waiting for a rig, 1
+/// security mode, 2 room short, 3 down or not compared, 4 newer releases), `address` the machine it opens ("" for the
+/// releases, whose dialog it opens), its `name` and mark (`rig` a rig's), what it says at its end, under it (`bad` in
+/// red, else amber) and in a tag beside its name, how many it counts (`n`), and what it can be done with in place
+/// (`act`: 0 nothing, 1 the rig's request `req` of rig `rig_id` allowed or denied, 2 the station's new chats paused, 3
+/// the releases updated).
+#derive(Eq)
+struct SoAttn {
+  key : String
+  kind : Int
+  address : String
+  name : String
+  emoji : String
+  icon : String
+  rig : Bool
+  value : String
+  note : String
+  bad : Bool
+  tag : String
+  n : Int
+  act : Int
+  rig_id : String
+  req : String
+}
+
+///|
+/// A row of what needs a person with nothing to be done in place.
+fn so_attn_row(key : String, kind : Int, address : String, name : String, emoji : String, icon : String, rig : Bool, value : String, note : String, bad : Bool, tag : String) -> SoAttn {
+  SoAttn::{ key: key, kind: kind, address: address, name: name, emoji: emoji, icon: icon, rig: rig, value: value, note: note, bad: bad, tag: tag, n: 1, act: 0, rig_id: "", req: "" }
+}
+
+///|
+/// Station `st`'s worst, if anything of it needs a person: its security mode holding it (`blocked`, or a problem
+/// `blocked` / `incompatible`), its disk or memory running short (the chats it runs in its tag, whether it takes new
+/// chats under it; pausing them in place where it takes them), or it down (not connected and not on its way back, or a problem
+/// `away` / `silent`). One updating comes back by itself: none.
+fn so_station_attn(st : Option[codec::Json], busy : Bool) -> Option[SoAttn] {
+  let address = settings::text(st, "station")
+  let row = fn(kind : Int, value : String, note : String, bad : Bool, tag : String) -> SoAttn {
+    // (its key says how bad it is: a row turned worse is another row, never one drawn as it was)
+    so_attn_row("s/" + kind.to_string() + (if bad { "b" } else { "w" }) + "/" + address, kind, address, so_name(st, address), settings::text(st, "emoji"), settings::text(st, "icon"), false, value, note, bad, tag)
+  }
+  let problems = settings::items(st, "problems")
+  let problem = fn(key : String) { collections::arr_iter(problems).find_first(fn(p) { settings::text(Some(p), "key") == key }) }
+  let blocked = settings::text(st, "blocked")
+  if blocked != "" {
+    return Some(row(1, sf::t("web-pages.stations.overview.attnBlocked"), blocked, true, ""))
+  }
+  match problem("blocked") {
+    Some(p) => return Some(row(1, sf::t("web-pages.stations.overview.attnBlocked"), settings::text(Some(p), "text"), true, ""))
+    Option::None => ()
+  }
+  match problem("incompatible") {
+    Some(p) => return Some(row(1, sf::t("web-pages.stations.overview.attnIncompatible"), settings::text(Some(p), "text"), true, ""))
+    Option::None => ()
+  }
+  match so_room_short(fn(kind) { so_meter(st, kind, busy) }) {
+    Some((level, left)) => {
+      let n = so_running(st).unwrap_or(0)
+      // (one that takes new chats can be paused here; one that takes none says so under it)
+      let takes = settings::field(st, "acceptAutoChats")
+      let note = if takes is Some(codec::Json::False) { left + sf::t("web-pages.stations.overview.listSep") + sf::t("web-pages.stations.overview.attnPaused") } else { left }
+      let a = row(2, "", note, level == "red", if n > 0 { sf::t("web-pages.stations.overview.actTagChats", args=[("n", n.to_string())]) } else { "" })
+      return Some(SoAttn::{ ..a, act: if takes is Some(codec::Json::True) { 2 } else { 0 } })
+    }
+    Option::None => ()
+  }
+  let state = so_station_state(st)
+  if state == "updating" {
+    return Option::None
+  }
+  let gone = match (problem("away"), problem("silent")) {
+    (Some(p), _) => Some(p)
+    (_, Some(p)) => Some(p)
+    _ => Option::None
+  }
+  if state == "offline" || gone is Some(_) {
+    let why = match gone {
+      Some(p) => settings::text(Some(p), "text")
+      Option::None => settings::text(st, "summary")
+    }
+    let red = match gone {
+      Some(p) => settings::text(Some(p), "level") == "red"
+      Option::None => false
+    }
+    // (what it says of itself says it is offline: no second word of it at the row's end)
+    return Some(row(3, if why == "" { sf::t("web-pages.stations.overview.offline") } else { "" }, why, red, ""))
+  }
+  Option::None
+}
+
+///|
+/// Rig `r` of workspace `ws`, if it needs a person: its code not compared yet, its disk or memory running short where
+/// it says its machine's (`jobs`: those it runs, in its tag), or no station reaching it.
+fn so_rig_attn(r : Option[codec::Json], ws : String, busy : Bool, jobs : SoJobs) -> Option[SoAttn] {
+  let id = settings::text(r, "id")
+  let address = ws + "/" + id
+  let row = fn(kind : Int, value : String, note : String, bad : Bool, tag : String) -> SoAttn {
+    so_attn_row("r/" + kind.to_string() + (if bad { "b" } else { "w" }) + "/" + id, kind, address, settings::text(r, "name"), "", "", true, value, note, bad, tag)
+  }
+  if !settings::flag(r, "vouched") {
+    return Some(row(3, settings::rig_state(r), settings::rig_whose(r), false, ""))
+  }
+  match so_room_short(fn(kind) { so_rig_meter(r, kind, busy) }) {
+    Some((level, left)) => {
+      let (n, _) = so_jobs_on(jobs, address)
+      return Some(row(2, "", left, level == "red", if n > 0 { sf::t("web-pages.stations.overview.actTagJobs", args=[("n", n.to_string())]) } else { "" }))
+    }
+    Option::None => ()
+  }
+  if so_rig_reach(r) == "offline" {
+    return Some(row(3, settings::rig_state(r), settings::rig_whose(r), true, ""))
+  }
+  Option::None
+}
+
+///|
+/// What a chat waiting for one of this person's rigs says under its row: the chat and why (`在 arm64 上跑完整测试：在
+/// arm64 Linux 上跑完整的 station 测试`), who asked and for how long.
+fn so_request_note(q : Option[codec::Json]) -> String {
+  sf::t("web-pages.stations.overview.attnRequestNote", args=[("title", rig_chat_title(q)), ("reason", settings::text(q, "reason")), ("by", settings::text(q, "by")), ("time", settings::rig_timeout_words(settings::text(q, "timeoutKind"), sfbase::count(q, "timeoutSeconds")))])
+}
+
+///|
+/// What needs a person of `stations`, `rigs` (workspace `ws`'s), the stations' newer releases waiting (`updates`, the
+/// core's `stationUpdates`) and the jobs (`jobs`): first the chats waiting for a rig (each its own row, answered in
+/// place, where the rig is this person's; one row a rig where it is another's), then each machine once at its worst,
+/// then the releases in one row (updated in place where any can be); in their kind's order, each kind in the list's
+/// order (a figure that moves never moves a row).
+fn so_attention(stations : Array[codec::Json], rigs : Array[codec::Json], updates : Option[codec::Json], ws : String, busy : Bool, jobs : SoJobs) -> Array[SoAttn] {
+  let out : Array[SoAttn] = []
+  for r in rigs {
+    let rv = Some(r)
+    let id = settings::text(rv, "id")
+    let waiting = collections::arr_filter(settings::items(rv, "requests"), fn(q) { settings::text(Some(q), "status") == "pending" })
+    if waiting.is_empty() {
+      continue
+    }
+    let name = settings::text(rv, "name")
+    if settings::flag(rv, "mine") {
+      for q in waiting {
+        let qv = Some(q)
+        let req = settings::text(qv, "id")
+        let a = so_attn_row("q/" + id + "/" + req, 0, ws + "/" + id, name, "", "", true, "", so_request_note(qv), false, sf::t("web-pages.stations.overview.attnRequestTag"))
+        out.push(SoAttn::{ ..a, act: 1, rig_id: id, req: req })
+      }
+    } else {
+      let a = so_attn_row("q/" + id, 0, ws + "/" + id, name, "", "", true, "", sf::t("web-pages.stations.overview.attnRigRequests", args=[("n", waiting.length().to_string())]), false, "")
+      out.push(SoAttn::{ ..a, n: waiting.length() })
+    }
+  }
+  for st in stations {
+    match so_station_attn(Some(st), busy) {
+      Some(a) => out.push(a)
+      Option::None => ()
+    }
+  }
+  for r in rigs {
+    match so_rig_attn(Some(r), ws, busy, jobs) {
+      Some(a) => out.push(a)
+      Option::None => ()
+    }
+  }
+  let listed = collections::arr_filter(settings::items(updates, "items"), fn(u) { settings::text(Some(u), "state") != "updating" })
+  if !listed.is_empty() {
+    let failed = collections::arr_filter(listed, fn(u) { settings::text(Some(u), "state") == "failed" }).length()
+    let names = collections::arr_map(listed, fn(u) { settings::text(Some(u), "name") })
+    let a = so_attn_row(if failed > 0 { "u/b" } else { "u/w" }, 4, "", settings::text(updates, "labelText"), "", "", false, if failed > 0 { sf::t("web-pages.stations.overview.attnUpdateFailed", args=[("n", failed.to_string())]) } else { "" }, settings::join(names, sf::t("web-pages.stations.overview.listSep")), failed > 0, "")
+    let can = collections::arr_any(listed, fn(u) { settings::flag(Some(u), "canUpdate") })
+    out.push(SoAttn::{ ..a, n: listed.length(), act: if can { 3 } else { 0 } })
+  }
+  let at : collections::OrderedMap[String, Int] = collections::ordered_map_new()
+  for i, a in out {
+    at.set(a.key, i)
+  }
+  collections::arr_sort_by(out, fn(a, b) {
+    if a.kind != b.kind {
+      a.kind - b.kind
+    } else {
+      collections::ordered_map_get_mapkey(at, a.key).unwrap_or(0) - collections::ordered_map_get_mapkey(at, b.key).unwrap_or(0)
+    }
+  })
+  out
+}
+
+///|
+/// What the status strip says under how many need a person: 全部正常 where none does, else the first two of what they
+/// are, in their order (`1 条借用待批、2 台资源告急`).
+fn so_attn_sub(attn : Array[SoAttn]) -> String {
+  if attn.is_empty() {
+    return sf::t("web-pages.stations.overview.attnAllWell")
+  }
+  let counts = [0, 0, 0, 0, 0]
+  for a in attn {
+    counts[a.kind] = counts[a.kind] + a.n
+  }
+  let keys = ["attnSumRequests", "attnSumBlocked", "attnSumShort", "attnSumDown", "attnSumUpdates"]
+  let parts : Array[String] = []
+  for k, n in counts {
+    if n > 0 && parts.length() < 2 {
+      parts.push(sf::t("web-pages.stations.overview." + keys[k], args=[("n", n.to_string())]))
+    }
+  }
+  settings::join(parts, sf::t("web-pages.stations.overview.listSep"))
+}
+
+///|
+/// One meter of a machine on the board: how much of it is in use (0 to 100: CPU at work, memory and disk taken), its
+/// figure (`62%`, what is left: `142G`) and how bad it is (2 red, 1 amber, 0 else).
+#derive(Eq)
+struct SoGauge {
+  used : Double
+  fig : String
+  level : Int
+}
+
+///|
+/// Meter `m` (`kind` 0 CPU, 1 memory, 2 disk) as the board says it, as the core says it however this device says CPU.
+fn so_gauge(m : Option[codec::Json], kind : Int) -> Option[SoGauge] {
+  guard m is Some(_) else { return Option::None }
+  let left = settings::number(m, "left")
+  let used = collections::cmp_maximum(0.0, collections::cmp_minimum(100.0, 100.0 - left))
+  let fig = if kind == 0 {
+    "\{used.to_int()}%"
+  } else {
+    let big = settings::text(m, "big")
+    let unit = settings::text(m, "unit")
+    if big == "" { sp_meter_wide(m) } else { big + utf16::clamped_view(unit, end=1) }
+  }
+  Some(SoGauge::{ used: used, fig: fig, level: so_level_rank(settings::text(m, "level")) })
+}
+
+///|
+/// A machine up on the tasks and resources board: its place in the list (`order`), address, name and mark (`rig` a
+/// rig's), its chats at work, its jobs at work and queued, its services and watches, and its three meters where said.
+#derive(Eq)
+struct SoBoardRow {
+  order : Int
+  address : String
+  name : String
+  emoji : String
+  icon : String
+  rig : Bool
+  org : Bool
+  console_only : Bool
+  console_managed : Bool
+  chats : Int
+  jobs : Int
+  queued : Int
+  svc : Int
+  cpu : Option[SoGauge]
+  mem : Option[SoGauge]
+  disk : Option[SoGauge]
+}
+
+///|
+/// What it has at work: its chats, jobs at work and queued.
+fn so_board_work_n(r : SoBoardRow) -> Int {
+  r.chats + r.jobs + r.queued
+}
+
+///|
+/// Every machine of `stations` and `rigs` (workspace `ws`'s) that is up, a row each, in the list's order, and the names
+/// of the others (offline, reconnecting, not heard of or not compared), in that order too.
+fn so_board(stations : Array[codec::Json], rigs : Array[codec::Json], jobs : SoJobs, ws : String) -> (Array[SoBoardRow], Array[String]) {
+  let rows : Array[SoBoardRow] = []
+  let down : Array[String] = []
+  let svc_on = fn(address : String) { collections::opt_map(collections::arr_iter(jobs.by).find_first(fn(x) { x.0 == address }), fn(x) { x.3 }).unwrap_or(0) }
+  for st in stations {
+    let sv = Some(st)
+    let address = settings::text(sv, "station")
+    if so_station_state(sv) != "up" {
+      down.push(so_name(sv, address))
+      continue
+    }
+    let (j, q) = so_jobs_on(jobs, address)
+    rows.push(SoBoardRow::{ order: rows.length(), address: address, name: so_name(sv, address), emoji: settings::text(sv, "emoji"), icon: settings::text(sv, "icon"), rig: false, org: false, console_only: settings::station_console_only(sv), console_managed: settings::station_console_managed(sv), chats: so_running(sv).unwrap_or(0), jobs: j, queued: q, svc: svc_on(address), cpu: so_gauge(so_meter(sv, 0, false), 0), mem: so_gauge(so_meter(sv, 1, false), 1), disk: so_gauge(so_meter(sv, 2, false), 2) })
+  }
+  for r in rigs {
+    let rv = Some(r)
+    let address = ws + "/" + settings::text(rv, "id")
+    if so_rig_reach(rv) != "up" {
+      down.push(settings::text(rv, "name"))
+      continue
+    }
+    let (j, q) = so_jobs_on(jobs, address)
+    rows.push(SoBoardRow::{ order: rows.length(), address: address, name: settings::text(rv, "name"), emoji: "", icon: "", rig: true, org: settings::text(rv, "managed") == "org", console_only: false, console_managed: false, chats: 0, jobs: j, queued: q, svc: svc_on(address), cpu: so_gauge(so_rig_meter(rv, 0, false), 0), mem: so_gauge(so_rig_meter(rv, 1, false), 1), disk: so_gauge(so_rig_meter(rv, 2, false), 2) })
+  }
+  (rows, down)
+}
+
+///|
+/// The board's rows sorted as its heads say (`sort`, the tables' `sf::TableSort`; none, `work` first as it opens):
+/// `name` 机器 by name; `work` 对话 / 任务 by all at work (chats, jobs at work and queued), then jobs, then the least
+/// memory or disk left; `cpu`, `mem`, `disk` by how much is in use, those that say none last whichever way it runs. The
+/// list's order where two are alike, either way.
+fn so_board_sorted(rows : Array[SoBoardRow], sort : Option[sf::TableSort]) -> Array[SoBoardRow] {
+  let out = collections::arr_map(rows, fn(r) { r })
+  let (col, desc) = match sort {
+    Some(ts) => (ts.col, ts.dir is sf::SortDir::Desc)
+    Option::None => ("work", true)
+  }
+  let used = fn(g : Option[SoGauge]) { collections::opt_map(g, fn(x) { x.used }) }
+  let tight = fn(r : SoBoardRow) { collections::cmp_maximum(used(r.mem).unwrap_or(-1.0), used(r.disk).unwrap_or(-1.0)) }
+  let up_d = fn(a : Double, b : Double) { if a < b { -1 } else if a > b { 1 } else { 0 } }
+  let way = fn(c : Int) { if desc { -c } else { c } }
+  // (a meter's column: those that say it by it, either way; those that say none after them all)
+  let by_meter = fn(a : Option[Double], b : Option[Double]) {
+    match (a, b) {
+      (Some(x), Some(y)) => way(up_d(x, y))
+      (Some(_), Option::None) => -1
+      (Option::None, Some(_)) => 1
+      _ => 0
+    }
+  }
+  collections::arr_sort_by(out, fn(a, b) {
+    let c = match col {
+      "name" => way(utf16::str_lexical_compare(sf::lower(a.name), sf::lower(b.name)))
+      "cpu" => by_meter(used(a.cpu), used(b.cpu))
+      "mem" => by_meter(used(a.mem), used(b.mem))
+      "disk" => by_meter(used(a.disk), used(b.disk))
+      _ => {
+        let x = so_board_work_n(a) - so_board_work_n(b)
+        let y = (a.jobs + a.queued) - (b.jobs + b.queued)
+        way(if x != 0 { x } else if y != 0 { y } else { up_d(tight(a), tight(b)) })
+      }
+    }
+    if c != 0 { c } else { a.order - b.order }
+  })
+  out
+}
+
+///|
+/// What a machine has at work in one line (`28 对话  5 任务  1 排队`, each where there is any), 空闲 where nothing is.
+fn so_board_work(r : SoBoardRow) -> String {
+  let parts : Array[String] = []
+  if r.chats > 0 {
+    parts.push(sf::t("web-pages.stations.overview.actTagChats", args=[("n", r.chats.to_string())]))
+  }
+  if r.jobs > 0 {
+    parts.push(sf::t("web-pages.stations.overview.actTagJobs", args=[("n", r.jobs.to_string())]))
+  }
+  if r.queued > 0 {
+    parts.push(sf::t("web-pages.stations.overview.jobsQueuedTag", args=[("n", r.queued.to_string())]))
+  }
+  if parts.is_empty() { sf::t("web-pages.stations.overview.boardIdle") } else { settings::join(parts, "  ") }
+}
+
+///|
+/// What a machine's meters say, read out with its row: `CPU 62%，内存 142G 剩，磁盘 21.1G 剩`, 未上报资源 where none.
+fn so_board_said(r : SoBoardRow) -> String {
+  let parts : Array[String] = []
+  for kind in [0, 1, 2] {
+    let g = match kind {
+      0 => r.cpu
+      1 => r.mem
+      _ => r.disk
+    }
+    if g is Some(_) {
+      parts.push(so_kind_word(kind) + " " + so_gauge_said(g, kind))
+    }
+  }
+  if parts.is_empty() { sf::t("web-pages.stations.overview.boardUnsaid") } else { settings::join(parts, sf::t("web-pages.stations.overview.listSep")) }
+}
+
+///|
+/// The jobs' figure's line under it: how many are queued, else at work, else the services, else the watches, else
+/// 当前空闲 (only where none of any is); "" till the core answered.
+fn so_jobs_sub(j : SoJobs) -> String {
+  if !j.said {
+    ""
+  } else if j.queued > 0 {
+    sf::t("web-pages.stations.overview.jobsQueuedCount", args=[("n", j.queued.to_string())])
+  } else if j.running > 0 {
+    sf::t("web-pages.stations.overview.jobsRunningCount", args=[("n", j.running.to_string())])
+  } else if j.services > 0 {
+    sf::t("web-pages.stations.overview.jobsServicesCount", args=[("n", j.services.to_string())])
+  } else if j.watches > 0 {
+    sf::t("web-pages.stations.overview.jobsWatchesCount", args=[("n", j.watches.to_string())])
+  } else {
+    sf::t("web-pages.stations.overview.runningIdle")
+  }
+}
+
+///|
+/// The jobs in one line (`12 个运行、2 个排队、5 个服务、3 个定时`), each said where there is any; 当前空闲 where none is.
+fn so_jobs_said(j : SoJobs) -> String {
+  let parts : Array[String] = []
+  if j.running > 0 {
+    parts.push(sf::t("web-pages.stations.overview.jobsRunningCount", args=[("n", j.running.to_string())]))
+  }
+  if j.queued > 0 {
+    parts.push(sf::t("web-pages.stations.overview.jobsQueuedCount", args=[("n", j.queued.to_string())]))
+  }
+  if j.services > 0 {
+    parts.push(sf::t("web-pages.stations.overview.jobsServicesCount", args=[("n", j.services.to_string())]))
+  }
+  if j.watches > 0 {
+    parts.push(sf::t("web-pages.stations.overview.jobsWatchesCount", args=[("n", j.watches.to_string())]))
+  }
+  if parts.is_empty() {
+    sf::t("web-pages.stations.overview.runningIdle")
+  } else {
+    settings::join(parts, sf::t("web-pages.stations.overview.listSep"))
+  }
+}
+
+///|
+/// The chats at work's figure's line under it: how many run chats and how many up run none (`10 台运行、2 台空闲`),
+/// 当前空闲 where none runs; "" where no station says its chats.
+fn so_running_sub(g : SoGlance) -> String {
+  if !g.said {
+    return ""
+  }
+  if g.running == 0 {
+    return sf::t("web-pages.stations.overview.runningIdle")
+  }
+  let parts = [sf::t("web-pages.stations.overview.runningOn", args=[("n", g.active.to_string())])]
+  if g.idle > 0 {
+    parts.push(sf::t("web-pages.stations.overview.distIdle", args=[("n", g.idle.to_string())]))
+  }
+  settings::join(parts, sf::t("web-pages.stations.overview.listSep"))
+}
+
+///|
+/// Owners `owners` (station_memberships' `{name, email}` of each) as one line: a name with its address where both
+/// say something, else either.
+fn so_owners_text(owners : Array[codec::Json]) -> String {
+  let parts : Array[String] = []
+  for o in owners {
+    let name = utf16::trim(settings::text(Some(o), "name"), chars=" \t\n")
+    let email = utf16::trim(settings::text(Some(o), "email"), chars=" \t\n")
+    let shown = if name != "" && email != "" && utf16::to_lower(name) != utf16::to_lower(email) {
+      name + " (" + email + ")"
+    } else if name != "" {
+      name
+    } else {
+      email
+    }
+    if shown != "" {
+      parts.push(shown)
+    }
+  }
+  settings::join(parts, ", ")
+}
+
+///|
+/// A machine of this workspace's in another: its row's key (the machine's, `station/<address>` or `rig/<id>`), its
+/// address, its name and mark here, whether that other workspace is its home.
+#derive(Eq)
+struct SoCrossRow {
+  key : String
+  address : String
+  name : String
+  emoji : String
+  icon : String
+  rig : Bool
+  home : Bool
+  console_only : Bool
+  console_managed : Bool
+}
+
+///|
+/// Another workspace this one's machines are in: its group's key, its name and owners as the cloud says them, and
+/// this one's machines in it.
+#derive(Eq)
+struct SoCrossGroup {
+  key : String
+  name : String
+  owners : String
+  rows : Array[SoCrossRow]
+}
+
+///|
+/// A block of another workspace's card (so_pieces's): the workspace's name and owners, and the machine of this one's
+/// there it shows (none: the card's head).
+#derive(Eq)
+struct SoCrossPart {
+  name : String
+  owners : String
+  row : Option[SoCrossRow]
+}
+
+///|
+/// What a block of another workspace's card shows while its key is not yet read: nothing.
+fn so_cross_part_none() -> SoCrossPart {
+  SoCrossPart::{ name: "", owners: "", row: Option::None }
+}
+
+///|
+/// A machine of another workspace's card while its block's key is not yet read: nothing.
+fn so_cross_row_none() -> SoCrossRow {
+  SoCrossRow::{ key: "", address: "", name: "", emoji: "", icon: "", rig: false, home: false, console_only: false, console_managed: false }
+}
+
+///|
+/// A machine on the board while its block's key is not yet read: nothing up, nothing said.
+fn so_board_row_none() -> SoBoardRow {
+  SoBoardRow::{ order: 0, address: "", name: "", emoji: "", icon: "", rig: false, org: false, console_only: false, console_managed: false, chats: 0, jobs: 0, queued: 0, svc: 0, cpu: Option::None, mem: Option::None, disk: Option::None }
+}
+
+///|
+/// A card's blocks of the page's list (`keyed`: each block's key and what it shows, in order), each the piece of the
+/// card it is (card_piece_of): its first the card's top, its last its foot, one alone the whole card; a key met again
+/// left out, as a list keeps the first of a key.
+fn so_pieces[T](keyed : Array[(String, T)]) -> Array[(String, sf::CardPiece, T)] {
+  let seen : collections::OrderedMap[String, Bool] = collections::ordered_map_new()
+  let kept : Array[(String, T)] = []
+  for x in keyed {
+    if !seen.contains(x.0) {
+      seen.set(x.0, true)
+      kept.push(x)
+    }
+  }
+  let out : Array[(String, sf::CardPiece, T)] = []
+  for i, x in kept {
+    out.push((x.0, sf::card_piece_of(i, kept.length()), x.1))
+  }
+  out
+}
+
+///|
+/// The other workspaces this one's machines are in, as the workspace's `station_memberships` says them (the cloud's: a
+/// name, whether it is the machine's home, whether it is this one, its owners; no id, mode or alias): one group a name
+/// and owners together (never taken as one workspace where another's owners make another), as first met; this one
+/// left out. `name_of` says a listed machine's row as this workspace lists it (none: not one of this workspace's now),
+/// its `home` the cloud's word.
+fn so_cross_groups(entries : Array[codec::Json], name_of : (String) -> Option[SoCrossRow]) -> Array[SoCrossGroup] {
+  let out : Array[SoCrossGroup] = []
+  let at : collections::OrderedMap[String, Int] = collections::ordered_map_new()
+  for e in entries {
+    let ev = Some(e)
+    let ws = settings::items(ev, "workspaces")
+    if ws.length() < 2 {
+      continue
+    }
+    guard name_of(settings::text(ev, "id")) is Some(listed) else { continue }
+    for w in ws {
+      let wv = Some(w)
+      if settings::flag(wv, "here") {
+        continue
+      }
+      let ws_name = settings::text(wv, "workspace_name")
+      let owners = match settings::opt_text(wv, "ownersText") {
+        Some(o) => o
+        Option::None => so_owners_text(settings::items(wv, "owners"))
+      }
+      let gk = ws_name + "\u{1}" + owners
+      let row = SoCrossRow::{ ..listed, home: settings::flag(wv, "home") }
+      match collections::ordered_map_get_mapkey(at, gk) {
+        Some(j) => out[j].rows.push(row)
+        Option::None => {
+          at.set(gk, out.length())
+          out.push(SoCrossGroup::{ key: gk, name: ws_name, owners: owners, rows: [row] })
+        }
+      }
+    }
+  }
+  out
+}
+
+///|
+/// How many machines of `ids` are in more than one workspace (`station_memberships`, what a manager is told).
+fn so_shared_count(entries : Array[codec::Json], ids : Array[String]) -> Int {
+  let known : collections::OrderedMap[String, Bool] = collections::ordered_map_new()
+  for id in ids {
+    known.set(id, true)
+  }
+  // (each machine once, however often it is said)
+  let counted : collections::OrderedMap[String, Bool] = collections::ordered_map_new()
+  for e in entries {
+    let id = settings::text(Some(e), "id")
+    if collections::ordered_map_contains_mapkey(known, id) && settings::items(Some(e), "workspaces").length() >= 2 {
+      counted.set(id, true)
+    }
+  }
+  counted.length()
+}
+
+///|
+/// What the fleet is made of: its full stations by system (each said one, the most first; those whose system
+/// is not said, as one away says none, counted apart), the up that take new chats handed out of the up, its rigs lent
+/// without asking and by asking, the lendings in force, and its devices and those lent without asking.
+#derive(Eq)
+struct SoFleet {
+  systems : Array[(String, Int)]
+  unsaid : Int
+  auto_on : Int
+  auto_of : Int
+  rigs : Int
+  rigs_open : Int
+  grants : Int
+  devices : Int
+  devices_open : Int
+}
+
+///|
+/// A station's system as the fleet counts it (its host's `os`): macOS, Windows, Linux (by the names its kernel and
+/// distributions go by), FreeBSD, else 其他; "" where it is not said.
+fn so_system(st : Option[codec::Json]) -> String {
+  let os = utf16::to_lower(settings::text(settings::field(st, "host"), "os"))
+  let any = fn(words : Array[String]) { collections::arr_iter(words).any(fn(w) { os.contains(w) }) }
+  if os == "" {
+    ""
+  } else if any(["macos", "mac os", "darwin"]) {
+    "macOS"
+  } else if os.contains("windows") {
+    "Windows"
+  } else if os.contains("freebsd") {
+    "FreeBSD"
+  } else if any(["linux", "ubuntu", "debian", "fedora", "arch", "alpine", "centos", "rhel", "red hat", "suse", "nixos", "mint", "rocky", "alma", "gentoo"]) {
+    "Linux"
+  } else {
+    sf::t("web-pages.stations.overview.fleetOsOther")
+  }
+}
+
+///|
+fn so_fleet(stations : Array[codec::Json], rigs : Array[codec::Json], devices : Array[codec::Json], g : SoGlance) -> SoFleet {
+  let systems : Array[(String, Int)] = []
+  let mut unsaid = 0
+  for st in stations {
+    let s = so_system(Some(st))
+    if s == "" {
+      unsaid += 1
+      continue
+    }
+    match collections::arr_search_by(systems, fn(x) { x.0 == s }) {
+      Some(i) => systems[i] = (s, systems[i].1 + 1)
+      Option::None => systems.push((s, 1))
+    }
+  }
+  // (the most first; as many in the order first met)
+  let order : Array[(String, Int)] = collections::arr_mapi(systems, fn(i, x) { (x.0, i) })
+  collections::arr_sort_by(systems, fn(a, b) {
+    if a.1 != b.1 {
+      b.1 - a.1
+    } else {
+      collections::opt_map(collections::arr_search_by(order, fn(o) { o.0 == a.0 }), fn(i) { i }).unwrap_or(0) - collections::opt_map(collections::arr_search_by(order, fn(o) { o.0 == b.0 }), fn(i) { i }).unwrap_or(0)
+    }
+  })
+  let mut personal = 0
+  let mut rigs_open = 0
+  let mut grants = 0
+  for r in rigs {
+    if settings::text(Some(r), "managed") == "org" { continue }
+    personal += 1
+    if settings::flag(Some(r), "open") {
+      rigs_open += 1
+    }
+    grants += settings::items(Some(r), "grants").length()
+  }
+  let devices_open = collections::arr_filter(devices, fn(d) { settings::flag(Some(d), "open") }).length()
+  SoFleet::{ systems: systems, unsaid: unsaid, auto_on: g.auto_on, auto_of: g.auto_of, rigs: personal, rigs_open: rigs_open, grants: grants, devices: devices.length(), devices_open: devices_open }
+}
+
+///|
+/// The fleet's systems in one line (`macOS 6 台、Linux 5 台`), those not said after.
+fn so_systems_said(f : SoFleet) -> String {
+  let parts = collections::arr_map(f.systems, fn(s) { sf::t("web-pages.stations.overview.fleetOsCount", args=[("os", s.0), ("n", s.1.to_string())]) })
+  if f.unsaid > 0 {
+    parts.push(sf::t("web-pages.stations.overview.fleetOsUnsaid", args=[("n", f.unsaid.to_string())]))
+  }
+  settings::join(parts, sf::t("web-pages.stations.overview.listSep"))
+}
+
+///|
+/// The rigs' lending in one line (`2 台免批准、4 台按次审批、3 条借用生效`).
+fn so_rigs_said(f : SoFleet) -> String {
+  let parts : Array[String] = []
+  if f.rigs_open > 0 {
+    parts.push(sf::t("web-pages.stations.overview.fleetRigsOpen", args=[("n", f.rigs_open.to_string())]))
+  }
+  if f.rigs - f.rigs_open > 0 {
+    parts.push(sf::t("web-pages.stations.overview.fleetRigsAsk", args=[("n", (f.rigs - f.rigs_open).to_string())]))
+  }
+  if f.grants > 0 {
+    parts.push(sf::t("web-pages.stations.overview.fleetRigsGrants", args=[("n", f.grants.to_string())]))
+  }
+  settings::join(parts, sf::t("web-pages.stations.overview.listSep"))
+}
+
+///|
+/// Stations overview page in node `v` (Route::StationsOverview). A machine's row opens its page (`open_station`, else
+/// pushed); the jobs' figure and row 后台任务 (`open_jobs`, else pushed), 自动分配新对话 the scheduling policy
+/// (`open_scheduling`, else pushed), the newer releases' row their dialog (`open_updates`, else the first one's page),
+/// the trend 用量 (`open_usage`, else pushed).
+pub fn stations_overview_node(v : view::View, core : settings::Core, here : () -> settings::Here, on_back~ : () -> Unit, frame~ : () -> sf::PageFrame, open_station? : (String) -> Unit, open_scheduling? : () -> Unit, open_updates? : () -> Unit, open_jobs? : () -> Unit, open_usage? : () -> Unit, bar_actions? : ((view::View) -> Unit, (sf::Look) -> Double) -> Unit, said? : (sf::PageSaid) -> Unit, width? : () -> Double, tips? : sf::TipLayer) -> Unit {
+  let tl = match tips { Some(x) => x, None => sf::TipLayer::new(fn() { Some(v) }) }
   let topic = fn() { settings::stations_of(core, here()) }
   let stations_now : signals::Computed[Option[Array[codec::Json]]] = signals::computed(fn(_) {
     match topic().value {
       Some(codec::Json::Array(a)) => {
-        let local_st = collections::arr_filter(a, fn(st) { settings::is_this_machine(Some(st)) })
-        Some(if local_st.length() == 0 { a } else { collections::arr_concat(local_st, collections::arr_filter(a, fn(st) { !settings::is_this_machine(Some(st)) })) })
+        let here_id = settings::this_machine_id()
+        let local_st = collections::arr_filter(a, fn(st) { settings::is_this_machine_of(Some(st), here_id) })
+        Some(if local_st.length() == 0 { a } else { collections::arr_concat(local_st, collections::arr_filter(a, fn(st) { !settings::is_this_machine_of(Some(st), here_id) })) })
       }
       _ => Option::None
     }
   }, loc="src/sfpages/stations_overview.pion@stillfail")
   let stations = fn() { stations_now.get() }
+  let listed = fn() { stations().unwrap_or([]) }
   let rigs_now = signals::computed(fn(_) { if stations() is Some(_) { settings::rigs_listed(core, here()) } else { [] } }, same=jsons_same, loc="src/sfpages/stations_overview.pion@stillfail")
-  let stations_by = v.keyed_by(fn() { stations().unwrap_or([]) }, fn(st) { settings::text(Some(st), "station") })
-  let rigs_by = v.keyed_by(fn() { rigs_now.get() }, fn(r) { settings::text(Some(r), "id") })
-  let station_addrs = signals::computed(fn(_) {
-    match stations() {
-      Some(a) => collections::arr_map(a, fn(st) { settings::text(Some(st), "station") })
-      Option::None => []
+  let devices_now = signals::computed(fn(_) { if stations() is Some(_) { settings::devices_listed(core, here()) } else { [] } }, same=jsons_same, loc="src/sfpages/stations_overview.pion@stillfail")
+  let opt_same = fn(a : Option[codec::Json], b : Option[codec::Json]) {
+    match (a, b) {
+      (Some(x), Some(y)) => json_same(x, y)
+      (Option::None, Option::None) => true
+      _ => false
     }
-  }, same=fn(a, b) { a == b }, loc="src/sfpages/stations_overview.pion@stillfail")
-  let rig_ids = signals::computed(fn(_) { collections::arr_map(rigs_now.get(), fn(r) { settings::text(Some(r), "id") }) }, same=fn(a, b) { a == b }, loc="src/sfpages/stations_overview.pion@stillfail")
+  }
+  let updates_now = signals::computed(fn(_) { if stations() is Some(_) { station_updates_now(core, here().workspace) } else { Option::None } }, same=opt_same, loc="src/sfpages/stations_overview.pion@stillfail")
+  let busy = signals::computed(fn(_) { settings::cpu_busy(core) }, loc="src/sfpages/stations_overview.pion@stillfail")
   let ws_view = fn() { settings::workspace_view(core, here()).value }
   let manager = fn() {
     let r = role_of(core, here())
     r == "owner" || r == "admin"
   }
+  let glance = signals::computed(fn(_) { so_glance(listed(), rigs_now.get()) }, same=fn(a, b) { a == b }, loc="src/sfpages/stations_overview.pion@stillfail")
+  // (what runs long on the machines, every one's: what 后台任务 reads, read as the page is drawn whatever comes of it)
+  let jobs_view = signals::computed(fn(_) { (core.topic)("longJobs", jobs_page_asked(here().workspace)).get().value }, same=opt_same, loc="src/sfpages/stations_overview.pion@stillfail")
+  let jobs = signals::computed(fn(_) { so_jobs(jobs_view.get()) }, same=fn(a, b) { a == b }, loc="src/sfpages/stations_overview.pion@stillfail")
+  let attention = signals::computed(fn(_) { so_attention(listed(), rigs_now.get(), updates_now.get(), here().workspace, busy.get(), jobs.get()) }, same=fn(a, b) { a == b }, loc="src/sfpages/stations_overview.pion@stillfail")
+  let attn_by = v.keyed_by(fn() { attention.get() }, fn(a) { a.key }, same=fn(a, b) { a == b })
+  // (the tasks and resources board: every machine up, sorted as chosen (负载 first), and the others' names)
+  let board = signals::computed(fn(_) { so_board(listed(), rigs_now.get(), jobs.get(), here().workspace) }, same=fn(a, b) { a == b }, loc="src/sfpages/stations_overview.pion@stillfail")
+  // (sorted as the tables are, by a head pressed: 对话 / 任务 the most first as it opens, pressed again the least)
+  let board_sort : signals::Signal[Option[sf::TableSort]] = signals::signal(Some(sf::TableSort::{ col: "work", dir: sf::SortDir::Desc }), same=fn(a, b) { a == b })
+  let board_rows = signals::computed(fn(_) { so_board_sorted(board.get().0, board_sort.get()) }, same=fn(a, b) { a == b }, loc="src/sfpages/stations_overview.pion@stillfail")
+  // (the board's card cut into the page's blocks, a piece each: its heads where a machine is up, each machine up, who
+  // is down, every job; one alone a whole card where it holds none of them. Each made only as it comes into view, a
+  // machine's row by its own value alone, its block given to another machine's as one goes and another comes)
+  let board_parts = signals::computed(fn(_) {
+    let rows = board_rows.get()
+    let keyed : Array[(String, Option[SoBoardRow])] = []
+    if !rows.is_empty() {
+      keyed.push(("b_head", Option::None))
+    }
+    for r in rows {
+      keyed.push(("b/" + r.address, Some(r)))
+    }
+    if !board.get().1.is_empty() {
+      keyed.push(("b_down", Option::None))
+    }
+    if jobs.get().said {
+      keyed.push(("b_jobs", Option::None))
+    }
+    if keyed.is_empty() {
+      keyed.push(("b_none", Option::None))
+    }
+    so_pieces(keyed)
+  }, same=fn(a, b) { a == b }, loc="src/sfpages/stations_overview.pion@stillfail")
+  let board_by = v.keyed_by(fn() { board_parts.get() }, fn(p) { p.0 }, same=fn(a, b) { a == b })
+  // (the most any machine up has at work: what each one's bar of its work is a share of)
+  let board_most = signals::computed(fn(_) { collections::arr_fold(board_rows.get(), 0, fn(m, r) { collections::cmp_maximum(m, so_board_work_n(r)) }) }, loc="src/sfpages/stations_overview.pion@stillfail")
+  // (the workload's three charts (`usageWorkload`, usage_node's), the page's own days, moment scrubbed to and station:
+  // read once the page is up, never waited for; what it said last kept while another span is asked, so the card stays,
+  // but only for the workspace it was said of: the wide frame keeps this page as another workspace comes into view, and
+  // that one's charts are never drawn from this one's)
+  let wl_days : signals::Signal[Int] = signals::signal(7, same=fn(a, b) { a == b })
+  let wl_scrub : signals::Signal[Double] = signals::signal(-1.0, same=fn(a, b) { a == b })
+  let wl_station : signals::Signal[String] = signals::signal("", same=fn(a, b) { a == b })
+  let wl_last : signals::Ref[(String, Option[codec::Json])] = signals::ref_new(("", Option::None))
+  // (its buckets read as it comes, while it is still found typed: the charts drawn later of a head kept read these)
+  let wl_buckets : signals::Ref[(Option[codec::Json], ImmArray[core_bus::TypedWorkloadBucket])] = signals::ref_new((Option::None, []))
+  let workload = signals::computed(fn(_) {
+    if stations() is Option::None || !(sfbase::usage_workload_enabled.v)() {
+      return Option::None
+    }
+    let ws = here().workspace
+    let (name, args) = usage_workload_ask(here(), wl_days.get(), station=wl_station.get())
+    match (core.topic)(name, args).get().value {
+      Some(x) => {
+        wl_last.v = (ws, Some(x))
+        sfbase::workload_buckets_held(wl_buckets, Some(x)) |> ignore
+        Some(x)
+      }
+      Option::None => if wl_last.v.0 == ws { wl_last.v.1 } else { Option::None }
+    }
+  }, same=sfbase::workload_same, loc="src/sfpages/stations_overview.pion@stillfail")
+  // (another workspace: no moment of the last one's scrubbed to, no station of its picked)
+  v.reacts(fn() { here().workspace }, at_start=false, fn(_) {
+    wl_scrub.set(-1.0)
+    wl_station.set("")
+  })
+  let wl_shown = fn() {
+    let w = workload.get()
+    w is Some(codec::Json::Object(_)) && !settings::flag(w, "empty")
+  }
+  let fleet = signals::computed(fn(_) { so_fleet(listed(), rigs_now.get(), devices_now.get(), glance.get()) }, same=fn(a, b) { a == b }, loc="src/sfpages/stations_overview.pion@stillfail")
+  let offered = signals::computed(fn(_) { scheduling_offered(listed()) }, loc="src/sfpages/stations_overview.pion@stillfail")
+  // (a cloud that says `station_memberships` says it [] where none is shared; an older one says nothing)
+  let warnings = fn() { if manager() { settings::items(ws_view(), "multi_workspace_warnings") } else { [] } }
+  let memberships_said = fn() { settings::field(ws_view(), "station_memberships") is Some(codec::Json::Array(_)) }
+  let machines = signals::computed(fn(_) {
+    // (each machine by its id, as a row of the cross-workspace block lists it)
+    let out : Array[(String, SoCrossRow)] = []
+    for st in listed() {
+      let sv = Some(st)
+      let address = settings::text(sv, "station")
+      out.push((settings::text(sv, "id"), SoCrossRow::{ key: "station/" + address, address: address, name: so_name(sv, address), emoji: settings::text(sv, "emoji"), icon: settings::text(sv, "icon"), rig: false, home: false, console_only: settings::station_console_only(sv), console_managed: settings::station_console_managed(sv) }))
+    }
+    for r in rigs_now.get() {
+      let rv = Some(r)
+      let id = settings::text(rv, "id")
+      out.push((id, SoCrossRow::{ key: "rig/" + id, address: here().workspace + "/" + id, name: settings::text(rv, "name"), emoji: "", icon: "", rig: true, home: false, console_only: false, console_managed: false }))
+    }
+    out
+  }, same=fn(a, b) { a == b }, loc="src/sfpages/stations_overview.pion@stillfail")
+  // Memberships carry names and owners without workspace IDs. Only the warning
+  // identifies which names can be shown for a station shared outside the organization.
+  let cross_machines = fn() {
+    let ms = machines.get()
+    let mixed = so_mixed_stations(warnings())
+    if mixed.is_empty() { ms } else { collections::arr_filter(ms, fn(m) { !mixed.contains(m.0) }) }
+  }
+  let cross = signals::computed(fn(_) {
+    if !manager() || !memberships_said() {
+      return []
+    }
+    let ms = cross_machines()
+    so_cross_groups(settings::items(ws_view(), "station_memberships"), fn(id) {
+      collections::opt_map(collections::arr_iter(ms).find_first(fn(m) { m.0 == id }), fn(m) { m.1 })
+    })
+  }, same=fn(a, b) { a == b }, loc="src/sfpages/stations_overview.pion@stillfail")
+  let shared_n = signals::computed(fn(_) {
+    if !manager() || !memberships_said() {
+      return 0
+    }
+    so_shared_count(settings::items(ws_view(), "station_memberships"), collections::arr_map(cross_machines(), fn(m) { m.0 }))
+  }, loc="src/sfpages/stations_overview.pion@stillfail")
+  // (an older cloud says no `station_memberships`: what a station says of its own (its `unavailable`), never a 0)
+  let old_cloud = fn() { manager() && (core.workspaces_on)() && ws_view() is Some(_) && !memberships_said() }
+  let cross_unavail = signals::computed(fn(_) {
+    if !old_cloud() {
+      return ""
+    }
+    match collections::arr_get(machines.get(), 0) {
+      Some(m) => settings::text(station_part_read(core, m.1.address, station_memberships_ask(m.1.address)).value, "unavailable")
+      Option::None => ""
+    }
+  }, loc="src/sfpages/stations_overview.pion@stillfail")
+  // (one who does not manage it: the machines that came from another workspace, as the list says it)
+  let joined_rows = signals::computed(fn(_) {
+    if manager() {
+      return []
+    }
+    collections::arr_filter_map(listed(), fn(st) {
+      let sv = Some(st)
+      if settings::flag(sv, "joined") {
+        let address = settings::text(sv, "station")
+        let tag_kind = if settings::station_console_only(sv) { 2 } else if settings::station_console_managed(sv) { 1 } else { 0 }
+        Some((address, so_name(sv, address), settings::text(sv, "home"), settings::text(sv, "emoji"), settings::text(sv, "icon"), tag_kind))
+      } else {
+        Option::None
+      }
+    })
+  }, same=fn(a, b) { a == b }, loc="src/sfpages/stations_overview.pion@stillfail")
+  // (each other workspace's card cut into the page's blocks as the board's is: its name and owners at its head, then
+  // each of this one's machines there; and a member's machines from elsewhere one a piece of their card)
+  let cross_parts = signals::computed(fn(_) {
+    let out : Array[(String, sf::CardPiece, SoCrossPart)] = []
+    for g in cross.get() {
+      let keyed : Array[(String, SoCrossPart)] = [("x/" + g.key, SoCrossPart::{ name: g.name, owners: g.owners, row: Option::None })]
+      for r in g.rows {
+        keyed.push(("xr/" + g.key + "\u{1}" + r.key, SoCrossPart::{ name: g.name, owners: g.owners, row: Some(r) }))
+      }
+      out.extend(so_pieces(keyed))
+    }
+    out
+  }, same=fn(a, b) { a == b }, loc="src/sfpages/stations_overview.pion@stillfail")
+  let cross_by = v.keyed_by(fn() { cross_parts.get() }, fn(p) { p.0 }, same=fn(a, b) { a == b })
+  let joined_parts = signals::computed(fn(_) { so_pieces(collections::arr_map(joined_rows.get(), fn(x) { ("j/" + x.0, x) })) }, same=fn(a, b) { a == b }, loc="src/sfpages/stations_overview.pion@stillfail")
+  let joined_by = v.keyed_by(fn() { joined_parts.get() }, fn(p) { p.0 }, same=fn(a, b) { a == b })
   let open = fn(address : String) {
     match open_station {
       Some(f) => f(address)
       Option::None => (core.push)(settings::Route::Station(address))
     }
   }
-  // (no ＋ over the page that adds the first itself)
+  let open_policy = fn() {
+    match open_scheduling {
+      Some(f) => f()
+      Option::None => (core.push)(settings::Route::Scheduling)
+    }
+  }
+  let open_all_jobs = fn() {
+    match open_jobs {
+      Some(f) => f()
+      Option::None => (core.push)(settings::Route::Jobs)
+    }
+  }
+  let open_usage_page = fn() {
+    match open_usage {
+      Some(f) => f()
+      Option::None => (core.push)(settings::Route::Usage)
+    }
+  }
+  let open_releases = fn() {
+    match open_updates {
+      Some(f) => f()
+      Option::None =>
+      match collections::arr_get(settings::items(signals::untracked(fn() { updates_now.get() }), "items"), 0) {
+        Some(u) => open(settings::text(Some(u), "station"))
+        Option::None => ()
+      }
+    }
+  }
+  // (what a row of what needs a person does in place: a rig's request answered, a station's new chats paused, the
+  // releases updated, each as the rig's page, the station's switch and the releases' dialog do it)
+  let acts = SoActs::{
+    decide: fn(a : SoAttn, allow : Bool) {
+      match collections::arr_iter(signals::untracked(fn() { rigs_now.get() })).find_first(fn(r) { settings::text(Some(r), "id") == a.rig_id }) {
+        Some(r) =>
+        match collections::arr_iter(settings::items(Some(r), "requests")).find_first(fn(q) { settings::text(Some(q), "id") == a.req }) {
+          Some(q) => so_decide(core, Some(r), Some(q), allow)
+          Option::None => ()
+        }
+        Option::None => ()
+      }
+    },
+    deciding: fn(a : SoAttn) { settings::is_doing(core, ["rig.decide"], [("request", a.req)]) },
+    pause: fn(a : SoAttn) {
+      settings::act(core, sf::t("web-pages.stations.overview.actPause"), "autoChats.save", settings::obj([("station", settings::str(a.address)), ("enabled", codec::Json::False)]))
+    },
+    pausing: fn(a : SoAttn) { settings::is_doing(core, ["autoChats.save"], [("station", a.address)]) },
+    update_all: fn() {
+      for u in settings::items(signals::untracked(fn() { updates_now.get() }), "items") {
+        if settings::flag(Some(u), "canUpdate") && settings::text(Some(u), "state") != "updating" {
+          station_update_call(core, settings::text(Some(u), "station"))
+        }
+      }
+    },
+    updating: fn() { any_station_updating(core) },
+    manager: manager,
+  }
   let add = fn() { settings::place_action(core, here(), "stations") is Some(_) && !settings::stations_first_here(core, here()) }
   let adding = fn(at : view::View) {
     match settings::place_action(core, signals::untracked(here), "stations") {
@@ -167,32 +1342,100 @@ pub fn stations_overview_node(v : view::View, core : settings::Core, here : () -
     Some(f) => f(fn(l) { l.show(add, fn(a) { sf::page_add_node(a, add_label, adding, loc="src/sfpages/stations_overview.pion@stillfail") }, loc="src/sfpages/stations_overview.pion@stillfail") }, fn(_) { sf::button_height() })
     Option::None => ()
   }
-  sf::page_node(v, fn() { sf::t("web-pages.stations.overview.title") }, fn() {
+  let blocks = signals::computed(fn(_) {
     match stations() {
       Option::None => ["waiting"]
       Some(_) => {
-        let addrs = station_addrs.get()
-        let rigs = rig_ids.get()
         let out : Array[String] = []
-        if addrs.length() > 0 {
-          out.push("stations_h")
-          for a in addrs {
-            out.push("station/" + a)
+        if !warnings().is_empty() { out.push("org-warning") }
+        let ms = machines.get()
+        if ms.is_empty() {
+          return out
+        }
+        out.push("glance")
+        if wl_shown() {
+          out.push("wl_h")
+          out.push("wl")
+        }
+        out.push("board_h")
+        for p in board_parts.get() {
+          out.push(p.0)
+        }
+        let attn = attention.get()
+        if !attn.is_empty() {
+          out.push("attn_h")
+          for a in attn {
+            out.push("a/" + a.key)
           }
         }
-        if rigs.length() > 0 {
-          out.push("rigs_h")
-          for id in rigs {
-            out.push("rig/" + id)
+        if manager() {
+          if memberships_said() {
+            let total = cross_machines().length()
+            let n = shared_n.get()
+            if n > 0 || total == ms.length() {
+              out.push("cross_h")
+              for p in cross_parts.get() {
+                out.push(p.0)
+              }
+              if total > n { out.push("cross_rest") }
+            }
+          } else if cross_unavail.get() != "" {
+            out.push("cross_h")
+            out.push("cross_unavail")
           }
-        }
-        if !manager() && (addrs.length() > 0 || rigs.length() > 0) {
+        } else {
+          let joined = joined_parts.get()
+          if !joined.is_empty() {
+            out.push("joined_h")
+            for p in joined {
+              out.push(p.0)
+            }
+          }
           out.push("member_note")
         }
+        out.push("fleet_h")
+        out.push("fleet")
         out
       }
     }
-  }, fn(b, key) {
+  }, same=fn(a, b) { a == b }, loc="src/sfpages/stations_overview.pion@stillfail")
+  // (the blocks of a machine's row, the board's or another workspace's or one from elsewhere, made by their kind (a
+  // rig's apart from a full station's, as its mark is), each given to another of its kind as it comes into view and
+  // one goes: no row made anew for each machine the page scrolls past)
+  let row_kind = fn(k : String) -> Option[Int] {
+    if k.starts_with("b/") {
+      match signals::untracked(fn() { board_by.get(k) }) {
+        Some((_, _, Some(r))) if r.rig => Some(1)
+        _ => Some(0)
+      }
+    } else if k.starts_with("xr/") {
+      match signals::untracked(fn() { cross_by.get(k) }) {
+        Some((_, _, p)) if (match p.row { Some(r) => r.rig, Option::None => false }) => Some(3)
+        _ => Some(2)
+      }
+    } else if k.starts_with("j/") {
+      Some(4)
+    } else {
+      Option::None
+    }
+  }
+  let row_block = fn(b : view::View, kind : Int, key : () -> String) {
+    match kind {
+      0 | 1 => {
+        let (piece, row) = so_part_of(board_by, key, Option::None)
+        so_board_row_node(b, piece, fn() { row().unwrap_or(so_board_row_none()) }, kind == 1, fn() { board_most.get() }, open, tl)
+      }
+      2 | 3 => {
+        let (piece, part) = so_part_of(cross_by, key, so_cross_part_none())
+        so_cross_row_node(b, core, piece, part, kind == 3, manager, open, tl)
+      }
+      _ => {
+        let (piece, row) = so_part_of(joined_by, key, ("", "", "", "", "", 0))
+        so_joined_row_node(b, piece, row, open, tl)
+      }
+    }
+  }
+  sf::page_node(v, fn() { sf::t("web-pages.stations.overview.title") }, fn() { blocks.get() }, reused=row_kind, make_reused=row_block, fn(b, key) {
     match key {
       "waiting" =>
       sf::waiting_node(b, fn(s) {
@@ -206,224 +1449,1104 @@ pub fn stations_overview_node(v : view::View, core : settings::Core, here : () -
           Option::None => ""
         }
       }, loc="src/sfpages/stations_overview.pion@stillfail")
-      "stations_h" =>
-      sf::section_heading_node(b, fn() { sf::t("web-pages.stations.overview.stationsTitle") }, loc="src/sfpages/stations_overview.pion@stillfail")
-      "rigs_h" =>
-      sf::section_heading_node(b, fn() { sf::t("web-pages.rigs.mode.tasks") }, loc="src/sfpages/stations_overview.pion@stillfail")
+      "org-warning" => sf::page_card_node(b, fn(k) {
+        sf::words_node(k, fn() { sfbase::fill("web-pages.stations.orgWarning", [("count", warnings().length().to_string())]) }, fn() { me_warn }, loc="src/sfpages/stations_overview.pion@stillfail") |> ignore
+        sf::words_node(k, fn() { so_warning_names(warnings(), machines.get(), sf::look_node(k) is .Narrow) }, fn() { sf::card_muted }, loc="src/sfpages/stations_overview.pion@stillfail") |> ignore
+      }, loc="src/sfpages/stations_overview.pion@stillfail")
+      "glance" => so_glance_card_node(b, fn() { glance.get() }, fn() { jobs.get() }, fn() { attention.get() }, open_all_jobs)
+      "attn_h" => so_counted_heading_node(b, fn() { sf::t("web-pages.stations.overview.attnTitle") }, fn() { attention.get().length().to_string() })
+      k if k.starts_with("a/") => {
+        let ak = utf16::exact_view(k, start=2)
+        so_attn_node(b, fn() { attn_by.get(ak) }, fn() {
+          let all = attention.get()
+          match collections::arr_search_by(all, fn(a) { a.key == ak }) {
+            Some(i) => sf::card_piece_of(i, all.length())
+            Option::None => sf::CardPiece::CardWhole
+          }
+        }, fn(a) { if a.address == "" { open_releases() } else { open(a.address) } }, acts)
+      }
+      "wl_h" => sf::section_heading_node(b, fn() { sf::t("web-pages.stations.overview.wlTitle") }, loc="src/sfpages/stations_overview.pion@stillfail")
+      "wl" => so_workload_node(b, fn() { workload.get() }, wl_buckets, wl_days, wl_scrub, wl_station, open_usage_page)
+      "board_h" => so_counted_heading_node(b, fn() { sf::t("web-pages.stations.overview.boardTitle") }, fn() { sf::t("web-pages.stations.overview.boardOnline", args=[("n", board.get().0.length().to_string())]) })
+      "b_head" | "b_down" | "b_jobs" | "b_none" => {
+        let (piece, _) = so_part_of(board_by, fn() { key }, Option::None)
+        match key {
+          "b_head" => so_board_head_node(b, piece, board_sort)
+          "b_down" => so_board_down_node(b, piece, fn() { board.get().1 })
+          "b_jobs" => so_board_jobs_node(b, piece, fn() { jobs.get() }, open_all_jobs)
+          _ => so_card_piece_node(b, piece, fn(_) { () })
+        }
+      }
+      "cross_h" =>
+      so_counted_heading_node(b, fn() { sf::t("web-pages.stations.overview.crossTitle") }, fn() { if memberships_said() { sf::t("web-pages.stations.overview.crossCount", args=[("n", shared_n.get().to_string())]) } else { "" } })
+      k if k.starts_with("x/") => {
+        let (piece, part) = so_part_of(cross_by, fn() { k }, so_cross_part_none())
+        so_cross_head_node(b, piece, part)
+      }
+      "cross_rest" =>
+      so_section_end_node(b, fn(e) {
+        sf::page_note_node(e, fn() {
+          let total = cross_machines().length()
+          let n = shared_n.get()
+          if n == 0 {
+            sf::t("web-pages.stations.overview.crossNone", args=[("n", total.to_string())])
+          } else {
+            sf::t("web-pages.stations.overview.crossRest", args=[("n", collections::cmp_maximum(0, total - n).to_string())])
+          }
+        }, loc="src/sfpages/stations_overview.pion@stillfail")
+      })
+      "cross_unavail" => so_section_end_node(b, fn(n) { sf::page_note_node(n, fn() { cross_unavail.get() }, loc="src/sfpages/stations_overview.pion@stillfail") })
+      "joined_h" =>
+      sf::section_heading_node(b, fn() { sf::t("web-pages.stations.joinedElsewhere") }, loc="src/sfpages/stations_overview.pion@stillfail")
       "member_note" =>
-      sf::page_note_node(b, fn() { sf::t("web-pages.stations.overview.noManagerNote") }, loc="src/sfpages/stations_overview.pion@stillfail")
-      k if k.starts_with("station/") => {
-        let address = utf16::exact_view(k, start=8)
-        let st = fn() { stations_by.get(address) }
-        ov_station_card_node(b, core, here, ws_view, address, st, manager, fn() { open(address) }, tips?=tips)
+      so_section_end_node(b, fn(n) { sf::page_note_node(n, fn() { sf::t("web-pages.stations.overview.noManagerNote") }, loc="src/sfpages/stations_overview.pion@stillfail") })
+      "fleet_h" =>
+      sf::section_heading_node(b, fn() { sf::t("web-pages.stations.overview.fleetTitle") }, loc="src/sfpages/stations_overview.pion@stillfail")
+      "fleet" => so_fleet_node(b, fn() { fleet.get() }, fn() { offered.get() }, open_policy)
+      k =>
+      match row_kind(k) {
+        Some(kind) => row_block(b, kind, fn() { k })
+        Option::None => ()
       }
-      k if k.starts_with("rig/") => {
-        let id = utf16::exact_view(k, start=4)
-        let r = fn() { rigs_by.get(id) }
-        let address = signals::untracked(here).workspace + "/" + id
-        ov_rig_card_node(b, core, here, ws_view, address, r, manager, fn() { open(address) })
-      }
-      _ => ()
     }
   }, lead=fn() { sf::t("web-pages.stations.overview.lead") }, on_back=on_back, frame=frame, said?=said, width?=width, tips?=tips, actions=actions)
 }
 
 ///|
-/// One full station's card on the Stations overview: clickable station header row with concise hardware summary,
-/// compact inline resource chips (using the list topic's own `host.meters`, no extra per-card subscription), and
-/// compact workspace membership rows.
-fn ov_station_card_node(b : view::View, core : settings::Core, here : () -> settings::Here, ws_view : () -> Option[codec::Json], address : String, st : () -> Option[codec::Json], manager : () -> Bool, open : () -> Unit, tips? : sf::TipLayer) -> Unit {
-  let online = fn() { settings::flag(st(), "online") }
-  let reconnecting = fn() { settings::flag(st(), "reconnecting") }
-  let host = fn() {
-    match settings::field(st(), "host") {
-      h if (match h { Some(codec::Json::Object(_)) => online(), _ => false }) => h
-      _ => Option::None
-    }
+/// A chat's request for rig `r` (request `q`) answered: allowed for the time it asked for (what its agent is told it
+/// may use and where, rig_use_node's), or denied.
+fn so_decide(core : settings::Core, r : Option[codec::Json], q : Option[codec::Json], allow : Bool) -> Unit {
+  let station = settings::str(settings::text(q, "station"))
+  let request = settings::str(settings::text(q, "id"))
+  if !allow {
+    settings::act(core, sf::t("web-pages.rigs.deny"), "rig.decide", settings::obj([("station", station), ("request", request), ("allow", codec::Json::False)]))
+    return
   }
-  let busy = signals::computed(fn(_) { settings::cpu_busy(core) }, loc="src/sfpages/stations_overview.pion@stillfail")
-  let meters = signals::computed(fn(_) { settings::meters_said(settings::items(host(), "meters"), busy.get()) }, loc="src/sfpages/stations_overview.pion@stillfail")
-  let has_meters = fn() { !meters.get().is_empty() }
-  let m = fn() {
-    if manager() && (core.workspaces_on)() {
-      station_part_read(core, address, station_memberships_ask(address)).value
+  let ask_fields : Array[(String, codec::Json)] = [("rig", settings::str(settings::text(r, "id"))), ("name", settings::str(settings::text(r, "name"))), ("session", settings::str(settings::text(q, "session"))), ("chat", settings::str(settings::text(q, "chat"))), ("title", settings::str(settings::text(q, "title"))), ("by", settings::str(settings::text(q, "by")))]
+  let target_station = settings::text(q, "targetStation")
+  if target_station != "" {
+    ask_fields.push(("station", settings::str(target_station)))
+  }
+  settings::act(core, sf::t("web-pages.rigs.allow"), "rig.decide", settings::obj([("station", station), ("request", request), ("allow", codec::Json::True), ("timeoutKind", settings::str(settings::text(q, "timeoutKind"))), ("timeoutSeconds", codec::Json::Number(sfbase::count(q, "timeoutSeconds").to_double(), Option::None)), ("ask", settings::obj(ask_fields))]))
+}
+
+///|
+/// What the rows of what needs a person do in place, and whether each is under way: a rig's request answered, a
+/// station's new chats paused (by who manages the workspace alone), the releases updated.
+struct SoActs {
+  decide : (SoAttn, Bool) -> Unit
+  deciding : (SoAttn) -> Bool
+  pause : (SoAttn) -> Unit
+  pausing : (SoAttn) -> Bool
+  update_all : () -> Unit
+  updating : () -> Bool
+  manager : () -> Bool
+}
+
+///|
+/// A section's heading with how many it holds (`count`, none where ""): a tag after its title where the page is wide,
+/// at its end where narrow (section_heading_node draws `title_after` wide alone, `trailing` narrow).
+fn so_counted_heading_node(b : view::View, title : () -> String, count : () -> String) -> Unit {
+  b.pick(fn() { sf::look_node(b) is .Narrow }, at_once=true, fn(h, narrow) {
+    if narrow {
+      sf::section_heading_node(h, title, trailing=count, loc="src/sfpages/stations_overview.pion@stillfail")
     } else {
-      None
+      sf::section_heading_node(h, title, title_after=fn(a) { a.show(fn() { count() != "" }, fn(t) { sf::row_tag_node(t, count, loc="src/sfpages/stations_overview.pion@stillfail") }, loc="src/sfpages/stations_overview.pion@stillfail") }, loc="src/sfpages/stations_overview.pion@stillfail")
     }
-  }
-  let ws_list = fn() { settings::items(m(), "workspaces") }
-  let unavail = fn() { settings::text(m(), "unavailable") }
-  let name = fn() {
-    let n = settings::text(st(), "name")
-    if n != "" { n } else { address }
-  }
-  let note = fn() {
-    let parts : Array[String] = []
-    if settings::is_this_machine(st()) {
-      parts.push(sf::t("web-pages.stations.thisMachine"))
-    }
-    parts.push(sf::t(if online() { "web-pages.stations.overview.online" } else { "web-pages.stations.overview.offline" }))
-    let n = ws_list().length()
-    if unavail() == "" && n > 0 {
-      parts.push(sf::t("web-pages.stations.overview.workspaceCount", args=[("n", n.to_string())]))
-    } else {
-      let jt = joined_text(st())
-      if jt != "" {
-        parts.push(jt)
-      }
-    }
-    let identity = settings::text(host(), "identity")
-    if identity != "" {
-      parts.push(identity)
-    }
-    settings::join(parts, " · ")
-  }
-  sf::group_node(b, fn(g) {
-    sf::link_row_node(g, name, open, note=note, lines_from_lead=true, lead=.LeadLine(fn(l) {
-      l.pick(fn() { sf::has_station_mark(settings::text(st(), "emoji"), settings::text(st(), "icon")) }, fn(k, has) {
-        if has {
-          sf::station_mark_node(k, fn() { settings::text(st(), "emoji") }, fn() { settings::text(st(), "icon") }, st_ws_mark, fn() { sf::theme().p.text }, fn() { 0 }, loc="src/sfpages/stations_overview.pion@stillfail")
-        } else {
-          sf::icon_node(k, "monitor", st_row_glyph, .By(fn() { sf::theme().p.muted }), loc="src/sfpages/stations_overview.pion@stillfail") |> ignore
-        }
-      }, loc="src/sfpages/stations_overview.pion@stillfail")
-    }), loc="src/sfpages/stations_overview.pion@stillfail")
-    g.show(has_meters, fn(res) {
-      res.box(fn(k) {
-        k.padding(.Is((16.0, 0.0, 16.0, 10.0))).row(.Is(true)).gap(.Is(8.0)).wraps(.Is(Some(6.0))).lines_up(.Is(Some(.Middle))).alpha(.By(fn() { if reconnecting() { 0.45 } else { 1.0 } })) |> ignore
-        k.each(fn() { collections::arr_makei(meters.get().length(), fn(i) { i }) }, fn(i) { i }, fn(c, i) {
-          let idx = i.untracked()
-          let mv = fn() { collections::arr_get(meters.get(), idx) }
-          let chip_level = fn() {
-            let l = sf::chip_str(mv(), "level")
-            if sf::chip_str(mv(), "kind") == "cpu" && l != "red" { "ok" } else { l }
-          }
-          sf::fill_chip_node(c, fn() { 100 - sf::chip_left(mv()) }, chip_level, fn() { sf::chip_str(mv(), "short") }, fn() { sf::chip_str(mv(), "remaining") }, small=true, said=fn() {
-            let note = sf::chip_str(mv(), "note")
-            match sf::chip_str(mv(), "label") {
-              "" => ""
-              label => label + " " + sf::chip_str(mv(), "value") + (if note != "" { " · " + note } else { "" })
-            }
-          }, tips?=tips, loc="src/sfpages/stations_overview.pion@stillfail")
-          |> ignore
-        }, loc="src/sfpages/stations_overview.pion@stillfail")
-      })
-      |> ignore
-    }, loc="src/sfpages/stations_overview.pion@stillfail")
-    sf::panel_rule_node(g, loc="src/sfpages/stations_overview.pion@stillfail")
-    g.box(fn(ws_box) {
-      ws_box.padding(.Is((16.0, 8.0, 16.0, 8.0))).gap(.Is(4.0)) |> ignore
-      ws_box.show(fn() { manager() && settings::flag(m(), "manages") && unavail() != "" }, fn(uv) {
-        sf::words_node(uv, unavail, fn() { st_made_of }, loc="src/sfpages/stations_overview.pion@stillfail") |> ignore
-      }, loc="src/sfpages/stations_overview.pion@stillfail")
-      ws_box.show(fn() { manager() && settings::flag(m(), "manages") && unavail() == "" && ws_list().length() > 0 }, fn(rows) {
-        rows.gap(.Is(4.0)) |> ignore
-        rows.each(fn() { collections::arr_mapi(ws_list(), fn(i, w) { (i, w) }) }, fn(x) { x.0 }, fn(row, x) {
-          let wv = fn() { Some(x.get().1) }
-          let wnote = fn() { station_workspace_note(wv(), name(), ws_list().length()) }
-          row.box(fn(line) {
-            line.row(.Is(true)).gap(.Is(6.0)).wraps(.Is(Some(2.0))).lines_up(.Is(Some(.Middle))) |> ignore
-            line.show(fn() { sf::has_station_mark(settings::text(wv(), "emoji"), settings::text(wv(), "icon")) }, fn(l) {
-              sf::station_mark_node(l, fn() { settings::text(wv(), "emoji") }, fn() { settings::text(wv(), "icon") }, st_ws_mark, fn() { sf::theme().p.text }, fn() { 0 }, loc="src/sfpages/stations_overview.pion@stillfail")
-            }, loc="src/sfpages/stations_overview.pion@stillfail")
-            sf::words_node(line, fn() { settings::text(wv(), "name") }, fn() { ui::text_style(size=.Meta, weight=.Medium, leading=.L5, color=.Fg) }, loc="src/sfpages/stations_overview.pion@stillfail") |> ignore
-            line.show(fn() { wnote() != "" }, fn(n) {
-              sf::words_node(n, wnote, fn() { ui::text_style(size=.Meta, leading=.L5, color=.Muted) }, loc="src/sfpages/stations_overview.pion@stillfail") |> ignore
-            }, loc="src/sfpages/stations_overview.pion@stillfail")
-          })
-          |> ignore
-        }, loc="src/sfpages/stations_overview.pion@stillfail")
-      }, loc="src/sfpages/stations_overview.pion@stillfail")
-      // Fallback for non-managers (or while memberships has not loaded): show the current workspace and its owner(s).
-      ws_box.show(fn() { !(manager() && settings::flag(m(), "manages") && (unavail() != "" || ws_list().length() > 0)) }, fn(fallback) {
-        let cur_note = fn() {
-          let parts : Array[String] = []
-          let jt = joined_text(st())
-          if jt != "" {
-            parts.push(jt)
-          }
-          let owners = workspace_owners_from_view(ws_view())
-          if owners != "" {
-            parts.push(sf::t("web-pages.stations.workspaceOwner", args=[("owner", owners)]))
-          }
-          settings::join(parts, " · ")
-        }
-        fallback.box(fn(line) {
-          line.row(.Is(true)).gap(.Is(6.0)).wraps(.Is(Some(2.0))).lines_up(.Is(Some(.Middle))) |> ignore
-          sf::words_node(line, fn() { here().name }, fn() { ui::text_style(size=.Meta, weight=.Medium, leading=.L5, color=.Fg) }, loc="src/sfpages/stations_overview.pion@stillfail") |> ignore
-          line.show(fn() { cur_note() != "" }, fn(n) {
-            sf::words_node(n, cur_note, fn() { ui::text_style(size=.Meta, leading=.L5, color=.Muted) }, loc="src/sfpages/stations_overview.pion@stillfail") |> ignore
-          }, loc="src/sfpages/stations_overview.pion@stillfail")
-        })
-        |> ignore
-      }, loc="src/sfpages/stations_overview.pion@stillfail")
-    })
-    |> ignore
   }, loc="src/sfpages/stations_overview.pion@stillfail")
 }
 
 ///|
-/// One tasks-only rig's card on the Stations overview: clickable rig header row + its workspace membership rows.
-fn ov_rig_card_node(b : view::View, core : settings::Core, here : () -> settings::Here, ws_view : () -> Option[codec::Json], address : String, r : () -> Option[codec::Json], manager : () -> Bool, open : () -> Unit) -> Unit {
-  let m = fn() {
-    if manager() && (core.workspaces_on)() {
-      station_part_read(core, address, station_memberships_ask(address)).value
+/// The quiet line that ends a section, `make`'s, with the room under it a section's end has before the next heading.
+fn so_section_end_node(b : view::View, make : (view::View) -> Unit) -> Unit {
+  b.box(fn(n) {
+    n.padding(.Is((0.0, 0.0, 0.0, 16.0)), loc="src/sfpages/stations_overview.pion@stillfail") |> ignore
+    make(n)
+  }, loc="src/sfpages/stations_overview.pion@stillfail")
+  |> ignore
+}
+
+///|
+/// A machine's mark at a row's lead: its own (emoji or icon) where it has one, else a full station's monitor or a
+/// rig's boxes (`rig`, read as the row is drawn).
+fn so_machine_mark_node(l : view::View, emoji : () -> String, icon : () -> String, rig : Bool) -> Unit {
+  l.pick(fn() { sf::has_station_mark(emoji(), icon()) }, fn(k, has) {
+    if has {
+      sf::station_mark_node(k, emoji, icon, st_ws_mark, fn() { sf::theme().p.text }, fn() { 0 }, loc="src/sfpages/stations_overview.pion@stillfail")
     } else {
-      None
+      sf::icon_node(k, if rig { "boxes" } else { "monitor" }, st_row_glyph, .By(fn() { sf::theme().p.muted }), loc="src/sfpages/stations_overview.pion@stillfail") |> ignore
     }
+  }, loc="src/sfpages/stations_overview.pion@stillfail")
+}
+
+///|
+/// The status strip's card's corner: the theme's large card's, or in Comma's look the step of its scale for a card (as
+/// group_node's cards beside it), read as the card is made (sf::look_corner's).
+fn so_card_corner() -> Double {
+  sf::look_corner(ui::tree_theme().corner(.Xl3))
+}
+
+///|
+/// A corner on the status strip, its figures' (as far in as the card's padding): concentric with it, or the least the
+/// theme's corner fit allows where that is smaller (Comma's card of 12, 8 in: 6, not 4), as sf::concentric_radius_node
+/// makes it.
+fn so_in_card_corner() -> Double {
+  let least = match ui::tree_corner_roots_now().fit {
+    Some(f) => f.least
+    Option::None => 0.0
   }
-  let ws_list = fn() { settings::items(m(), "workspaces") }
-  let unavail = fn() { settings::text(m(), "unavailable") }
-  let name = fn() { settings::text(r(), "name") }
-  let note = fn() {
-    let parts = [settings::rig_whose(r()), settings::rig_state(r())]
-    let n = ws_list().length()
-    if unavail() == "" && n > 0 {
-      parts.push(sf::t("web-pages.stations.overview.workspaceCount", args=[("n", n.to_string())]))
-    }
-    settings::join(parts, " · ")
+  collections::cmp_maximum(least, so_card_corner() - sf::corner_inset)
+}
+
+///|
+/// One figure of the status strip: its label (a chevron after it where `press` goes somewhere), the figure (in `tone`'s
+/// ink: 0 the text's, 1 amber, 2 red, 3 muted) and what it is of (`12` `/ 13`), and under it what the rest are (`1 台
+/// 离线`). Pressed where `can` says it goes somewhere (lit under the hand then, and only then).
+fn so_figure_node(parent : view::View, label : () -> String, figure : () -> String, of : () -> String, sub : () -> String, tone : () -> Int, can : () -> Bool, press : () -> Unit) -> Unit {
+  let body = fn(col : view::View, chevron : Bool) {
+    col.box(fn(head) {
+      head.row(.Is(true), loc="src/sfpages/stations_overview.pion@stillfail").gap(.Is(2.0), loc="src/sfpages/stations_overview.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/stations_overview.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/stations_overview.pion@stillfail") |> ignore
+      sf::words_node(head, label, fn() { so_figure_label }, loc="src/sfpages/stations_overview.pion@stillfail")
+      .shrink(.Is(1.0), loc="src/sfpages/stations_overview.pion@stillfail")
+      .min_width(.Is(Some(0.0)), loc="src/sfpages/stations_overview.pion@stillfail")
+      .allow_ellipsis(.Is(true), loc="src/sfpages/stations_overview.pion@stillfail")
+      |> ignore
+      if chevron {
+        sf::icon_node(head, "chevron-right", 14.0, .By(fn() { sf::theme().p.subtle }), loc="src/sfpages/stations_overview.pion@stillfail").shrink(.Is(0.0), loc="src/sfpages/stations_overview.pion@stillfail") |> ignore
+      }
+    }, loc="src/sfpages/stations_overview.pion@stillfail")
+    |> ignore
+    col.box(fn(fig) {
+      fig.min_width(.Is(Some(0.0)), loc="src/sfpages/stations_overview.pion@stillfail") |> ignore
+      let num_sz = if sf::theme().touch { 22.0 } else { 24.0 }
+      let num_line = if sf::theme().touch { 28.0 } else { 30.0 }
+      fig
+      .words_runs(.By(fn() {
+        let t = sf::theme()
+        let ink = match tone() {
+          1 => t.p.warn_ink
+          2 => t.p.red
+          3 => t.p.muted
+          _ => t.p.text
+        }
+        let o = of()
+        let runs = [text::span(figure(), weight=600, color=ink)]
+        if o != "" {
+          runs.push(text::span(" " + o, weight=400, scale=t.t.meta / num_sz, color=t.p.muted))
+        }
+        runs
+      }), look=view::WordsLook::{ ..view::words_plain, size: num_sz, weight: 600, line: num_line, wrap: false, tabular: Some(true) }, loc="src/sfpages/stations_overview.pion@stillfail")
+      |> ignore
+    }, loc="src/sfpages/stations_overview.pion@stillfail")
+    |> ignore
+    sf::words_node(col, sub, fn() { so_figure_sub }, loc="src/sfpages/stations_overview.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/stations_overview.pion@stillfail") |> ignore
   }
-  sf::group_node(b, fn(g) {
-    sf::link_row_node(g, name, open, note=note, lines_from_lead=true, lead=.LeadLine(fn(l) { sf::icon_node(l, "boxes", st_row_glyph, .By(fn() { sf::theme().p.muted }), loc="src/sfpages/stations_overview.pion@stillfail") |> ignore }), loc="src/sfpages/stations_overview.pion@stillfail")
-    sf::panel_rule_node(g, loc="src/sfpages/stations_overview.pion@stillfail")
-    g.box(fn(ws_box) {
-      ws_box.padding(.Is((16.0, 8.0, 16.0, 8.0))).gap(.Is(4.0)) |> ignore
-      ws_box.show(fn() { manager() && settings::flag(m(), "manages") && unavail() != "" }, fn(uv) {
-        sf::words_node(uv, unavail, fn() { st_made_of }, loc="src/sfpages/stations_overview.pion@stillfail") |> ignore
+  parent.pick(can, at_once=true, fn(slot, pressable) {
+    slot.grow(.Is(1.0), loc="src/sfpages/stations_overview.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfpages/stations_overview.pion@stillfail").shrink(.Is(1.0), loc="src/sfpages/stations_overview.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/stations_overview.pion@stillfail") |> ignore
+    if pressable {
+      sf::action_box_node(slot, fn() { label() + " " + figure() + " " + of() + " " + sub() }, fn(_) { press() }, fn(col) {
+        sf::style_node(col, fn() { so_figure() }, in_row=true, loc="src/sfpages/stations_overview.pion@stillfail")
+        col.grow(.Is(1.0), loc="src/sfpages/stations_overview.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfpages/stations_overview.pion@stillfail").shrink(.Is(1.0), loc="src/sfpages/stations_overview.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/stations_overview.pion@stillfail") |> ignore
+        // (concentric with the strip's card as the corner rule makes it, Comma's floor of its scale too)
+        sf::concentric_radius_node(col, so_in_card_corner, loc="src/sfpages/stations_overview.pion@stillfail")
+        sf::hover_ground_node(col)
+        body(col, true)
       }, loc="src/sfpages/stations_overview.pion@stillfail")
-      ws_box.show(fn() { manager() && settings::flag(m(), "manages") && unavail() == "" && ws_list().length() > 0 }, fn(rows) {
-        rows.gap(.Is(4.0)) |> ignore
-        rows.each(fn() { collections::arr_mapi(ws_list(), fn(i, w) { (i, w) }) }, fn(x) { x.0 }, fn(row, x) {
-          let wv = fn() { Some(x.get().1) }
-          let wnote = fn() { station_workspace_note(wv(), name(), ws_list().length()) }
-          row.box(fn(line) {
-            line.row(.Is(true)).gap(.Is(6.0)).wraps(.Is(Some(2.0))).lines_up(.Is(Some(.Middle))) |> ignore
-            line.show(fn() { sf::has_station_mark(settings::text(wv(), "emoji"), settings::text(wv(), "icon")) }, fn(l) {
-              sf::station_mark_node(l, fn() { settings::text(wv(), "emoji") }, fn() { settings::text(wv(), "icon") }, st_ws_mark, fn() { sf::theme().p.text }, fn() { 0 }, loc="src/sfpages/stations_overview.pion@stillfail")
+      .grow(.Is(1.0), loc="src/sfpages/stations_overview.pion@stillfail")
+      .basis(.Is(Some(0.0)), loc="src/sfpages/stations_overview.pion@stillfail")
+      .shrink(.Is(1.0), loc="src/sfpages/stations_overview.pion@stillfail")
+      .min_width(.Is(Some(0.0)), loc="src/sfpages/stations_overview.pion@stillfail")
+      |> ignore
+    } else {
+      slot.box(fn(col) {
+        sf::style_node(col, fn() { so_figure() }, in_row=true, loc="src/sfpages/stations_overview.pion@stillfail")
+        col.grow(.Is(1.0), loc="src/sfpages/stations_overview.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfpages/stations_overview.pion@stillfail").shrink(.Is(1.0), loc="src/sfpages/stations_overview.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/stations_overview.pion@stillfail") |> ignore
+        // (concentric with the strip's card as the corner rule makes it, Comma's floor of its scale too)
+        sf::concentric_radius_node(col, so_in_card_corner, loc="src/sfpages/stations_overview.pion@stillfail")
+        body(col, false)
+      }, loc="src/sfpages/stations_overview.pion@stillfail")
+      |> ignore
+    }
+  }, loc="src/sfpages/stations_overview.pion@stillfail")
+}
+
+///|
+/// The status strip (the profiles overview's pools card's look), four figures (four across from 560 wide, else two by
+/// two): the machines online (the full stations alone where there are no rigs), the chats at work, the jobs carried out
+/// (pressed, 后台任务) and how many need a person (in red or amber where any does), each with what it is of under it.
+fn so_glance_card_node(parent : view::View, g : () -> SoGlance, jobs : () -> SoJobs, attn : () -> Array[SoAttn], open_jobs : () -> Unit) -> Unit {
+  parent.box(fn(sec) {
+    sec.padding(.Is((0.0, 0.0, 0.0, 24.0)), loc="src/sfpages/stations_overview.pion@stillfail") |> ignore
+    so_card_node(sec, fn(card) {
+      card.by_room(fn(inner, room) {
+        let inner_w = fn() { room.width() }
+        inner.box(fn(grid_box) {
+          grid_box.grid_in(inner_w, fn() { 4 }, min_col_w=so_figure_min_w, gap=6.0, row_gap=6.0, max_cols=4, fn(slot, idx) {
+            slot.row(.Is(true), loc="src/sfpages/stations_overview.pion@stillfail") |> ignore
+            slot.box(fn(cell) {
+              cell.row(.Is(true), loc="src/sfpages/stations_overview.pion@stillfail").grow(.Is(1.0), loc="src/sfpages/stations_overview.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfpages/stations_overview.pion@stillfail").shrink(.Is(1.0), loc="src/sfpages/stations_overview.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/stations_overview.pion@stillfail") |> ignore
+              match idx {
+                0 =>
+                so_figure_node(cell, fn() { sf::t(if g().rig_total > 0 { "web-pages.stations.overview.kpiOnline" } else { "web-pages.stations.overview.kpiFull" }) }, fn() { (g().full_up + g().rig_up).to_string() }, fn() { "/ " + (g().full_total + g().rig_total).to_string() }, fn() { g().sub }, fn() { 0 }, fn() { false }, fn() { () })
+                1 =>
+                so_figure_node(cell, fn() { sf::t("web-pages.stations.overview.kpiRunning") }, fn() { if g().said { g().running.to_string() } else { "—" } }, fn() { "" }, fn() { so_running_sub(g()) }, fn() { 0 }, fn() { false }, fn() { () })
+                2 =>
+                so_figure_node(cell, fn() { sf::t("web-pages.stations.overview.kpiJobs") }, fn() { if jobs().said { (jobs().running + jobs().queued).to_string() } else { "—" } }, fn() { "" }, fn() { so_jobs_sub(jobs()) }, fn() { 0 }, fn() { jobs().said }, open_jobs)
+                _ =>
+                so_figure_node(cell, fn() { sf::t("web-pages.stations.overview.attnTitle") }, fn() { attn().length().to_string() }, fn() { "" }, fn() { so_attn_sub(attn()) }, fn() {
+                  let all = attn()
+                  if all.is_empty() { 3 } else if collections::arr_any(all, fn(a) { a.bad }) { 2 } else { 1 }
+                }, fn() { false }, fn() { () })
+              }
             }, loc="src/sfpages/stations_overview.pion@stillfail")
-            sf::words_node(line, fn() { settings::text(wv(), "name") }, fn() { ui::text_style(size=.Meta, weight=.Medium, leading=.L5, color=.Fg) }, loc="src/sfpages/stations_overview.pion@stillfail") |> ignore
-            line.show(fn() { wnote() != "" }, fn(n) {
-              sf::words_node(n, wnote, fn() { ui::text_style(size=.Meta, leading=.L5, color=.Muted) }, loc="src/sfpages/stations_overview.pion@stillfail") |> ignore
-            }, loc="src/sfpages/stations_overview.pion@stillfail")
-          })
+            |> ignore
+          }, loc="src/sfpages/stations_overview.pion@stillfail")
           |> ignore
         }, loc="src/sfpages/stations_overview.pion@stillfail")
-      }, loc="src/sfpages/stations_overview.pion@stillfail")
-      ws_box.show(fn() { !(manager() && settings::flag(m(), "manages") && (unavail() != "" || ws_list().length() > 0)) }, fn(fallback) {
-        let owners = fn() {
-          let o = workspace_owners_from_view(ws_view())
-          if o != "" { sf::t("web-pages.stations.workspaceOwner", args=[("owner", o)]) } else { "" }
-        }
-        fallback.box(fn(line) {
-          line.row(.Is(true)).gap(.Is(6.0)).wraps(.Is(Some(2.0))).lines_up(.Is(Some(.Middle))) |> ignore
-          sf::words_node(line, fn() { here().name }, fn() { ui::text_style(size=.Meta, weight=.Medium, leading=.L5, color=.Fg) }, loc="src/sfpages/stations_overview.pion@stillfail") |> ignore
-          line.show(fn() { owners() != "" }, fn(n) {
-            sf::words_node(n, owners, fn() { ui::text_style(size=.Meta, leading=.L5, color=.Muted) }, loc="src/sfpages/stations_overview.pion@stillfail") |> ignore
-          }, loc="src/sfpages/stations_overview.pion@stillfail")
-        })
         |> ignore
       }, loc="src/sfpages/stations_overview.pion@stillfail")
+      |> ignore
     })
+  }, loc="src/sfpages/stations_overview.pion@stillfail")
+  |> ignore
+}
+
+///|
+/// One row of what needs a person, a piece of their card: its machine's mark (a rig's boxes, the releases' update
+/// mark), its name and tag, what it says at its end and under it (in red where `bad`, else amber); pressed, `press`
+/// (a chat's request for a rig of this person's is answered in place alone, its row pressed none). Under it what it is
+/// done with in place (`acts`): 允许 and 拒绝, 暂停接单 (who manages the workspace), 全部更新.
+fn so_attn_node(b : view::View, a : () -> Option[SoAttn], piece : () -> sf::CardPiece, press : (SoAttn) -> Unit, acts : SoActs) -> Unit {
+  let f = fn(get : (SoAttn) -> String) { collections::opt_map(a(), get).unwrap_or("") }
+  let act = fn() { collections::opt_map(a(), fn(x) { x.act }).unwrap_or(0) }
+  let now = fn() { signals::untracked(a) }
+  // (a request's row keeps its key, and so its act, while it stands: answered in place, pressed none)
+  let answers = collections::opt_map(now(), fn(x) { x.act == 1 }).unwrap_or(false)
+  b.grow(.Is(1.0), loc="src/sfpages/stations_overview.pion@stillfail") |> ignore
+  sf::card_piece_node(b, piece, wide_group=true, fn(card) {
+    let body = fn(r : sf::RowScope) {
+      r.lead(fn(l) {
+        let kind = fn() {
+          match a() {
+            Some(x) if x.address == "" => 2
+            Some(x) if x.rig => 1
+            Some(x) if sf::has_station_mark(x.emoji, x.icon) => 3
+            _ => 0
+          }
+        }
+        l.pick(kind, fn(k, w) {
+          match w {
+            3 => sf::station_mark_node(k, fn() { f(fn(x) { x.emoji }) }, fn() { f(fn(x) { x.icon }) }, st_ws_mark, fn() { sf::theme().p.text }, fn() { 0 }, loc="src/sfpages/stations_overview.pion@stillfail")
+            2 => sf::icon_node(k, "update", st_row_glyph, .By(fn() { sf::theme().p.muted }), loc="src/sfpages/stations_overview.pion@stillfail") |> ignore
+            1 => sf::icon_node(k, "boxes", st_row_glyph, .By(fn() { sf::theme().p.muted }), loc="src/sfpages/stations_overview.pion@stillfail") |> ignore
+            _ => sf::icon_node(k, "monitor", st_row_glyph, .By(fn() { sf::theme().p.muted }), loc="src/sfpages/stations_overview.pion@stillfail") |> ignore
+          }
+        }, loc="src/sfpages/stations_overview.pion@stillfail")
+      }, icon_line=true)
+      r.title(cut=true, after=fn(t) { sf::row_tag_node(t, fn() { f(fn(x) { x.tag }) }, loc="src/sfpages/stations_overview.pion@stillfail") }, after_shown=fn() { f(fn(x) { x.tag }) != "" }, after_baseline=true)
+      r.value(fn() { f(fn(x) { x.value }) }, tone=if collections::opt_map(now(), fn(x) { x.bad }).unwrap_or(false) { sf::RowNoteTone::NoteBad } else { sf::RowNoteTone::NoteMuted })
+      r.note(fn() { f(fn(x) { x.note }) }, tone=if answers { sf::RowNoteTone::NoteMuted } else if collections::opt_map(now(), fn(x) { x.bad }).unwrap_or(false) { sf::RowNoteTone::NoteBad } else { sf::RowNoteTone::NoteWarn })
+      // (what is done in place, under what it says: its keys on a line of their own, as wide as the row's words, never
+      // squeezing its name nor standing over its lines)
+      r.below(fn(e) {
+        e.pick(fn() { if act() == 2 && !(acts.manager)() { 0 } else { act() } }, at_once=true, fn(c, w) {
+          if w == 0 {
+            return
+          }
+          c.row(.Is(true), loc="src/sfpages/stations_overview.pion@stillfail").gap(.Is(8.0), loc="src/sfpages/stations_overview.pion@stillfail").wraps(.Is(Some(6.0)), loc="src/sfpages/stations_overview.pion@stillfail").padding(.Is((0.0, 8.0, 0.0, 0.0)), loc="src/sfpages/stations_overview.pion@stillfail") |> ignore
+          let with = fn(run : (SoAttn) -> Unit) {
+            fn() {
+              match now() {
+                Some(x) => run(x)
+                Option::None => ()
+              }
+            }
+          }
+          let doing = fn(pred : (SoAttn) -> Bool) { fn() { collections::opt_map(a(), pred).unwrap_or(false) } }
+          match w {
+            1 => {
+              sf::button_node(c, fn() { sf::t("web-pages.rigs.allow") }, with(fn(x) { (acts.decide)(x, true) }), tone=.Primary, busy=doing(acts.deciding), loc="src/sfpages/stations_overview.pion@stillfail") |> ignore
+              sf::button_node(c, fn() { sf::t("web-pages.rigs.deny") }, with(fn(x) { (acts.decide)(x, false) }), tone=.Ghost, busy=doing(acts.deciding), loc="src/sfpages/stations_overview.pion@stillfail") |> ignore
+            }
+            2 => sf::button_node(c, fn() { sf::t("web-pages.stations.overview.actPause") }, with(acts.pause), tone=.Plain, busy=doing(acts.pausing), loc="src/sfpages/stations_overview.pion@stillfail") |> ignore
+            _ => sf::button_node(c, fn() { sf::t("web-pages.stations.overview.actUpdateAll") }, fn() { (acts.update_all)() }, tone=.Plain, busy=acts.updating, loc="src/sfpages/stations_overview.pion@stillfail") |> ignore
+          }
+        }, loc="src/sfpages/stations_overview.pion@stillfail")
+      })
+      if !answers {
+        r.chevron()
+      }
+    }
+    if answers {
+      sf::row_box_node(card, fn() { f(fn(x) { x.name }) }, body, loc="src/sfpages/stations_overview.pion@stillfail")
+    } else {
+      sf::row_box_node(card, fn() { f(fn(x) { x.name }) }, press=fn() {
+        match now() {
+          Some(x) => press(x)
+          Option::None => ()
+        }
+      }, body, loc="src/sfpages/stations_overview.pion@stillfail")
+    }
+  }, loc="src/sfpages/stations_overview.pion@stillfail")
+}
+
+///|
+/// A card of the page's own (the status strip's, the workload's, the board's): the theme's large card, or in Comma's
+/// look a card as group_node's are (raised, a hairline round it, a light shadow, the step of its scale for a corner),
+/// `pad` in, what is in it lent its corner (corner_card_node) so a row's corners are concentric with it; `foot` the room
+/// under it before what follows (a section's).
+fn so_card_node(parent : view::View, body : (view::View) -> Unit, pad? : Double, foot? : Double) -> Unit {
+  let pad = match pad { Some(v) => v, None => sf::corner_inset }
+  match foot {
+    Some(room) =>
+    parent.box(fn(sec) {
+      sec.padding(.Is((0.0, 0.0, 0.0, room)), loc="src/sfpages/stations_overview.pion@stillfail") |> ignore
+      so_card_node(sec, body, pad=pad)
+    }, loc="src/sfpages/stations_overview.pion@stillfail")
+    |> ignore
+    Option::None => so_card_box_node(parent, body, pad)
+  }
+}
+
+///|
+/// so_card_node's card itself, `pad` in.
+fn so_card_box_node(parent : view::View, body : (view::View) -> Unit, pad : Double) -> Unit {
+  parent.box(fn(card) {
+    let comma_made = sf::comma_look_now()
+    card
+    .padding(.Is((pad, pad, pad, pad)), loc="src/sfpages/stations_overview.pion@stillfail")
+    .radius(.By(so_card_corner), loc="src/sfpages/stations_overview.pion@stillfail")
+    .ground(.By(sf::card_fill_by(comma_made)), loc="src/sfpages/stations_overview.pion@stillfail")
+    |> ignore
+    if comma_made {
+      card
+      // (as group_node's card in Comma's look: a surface's half-point line, no shadow)
+      .edge(.By(fn() { sf::surface_outline() }), loc="src/sfpages/stations_overview.pion@stillfail")
+      |> ignore
+    }
+    sf::corner_card_node(card, so_card_corner, inset=fn() { pad })
+    body(card)
+  }, loc="src/sfpages/stations_overview.pion@stillfail")
+  |> ignore
+}
+
+///|
+/// The workload's card (`usageWorkload`, usage_node's three charts that scrub together: the chats, jobs and tasks at
+/// work; the machines' CPU; their memory) on the page's own span (`days`: 7 or 30, chosen at its title's end beside
+/// 用量, which opens that page), moment scrubbed to and station; no station's rows under it, the board below says
+/// every machine.
+fn so_workload_node(b : view::View, wl : () -> Option[codec::Json], buckets_last : signals::Ref[(Option[codec::Json], ImmArray[core_bus::TypedWorkloadBucket])], days : signals::Signal[Int], scrub : signals::Signal[Double], station : signals::Signal[String], open_usage : () -> Unit) -> Unit {
+  so_card_node(b, pad=sf::card_pad_now(), foot=so_section_foot, fn(card) {
+    card.by_room(fn(inner, room) {
+      inner.width_share(.Is(1.0), loc="src/sfpages/stations_overview.pion@stillfail") |> ignore
+      workload_charts_body(inner, wl, fn() { room.width() + 2.0 * sf::card_pad_now() }, scrub, station, false, buckets_last~, head_trailing=fn(end) {
+        // (its span: as wide as its two words wide, or narrow what its line leaves beside 用量, never pushing it out)
+        end.box(fn(span) {
+          span.grow(.Is(1.0), loc="src/sfpages/stations_overview.pion@stillfail").shrink(.Is(1.0), loc="src/sfpages/stations_overview.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/stations_overview.pion@stillfail") |> ignore
+          sf::segmented_node(span, fn() { [sf::t("web-pages.stations.overview.wlDays7"), sf::t("web-pages.stations.overview.wlDays30")] }, fn() { if days.get() == 30 { 1 } else { 0 } }, fn(i) {
+            scrub.set(-1.0)
+            days.set(if i == 1 { 30 } else { 7 })
+          }, said=signals::untracked(fn() { sf::t("web-pages.stations.overview.wlSpan") }), loc="src/sfpages/stations_overview.pion@stillfail")
+          |> ignore
+        }, loc="src/sfpages/stations_overview.pion@stillfail")
+        |> ignore
+        sf::link_node(end, fn() { sf::t("web-pages.stations.overview.wlUsage") }, open_usage, chevron=true, loc="src/sfpages/stations_overview.pion@stillfail") |> ignore
+      })
+    }, loc="src/sfpages/stations_overview.pion@stillfail")
+    |> ignore
+  })
+}
+
+///|
+/// A level's ink on the board (2 red, 1 amber, the accent else).
+fn so_level_ink(level : Int) -> Int64 {
+  let p = sf::theme().p
+  match level {
+    2 => p.red
+    1 => p.warn_ink
+    _ => p.accent
+  }
+}
+
+///|
+/// A bar 4 high across its room, `w` wide (what its column is: said by whoever lays it out, never measured here): a
+/// faint groove, over it `segs` (each a share of the whole, 0 to 1, and its ink) one after another from its start, the
+/// ends round.
+fn so_bar_node(parent : view::View, w : () -> Double, segs : () -> Array[(Double, Int64)]) -> Unit {
+  parent.box(fn(bar) {
+    bar
+    .width_share(.Is(1.0), loc="src/sfpages/stations_overview.pion@stillfail")
+    .min_width(.Is(Some(0.0)), loc="src/sfpages/stations_overview.pion@stillfail")
+    .height(.Is(Some(so_bar_h)), loc="src/sfpages/stations_overview.pion@stillfail")
+    .rects(.By(fn() { so_bar_rects(segs(), w(), sf::alpha(sf::theme().p.text, 0.08)) }), loc="src/sfpages/stations_overview.pion@stillfail")
     |> ignore
   }, loc="src/sfpages/stations_overview.pion@stillfail")
+  |> ignore
+}
+
+///|
+/// The bar's rects `w` wide: its groove in `groove`, then each of `segs` as wide as its share (what is left of the
+/// whole at most), one after another, the first's start and the last's end round.
+fn so_bar_rects(segs : Array[(Double, Int64)], w : Double, groove : Int64) -> Array[paint::Rect] {
+  let r = so_bar_h / 2.0
+  let out = [paint::rect_of(0.0, 0.0, w, so_bar_h, color=groove, corners=(r, r, r, r))]
+  if w <= 0.0 {
+    return out
+  }
+  let shown = collections::arr_filter(segs, fn(s) { s.0 > 0.0 })
+  let mut x = 0.0
+  for i, s in shown {
+    let sw = collections::cmp_minimum(w - x, collections::cmp_maximum(so_bar_h, collections::cmp_minimum(1.0, s.0) * w))
+    if sw <= 0.0 {
+      break
+    }
+    let first = i == 0
+    let last = i == shown.length() - 1 || x + sw >= w
+    out.push(paint::rect_of(x, 0.0, sw, so_bar_h, color=s.1, corners=(if first { r } else { 0.0 }, if last { r } else { 0.0 }, if last { r } else { 0.0 }, if first { r } else { 0.0 })))
+    x += sw
+  }
+  out
+}
+
+///|
+/// A machine's work's bar: its chats then its jobs at work and queued, in the workload chart's inks for Agent and
+/// 后台任务 (sf::usage_series), as shares of `most` (the most any machine on the board has at work).
+fn so_work_segs(r : SoBoardRow, most : Int) -> Array[(Double, Int64)] {
+  if most <= 0 {
+    return []
+  }
+  [(r.chats.to_double() / most.to_double(), sf::usage_series(0)), ((r.jobs + r.queued).to_double() / most.to_double(), sf::usage_series(1))]
+}
+
+///|
+/// A meter's bar: how much is in use in its level's ink.
+fn so_gauge_segs(g : Option[SoGauge]) -> Array[(Double, Int64)] {
+  match g {
+    Some(x) => [(x.used / 100.0, so_level_ink(x.level))]
+    Option::None => []
+  }
+}
+
+///|
+/// A meter's figure's look by its level (red, amber, the text's).
+fn so_gauge_look(g : Option[SoGauge]) -> ui::TextStyle {
+  match g {
+    Some(x) if x.level >= 2 => so_board_fig_bad
+    Some(x) if x.level == 1 => so_board_fig_warn
+    Some(_) => so_board_fig
+    Option::None => so_board_fig_muted
+  }
+}
+
+///|
+/// What a meter says on the board: CPU in use (`62%`), memory and disk left (`142G 剩`), `—` where it says none.
+fn so_gauge_said(g : Option[SoGauge], kind : Int) -> String {
+  match g {
+    Some(x) => if kind == 0 { x.fig } else { sf::t("web-pages.stations.overview.boardLeft", args=[("left", x.fig)]) }
+    Option::None => "—"
+  }
+}
+
+///|
+/// A fixed column of the board's wide table, `w` wide: what `make` makes in it.
+fn so_board_scale() -> Double {
+  sf::dmax(1.0, ui::font_scale())
+}
+
+///|
+/// The room the board's columns ask side by side at the type's size: the machine's least, its work, CPU, memory and
+/// disk, the chevron, the gaps and the line's pad; less than that, each machine takes two lines.
+fn so_board_wide_need() -> Double {
+  let cols = (so_board_work_w + so_board_cpu_w + 2.0 * so_board_room_w) * so_board_scale()
+  sf::dmax(so_board_wide_from, so_board_name_min + cols + so_board_chevron_w + 5.0 * so_board_gap + 2.0 * so_board_px)
+}
+
+///|
+fn so_board_col(line : view::View, w : Double, make : (view::View) -> Unit) -> Unit {
+  line.box(fn(c) {
+    // (its figures' width at the type's size: in large type they keep their words whole)
+    c.width(.By(fn() { Some(w * so_board_scale()) }), loc="src/sfpages/stations_overview.pion@stillfail").shrink(.Is(0.0), loc="src/sfpages/stations_overview.pion@stillfail").gap(.Is(4.0), loc="src/sfpages/stations_overview.pion@stillfail") |> ignore
+    make(c)
+  }, loc="src/sfpages/stations_overview.pion@stillfail")
+  |> ignore
+}
+
+///|
+/// A line of the board: `w` of it (the machine's column, the work's, CPU's, memory's, disk's, then the chevron's room)
+/// made by `make`, the row's room across, its words as far in as a row's.
+fn so_board_line(row : view::View) -> Unit {
+  row
+  .row(.Is(true), loc="src/sfpages/stations_overview.pion@stillfail")
+  .gap(.Is(so_board_gap), loc="src/sfpages/stations_overview.pion@stillfail")
+  .lines_up(.Is(Some(.Middle)), loc="src/sfpages/stations_overview.pion@stillfail")
+  .padding(.Is((so_board_px, so_board_py, so_board_px, so_board_py)), loc="src/sfpages/stations_overview.pion@stillfail")
+  .width_share(.Is(1.0), loc="src/sfpages/stations_overview.pion@stillfail")
+  .min_width(.Is(Some(0.0)), loc="src/sfpages/stations_overview.pion@stillfail")
+  |> ignore
+}
+
+///|
+/// The machine's column: its mark, its name (cut where it must be), `任务机` after a rig's.
+fn so_board_name_node(line : view::View, m : () -> SoBoardRow, rig : Bool, tips : sf::TipLayer) -> Unit {
+  line.box(fn(c) {
+    c.row(.Is(true), loc="src/sfpages/stations_overview.pion@stillfail").gap(.Is(8.0), loc="src/sfpages/stations_overview.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/stations_overview.pion@stillfail").grow(.Is(1.0), loc="src/sfpages/stations_overview.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfpages/stations_overview.pion@stillfail").shrink(.Is(1.0), loc="src/sfpages/stations_overview.pion@stillfail").min_width(.Is(Some(so_board_name_min)), loc="src/sfpages/stations_overview.pion@stillfail") |> ignore
+    c.box(fn(l) {
+      l.shrink(.Is(0.0), loc="src/sfpages/stations_overview.pion@stillfail") |> ignore
+      so_machine_mark_node(l, fn() { m().emoji }, fn() { m().icon }, rig)
+    }, loc="src/sfpages/stations_overview.pion@stillfail")
+    |> ignore
+    sf::words_node(c, fn() { m().name }, fn() { so_board_name }, loc="src/sfpages/stations_overview.pion@stillfail").shrink(.Is(1.0), loc="src/sfpages/stations_overview.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/stations_overview.pion@stillfail").allow_ellipsis(.Is(true), loc="src/sfpages/stations_overview.pion@stillfail") |> ignore
+    if rig {
+      c.box(fn(t) {
+        t.shrink(.Is(0.0), loc="src/sfpages/stations_overview.pion@stillfail") |> ignore
+        sf::row_tag_node(t, fn() { if m().org { sf::t("web-pages.rigs.mode.org") } else { sf::t("web-pages.stations.overview.actTagRig") } }, loc="src/sfpages/stations_overview.pion@stillfail")
+      }, loc="src/sfpages/stations_overview.pion@stillfail")
+      |> ignore
+    } else {
+      c.show(fn() { m().console_only || m().console_managed }, at_once=true, fn(t) {
+        t.shrink(.Is(0.0), loc="src/sfpages/stations_overview.pion@stillfail") |> ignore
+        sf::row_tag_node(t, fn() { sf::t(if m().console_only { "web-pages.stations.consoleManaged" } else { "web-pages.stations.consoleMachine" }) }, loc="src/sfpages/stations_overview.pion@stillfail")
+        sf::tip_node(tips, t, fn() { sf::t(if m().console_only { "web-pages.stations.consoleManagedTip" } else { "web-pages.stations.consoleMachineTip" }) }, within=true) |> ignore
+      }, loc="src/sfpages/stations_overview.pion@stillfail")
+    }
+  }, loc="src/sfpages/stations_overview.pion@stillfail")
+  |> ignore
+}
+
+///|
+/// A piece of one of the page's own cards (so_card_node's, the board's), the block `parent` of the page's list it is
+/// cut into, as `piece` says it is now, `body` made on it: the card's sides, ground and corner (as so_card_box_node
+/// draws them, `corner_inset` in from its sides), its room over what it holds and its top corners only where it is the
+/// card's top, its room under and its foot corners and the section's room under the card only where it is its foot;
+/// in Comma's look the card's half-point line round all of it; each piece showing its own part of the one card
+/// (so_piece_skin_node), nothing cut to the piece but where pieces meet, as nothing is cut to the card whole.
+/// Laid out one under another (a page's blocks, on whole pixels) they are the card so_card_node draws whole, a block
+/// of it made only as it comes into view.
+fn so_card_piece_node(parent : view::View, piece : () -> sf::CardPiece, body : (view::View) -> Unit) -> Unit {
+  let pad = sf::corner_inset
+  let top = fn() { (match piece() { .CardWhole | .CardTop => true, _ => false }) }
+  let foot = fn() { (match piece() { .CardWhole | .CardFoot => true, _ => false }) }
+  // (a piece that comes to be another as rows come or go round it changes height for that change's cause, on its way,
+  // as card_piece_node's do: View::resizes)
+  let resizes = fn(v : view::View) { v.reacts(piece, fn(_) { v.resizes(loc="src/sfpages/stations_overview.pion@stillfail") |> ignore }, at_start=false) }
+  parent.box(fn(room) {
+    room.grow(.Is(1.0), loc="src/sfpages/stations_overview.pion@stillfail") |> ignore
+    room.box(fn(card) {
+      let comma_made = sf::comma_look_now()
+      card
+      .grow(.Is(1.0), loc="src/sfpages/stations_overview.pion@stillfail")
+      .padding(.Is((pad, 0.0, pad, 0.0)), loc="src/sfpages/stations_overview.pion@stillfail")
+      .corners(.By(fn() {
+        let r = so_card_corner()
+        let t = if top() { r } else { 0.0 }
+        let f = if foot() { r } else { 0.0 }
+        Some((t, t, f, f))
+      }), loc="src/sfpages/stations_overview.pion@stillfail")
+      |> ignore
+      so_piece_skin_node(card, top, foot, comma_made)
+      sf::corner_card_node(card, so_card_corner, inset=fn() { pad })
+      card.box(fn(k) {
+        k.padding(.By(fn() { (0.0, if top() { pad } else { 0.0 }, 0.0, if foot() { pad } else { 0.0 }) }), loc="src/sfpages/stations_overview.pion@stillfail") |> ignore
+        // (told as the piece it is changes, whichever of its rooms that moves: where its room over it changes, what
+        // it holds keeps to its foot on that way, as card_piece_node's does)
+        let was = signals::ref_new(signals::untracked(piece))
+        k.reacts(piece, fn(p) {
+          let topped = ((match p { .CardWhole | .CardTop => true, _ => false })) != ((match was.v { .CardWhole | .CardTop => true, _ => false }))
+          was.v = p
+          k.resizes(foot=topped, loc="src/sfpages/stations_overview.pion@stillfail") |> ignore
+        }, at_start=false)
+        body(k)
+      }, loc="src/sfpages/stations_overview.pion@stillfail")
+      |> ignore
+    }, loc="src/sfpages/stations_overview.pion@stillfail")
+    |> ignore
+    // (the section's room under the card, under its foot alone)
+    room.box(fn(e) {
+      e.height(.By(fn() { Some(if foot() { so_section_foot } else { 0.0 }) }), loc="src/sfpages/stations_overview.pion@stillfail") |> ignore
+      resizes(e)
+    }, loc="src/sfpages/stations_overview.pion@stillfail")
+    |> ignore
+  }, loc="src/sfpages/stations_overview.pion@stillfail")
+  |> ignore
+}
+
+///|
+/// What a card of the page's own cut into pieces (so_card_piece_node's) is drawn as, under what `card` (a piece) holds:
+/// the card whole's ground and corners (so_card_box_node's, `comma_made` its look as it was made), in Comma's look its
+/// half-point line round it, drawn as one card reaching past the piece's top where it is not the card's top and past
+/// its foot where it is not its foot, cut to the piece there alone (where pieces meet): each piece shows its own part
+/// of the one card, its corners and line drawn as the card whole's are (a piece no taller than its corners would draw
+/// them squeezed), nothing cut round the card's own edges.
+fn so_piece_skin_node(card : view::View, top : () -> Bool, foot : () -> Bool, comma_made : Bool) -> Unit {
+  // (how far past the card's edges what it draws may reach: its line's width and its edges' soft pixels)
+  let out = 2.0
+  card.box(fn(cut) {
+    cut
+    .over_at(.By(fn() { (Some(-out), Some(if top() { -out } else { 0.0 }), Some(-out), Some(if foot() { -out } else { 0.0 })) }), loc="src/sfpages/stations_overview.pion@stillfail")
+    .clips(.Is(true), loc="src/sfpages/stations_overview.pion@stillfail")
+    |> ignore
+    cut.box(fn(skin) {
+      skin
+      .over_at(.By(fn() {
+        // (past a piece's end by twice its corner and more: never a card shorter than its corners)
+        let past = 2.0 * so_card_corner() + 1.0
+        (Some(out), Some(if top() { out } else { -past }), Some(out), Some(if foot() { out } else { -past }))
+      }), loc="src/sfpages/stations_overview.pion@stillfail")
+      .radius(.By(so_card_corner), loc="src/sfpages/stations_overview.pion@stillfail")
+      .ground(.By(sf::card_fill_by(comma_made)), loc="src/sfpages/stations_overview.pion@stillfail")
+      |> ignore
+      if comma_made {
+        // (as group_node's card in Comma's look: a surface's half-point line, no shadow)
+        skin.edge(.By(fn() { sf::surface_outline() }), loc="src/sfpages/stations_overview.pion@stillfail") |> ignore
+      }
+    }, loc="src/sfpages/stations_overview.pion@stillfail")
+    |> ignore
+  }, loc="src/sfpages/stations_overview.pion@stillfail")
+  |> ignore
+}
+
+///|
+/// The hairlines a narrow list card (group_node's) draws between its rows in Comma's look (across all of it, in the
+/// middle of where two meet), drawn by the rows' pieces of it (card_piece_node's, `piece` the one `held` is on, clipping
+/// it): half of one over a piece that is not the card's top, half of one under a piece that is not its foot, so that
+/// laid out one under another they are group_node's lines.
+fn so_piece_rules_node(held : view::View, piece : () -> sf::CardPiece) -> Unit {
+  // (none on a card drawn as Comma's flush one: card_piece_node draws its own between its rows there)
+  if !(sf::look_node(held) is .Narrow) || !sf::comma_look_now() || sf::list_row_flush(held) {
+    return
+  }
+  let half = sf::rule_w / 2.0
+  // (out past the card's sides: the card cuts it to them)
+  let out = -2.0 * sf::card_pad_now()
+  let ink = fn(shown : Bool) { if shown && sf::comma_look() { sf::rule_color() } else { 0L } }
+  held.box(fn(over) {
+    over.over_at(.Is((Some(out), Some(-half), Some(out), Option::None)), loc="src/sfpages/stations_overview.pion@stillfail").height(.Is(Some(sf::rule_w)), loc="src/sfpages/stations_overview.pion@stillfail").ground(.By(fn() { ink((match piece() { .CardBetween | .CardFoot => true, _ => false })) }), loc="src/sfpages/stations_overview.pion@stillfail") |> ignore
+  }, loc="src/sfpages/stations_overview.pion@stillfail")
+  |> ignore
+  held.box(fn(under) {
+    under.over_at(.Is((Some(out), Option::None, Some(out), Some(-half))), loc="src/sfpages/stations_overview.pion@stillfail").height(.Is(Some(sf::rule_w)), loc="src/sfpages/stations_overview.pion@stillfail").ground(.By(fn() { ink((match piece() { .CardTop | .CardBetween => true, _ => false })) }), loc="src/sfpages/stations_overview.pion@stillfail") |> ignore
+  }, loc="src/sfpages/stations_overview.pion@stillfail")
+  |> ignore
+}
+
+///|
+/// A piece of the page's list cut out of a card (so_pieces's) as it is now, by the key of the block it is in (`key`:
+/// another as its block is given to another machine): which piece of its card it is and what it shows, each read
+/// apart (a row's words told only as its own value changes, not as another's row comes under it); what it was last
+/// kept while its key is gone, as its block goes.
+fn so_part_of[T : Eq](parts : signals::KeyedList[String, (String, sf::CardPiece, T)], key : () -> String, none : T) -> (() -> sf::CardPiece, () -> T) {
+  let last : signals::Ref[(sf::CardPiece, T)] = signals::ref_new((sf::CardPiece::CardWhole, none))
+  let now = signals::computed(fn(_) {
+    match parts.get(key()) {
+      Some(p) => last.v = (p.1, p.2)
+      Option::None => ()
+    }
+    last.v
+  }, same=fn(a, b) { a == b }, loc="src/sfpages/stations_overview.pion@stillfail")
+  let piece = signals::computed(fn(_) { now.get().0 }, same=fn(a, b) { a == b }, loc="src/sfpages/stations_overview.pion@stillfail")
+  let value = signals::computed(fn(_) { now.get().1 }, same=fn(a, b) { a == b }, loc="src/sfpages/stations_overview.pion@stillfail")
+  (fn() { piece.get() }, fn() { value.get() })
+}
+
+///|
+/// The board's heads, its card's top (so_card_piece_node's): the tables' sort buttons over a hairline, each pressed
+/// sorts by it and pressed again the other way (`sort`): wide (where the card's room takes its columns side by side,
+/// so_board_wide_need) one over each column (机器, 对话 / 任务, CPU, 内存, 磁盘), narrow the four its rows say on one
+/// line, wrapped where it must be.
+fn so_board_head_node(b : view::View, piece : () -> sf::CardPiece, sort : signals::Signal[Option[sf::TableSort]]) -> Unit {
+  so_card_piece_node(b, piece, fn(card) {
+    card.by_room(fn(inner, room) {
+      inner.width_share(.Is(1.0), loc="src/sfpages/stations_overview.pion@stillfail") |> ignore
+      inner.pick(fn() { room.width() >= so_board_wide_need() }, at_once=true, fn(top, wide) {
+        top.width_share(.Is(1.0), loc="src/sfpages/stations_overview.pion@stillfail") |> ignore
+        let head_of = fn(parent : view::View, key : String, word : String) {
+          sf::sort_head_button_node(parent, fn() { sf::t(word) }, key, fn() { sort.get() }, fn(k) { sf::toggle_table_sort(sort, k, default_dir=if k == "name" { sf::SortDir::Asc } else { sf::SortDir::Desc }, allow_clear=false) }, align=.Start, loc="src/sfpages/stations_overview.pion@stillfail")
+          |> ignore
+        }
+        top.box(fn(head) {
+          if wide {
+            so_board_line(head)
+            head.box(fn(c) {
+              c.row(.Is(true), loc="src/sfpages/stations_overview.pion@stillfail").grow(.Is(1.0), loc="src/sfpages/stations_overview.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfpages/stations_overview.pion@stillfail").min_width(.Is(Some(so_board_name_min)), loc="src/sfpages/stations_overview.pion@stillfail") |> ignore
+              head_of(c, "name", "web-pages.stations.overview.boardMachine")
+            }, loc="src/sfpages/stations_overview.pion@stillfail")
+            |> ignore
+            so_board_col(head, so_board_work_w, fn(c) {
+              c.row(.Is(true), loc="src/sfpages/stations_overview.pion@stillfail") |> ignore
+              head_of(c, "work", "web-pages.stations.overview.boardWork")
+            })
+            so_board_col(head, so_board_cpu_w, fn(c) {
+              c.row(.Is(true), loc="src/sfpages/stations_overview.pion@stillfail") |> ignore
+              head_of(c, "cpu", "web-pages.stations.overview.resCpu")
+            })
+            so_board_col(head, so_board_room_w, fn(c) {
+              c.row(.Is(true), loc="src/sfpages/stations_overview.pion@stillfail") |> ignore
+              head_of(c, "mem", "web-pages.stations.overview.resMemory")
+            })
+            so_board_col(head, so_board_room_w, fn(c) {
+              c.row(.Is(true), loc="src/sfpages/stations_overview.pion@stillfail") |> ignore
+              head_of(c, "disk", "web-pages.stations.overview.resDisk")
+            })
+            head.box(fn(c) { c.width(.Is(Some(so_board_chevron_w)), loc="src/sfpages/stations_overview.pion@stillfail").shrink(.Is(0.0), loc="src/sfpages/stations_overview.pion@stillfail") |> ignore }, loc="src/sfpages/stations_overview.pion@stillfail") |> ignore
+          } else {
+            head.row(.Is(true), loc="src/sfpages/stations_overview.pion@stillfail").wraps(.Is(Some(2.0)), loc="src/sfpages/stations_overview.pion@stillfail").gap(.Is(12.0), loc="src/sfpages/stations_overview.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/stations_overview.pion@stillfail").padding(.Is((so_board_px + 6.0, so_board_py, so_board_px, so_board_py)), loc="src/sfpages/stations_overview.pion@stillfail").width_share(.Is(1.0), loc="src/sfpages/stations_overview.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/stations_overview.pion@stillfail") |> ignore
+            head_of(head, "work", "web-pages.stations.overview.boardWork")
+            head_of(head, "cpu", "web-pages.stations.overview.resCpu")
+            head_of(head, "mem", "web-pages.stations.overview.resMemory")
+            head_of(head, "disk", "web-pages.stations.overview.resDisk")
+          }
+        }, loc="src/sfpages/stations_overview.pion@stillfail")
+        |> ignore
+        top.box(fn(div) {
+          div.padding(.Is((so_board_px, 0.0, so_board_px, 4.0)), loc="src/sfpages/stations_overview.pion@stillfail") |> ignore
+          div.box(fn(ln) { sf::style_node(ln, fn() { sf::rule_line }, loc="src/sfpages/stations_overview.pion@stillfail") }, loc="src/sfpages/stations_overview.pion@stillfail") |> ignore
+        }, loc="src/sfpages/stations_overview.pion@stillfail")
+        |> ignore
+      }, loc="src/sfpages/stations_overview.pion@stillfail")
+    }, loc="src/sfpages/stations_overview.pion@stillfail")
+    |> ignore
+  })
+}
+
+///|
+/// A machine up on the board (`m`, as its block's key says it now; `rig` a rig's, as every machine its block is given
+/// to is), a piece of its card (pressed, its page): wide a table's row (its mark and name, its work and the work's bar
+/// as a share of `most`, then each meter's figure over its bar), narrow two lines (its name and work; under it its
+/// three meters side by side). Every bar as wide as its column is laid out: wide the column's width, narrow a third of
+/// the row's room less its gaps, the row's room as the card gives it (one View::by_room a row, never one a bar).
+fn so_board_row_node(b : view::View, piece : () -> sf::CardPiece, m : () -> SoBoardRow, rig : Bool, most : () -> Int, open : (String) -> Unit, tips : sf::TipLayer) -> Unit {
+  so_card_piece_node(b, piece, fn(card) {
+    card.by_room(fn(inner, room) {
+      inner.width_share(.Is(1.0), loc="src/sfpages/stations_overview.pion@stillfail") |> ignore
+      inner.pick(fn() { room.width() >= so_board_wide_need() }, at_once=true, fn(slot, wide) {
+        slot.width_share(.Is(1.0), loc="src/sfpages/stations_overview.pion@stillfail") |> ignore
+        sf::action_box_node(slot, fn() { m().name + " " + so_board_work(m()) + " " + so_board_said(m()) }, fn(_) { open(signals::untracked(m).address) }, fn(row) {
+          row.width_share(.Is(1.0), loc="src/sfpages/stations_overview.pion@stillfail") |> ignore
+          sf::concentric_radius_node(row, so_in_card_corner, loc="src/sfpages/stations_overview.pion@stillfail")
+          sf::hover_ground_node(row)
+          if wide {
+            so_board_line(row)
+            so_board_name_node(row, m, rig, tips)
+            so_board_col(row, so_board_work_w, fn(c) {
+              sf::words_node(c, fn() { so_board_work(m()) }, fn() { if so_board_work_n(m()) > 0 { so_board_fig } else { so_board_fig_muted } }, loc="src/sfpages/stations_overview.pion@stillfail") |> ignore
+              so_bar_node(c, fn() { so_board_work_w * so_board_scale() }, fn() { so_work_segs(m(), most()) })
+            })
+            // (its meters in their columns; a machine that says none, 未上报资源 once across the three, never three dashes)
+            row.pick(fn() { m().cpu is Some(_) || m().mem is Some(_) || m().disk is Some(_) }, at_once=true, fn(meters, said) {
+              meters.row(.Is(true), loc="src/sfpages/stations_overview.pion@stillfail").gap(.Is(so_board_gap), loc="src/sfpages/stations_overview.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/stations_overview.pion@stillfail").shrink(.Is(0.0), loc="src/sfpages/stations_overview.pion@stillfail") |> ignore
+              if said {
+                for kind in [0, 1, 2] {
+                  let g = fn() {
+                    match kind {
+                      0 => m().cpu
+                      1 => m().mem
+                      _ => m().disk
+                    }
+                  }
+                  let col_w = if kind == 0 { so_board_cpu_w } else { so_board_room_w }
+                  so_board_col(meters, col_w, fn(c) {
+                    sf::words_node(c, fn() { so_gauge_said(g(), kind) }, fn() { so_gauge_look(g()) }, loc="src/sfpages/stations_overview.pion@stillfail") |> ignore
+                    so_bar_node(c, fn() { col_w * so_board_scale() }, fn() { so_gauge_segs(g()) })
+                  })
+                }
+              } else {
+                meters.box(fn(c) {
+                  c.width(.By(fn() { Some((so_board_cpu_w + 2.0 * so_board_room_w) * so_board_scale() + 2.0 * so_board_gap) }), loc="src/sfpages/stations_overview.pion@stillfail").shrink(.Is(0.0), loc="src/sfpages/stations_overview.pion@stillfail") |> ignore
+                  sf::words_node(c, fn() { sf::t("web-pages.stations.overview.boardUnsaid") }, fn() { so_board_fig_muted }, loc="src/sfpages/stations_overview.pion@stillfail") |> ignore
+                }, loc="src/sfpages/stations_overview.pion@stillfail")
+                |> ignore
+              }
+            }, loc="src/sfpages/stations_overview.pion@stillfail")
+            row.box(fn(c) {
+              c.width(.Is(Some(so_board_chevron_w)), loc="src/sfpages/stations_overview.pion@stillfail").shrink(.Is(0.0), loc="src/sfpages/stations_overview.pion@stillfail").row(.Is(true), loc="src/sfpages/stations_overview.pion@stillfail") |> ignore
+              sf::icon_node(c, "chevron-right", 14.0, .By(fn() { sf::theme().p.subtle }), loc="src/sfpages/stations_overview.pion@stillfail") |> ignore
+            }, loc="src/sfpages/stations_overview.pion@stillfail")
+            |> ignore
+          } else {
+            row.padding(.Is((so_board_px, so_board_py, so_board_px, so_board_py)), loc="src/sfpages/stations_overview.pion@stillfail").gap(.Is(8.0), loc="src/sfpages/stations_overview.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/stations_overview.pion@stillfail") |> ignore
+            row.box(fn(top) {
+              top.row(.Is(true), loc="src/sfpages/stations_overview.pion@stillfail").gap(.Is(8.0), loc="src/sfpages/stations_overview.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/stations_overview.pion@stillfail").width_share(.Is(1.0), loc="src/sfpages/stations_overview.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/stations_overview.pion@stillfail") |> ignore
+              // (its name and its work on one line where they fit, its work under its name where not: neither cut)
+              top.box(fn(lead) {
+                lead.row(.Is(true), loc="src/sfpages/stations_overview.pion@stillfail").gap(.Is(8.0), loc="src/sfpages/stations_overview.pion@stillfail").wraps(.Is(Some(2.0)), loc="src/sfpages/stations_overview.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/stations_overview.pion@stillfail").grow(.Is(1.0), loc="src/sfpages/stations_overview.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfpages/stations_overview.pion@stillfail").shrink(.Is(1.0), loc="src/sfpages/stations_overview.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/stations_overview.pion@stillfail") |> ignore
+                so_board_name_node(lead, m, rig, tips)
+                sf::words_node(lead, fn() { so_board_work(m()) }, fn() { if so_board_work_n(m()) > 0 { so_board_fig } else { so_board_fig_muted } }, loc="src/sfpages/stations_overview.pion@stillfail").shrink(.Is(0.0), loc="src/sfpages/stations_overview.pion@stillfail") |> ignore
+              }, loc="src/sfpages/stations_overview.pion@stillfail")
+              |> ignore
+              sf::icon_node(top, "chevron-right", 14.0, .By(fn() { sf::theme().p.subtle }), loc="src/sfpages/stations_overview.pion@stillfail").shrink(.Is(0.0), loc="src/sfpages/stations_overview.pion@stillfail") |> ignore
+            }, loc="src/sfpages/stations_overview.pion@stillfail")
+            |> ignore
+            row.pick(fn() { m().cpu is Some(_) || m().mem is Some(_) || m().disk is Some(_) }, at_once=true, fn(under, said) {
+              if said {
+                under.row(.Is(true), loc="src/sfpages/stations_overview.pion@stillfail").gap(.Is(so_board_meter_gap), loc="src/sfpages/stations_overview.pion@stillfail").width_share(.Is(1.0), loc="src/sfpages/stations_overview.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/stations_overview.pion@stillfail") |> ignore
+                // (each meter a third of the row's room less the gaps between them: what flex gives each of three
+                // grown from nothing)
+                let meter_w = fn() { sf::dmax(0.0, (room.width() - 2.0 * so_board_px - 2.0 * so_board_meter_gap) / 3.0) }
+                for kind in [0, 1, 2] {
+                  let g = fn() {
+                    match kind {
+                      0 => m().cpu
+                      1 => m().mem
+                      _ => m().disk
+                    }
+                  }
+                  under.box(fn(c) {
+                    c.grow(.Is(1.0), loc="src/sfpages/stations_overview.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfpages/stations_overview.pion@stillfail").shrink(.Is(1.0), loc="src/sfpages/stations_overview.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/stations_overview.pion@stillfail").gap(.Is(4.0), loc="src/sfpages/stations_overview.pion@stillfail") |> ignore
+                    sf::words_node(c, fn() { so_kind_word(kind) + " " + collections::opt_map(g(), fn(x) { x.fig }).unwrap_or("—") }, fn() { so_gauge_look(g()) }, loc="src/sfpages/stations_overview.pion@stillfail").allow_ellipsis(.Is(true), loc="src/sfpages/stations_overview.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/stations_overview.pion@stillfail") |> ignore
+                    so_bar_node(c, meter_w, fn() { so_gauge_segs(g()) })
+                  }, loc="src/sfpages/stations_overview.pion@stillfail")
+                  |> ignore
+                }
+              } else {
+                sf::words_node(under, fn() { sf::t("web-pages.stations.overview.boardUnsaid") }, fn() { so_board_fig_muted }, loc="src/sfpages/stations_overview.pion@stillfail") |> ignore
+              }
+            }, loc="src/sfpages/stations_overview.pion@stillfail")
+          }
+        }, loc="src/sfpages/stations_overview.pion@stillfail")
+        .width_share(.Is(1.0), loc="src/sfpages/stations_overview.pion@stillfail")
+        |> ignore
+      }, loc="src/sfpages/stations_overview.pion@stillfail")
+    }, loc="src/sfpages/stations_overview.pion@stillfail")
+    |> ignore
+  })
+}
+
+///|
+/// The machines not up on the board, by name (`down`), a piece of its card.
+fn so_board_down_node(b : view::View, piece : () -> sf::CardPiece, down : () -> Array[String]) -> Unit {
+  so_card_piece_node(b, piece, fn(card) {
+    card.box(fn(d) {
+      d.padding(.Is((so_board_px, so_board_py, so_board_px, so_board_py)), loc="src/sfpages/stations_overview.pion@stillfail") |> ignore
+      sf::words_node(d, fn() {
+        let all = down()
+        sf::t("web-pages.stations.overview.boardDown", args=[("n", all.length().to_string()), ("names", settings::join(all, sf::t("web-pages.stations.overview.listSep")))])
+      }, fn() { so_board_note }, loc="src/sfpages/stations_overview.pion@stillfail")
+      |> ignore
+    }, loc="src/sfpages/stations_overview.pion@stillfail")
+    |> ignore
+  })
+}
+
+///|
+/// Every job on the board's machines (pressed, 后台任务), a piece of its card.
+fn so_board_jobs_node(b : view::View, piece : () -> sf::CardPiece, jobs : () -> SoJobs, open_jobs : () -> Unit) -> Unit {
+  so_card_piece_node(b, piece, fn(card) {
+    card.box(fn(slot) {
+      slot.width_share(.Is(1.0), loc="src/sfpages/stations_overview.pion@stillfail") |> ignore
+      sf::action_box_node(slot, fn() { sf::t("web-pages.stations.overview.kpiJobs") + " " + so_jobs_said(jobs()) }, fn(_) { open_jobs() }, fn(row) {
+        so_board_line(row)
+        // (as tall as its corner, concentric with the card's, is round: never a capsule cut to its height)
+        row.min_height(.Is(Some(so_board_row_min_h)), loc="src/sfpages/stations_overview.pion@stillfail") |> ignore
+        sf::concentric_radius_node(row, so_in_card_corner, loc="src/sfpages/stations_overview.pion@stillfail")
+        sf::hover_ground_node(row)
+        row.box(fn(l) {
+          l.shrink(.Is(0.0), loc="src/sfpages/stations_overview.pion@stillfail") |> ignore
+          sf::icon_node(l, "terminal", st_row_glyph, .By(fn() { sf::theme().p.muted }), loc="src/sfpages/stations_overview.pion@stillfail") |> ignore
+        }, loc="src/sfpages/stations_overview.pion@stillfail")
+        |> ignore
+        // (its name over what runs, as a machine's row has its meters under it: at 320 and in large type the counts
+        // wrap under 后台任务, never squeezed into what its name leaves of the line)
+        row.box(fn(c) {
+          c.grow(.Is(1.0), loc="src/sfpages/stations_overview.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfpages/stations_overview.pion@stillfail").shrink(.Is(1.0), loc="src/sfpages/stations_overview.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/stations_overview.pion@stillfail").gap(.Is(2.0), loc="src/sfpages/stations_overview.pion@stillfail") |> ignore
+          sf::words_node(c, fn() { sf::t("web-pages.stations.overview.kpiJobs") }, fn() { so_board_name }, loc="src/sfpages/stations_overview.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/stations_overview.pion@stillfail").allow_ellipsis(.Is(true), loc="src/sfpages/stations_overview.pion@stillfail") |> ignore
+          sf::words_node(c, fn() { so_jobs_said(jobs()) }, fn() { so_board_note }, loc="src/sfpages/stations_overview.pion@stillfail") |> ignore
+        }, loc="src/sfpages/stations_overview.pion@stillfail")
+        |> ignore
+        sf::icon_node(row, "chevron-right", 14.0, .By(fn() { sf::theme().p.subtle }), loc="src/sfpages/stations_overview.pion@stillfail").shrink(.Is(0.0), loc="src/sfpages/stations_overview.pion@stillfail") |> ignore
+      }, loc="src/sfpages/stations_overview.pion@stillfail")
+      .width_share(.Is(1.0), loc="src/sfpages/stations_overview.pion@stillfail")
+      |> ignore
+    }, loc="src/sfpages/stations_overview.pion@stillfail")
+    |> ignore
+  })
+}
+
+///|
+/// Another workspace this one's machines are in, the head of its card (a list card's, group_node's, cut into pieces:
+/// card_piece_node's): its name and owners (`part`'s).
+fn so_cross_head_node(b : view::View, piece : () -> sf::CardPiece, part : () -> SoCrossPart) -> Unit {
+  b.grow(.Is(1.0), loc="src/sfpages/stations_overview.pion@stillfail") |> ignore
+  sf::card_piece_node(b, piece, wide_group=true, fn(card) {
+    so_piece_rules_node(card, piece)
+    sf::row_box_node(card, fn() { part().name }, fn(r) {
+      r.lead(fn(l) { sf::icon_node(l, "users", st_row_glyph, .By(fn() { sf::theme().p.muted }), loc="src/sfpages/stations_overview.pion@stillfail") |> ignore }, icon_line=true)
+      r.title(tone=sf::RowTone::RowStrong, cut=true)
+      r.note(fn() { if part().owners != "" { sf::t("web-pages.stations.workspaceOwner", args=[("owner", part().owners)]) } else { "" } })
+    }, loc="src/sfpages/stations_overview.pion@stillfail")
+  }, loc="src/sfpages/stations_overview.pion@stillfail")
+}
+
+///|
+/// One of this workspace's machines in another (`part`'s row; `is_rig` a rig's, as every machine its block is given to
+/// is), a piece of that workspace's card: its mark, its name here, its name there in a tag where that differs,
+/// `主 workspace` under it where it is its home; pressed, its page.
+fn so_cross_row_node(b : view::View, core : settings::Core, piece : () -> sf::CardPiece, part : () -> SoCrossPart, is_rig : Bool, manager : () -> Bool, open : (String) -> Unit, tips : sf::TipLayer) -> Unit {
+  let m = fn() { part().row.unwrap_or(so_cross_row_none()) }
+  let name = fn() { part().name }
+  let owners = fn() { part().owners }
+  // (its name there: what that workspace's own entry says of it, read of the station (`memberships`), a rig's none)
+  let alias = fn() {
+    if is_rig || !manager() || !(core.workspaces_on)() {
+      return ""
+    }
+    let ws = settings::items(station_part_read(core, m().address, station_memberships_ask(m().address)).value, "workspaces")
+    // (that workspace by its name and owners: another of the same name, another's owners, is not it)
+    let there = fn(w : codec::Json) { settings::text(Some(w), "name") == name() && !settings::flag(Some(w), "here") }
+    let same_owners = fn(w : codec::Json) { owners() == "" || settings::text(Some(w), "ownersText") == owners() }
+    match collections::arr_iter(ws).find_first(fn(w) { there(w) && same_owners(w) }) {
+      Some(w) => {
+        let there = settings::text(Some(w), "stationName")
+        if there != "" && there != m().name { there } else { "" }
+      }
+      Option::None => ""
+    }
+  }
+  let row_tag = fn() {
+    let a = alias()
+    if a != "" {
+      a
+    } else if m().console_only {
+      sf::t("web-pages.stations.consoleManaged")
+    } else if m().console_managed {
+      sf::t("web-pages.stations.consoleMachine")
+    } else {
+      ""
+    }
+  }
+  b.grow(.Is(1.0), loc="src/sfpages/stations_overview.pion@stillfail") |> ignore
+  sf::card_piece_node(b, piece, wide_group=true, fn(card) {
+    so_piece_rules_node(card, piece)
+    sf::row_box_node(card, fn() { m().name }, press=fn() { open(signals::untracked(m).address) }, fn(r) {
+      r.lead(fn(l) { so_machine_mark_node(l, fn() { m().emoji }, fn() { m().icon }, is_rig) }, icon_line=true)
+      r.title(cut=true, after=fn(t) {
+        sf::row_tag_node(t, row_tag, loc="src/sfpages/stations_overview.pion@stillfail")
+        sf::tip_node(tips, t, fn() {
+          if alias() != "" {
+            ""
+          } else if m().console_only {
+            sf::t("web-pages.stations.consoleManagedTip")
+          } else if m().console_managed {
+            sf::t("web-pages.stations.consoleMachineTip")
+          } else {
+            ""
+          }
+        }, within=true) |> ignore
+      }, after_shown=fn() { row_tag() != "" }, after_baseline=true)
+      r.note(fn() { if m().home { sf::t("web-pages.stations.overview.home") } else { "" } }, cut=true)
+      r.chevron()
+    }, loc="src/sfpages/stations_overview.pion@stillfail")
+  }, loc="src/sfpages/stations_overview.pion@stillfail")
+}
+
+///|
+/// A machine that came from another workspace, as a member is shown it (`item`: its address, name, home, mark), a
+/// piece of their card: its mark, its name, where it is from; pressed, its page.
+fn so_joined_row_node(b : view::View, piece : () -> sf::CardPiece, item : () -> (String, String, String, String, String, Int), open : (String) -> Unit, tips : sf::TipLayer) -> Unit {
+  b.grow(.Is(1.0), loc="src/sfpages/stations_overview.pion@stillfail") |> ignore
+  sf::card_piece_node(b, piece, wide_group=true, fn(card) {
+    so_piece_rules_node(card, piece)
+    sf::row_box_node(card, fn() { item().1 }, press=fn() { open(signals::untracked(item).0) }, fn(r) {
+      r.lead(fn(l) { so_machine_mark_node(l, fn() { item().3 }, fn() { item().4 }, false) }, icon_line=true)
+      r.title(cut=true, after=fn(t) {
+        sf::row_tag_node(t, fn() { sf::t(if item().5 == 2 { "web-pages.stations.consoleManaged" } else { "web-pages.stations.consoleMachine" }) }, loc="src/sfpages/stations_overview.pion@stillfail")
+        sf::tip_node(tips, t, fn() {
+          if item().5 == 2 {
+            sf::t("web-pages.stations.consoleManagedTip")
+          } else if item().5 == 1 {
+            sf::t("web-pages.stations.consoleMachineTip")
+          } else {
+            ""
+          }
+        }, within=true) |> ignore
+      }, after_shown=fn() { item().5 > 0 }, after_baseline=true)
+      r.value(fn() { item().2 }, cut=true)
+      r.chevron()
+    }, loc="src/sfpages/stations_overview.pion@stillfail")
+  }, loc="src/sfpages/stations_overview.pion@stillfail")
+}
+
+///|
+/// What the fleet is made of, a card of a few lines: its full stations' systems and how many up take new chats handed out
+/// (pressed, the scheduling policy where a station serves it) where it has full stations, how its rigs are lent and its
+/// devices, where it has any.
+fn so_fleet_node(b : view::View, f : () -> SoFleet, offered : () -> Bool, open_policy : () -> Unit) -> Unit {
+  sf::group_node(b, fn(g) {
+    // (its full stations' rows only where it has any: a workspace of rigs alone says nothing of none)
+    g.show(fn() { f().systems.length() + f().unsaid > 0 }, fn(g) {
+      sf::row_box_node(g, fn() { sf::t("web-pages.stations.overview.fleetOs") }, fn(r) {
+        r.lead(fn(l) { sf::icon_node(l, "server", st_row_glyph, .By(fn() { sf::theme().p.muted }), loc="src/sfpages/stations_overview.pion@stillfail") |> ignore }, icon_line=true)
+        r.title()
+        r.note(fn() { so_systems_said(f()) })
+      }, loc="src/sfpages/stations_overview.pion@stillfail")
+      g.pick(offered, at_once=true, fn(a, can) {
+        let body = fn(r : sf::RowScope) {
+          r.lead(fn(l) { sf::icon_node(l, "sliders", st_row_glyph, .By(fn() { sf::theme().p.muted }), loc="src/sfpages/stations_overview.pion@stillfail") |> ignore }, icon_line=true)
+          r.title()
+          r.note(fn() { sf::t("web-pages.stations.overview.fleetAutoValue", args=[("on", f().auto_on.to_string()), ("of", f().auto_of.to_string())]) })
+          if can {
+            r.chevron()
+          }
+        }
+        if can {
+          sf::row_box_node(a, fn() { sf::t("web-pages.stations.overview.fleetAuto") }, press=open_policy, body, loc="src/sfpages/stations_overview.pion@stillfail")
+        } else {
+          sf::row_box_node(a, fn() { sf::t("web-pages.stations.overview.fleetAuto") }, body, loc="src/sfpages/stations_overview.pion@stillfail")
+        }
+      }, loc="src/sfpages/stations_overview.pion@stillfail")
+    }, loc="src/sfpages/stations_overview.pion@stillfail")
+    g.show(fn() { f().rigs > 0 }, fn(a) {
+      sf::row_box_node(a, fn() { sf::t("web-pages.stations.overview.fleetRigs") }, fn(r) {
+        r.lead(fn(l) { sf::icon_node(l, "boxes", st_row_glyph, .By(fn() { sf::theme().p.muted }), loc="src/sfpages/stations_overview.pion@stillfail") |> ignore }, icon_line=true)
+        r.title()
+        r.note(fn() { so_rigs_said(f()) })
+      }, loc="src/sfpages/stations_overview.pion@stillfail")
+    }, loc="src/sfpages/stations_overview.pion@stillfail")
+    g.show(fn() { f().devices > 0 }, fn(a) {
+      sf::row_box_node(a, fn() { sf::t("web-pages.stations.overview.fleetDevices") }, fn(r) {
+        r.lead(fn(l) { sf::icon_node(l, "devices", st_row_glyph, .By(fn() { sf::theme().p.muted }), loc="src/sfpages/stations_overview.pion@stillfail") |> ignore }, icon_line=true)
+        r.title()
+        r.note(fn() {
+          let parts = [sf::t("web-pages.stations.overview.fleetDevicesCount", args=[("n", f().devices.to_string())])]
+          if f().devices_open > 0 {
+            parts.push(sf::t("web-pages.stations.overview.fleetRigsOpen", args=[("n", f().devices_open.to_string())]))
+          }
+          settings::join(parts, sf::t("web-pages.stations.overview.listSep"))
+        })
+      }, loc="src/sfpages/stations_overview.pion@stillfail")
+    }, loc="src/sfpages/stations_overview.pion@stillfail")
+  }, loc="src/sfpages/stations_overview.pion@stillfail")
+}
+
+fn so_mixed_stations(warnings : Array[codec::Json]) -> Array[String] {
+  let mixed : Array[String] = []
+  for warning in warnings {
+    let ws = settings::items(Some(warning), "workspaces")
+    if collections::arr_iter(ws).any(fn(w) { settings::text(Some(w), "id") == "" }) {
+      mixed.push(settings::text(Some(warning), "station"))
+    }
+  }
+  mixed
+}
+
+fn so_warning_names(warnings : Array[codec::Json], machines : Array[(String, SoCrossRow)] = [], narrow : Bool = false) -> String {
+  let lines : Array[String] = []
+  for warning in warnings {
+    let names : Array[String] = []
+    for ws in settings::items(Some(warning), "workspaces") {
+      if settings::text(Some(ws), "id") != "" {
+        names.push(settings::text(Some(ws), "name"))
+      }
+    }
+    let outside = settings::number(Some(warning), "shared_count").to_int() - names.length()
+    let external = if outside > 0 { sfbase::fill("web-pages.stations.orgExternal", [("count", outside.to_string())]) } else { "" }
+    let id = settings::text(Some(warning), "station")
+    let label = match collections::arr_iter(machines).find_first(fn(m) { m.0 == id }) {
+      Some(m) => m.1.name
+      None => ""
+    }
+    let places = settings::join([settings::join(names, " · "), external], if narrow { "\n" } else { " · " })
+    let line = settings::join([label, places], " — ")
+    if line != "" { lines.push(line) }
+  }
+  lines.join("\n")
 }

@@ -1,0 +1,105 @@
+import "effect"
+import "sqlite_shell"
+import "i18n"
+
+fn window_messages(query : String, archive : Bool = false, hide : Bool = false, all_tab : Bool = false, omit : Bool = false, duplicate : Bool = false) -> String {
+  let rt = effect::Runtime::new()
+  let core = cfp_core_disjoint(rt, sqlite_shell::SqliteShell::new(rt), "acct-search-window", 64)
+  mt_run(core.db, "UPDATE chat SET json=json_set(json,'$.title','Target') WHERE thread=3")
+  if archive { mt_run(core.db, "UPDATE chat SET archived=1 WHERE thread=3") }
+  mt_run(core.db, "INSERT INTO said(station, thread, seq, n, at, text) SELECT station, thread, 1, 1, CASE WHEN thread=3 THEN 1704067200000 ELSE 1735689600000 END, CASE WHEN thread=3 THEN 'deploy wanted' ELSE 'deploy ignored' END FROM chat WHERE thread>0")
+  mt_run(core.db, "INSERT INTO entry(station,thread,n,json) SELECT station,thread,1,json_object('author','a','authorName','Alice') FROM chat WHERE thread=3")
+  if duplicate { mt_run(core.db, "UPDATE chat SET thread=3, archived=0, ord=99 WHERE thread=5") }
+  let tab = if all_tab { "" } else { ",\"kind\":\"message\"" }
+  let _ = cf_made(core)
+  let flag = if omit { "" } else if archive && !hide { ",\"archived\":true" } else { ",\"archived\":false" }
+  let first = cfp_wire(core, "{\"id\":911,\"subscribe\":{\"topic\":\"search\",\"scope\":\"" + CF_WS + "\",\"query\":\"" + query + "\"" + tab + flag + ",\"limit\":1}}")
+  ss_walk(core, rt)
+  let out = first + cfp_told(core, 911).join("")
+  core.stop()
+  out
+}
+
+test "search window operator alone finds cached messages" {
+  let out = window_messages("in:Target")
+  ss_must(out.contains("deploy wanted"), out)
+}
+
+test "search window chat predicate precedes limit" {
+  let out = window_messages("deploy in:Target")
+  ss_must(out.contains("deploy wanted") && !out.contains("deploy ignored"), out)
+}
+
+test "search window exclusion precedes limit" {
+  let out = window_messages("deploy -ignored")
+  ss_must(out.contains("deploy wanted") && !out.contains("deploy ignored"), out)
+}
+
+test "search window date range precedes limit" {
+  let out = window_messages("deploy after:2023-12-30 before:2024-06-01")
+  ss_must(out.contains("deploy wanted") && !out.contains("deploy ignored"), out)
+}
+
+test "search window cached archive carries state" {
+  let out = window_messages("wanted", archive=true)
+  ss_must(out.contains("deploy wanted") && out.contains("\"archived\":true") && out.contains("stateText"), out)
+}
+
+test "search window remote cap and notice" {
+  let rt = effect::Runtime::new()
+  let station = HeldStation::new()
+  let core = ws_search_core(rt, station)
+  let _ = ws_search(core, 1, "deploy from:Lin")
+  ss_walk(core, rt)
+  rt.advance(SEARCH_SETTLE_MS)
+  let gets = ss_gets(station).join("|")
+  station.answer(200, "{\"groups\":[{\"kind\":\"message\",\"more\":true,\"hits\":[]}]}")
+  let _ = rt.run_ready()
+  let out = dp_s(ws_search(core, 2, "deploy from:Lin"))
+  ss_must(gets.contains("limit=200") && out.contains(i18n::tr(core.lang, "core-views.search.operatorTruncated")), gets + out)
+  core.stop()
+}
+
+test "search window online operator alone explains cache" {
+  let rt = effect::Runtime::new()
+  let core = ws_search_core(rt, HeldStation::new())
+  let out = dp_s(ws_search(core, 1, "from:Lin"))
+  ss_must(out.contains(i18n::tr(core.lang, "core-views.search.operatorLocalOnly")), out)
+  core.stop()
+}
+
+test "search window message scope explains other workspaces" {
+  let rt = effect::Runtime::new()
+  let core = xs_core(rt, XsStation::new())
+  let out = dp_s(dp_value(dp_sub(core, 1, "search", ",\"scope\":\"" + OPS_WS + "\",\"query\":\"deploy\",\"kind\":\"message\"")))
+  ss_must(out.contains(i18n::tr(core.lang, "core-views.search.outsideTitlesOnly")), out)
+  core.stop()
+}
+
+test "search window all tab filters author before first eight" {
+  let out = window_messages("deploy from:Alice", all_tab=true)
+  ss_must(out.contains("deploy wanted") && !out.contains("deploy ignored"), out)
+}
+
+test "search window cached archive remains hidden when disabled" {
+  let out = window_messages("wanted", archive=true, hide=true)
+  ss_must(!out.contains("deploy wanted"), out)
+}
+
+test "search window disabled elsewhere omits scope notice" {
+  let rt = effect::Runtime::new()
+  let core = xs_core(rt, XsStation::new())
+  let out = dp_s(dp_value(dp_sub(core, 1, "search", ",\"scope\":\"" + OPS_WS + "\",\"query\":\"deploy\",\"kind\":\"message\",\"elsewhere\":false")))
+  ss_must(!out.contains(i18n::tr(core.lang, "core-views.search.outsideTitlesOnly")), out)
+  core.stop()
+}
+
+test "search window default includes cached archive" {
+  let out = window_messages("wanted", archive=true, omit=true)
+  ss_must(out.contains("deploy wanted") && out.contains("\"archived\":true"), out)
+}
+
+test "search window prefers a single live parent for duplicate threads" {
+  let out = window_messages("wanted", archive=true, duplicate=true)
+  ss_must(out.contains("deploy wanted") && out.contains("c-5") && !out.contains("\"archived\":true") && !out.contains("\"messagesMore\":true"), out)
+}

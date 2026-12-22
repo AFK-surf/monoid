@@ -1,0 +1,344 @@
+import "app_core"
+import "codec"
+import "collections"
+import "core"
+import "tty"
+import "tui_host"
+
+extern "C" fn exec_prompt() -> Int = "monoid_exec_prompt"
+extern "C" fn exec_init() -> Int = "monoid_exec_init"
+extern "C" fn exec_wait(fd : Int, timeout : Int) -> Int = "monoid_exec_wait"
+extern "C" fn exec_line(data : Ptr, len : Int) -> Int = "monoid_exec_line"
+extern "C" fn exec_load(dir : Ptr, len : Int, hash : Ptr) -> Int = "monoid_exec_load"
+extern "C" fn exec_save(data : Ptr, len : Int) -> Int = "monoid_exec_save"
+
+fn field(value : codec::Json, key : String) -> codec::Json {
+  match value {
+    codec::Json::Object(fields) => collections::ordered_map_get_mapkey(fields, key).unwrap_or(codec::Json::Null)
+    _ => codec::Json::Null
+  }
+}
+
+fn text(value : codec::Json, key : String) -> String {
+  match field(value, key) { codec::Json::String(s) => s; _ => "" }
+}
+
+fn items(value : codec::Json) -> Array[codec::Json] {
+  match value { codec::Json::Array(xs) => xs; _ => [] }
+}
+
+fn str(s : String) -> codec::Json { codec::Json::String(s) }
+
+fn emit(value : codec::Json) -> Bool {
+  let line = value.stringify() + "\n"
+  exec_line(str_data_ptr(line), line.length()) == 0
+}
+
+fn header(kind : String) -> Array[(String, codec::Json)] {
+  [("v", codec::Json::Number(1.0, Some("1"))), ("type", str(kind))]
+}
+
+fn failure(request : String, code : String, message : String) -> Int {
+  let out = header("error")
+  out.push(("request", str(request)))
+  out.push(("code", str(code)))
+  out.push(("message", str(message)))
+  let _ = emit(object(out))
+  if code == "invalid_args" { 2 } else { 1 }
+}
+
+struct ClientRun {
+  opts : app_core::ExecOptions
+  prompt : String
+  subscriptions : Map[String, tui_host::Lease]
+  mut fatal : String
+  mut stop : Bool
+  mut stopping : Bool
+  mut connecting : Bool
+  mut busy : Bool
+  mut record : Option[app_core::ExecRecord]
+  mut saved : String
+  mut recovered : Bool
+  mut receipt : String
+}
+
+fn ClientRun::read(self : ClientRun, name : String, key : String, params : Array[(String, codec::Json)]) -> Option[codec::Json] {
+  let lease = match self.subscriptions.get(key) {
+    Some(value) => value
+    None => {
+      let value = tui_host::subscribe_topic(name, collections::ordered_map_from_array(params))
+      self.subscriptions.set(key, value)
+      value
+    }
+  }
+  let sub = lease.sub()
+  if let Some(error) = sub.error {
+    self.fatal = if text(error, "code") == "auth_stale" { "auth_required" } else { "core_error" }
+    return None
+  }
+  sub.value
+}
+
+fn ClientRun::fail(self : ClientRun, code : String) -> Int {
+  let message = match code {
+    "busy" => "Close the other client or wait for the current turn to finish."
+    "auth_required" => "Open the TUI with this data directory. Check the account and workspace access."
+    "conflict" => "Check the request ID and open the chat to review overlapping or changed messages."
+    "not_found" => "Check the request ID and client directory."
+    "model_unavailable" => "Use --models and select a runtime and model from the same entry."
+    "timeout" if self.opts.mode == "--models" => "Check the station connection and try --models again."
+    "timeout" => "The local wait expired. Use --attach with the same request ID."
+    "unknown_delivery" => "Check the chat in Monoid. Do not send another message automatically."
+    "stop_unconfirmed" => "Check the current turn in Monoid. Cancellation is unconfirmed."
+    "invalid_args" => "Check the replay cursor."
+    "storage" => "Check the client directory and free disk space. Do not resend automatically."
+    _ => "Check the account, station and chat in Monoid."
+  }
+  failure(self.opts.request, code, message)
+}
+
+fn ClientRun::save(self : ClientRun, record : app_core::ExecRecord) -> Bool {
+  let value = record.snapshot().stringify()
+  if value == self.saved { return true }
+  if exec_save(str_data_ptr(value), value.length()) != 0 { self.fatal = "storage"; return false }
+  self.saved = value
+  true
+}
+
+fn ClientRun::call(self : ClientRun, op : String, params : Array[(String, codec::Json)], record : app_core::ExecRecord) -> Unit {
+  self.busy = true
+  core::call(op, params=object(params), on_done=fn(result) {
+    self.busy = false
+    match result {
+      Err(_) => self.fatal = if op == "session.stop" { "stop_unconfirmed" } else { "core_error" }
+      Ok(value) => {
+        if op == "chat.create" {
+          record.creation = text(value, "key")
+          if !record.creation.starts_with("new:") { self.fatal = "unknown_delivery" }
+        } else if op == "chat.send" {
+          record.delivery = text(value, "id")
+          if record.delivery == "" { self.fatal = "unknown_delivery" }
+        }
+        let _ = self.save(record)
+      }
+    }
+  })
+}
+
+fn ClientRun::send(self : ClientRun, record : app_core::ExecRecord, session : String) -> Unit {
+  if self.stop { self.fatal = "stop_unconfirmed"; return }
+  if self.save(record) {
+    self.call("chat.send", [("station", str(self.opts.station)), ("session", str(session)), ("text", str(self.prompt))], record)
+  }
+}
+
+fn ClientRun::page(self : ClientRun, key : String) -> Option[codec::Json] {
+  self.read("chat", "chat/" + key, [("station", str(self.opts.station)), ("session", str(key))])
+}
+
+fn ClientRun::pick(self : ClientRun, control : String) -> Option[codec::Json] {
+  self.read("pick", "pick/" + control, [("station", str(self.opts.station)), ("of", str(control))])
+}
+
+/// The new chat picker can include other stations under automatic assignment.
+/// The single-station preset picker reads the same station options without that pool.
+fn ClientRun::station_models(self : ClientRun) -> Option[codec::Json] {
+  guard self.pick("connect-new:preset") is Some(pick) else { return None }
+  if field(pick, "options") is codec::Json::Array(_) { Some(pick) } else { None }
+}
+
+fn ClientRun::list_models(self : ClientRun) -> Int {
+  guard self.station_models() is Some(pick) else { return -1 }
+  guard self.pick("new") is Some(current) else { return -1 }
+  let value = field(current, "value")
+  let out = header("models")
+  out.push(("default", object([("runtime", str(text(value, "runtime"))), ("model", str(text(value, "model")))])))
+  out.push(("models", codec::Json::Array(app_core::exec_models(pick))))
+  if emit(object(out)) { 0 } else { 1 }
+}
+
+/// The caller must hold the Core lock and a live account before reading a receipt.
+/// Reserve the request before either write. A crash in the callback gap is unknown.
+fn ClientRun::begin(self : ClientRun) -> Int {
+  let o = self.opts
+  let hash = app_core::exec_hash(o.request)
+  let n = exec_load(str_data_ptr(o.dir), o.dir.length(), str_data_ptr(hash))
+  if n < -1 { return self.fail("storage") }
+  let saved = if n < 0 { codec::Json::Null } else { app_core::json(take_buffer(n)) }
+  if n >= 0 && saved is codec::Json::Null { return self.fail("storage") }
+  let record = match app_core::exec_record(o, self.prompt, saved) {
+    Err(code) => return self.fail(code)
+    Ok(r) => r
+  }
+  if n >= 0 {
+    if record.delivery == "" { return self.fail("unknown_delivery") }
+    self.record = Some(record)
+    self.recovered = true
+    return self.follow(record)
+  }
+  if self.stop { return self.fail("stop_unconfirmed") }
+  if o.mode == "--new" {
+    let source = if o.model == "" { self.pick("new") } else { self.station_models() }
+    guard source is Some(pick) else { return -1 }
+    if o.model == "" && text(field(pick, "value"), "runtime") == "" { return -1 }
+    let params = match app_core::exec_create_params(o, pick) {
+      Ok(p) => p
+      Err(code) => return self.fail(code)
+    }
+    self.record = Some(record)
+    if self.save(record) { self.call("chat.create", params, record) }
+  } else {
+    guard self.page(o.session) is Some(chat) else { return -1 }
+    match record.prepare(chat) {
+      "wait" => return -1
+      "send" => { self.record = Some(record); self.send(record, o.session) }
+      code => return self.fail(code)
+    }
+  }
+  -1
+}
+
+fn ClientRun::follow(self : ClientRun, record : app_core::ExecRecord) -> Int {
+  if record.delivery == "" {
+    // Only a successful local chat.create callback can enter this branch.
+    self.send(record, record.creation)
+    return -1
+  }
+  let key = if record.creation != "" && (!self.recovered || record.session == "") { record.creation } else { record.session }
+  guard self.page(key) is Some(chat) else { return -1 }
+  if self.stop && self.recovered && record.turn == "" { return self.fail("stop_unconfirmed") }
+  let action = record.observe(chat, self.stop && !self.stopping)
+  if action == "conflict" { record.state = action }
+  if !self.save(record) { return self.fail("storage") }
+  if record.session != "" && (record.seq > 0L || record.creation != "") {
+    let receipt = record.receipt()
+    if receipt.stringify() != self.receipt {
+      if !emit(receipt) { return 1 }
+      self.receipt = receipt.stringify()
+    }
+  }
+  match action {
+    "wait" => -1
+    "stop" => {
+      self.stopping = true
+      self.call("session.stop", [("station", str(self.opts.station)), ("key", str(record.session))], record)
+      -1
+    }
+    "done" | "all_done" | "waiting" | "need_human" | "failed" | "cancelled" => {
+      match record.replay(chat) {
+        Err(code) => self.fail(code)
+        Ok(lines) => {
+          for line in lines { if !emit(line) { return 1 } }
+          if record.state == "failed" || record.state == "cancelled" { 1 } else { 0 }
+        }
+      }
+    }
+    code => self.fail(code)
+  }
+}
+
+fn ClientRun::step(self : ClientRun) -> Int {
+  let o = self.opts
+  guard self.read("accounts", "accounts", []) is Some(accounts) else { return -1 }
+  let signed = items(accounts).length() > 0
+  let status = o.mode == "--status"
+  if !status && !signed { return self.fail("auth_required") }
+  let targets = []
+  let mut allowed = false
+  let mut online = false
+  if signed {
+    guard self.read("workspaces", "workspaces", []) is Some(groups) else { return -1 }
+    for group in items(groups) {
+      let email = text(field(group, "account"), "email")
+      if email == "" || (!status && email != o.account) { continue }
+      if field(group, "loaded") is codec::Json::False { return -1 }
+      for workspace in items(field(group, "workspaces")) {
+        let id = text(workspace, "id")
+        if id == "" || (!status && id != o.workspace) { continue }
+        guard self.read("stations", "stations/" + id, [("scope", str(id))]) is Some(stations) else { return -1 }
+        let rows = if stations is codec::Json::Array(_) { items(stations) } else { items(field(stations, "items")) }
+        if let codec::Json::Number(count, _) = field(workspace, "stations") { if count > 0.0 && rows.length() == 0 { return -1 } }
+        for row in rows {
+          let station = text(row, "station")
+          if !station.starts_with(id + "/") { continue }
+          let up = field(row, "online") is codec::Json::True
+          if !status && station == o.station {
+            if allowed || text(row, "blocked") != "" || !(field(row, "safeModeBlock") is codec::Json::Null) { return self.fail("auth_required") }
+            allowed = true
+            online = up
+          }
+          targets.push(object([("account", str(email)), ("workspace", str(id)), ("station", str(station)),
+            ("name", field(row, "name")), ("online", if up { codec::Json::True } else { codec::Json::False })]))
+        }
+      }
+    }
+  }
+  if status {
+    let out = header("status")
+    out.push(("signedIn", if signed { codec::Json::True } else { codec::Json::False }))
+    out.push(("targets", codec::Json::Array(targets)))
+    return if emit(object(out)) { 0 } else { 1 }
+  }
+  if !allowed { return self.fail("auth_required") }
+  if !self.connecting {
+    self.connecting = true
+    core::call("client.focus", params=object([("workspace", str(o.workspace)), ("visible", codec::Json::True)]))
+    if !online {
+      core::call("station.connect", params=object([("station", str(o.station))]), on_done=fn(result) {
+        if result is Err(_) { self.fatal = "core_error" }
+      })
+    }
+  }
+  if !online || self.busy { return -1 }
+  if o.mode == "--models" { return self.list_models() }
+  match self.record { Some(record) => self.follow(record); None => self.begin() }
+}
+
+fn ClientRun::run(self : ClientRun) -> Int {
+  let deadline = tty::now_ms() + self.opts.timeout.to_int64()
+  while true {
+    let _ = tui_host::drain(256)
+    if self.fatal != "" { return self.fail(self.fatal) }
+    let status = self.step()
+    if status >= 0 { return status }
+    if self.fatal != "" { return self.fail(self.fatal) }
+    let left = deadline - tty::now_ms()
+    if left <= 0L { return self.fail(if self.stop { "stop_unconfirmed" } else { "timeout" }) }
+    match exec_wait(tui_host::wake_fd(), left.to_int()) {
+      1 => self.stop = true
+      0 => ()
+      _ => return 1
+    }
+  }
+  1
+}
+
+fn run_exec(argv : Array[String]) -> Int {
+  if exec_init() != 0 { return failure("", "core_error", "Cannot initialize exec.") }
+  if argv.length() == 3 && argv[2] == "--help" {
+    let usage = "monoid-tui exec --jsonl --capabilities\nmonoid-tui exec --jsonl --data-dir DIR --status\nmonoid-tui exec --jsonl --data-dir DIR --account EMAIL --workspace WS --station WS/ST [--timeout-ms N] (--models | --new --request ID [--runtime R --model M] | --session KEY --request ID | --attach ID [--after N] | --stop ID)\nPipe UTF-8 to --new and --session. Pair the client directory in the interactive TUI first.\n"
+    return if exec_line(str_data_ptr(usage), usage.length()) == 0 { 0 } else { 1 }
+  }
+  let opts = match app_core::exec_options(argv) {
+    Err(message) => return failure("", "invalid_args", message)
+    Ok(value) => value
+  }
+  if opts.mode == "--capabilities" {
+    let out = header("capabilities")
+    out.push(("attach", codec::Json::True))
+    out.push(("models", codec::Json::True))
+    out.push(("stop", str("best_effort")))
+    return if emit(object(out)) { 0 } else { 1 }
+  }
+  let prompt = if opts.mode == "--new" || opts.mode == "--session" { take_buffer(exec_prompt()) } else { "" }
+  if (opts.mode == "--new" || opts.mode == "--session") && prompt.trim() == "" {
+    return failure(opts.request, "invalid_args", "Pipe up to 4 MiB of nonempty UTF-8 text to stdin.")
+  }
+  let run = ClientRun::{opts, prompt, subscriptions: Map::new(), recovered: false, fatal: "", stop: opts.mode == "--stop",
+    stopping: false, connecting: false, busy: false, record: None, saved: "", receipt: ""}
+  core::on_failed.v = Some(fn(reason) { run.fatal = if reason.starts_with("data_dir_locked") { "busy" } else { "core_error" } })
+  if tui_host::start(data_dir=opts.dir, cloud="https://app.monoid.build") is Err(_) { return run.fail("core_error") }
+  let result = run.run()
+  tui_host::shutdown()
+  result
+}

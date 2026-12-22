@@ -43,17 +43,14 @@ fn obj_keys(j : base_codec::Json) -> Array[String] {
 
 // `move.setting.put`: setting `key` as station `peer` has it, taken where this station lacks it.
 pub fn move_setting_put(w : World, data : String, peer : String, request : base_codec::Json, lang : Words) -> Result[base_codec::Json, String] {
-  let _ = MOVE_SETTINGS_LOCK.lock()
-  let r = setting_put(w, data, peer, request, lang)
-  MOVE_SETTINGS_LOCK.unlock()
-  r
+  MOVE_SETTINGS_LOCK.with_lock(fn(_) { setting_put(w, data, peer, request, lang) })
 }
 
 // What a put added is kept (`settings.json`) only once `config.json` has it: one that could not be written leaves
 // neither, so asked again it is put again; one whose record could not be kept is taken out of `config.json` again.
 fn setting_put(w : World, data : String, peer : String, request : base_codec::Json, lang : Words) -> Result[base_codec::Json, String] {
   let key = jstr(request, "key")
-  if !MOVED_SETTINGS.contains(key) { return Err("not a setting that moves") }
+  if !base_codec::string_in(MOVED_SETTINGS, key) { return Err("not a setting that moves") }
   let ok = base_codec::json_obj([("ok", base_codec::json_bool(true))])
   let former = settings_former(w, data)
   if base_codec::json_obj_get(former, key).is_some() { return Ok(ok) }
@@ -105,16 +102,13 @@ fn setting_put(w : World, data : String, peer : String, request : base_codec::Js
 
 // `move.setting.back`: what a move added to setting `key` taken out again, and nothing else of it.
 pub fn move_setting_back(w : World, data : String, request : base_codec::Json) -> Result[base_codec::Json, String] {
-  let _ = MOVE_SETTINGS_LOCK.lock()
-  let r = setting_back(w, data, request)
-  MOVE_SETTINGS_LOCK.unlock()
-  r
+  MOVE_SETTINGS_LOCK.with_lock(fn(_) { setting_back(w, data, request) })
 }
 
 // (`config.json` first: its record let go only once what it names is out, so asked again it is taken out again)
 fn setting_back(w : World, data : String, request : base_codec::Json) -> Result[base_codec::Json, String] {
   let key = jstr(request, "key")
-  if !MOVED_SETTINGS.contains(key) { return Err("not a setting that moves") }
+  if !base_codec::string_in(MOVED_SETTINGS, key) { return Err("not a setting that moves") }
   let ok = base_codec::json_obj([("ok", base_codec::json_bool(true))])
   let former = settings_former(w, data)
   let f = match base_codec::json_obj_get(former, key) { Some(f) => f; None => return Ok(ok) }

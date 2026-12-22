@@ -1,0 +1,51 @@
+// A press on a multi-select card's option (station/src/telegram/surface.ts `toggled`): the keyboard shown again with its box
+// set. It is never an answer and never fails the update: the offset moves on whatever Telegram says.
+
+import "base_codec"
+import "host_runtime"
+import "host_upkeep"
+import "station_connects"
+import "station_sys"
+
+/// Shows the card's keyboard with `mask` checked. "Not modified" counts as done, a rate limit is told to the person, and any
+/// other refusal is no one's to hear (they press again). A card that ended while the edit was on its way has the keyboard it
+/// put back taken off again; otherwise the mask is kept, so a press quicker than Telegram's edit builds on it.
+pub fn telegram_toggled(
+  w : World,
+  stop : host_runtime::CancelToken,
+  token : String,
+  words : host_upkeep::Words,
+  connect : String,
+  chat : String,
+  message : String,
+  callback_id : String,
+  user : String,
+  multi : station_connects::TgPicks,
+  mask : Int,
+) -> Unit {
+  let mut kept = false
+  let mut toast = ""
+  match telegram_set_keyboard(w, stop, token, chat, message, station_connects::tg_pick_keyboard(multi.options, mask, words.tr("station.slack.confirm", []))) {
+    Ok(_) => kept = true
+    Err(e) => {
+      if station_connects::tg_not_modified(e.status, e.description) {
+        kept = true
+      } else if e.status == 429 {
+        let seconds = match e.retry_after {
+          Some(s) if s > 1L => s
+          _ => 1L
+        }
+        toast = words.tr("station.telegram.rateLimited", [("seconds", seconds.to_string())])
+      }
+    }
+  }
+  if telegram_was_answered(connect, chat, message) {
+    telegram_clear_keyboard(w, stop, token, chat, message)
+  } else if kept {
+    telegram_picks_keep(connect, chat, message, mask, user)
+  } else if toast == "" {
+    // (the edit's outcome is not known, as Telegram may have made it and the answer been lost: what was kept may be old)
+    telegram_picks_forget(connect, chat, message)
+  }
+  telegram_answer_callback(w, stop, token, callback_id, toast)
+}

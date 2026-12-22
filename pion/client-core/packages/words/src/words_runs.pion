@@ -119,12 +119,13 @@ fn wr_match(start : Int, end : Int, g1s : Int, g1e : Int, g2s : Int, g2e : Int) 
 
 // ── the patterns, each at one place of the part `[lo, hi)` it is run on ──
 
-/// `REF_LINK`: `[title](…/chats/… or …/o/<ws>/<st>/…)`.
-fn wr_ref_link_at(u : Array[Int], s : Int, hi : Int) -> Option[WMatch] {
+/// A chat, station, or member mention, written as a Markdown link.
+fn wr_ref_link_at(u : Array[Int], s : Int, hi : Int, steps~ : Array[Int] = []) -> Option[WMatch] {
   if u[s] != 91 {
     return None
   }
   let k = words_title_at(u, s + 1, hi)
+  if steps.length() > 0 { steps[0] = steps[0] + (if k >= 0 { k } else { 1 }) }
   if k < 0 {
     return None
   }
@@ -133,12 +134,41 @@ fn wr_ref_link_at(u : Array[Int], s : Int, hi : Int) -> Option[WMatch] {
     return None
   }
   let q = t + 2
+  if u[s + 1] == 64 && t > s + 2 && (s == 0 || u[s - 1] != 33) && wr_lit_ci(u, q, hi, "mailto:") {
+    // Bounded O(1) email scan (max 200 chars, early-exit on illegal char) so unclosed `[@a](mailto:` stays O(N).
+    let es = q + 7
+    let lim = if es + 200 < hi { es + 200 } else { hi }
+    let mut ee = es
+    while ee < lim {
+      if steps.length() > 0 { steps[0] = steps[0] + 1 }
+      let c = u[ee]
+      if c == 41 {
+        break
+      }
+      if c <= 32 || c >= 127 || c == 63 || c == 35 || c == 40 || c == 91 || c == 92 || c == 93 || c == 34 || c == 39 || c == 44 || c == 59 || c == 60 || c == 62 {
+        return None
+      }
+      ee += 1
+    }
+    if ee - es >= 5 && ee < hi && u[ee] == 41 {
+      return Some(wr_match(s, ee + 1, s + 1, t, q, ee))
+    }
+    return None
+  }
   let mut r = q
   while true {
-    // `/chats/`, else `/o/<a>/<b>/`
     let mut r2 = -1
     if wr_lit(u, r, hi, "/chats/") {
       r2 = r + 7
+    } else if wr_lit(u, r, hi, "/w/") {
+      let a = wr_run_not(u, r + 3, hi, true)
+      if a > 0 && wr_lit(u, r + 3 + a, hi, "/s/") {
+        let p = r + 6 + a
+        let b = wr_run_not(u, p, hi, true)
+        if b > 0 && p + b < hi && u[p + b] == 41 {
+          return Some(wr_match(s, p + b + 1, s + 1, t, q, p + b))
+        }
+      }
     } else if wr_lit(u, r, hi, "/o/") {
       let a = wr_run_not(u, r + 3, hi, true)
       if a >= 1 && r + 3 + a < hi && u[r + 3 + a] == 47 {
@@ -177,6 +207,20 @@ fn wr_lit(u : Array[Int], p : Int, hi : Int, lit : String) -> Bool {
   true
 }
 
+/// Whether `[p, …)` reads lowercase ASCII `lit`, folding ASCII uppercase in `u`.
+fn wr_lit_ci(u : Array[Int], p : Int, hi : Int, lit : String) -> Bool {
+  let n = lit.length()
+  if p + n > hi {
+    return false
+  }
+  for k in 0..<n {
+    if wr_lower(u[p + k]) != lit.code_unit_at(k).to_int() {
+      return false
+    }
+  }
+  true
+}
+
 /// How many of `[^/\s)]` (`slash`) or `[^\s)]` start at `p`.
 fn wr_run_not(u : Array[Int], p : Int, hi : Int, slash : Bool) -> Int {
   let mut k = 0
@@ -196,40 +240,59 @@ fn wr_ref_mark_at(u : Array[Int], s : Int, hi : Int) -> Option[WMatch] {
   if k < 0 { None } else { Some(wr_match(s, s + 3 + k, s + 2, s + 2 + k, 0, 0)) }
 }
 
-/// `FENCE`: a fenced block of code, its lines whole (after the part's start or a line break).
-fn wr_fence_at(u : Array[Int], s : Int, lo : Int, hi : Int) -> Option[WMatch] {
+/// `FENCE`: a CommonMark fenced code block (` ``` ` or `~~~`, >=3 chars, 0..3 leading spaces;
+/// unclosed fences run to `hi`).
+fn wr_fence_at(u : Array[Int], s : Int, lo : Int, hi : Int, steps~ : Array[Int] = []) -> Option[WMatch] {
   if s != lo && u[s - 1] != 10 {
     return None
   }
-  let mut p = wr_spaces3(u, s, hi)
-  if !wr_lit(u, p, hi, "```") {
+  let p = wr_spaces3(u, s, hi)
+  if p >= hi { return None }
+  let ch = u[p]
+  if ch != 96 && ch != 126 {
     return None
   }
-  p += 3
-  while p < hi && u[p] != 96 && u[p] != 10 {
-    p += 1
+  let mut flen = 0
+  while p + flen < hi && u[p + flen] == ch {
+    flen += 1
   }
-  if p >= hi || u[p] != 10 {
+  if flen < 3 {
     return None
   }
-  let b = p + 1
+  let mut q = p + flen
+  while q < hi && u[q] != 10 {
+    if steps.length() > 0 { steps[0] = steps[0] + 1 }
+    if ch == 96 && u[q] == 96 {
+      return None
+    }
+    q += 1
+  }
+  if q >= hi {
+    return Some(wr_match(s, hi, hi, hi, 0, 0))
+  }
+  let b = q + 1
   let mut e = b
   while e < hi {
-    if u[e] == 10 {
-      let mut q = wr_spaces3(u, e + 1, hi)
-      if wr_lit(u, q, hi, "```") {
-        q += 3
-        while q < hi && (u[q] == 32 || u[q] == 9) {
-          q += 1
+    if steps.length() > 0 { steps[0] = steps[0] + 1 }
+    if e == b || u[e - 1] == 10 {
+      let c = wr_spaces3(u, e, hi)
+      let mut clen = 0
+      while c + clen < hi && u[c + clen] == ch {
+        clen += 1
+      }
+      if clen >= flen {
+        let mut r = c + clen
+        while r < hi && (u[r] == 32 || u[r] == 9) {
+          r += 1
         }
-        if q == hi || u[q] == 10 {
-          return Some(wr_match(s, q, b, e, 0, 0))
+        if r == hi || u[r] == 10 {
+          return Some(wr_match(s, r, b, if e > b { e - 1 } else { b }, 0, 0))
         }
       }
     }
     e += 1
   }
-  None
+  Some(wr_match(s, hi, b, hi, 0, 0))
 }
 
 /// Past ` {0,3}`.
@@ -242,7 +305,7 @@ fn wr_spaces3(u : Array[Int], p : Int, hi : Int) -> Int {
 }
 
 /// `CODE`: code in a line between as many backticks either side.
-fn wr_code_at(u : Array[Int], s : Int, lo : Int, hi : Int) -> Option[WMatch] {
+fn wr_code_at(u : Array[Int], s : Int, lo : Int, hi : Int, steps~ : Array[Int] = []) -> Option[WMatch] {
   if u[s] != 96 || (s > lo && u[s - 1] == 96) {
     return None
   }
@@ -253,6 +316,7 @@ fn wr_code_at(u : Array[Int], s : Int, lo : Int, hi : Int) -> Option[WMatch] {
   let p = s + t
   let mut e = p + 1
   while e + t <= hi {
+    if steps.length() > 0 { steps[0] = steps[0] + 1 }
     let last = u[e - 1]
     if last == 10 {
       return None
@@ -274,12 +338,12 @@ fn wr_code_at(u : Array[Int], s : Int, lo : Int, hi : Int) -> Option[WMatch] {
   None
 }
 
-fn wr_at(kind : Int, u : Array[Int], s : Int, lo : Int, hi : Int) -> Option[WMatch] {
+fn wr_at(kind : Int, u : Array[Int], s : Int, lo : Int, hi : Int, steps~ : Array[Int] = []) -> Option[WMatch] {
   match kind {
-    0 => wr_ref_link_at(u, s, hi)
+    0 => wr_ref_link_at(u, s, hi, steps~)
     1 => wr_ref_mark_at(u, s, hi)
-    2 => wr_fence_at(u, s, lo, hi)
-    _ => wr_code_at(u, s, lo, hi)
+    2 => wr_fence_at(u, s, lo, hi, steps~)
+    _ => wr_code_at(u, s, lo, hi, steps~)
   }
 }
 
@@ -291,12 +355,13 @@ struct WPart {
 }
 
 /// `[lo, hi)` cut by pattern `kind` (`splitBy`), each part with where it stands.
-fn wr_cut(kind : Int, u : Array[Int], lo : Int, hi : Int) -> Array[WPart] {
+fn wr_cut(kind : Int, u : Array[Int], lo : Int, hi : Int, steps~ : Array[Int] = []) -> Array[WPart] {
   let out : Array[WPart] = []
   let mut at = lo
   let mut s = lo
   while s < hi {
-    match wr_at(kind, u, s, lo, hi) {
+    if steps.length() > 0 { steps[0] = steps[0] + 1 }
+    match wr_at(kind, u, s, lo, hi, steps~) {
       Some(m) => {
         if m.start > at {
           out.push(WPart::{ at, end: m.start, m: None })
@@ -457,8 +522,13 @@ fn WRead::linked(self : WRead, lo : Int, hi : Int) -> Unit {
         self.placed.push(WPlaced::{ run: wr_run(words_str(self.u, m.start, m.end)), at: part.at })
       }
       Some(m) => {
-        let run = wr_linked_run(words_str(self.u, m.g1s, m.g1e), words_str(self.u, m.g2s, m.g2e), origin=self.origin)
-        if run.to.is_none() {
+        let title = words_str(self.u, m.g1s, m.g1e)
+        let href = words_str(self.u, m.g2s, m.g2e)
+        let run = wr_linked_run(title, href, origin=self.origin)
+        if is_station_ref(href, origin=self.origin) || is_member_ref(title, href) {
+          // Keep the @/# styling without requesting a chat preview.
+          self.placed.push(WPlaced::{ run: WRun::{ ..run, ref_: true }, at: part.at })
+        } else if run.to.is_none() {
           self.plain(part.at, part.end)
         } else {
           self.placed.push(WPlaced::{ run, at: part.at })
@@ -576,8 +646,12 @@ fn wr_read(u : Array[Int], marks : Bool, origin~ : String = "") -> (Array[WRun],
       Some(m) => {
         let body = m.g1s
         let code = m.g1e - m.g1s
-        r.set.push(wr_style(m.start, body - 1, ["mark"]))
-        r.set.push(wr_style(body + code + 1, m.end, ["mark"]))
+        if body > m.start {
+          r.set.push(wr_style(m.start, if body < m.end { body - 1 } else { m.end }, ["mark"]))
+        }
+        if body + code + 1 < m.end {
+          r.set.push(wr_style(body + code + 1, m.end, ["mark"]))
+        }
         if code > 0 {
           r.set.push(wr_style(body, body + code, ["code", "pre"]))
         }

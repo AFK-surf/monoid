@@ -41,7 +41,7 @@ struct StationFiles {
 struct WholeRead {
   /// Which read it is (`whole-file.ts` `going.get(key) === made`): one ended takes only its own entry away.
   id : Int64
-  waiting : Array[(Result[(String, Bytes), FileFail]) -> Unit]
+  waiting : Array[(Result[FileWhole, FileFail]) -> Unit]
   heard : Array[(Int64, Option[Int64]) -> Unit]
   mut last : Option[(Int64, Option[Int64])]
   mut stop : () -> Unit

@@ -341,6 +341,20 @@ fn nc_replay(cmds : Array[NcCmd]) -> Option[prop::PropFailure] {
   st.fates.clear()
   chaos_pages_pump(core, rt, 70000, step=500)
   for _ in 0..<5 {
+    // (every chat made, nothing failed and nothing left to send: with the station healed and its fates cleared nothing
+    // fails again, so the rounds after it would pump on to no change)
+    let mut all_made = true
+    for key in keys {
+      match core.local_outbox.pending_of(key) {
+        Some(op) if op.made.is_some() => ()
+        _ => all_made = false
+      }
+    }
+    let mut any_failed = false
+    for m in core.local_outbox.queued_messages.values() {
+      if m.state == "failed" && !m.final_failed { any_failed = true }
+    }
+    if all_made && !any_failed && core.local_outbox.queued_messages.length() == 0 { break }
     for key in keys {
       match core.local_outbox.pending_of(key) {
         Some(op) if op.failed.is_some() && op.made.is_none() => {
@@ -351,7 +365,7 @@ fn nc_replay(cmds : Array[NcCmd]) -> Option[prop::PropFailure] {
       }
     }
     let failed : Array[(Int, String)] = []
-    for m in core.local_outbox.queued_messages {
+    for m in core.local_outbox.queued_messages.values() {
       if m.state == "failed" && !m.final_failed { failed.push((m.thread, m.client_key)) }
     }
     for f in failed {
@@ -386,7 +400,7 @@ fn nc_replay(cmds : Array[NcCmd]) -> Option[prop::PropFailure] {
       _ => ()
     }
   }
-  for m in core.local_outbox.queued_messages {
+  for m in core.local_outbox.queued_messages.values() {
     return Some(prop::failure(NC_OUTBOX, "outbox still holds " + m.client_key + " on thread " + m.thread.to_string() + " state=" + m.state + " unreached=" + m.unreached.to_string() + " seq=" + (match m.seq { Some(n) => n.to_string(); None => "none" })))
   }
   for s in sent {

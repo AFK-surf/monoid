@@ -44,10 +44,14 @@ pub fn PlaneInbox::recv_next(self : PlaneInbox, delay_ms : Int64) -> Result[Opti
   let pending = self.probe_ask.lock()
   let has_probe = pending.is_some()
   self.probe_ask.unlock()
-  if has_probe {
+  if has_probe || self.drop_streams_pending.load() != 0 {
     return Ok(Some(PlaneMessage::ProbeWake))
   }
-  self.input.recv_timeout(delay_ms)
+  match self.actor_answers.try_recv() {
+    Ok(Some(answer)) => Ok(Some(answer))
+    _ if self.take_network_changed() => Ok(Some(PlaneMessage::NetworkChanged))
+    _ => self.input.recv_timeout(delay_ms)
+  }
 }
 
 fn Plane::dispatch_probe_ask(self : Plane, w : World, inbox : PlaneInbox) -> Unit {
@@ -86,6 +90,7 @@ pub fn PlaneInbox::ask_cancel_reply(
     return PeerReply::{
       token: 0L,
       result: Err("station stopping"),
+      refused: false,
       unreached: true,
       stopped: false,
       stopping: false,
@@ -128,6 +133,7 @@ fn wait_peer_reply_full(
       return PeerReply::{
         token: 0L,
         result: Err("station stopping"),
+        refused: false,
         unreached: true,
         stopped: true,
         stopping: false,
@@ -139,6 +145,7 @@ fn wait_peer_reply_full(
       return PeerReply::{
         token: 0L,
         result: Err("peer request timed out"),
+        refused: false,
         unreached: true,
         stopped: true,
         stopping: false,
@@ -152,6 +159,7 @@ fn wait_peer_reply_full(
         return PeerReply::{
           token: 0L,
           result: Err("station mesh stopped"),
+          refused: false,
           unreached: true,
           stopped: true,
           stopping: false,
@@ -164,6 +172,7 @@ fn wait_peer_reply_full(
   PeerReply::{
     token: 0L,
     result: Err("peer request timed out"),
+    refused: false,
     unreached: true,
     stopped: true,
     stopping: false,

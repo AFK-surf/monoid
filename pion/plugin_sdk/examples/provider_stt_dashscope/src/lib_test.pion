@@ -1,0 +1,221 @@
+import "plugin_harness" as harness
+import "plugin_proto" as proto
+
+/// A copy of `manifest.json` with a zero hash: tests drive the handlers natively.
+let MANIFEST : String =
+#|{
+#|  "schema": 1,
+#|  "id": "monoid.stt.dashscope",
+#|  "version": "0.1.0",
+#|  "name": "Alibaba DashScope",
+#|  "summary": "Turns speech into text as it is spoken with Alibaba Cloud Model Studio's real-time Fun-ASR and Paraformer models.",
+#|  "abi": "monoid-plugin-v1",
+#|  "apiVersions": { "provider.stt": "v1alpha1" },
+#|  "wasm": { "file": "plugin.wasm", "sha256": "0000000000000000000000000000000000000000000000000000000000000000", "profile": "core1+bulk+signext" },
+#|  "contributes": { "provider": { "kind": "stt", "mode": "stream", "formats": ["pcm_s16le"], "maxDurationSec": 300 } },
+#|  "capabilities": {
+#|    "ws": { "outbound": ["wss://dashscope.aliyuncs.com/api-ws/v1/inference", "wss://dashscope-intl.aliyuncs.com/api-ws/v1/inference"], "allowPrivateIp": false },
+#|    "secrets": [
+#|      {
+#|        "key": "api_key",
+#|        "label": "DashScope API Key",
+#|        "mode": "inject",
+#|        "inject": { "hosts": ["dashscope.aliyuncs.com", "dashscope-intl.aliyuncs.com"], "header": "Authorization", "prefix": "Bearer " }
+#|      }
+#|    ]
+#|  },
+#|  "limits": { "maxMemoryPages": 64, "fuelPerCall": 10000000, "maxAsyncSteps": 4, "maxConcurrentOps": 2 }
+#|}
+
+fn ck(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic(msg)
+  }
+}
+
+let KEY : String = "sk-dash-4Fv8Lm2Qp"
+
+fn fresh() -> harness::Harness {
+  let hh = harness::Harness::of_text(MANIFEST, fn(op : Int, req : String) -> String { plugin().handle(op, req) })
+  ck(hh.set_secret("api_key", KEY).is_ok(), "key stored")
+  hh
+}
+
+fn opened(id : String, locale : String) -> harness::Harness {
+  let hh = fresh()
+  let o = hh.stt_start(id, "pcm_s16le", locale, [])
+  ck(o.is_done() && o.steps == 2, "dialled and asked to run: " + o.error_code() + " " + o.steps.to_string())
+  hh
+}
+
+fn sent_of(hh : harness::Harness) -> Array[String] {
+  match hh.conn(1L) {
+    Some(c) => c.sent
+    None => []
+  }
+}
+
+fn binary_of(hh : harness::Harness) -> Array[String] {
+  match hh.conn(1L) {
+    Some(c) => c.binary
+    None => []
+  }
+}
+
+fn event(name : String, extra : String) -> String {
+  "{\"header\":{\"task_id\":\"x\",\"event\":\"" + name + "\"" + extra + "},\"payload\":{}}"
+}
+
+fn sentence(text : String, end : Bool) -> String {
+  "{\"header\":{\"event\":\"result-generated\"},\"payload\":{\"output\":{\"sentence\":{\"begin_time\":0,\"text\":\"" + text +
+  "\",\"sentence_end\":" + (if end { "true" } else { "false" }) + "}}}}"
+}
+
+test "provider_stt_dashscope: dials the region's socket with the key, runs its task and holds audio until it starts" {
+  let hh = opened("stt-0123456789abcdef01234567", "zh-CN")
+  match hh.conn(1L) {
+    Some(c) => {
+      ck(c.url == SOCKET_CN, "the mainland socket: " + c.url)
+      ck(c.handshake.length() == 1 && c.handshake[0].name == "Authorization" && c.handshake[0].value == "Bearer " + KEY, "key in the handshake")
+    }
+    None => ck(false, "connection 1")
+  }
+  let sent = sent_of(hh)
+  ck(sent.length() == 1, "run-task sent")
+  let task = task_id("stt-0123456789abcdef01234567")
+  ck(
+    sent[0] ==
+    "{\"header\":{\"action\":\"run-task\",\"task_id\":\"" + task +
+    "\",\"streaming\":\"duplex\"},\"payload\":{\"task_group\":\"audio\",\"task\":\"asr\",\"function\":\"recognition\",\"model\":\"fun-asr-realtime\",\"parameters\":{\"format\":\"pcm\",\"sample_rate\":16000,\"language_hints\":[\"zh\"]},\"input\":{}}}",
+    "run-task: " + sent[0],
+  )
+  // (audio before `task-started` waits, then goes in order)
+  let a = "\u{0}\u{1}\"\\\n" + "\u{7f}"
+  ck(hh.stt_audio(a, 20L) is Some(_), "held")
+  ck(hh.stt_audio("bc", 20L) is Some(_), "held")
+  ck(binary_of(hh).length() == 0, "nothing before the task started")
+  let o = hh.stt_frame(1L, event("task-started", ""), false)
+  ck(o.is_done(), "started: " + o.error_code())
+  ck(binary_of(hh) == [a, "bc"], "the held audio, in order")
+  ck(hh.stt_audio("de", 20L) is Some(_), "live")
+  ck(binary_of(hh) == [a, "bc", "de"], "then live")
+  ck(hh.assert_no_secret_leak().is_ok() && hh.violations.length() == 0, "clean: " + hh.violations.length().to_string())
+}
+
+test "provider_stt_dashscope: partial guesses then each sentence's end, commit finishes the task and closes once finished" {
+  let hh = opened("stt-aaaa", "")
+  ck(sent_of(hh)[0].contains("\"parameters\":{\"format\":\"pcm\",\"sample_rate\":16000}"), "no locale: no language said, the service tells it: " + sent_of(hh)[0])
+  let _ = hh.stt_frame(1L, event("task-started", ""), false)
+  let _ = hh.stt_frame(1L, sentence("你", false), false)
+  let _ = hh.stt_frame(1L, sentence("你好", false), false)
+  let _ = hh.stt_frame(1L, sentence("你好，", true), false)
+  let _ = hh.stt_frame(1L, sentence("", false), false)
+  let _ = hh.stt_frame(1L, sentence("世", false), false)
+  ck(hh.transcripts.length() == 4, "four said: " + hh.transcripts.length().to_string())
+  ck(hh.transcripts[2].segment == 0L && hh.transcripts[2].final_ && hh.transcripts[3].segment == 1L && !hh.transcripts[3].final_, "the next sentence")
+  let o = hh.stt_end("commit", "")
+  ck(o.is_done(), "committed: " + o.error_code())
+  let sent = sent_of(hh)
+  ck(sent.length() == 2 && sent[1].contains("\"action\":\"finish-task\"") && sent[1].contains("\"task_id\":\"aaaa"), "finish-task: " + sent[1])
+  ck(hh.pending_timers() == 1 && hh.open_conns() == [1L], "still open, a deadline set")
+  let _ = hh.stt_frame(1L, sentence("世界。", true), false)
+  let _ = hh.stt_frame(1L, event("task-finished", ""), false)
+  ck(hh.open_conns().length() == 0, "closed once finished")
+  ck(hh.final_text() == "你好，世界。", "what was said: " + hh.final_text())
+  ck(hh.violations.length() == 0, "clean")
+}
+
+test "provider_stt_dashscope: a commit before the task started sends what was held, then finishes" {
+  let hh = opened("stt-bbbb", "en-US")
+  ck(sent_of(hh)[0].contains("\"language_hints\":[\"en\"]"), "English")
+  let _ = hh.stt_audio("xy", 20L)
+  let o = hh.stt_end("commit", "")
+  ck(o.is_done() && sent_of(hh).length() == 1, "waits for the task")
+  let _ = hh.stt_frame(1L, event("task-started", ""), false)
+  ck(binary_of(hh) == ["xy"], "the short speech went")
+  let sent = sent_of(hh)
+  ck(sent.length() == 2 && sent[1].contains("finish-task"), "then finished")
+  let _ = hh.stt_audio("zz", 20L)
+  ck(binary_of(hh) == ["xy"], "nothing after the finish")
+}
+
+test "provider_stt_dashscope: the international region and a model chosen, an unusable model left for the default" {
+  let hh = fresh()
+  hh.set_config(proto::obj([("region", proto::js("intl")), ("model", proto::js("paraformer-realtime-v2"))]))
+  ck(hh.stt_start("stt-c", "pcm_s16le", "ja", []).is_done(), "started")
+  match hh.conn(1L) {
+    Some(c) => ck(c.url == SOCKET_INTL && c.handshake[0].value == "Bearer " + KEY, "the international socket: " + c.url)
+    None => ck(false, "connection 1")
+  }
+  ck(sent_of(hh)[0].contains("\"model\":\"paraformer-realtime-v2\"") && sent_of(hh)[0].contains("[\"ja\"]"), "the model chosen")
+  let h2 = fresh()
+  h2.set_config(proto::obj([("model", proto::js("a b\"}"))]))
+  ck(h2.stt_start("stt-d", "pcm_s16le", "", []).is_done(), "started")
+  ck(sent_of(h2)[0].contains("\"model\":\"fun-asr-realtime\""), "the default")
+}
+
+test "provider_stt_dashscope: cancel closes at once, a failed task fails the op, wav is refused, the deadline closes" {
+  let hh = opened("stt-e", "")
+  let _ = hh.stt_audio("held", 20L)
+  ck(hh.stt_end("cancel", "").is_done() && hh.open_conns().length() == 0, "closed at once")
+  let h2 = opened("stt-f", "")
+  let e = h2.stt_frame(1L, event("task-failed", ",\"error_code\":\"InvalidApiKey\",\"error_message\":\"Invalid API-key provided.\""), false)
+  ck(e.error_code() == "stt_service", "the service's failure said")
+  let h3 = fresh()
+  ck(h3.stt_start("s3", "wav", "", []).error_code() == "unsupported_format" && h3.conns.length() == 0, "wav refused")
+  let h4 = opened("stt-g", "")
+  let _ = h4.stt_frame(1L, event("task-started", ""), false)
+  let _ = h4.stt_end("commit", "")
+  let _ = h4.advance(FLUSH_MS)
+  ck(h4.open_conns().length() == 0, "closed at the deadline")
+  // (a binary message or one that is not JSON is let be)
+  let h5 = opened("stt-h", "")
+  ck(h5.stt_frame(1L, "\u{1}\u{2}", true).is_done() && h5.stt_frame(1L, "{oops", false).is_done(), "let be")
+}
+
+test "provider_stt_dashscope: a refused socket fails the start, a reflected key never reaches the plugin" {
+  let hh = fresh()
+  hh.refuse_ws(SOCKET_CN)
+  ck(hh.stt_start("s4", "pcm_s16le", "", []).error_code() == "stt_unavailable", "unavailable")
+  let h2 = opened("stt-i", "")
+  let _ = h2.stt_frame(1L, event("task-started", ""), false)
+  let o = h2.stt_frame(1L, sentence(KEY, true), false)
+  ck(o.error_code() == "secret_echo_blocked" && h2.transcripts.length() == 0, "withheld")
+  ck(h2.assert_no_secret_leak().is_ok(), "nothing crossed")
+}
+
+test "provider_stt_dashscope: task ids are 32 hex digits, early audio is bounded" {
+  let a = task_id("stt-0123456789abcdef01234567")
+  ck(a.length() == 32 && a.slice(0, 24) == "0123456789abcdef01234567", "a station's spelling kept, its hash after")
+  ck(task_id("0123456789abcdef0123456789abcdef0123") == "0123456789abcdef0123456789abcdef", "at most 32")
+  let t = task_id("z")
+  ck(t.length() == 32 && task_id("z") == t && task_id("y") != t, "padded with the id's hash")
+  for i in 0..<40 {
+    hold("bound", "AAAA" + i.to_string())
+  }
+  let got = take_held("bound")
+  ck(got.length() == HELD_PIECES && got[HELD_PIECES - 1] == "AAAA39", "the latest kept")
+  ck(take_held("bound").length() == 0, "let go of")
+}
+
+test "provider_stt_dashscope: a failed task says its code where its message is empty; early audio held for a few sessions at most" {
+  let hh = opened("stt-j", "")
+  let o = hh.stt_frame(1L, event("task-failed", ",\"error_code\":\"InvalidApiKey\",\"error_message\":\"\""), false)
+  match o.result {
+    proto::InvokeResult::Err(code, why) => ck(code == "stt_service" && why == "InvalidApiKey", "its code: " + why)
+    _ => ck(false, "failed")
+  }
+  for i in 0..<12 {
+    hold("q" + i.to_string(), "AAAA")
+  }
+  ck(take_held("q0").length() == 0 && take_held("q3").length() == 0, "the oldest let go of")
+  ck(take_held("q4") == ["AAAA"] && take_held("q11") == ["AAAA"], "the latest kept")
+  for i in 5..<11 {
+    let _ = take_held("q" + i.to_string())
+  }
+}
+
+test "provider_stt_dashscope: no key on this device is said as such" {
+  let hh = harness::Harness::of_text(MANIFEST, fn(op : Int, req : String) -> String { plugin().handle(op, req) })
+  ck(hh.stt_start("stt-nokey", "pcm_s16le", "", []).error_code() == "secret_unset" && hh.open_conns().length() == 0, "no key: secret_unset")
+}

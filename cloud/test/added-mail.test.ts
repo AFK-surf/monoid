@@ -247,7 +247,7 @@ test("an older API can add and report failure, but only an API reporting success
     assert.deepEqual(oldRetry.added, ["carol@example.test", "dave@example.test"]);
     assert.deepEqual(oldRetry.mail.to.map((m: { email: string }) => m.email), ["dave@example.test"], "neither a member retry nor a pending-email retry goes to an API that cannot clear it on success");
     await add(alice, team, emails);
-    assert.deepEqual(h.mails.map((m) => m.to), emails, "the new API's optional argument lets it send both retries");
+    assert.deepEqual(h.mails.map((m) => m.to).sort(), emails, "the new API's optional argument lets it send both retries");
     assert.deepEqual(await waiting(h), [], "the new API's optional successes clear both retries");
   } finally {
     await h.close();

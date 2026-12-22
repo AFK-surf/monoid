@@ -117,16 +117,55 @@ fn BrowserManager::adopt_chrome(self : BrowserManager, w : World, children : Sco
       let _ = chrome_cdp_call(w,chrome,"Target.disposeBrowserContext",base_codec::json_obj([input_word("browserContextId",id)]))?
     } else {
       self.chrome.contexts.set(sessions[0],id)
-      self.chrome.site_passkeys.lock().set(id,Mutex::new(Map::new()))
-      self.chrome.site_passkeys.unlock()
+      self.chrome.site_passkeys.with_lock(fn(states) { states.set(id,Mutex::new(Map::new())) })
     }
   }
   self.chrome.ensure_site_authenticator(w,children,chrome.ws)?
+  self.chrome.users.adopt_targets(w,self.data_dir,chrome,contexts)?
   if !self.vault_settled() { return Ok(()) }
   for session in self.chrome.contexts.keys() {
     self.adopt_chrome_grants(w,children,chrome,session,self.chrome.contexts[session])?
   }
-  self.chrome.users.adopt_targets(w,self.data_dir,chrome,contexts)
+  Ok(())
+}
+
+// Whether a target Chrome lists is the person's page `target`: a page outside every context the station made.
+fn user_page_target(info : base_codec::Json, target : String, contexts : Array[base_codec::Json]) -> Bool {
+  tab_string(info,"targetId") == target && tab_string(info,"type") == "page" && !json_strs_have(contexts,tab_string(info,"browserContextId"))
+}
+
+// Whether `xs` holds the JSON string `s`, by its text (`Json` has no `Eq`: `Array::contains` matched any string).
+fn json_strs_have(xs : Array[base_codec::Json], s : String) -> Bool {
+  for x in xs {
+    match x {
+      Str(v) if v == s => return true
+      _ => ()
+    }
+  }
+  false
+}
+
+fn UserBrowserScreens::adopt_targets_from(self : UserBrowserScreens, data : String, rows : Array[base_codec::Json], targets : Array[base_codec::Json], contexts : Array[base_codec::Json]) -> Bool {
+  let mut stale = false
+  for row in rows {
+    let id = tab_string(row,"id")
+    let target = tab_string(row,"targetId")
+    if target == "" { continue }
+    if let Some(tab) = self.get(id) {
+      let mut matched = false
+      for info in targets {
+        if user_page_target(info,target,contexts) {
+          let url = chrome_target_url(tab_string(info,"url"),tab.url)
+          self.put(UserBrowserTab::{..tab,target,url,title:tab_string(info,"title")})
+          matched = true
+          break
+        }
+      }
+      if !matched { stale = true }
+    }
+  }
+  if stale { let _ = self.save(data) }
+  stale
 }
 
 fn UserBrowserScreens::adopt_targets(self : UserBrowserScreens, w : World, data : String, chrome : ChromeProcess, contexts : Array[base_codec::Json]) -> Result[Unit,String] {
@@ -134,18 +173,6 @@ fn UserBrowserScreens::adopt_targets(self : UserBrowserScreens, w : World, data 
   let doc = match base_codec::json_parse(raw.to_string()) { Ok(doc) => doc; _ => return Ok(()) }
   let rows = match base_codec::json_get(doc,"tabs") { Some(Arr(rows)) => rows; _ => return Ok(()) }
   let targets = chrome_targets(w,chrome)?
-  for row in rows {
-    let id = tab_string(row,"id")
-    let target = tab_string(row,"targetId")
-    if let Some(tab) = self.get(id) {
-      for info in targets {
-        if tab_string(info,"targetId") == target && tab_string(info,"type") == "page" &&
-        !contexts.contains(base_codec::json_str(tab_string(info,"browserContextId"))) {
-          self.put(UserBrowserTab::{..tab,target,title:tab_string(info,"title")})
-          break
-        }
-      }
-    }
-  }
+  let _ = self.adopt_targets_from(data,rows,targets,contexts)
   Ok(())
 }

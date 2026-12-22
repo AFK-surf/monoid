@@ -1,6 +1,23 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { orgOrigin } from "../src/compat.ts";
+import { guests as parseGuests } from "../src/guests.ts";
 import { harness, type OutboundRequest } from "./harness.ts";
+
+test("organization origins are canonical HTTPS, including guest consoles", () => {
+  const origin = "https://app.example.com";
+  const valid = "https://org.example.com";
+  const parse = (org: unknown) => parseGuests({ GUESTS: JSON.stringify([{ origin, org }]) });
+  assert.equal(orgOrigin({ ORG_ORIGIN: ` ${valid} ` }), valid);
+  assert.equal(orgOrigin({}), null);
+  assert.equal(parse(valid).length, 1);
+  assert.equal(parse(undefined).length, 1);
+  for (const org of ["", "https://", "http://org.example.com", valid + "/", valid + "?a", "https://user@org.example.com"]) {
+    assert.equal(orgOrigin({ ORG_ORIGIN: org }), null);
+    assert.deepEqual(parse(org), []);
+  }
+  assert.deepEqual(parse(123), []);
+});
 
 // One cloud answering as the other product too (src/guests.ts): still.fail's accounts in monoid's cloud, still.fail's
 // hosts forwarding to it.
@@ -176,6 +193,72 @@ test("a cloud that moved forwards what reaches it, saying its origin and client,
     // Its releases are its own bucket's: asked here, not there.
     assert.equal((await h.fetch("/releases/android/latest.json")).status, 404);
     assert.equal(got.length, 1);
+  } finally {
+    await h.close();
+  }
+});
+
+test("the API says HSTS to a request that came over HTTPS, forwarded or answered here, but never over HTTP nor on a socket's opening", async () => {
+  const hsts = (answer: { headers: { get(name: string): string | null } }) => answer.headers.get("strict-transport-security");
+  const moved = await harness({ forwardTo: "https://app.monoid.build", forwardSecret: SECRET, push: () => ({ status: 200, body: "{}" }) });
+  try {
+    const there = await moved.fetch("/v1/me");
+    assert.equal(there.status, 200);
+    assert.equal(hsts(there), "max-age=31536000");
+    await there.body?.cancel();
+    const plain = await moved.mf.dispatchFetch(moved.origin.replace("https:", "http:") + "/v1/me");
+    assert.equal(hsts(plain), null);
+    await plain.body?.cancel();
+  } finally {
+    await moved.close();
+  }
+  // What it was forwarded to said HSTS already: kept as it said it over HTTPS, never said over HTTP (RFC 6797 §7.2).
+  const pinned = await harness({ forwardTo: "https://app.monoid.build", forwardSecret: SECRET, push: () => ({ status: 200, body: "{}", headers: { "strict-transport-security": "max-age=60" } }) });
+  try {
+    const there = await pinned.fetch("/v1/me");
+    assert.equal(hsts(there), "max-age=60");
+    await there.body?.cancel();
+    const plain = await pinned.mf.dispatchFetch(pinned.origin.replace("https:", "http:") + "/v1/me");
+    assert.equal(plain.status, 200);
+    assert.equal(hsts(plain), null);
+    await plain.body?.cancel();
+  } finally {
+    await pinned.close();
+  }
+  const h = await harness();
+  try {
+    const own = await h.fetch("/v1/me");
+    assert.equal(own.status, 401);
+    assert.equal(hsts(own), "max-age=31536000");
+    await own.body?.cancel();
+    // (answered here too: an origin this cloud is not served on)
+    const plain = await h.mf.dispatchFetch(h.origin.replace("https:", "http:") + "/v1/me");
+    assert.equal(plain.status, 421);
+    assert.equal(hsts(plain), null);
+    await plain.body?.cancel();
+    const tokens = await h.login("alice");
+    const socket = await h.fetch("/v1/events", { headers: { upgrade: "websocket", "sec-websocket-protocol": `stillfail-events, stillfail-token.${tokens.access_token}` } });
+    assert.equal(socket.status, 101);
+    assert.equal(hsts(socket), null);
+    socket.webSocket!.accept();
+    socket.webSocket!.close();
+  } finally {
+    await h.close();
+  }
+});
+
+test("a forwarded organization origin is rejected without the enterprise plugin while public sign-in stays on the guest host", async () => {
+  const org = "https://org.still.fail";
+  const h = await harness({ origin: "https://app.monoid.build", guests: guests.map((g) => ({ ...g, org })), forwardSecret: SECRET });
+  try {
+    const start = new URLSearchParams({ state: "o".repeat(43), redirect_uri: org + "/auth/callback", code_challenge: "c".repeat(43), code_challenge_method: "S256" });
+    const path = "/v1/auth/google/start?" + start;
+    const begin = await h.fetch(path, { redirect: "manual", headers: forwarded(org) });
+    assert.equal(begin.status, 421);
+    assert.deepEqual(await begin.json(), { error: "invalid_origin" });
+    const google = await h.fetch(path, { redirect: "manual", headers: forwarded() });
+    assert.equal(google.status, 302);
+    assert.equal(new URL(google.headers.get("location")!).searchParams.get("redirect_uri"), GUEST + "/v1/auth/google/callback");
   } finally {
     await h.close();
   }

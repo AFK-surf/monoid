@@ -32,7 +32,7 @@ test "wide: 分享给其他 workspace from the chat's info: a dialog lists the w
   t.frame()
   t.frame()
   sfapptest::open_share(t)
-  t.tap_text("分享给其他 workspace")
+  t.tap_text("共享给其他工作区")
   // (the dialog come in, @motion.dialog_in, and still: the corner rule holds every frame drawn so, its tick rows' boxes
   // clear of their corners)
   t.run_for(motion::dialog_ms)
@@ -48,8 +48,8 @@ test "wide: 分享给其他 workspace from the chat's info: a dialog lists the w
   if !(settings::field(Some(sent[0].params), "to") == Some(codec::Json::Array([codec::Json::String("ws3")]))) { panic("assert_eq failed at wide_share_test.mbt:36") }
   // (an app writes the link once its station took the sharing, never in the press: sfpages' xshare_done)
   t.run_for(ui::move_most_ms)
-  if !(t.clipboard().starts_with("[整理发布清单](")) { panic("assertion failed at wide_share_test.mbt:37: " + t.clipboard()) }
-  if !(t.clipboard().contains("/st1/s-c1)")) { panic("assertion failed at wide_share_test.mbt:38: " + t.clipboard()) }
+  if !(t.clipboard().starts_with("http") && t.clipboard().ends_with("/st1/s-c1")) { panic("assertion failed at wide_share_test.mbt:37: the bare link: " + t.clipboard()) }
+  if !(t.clipboard_html() == "<a href=\"" + t.clipboard() + "\">整理发布清单</a>") { panic("assertion failed at wide_share_test.mbt:38: the title as a link: " + t.clipboard_html()) }
   // (the dialog goes as a presenter does: back the way it came, @motion.pop_out)
   t.run_for(motion::pop_out_ms)
   t.frame()

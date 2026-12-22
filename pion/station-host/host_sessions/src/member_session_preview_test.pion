@@ -1,10 +1,12 @@
+import "station_sys"
 fn msp_same(got : String, want : String) -> Unit {
   if got != want {
     panic("got " + got + ", wanted " + want)
   }
 }
 
-test "a file read that finds no file says so, any other failure is the station's own (U5)" {
+test "a file read that finds no file says so, any other failure is the station's own (U5)" (w : World) {
+  station_sys::set_world(w)
   match read_file_bytes_err("/nonexistent-dir-for-the-test/none.txt") {
     Ok(_) => panic("there is no such file")
     Err(e) => msp_same(e, FILE_VANISHED)

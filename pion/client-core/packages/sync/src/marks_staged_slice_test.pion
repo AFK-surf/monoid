@@ -1,0 +1,327 @@
+import "base_codec"
+import "effect"
+import "sql"
+import "sqlite_shell"
+import "wire"
+
+// A large shared list or delta staged while the viewer's marks were pending, released by the whole marks answer and
+// told a slice at a time after it (`apply_marks_to_db`'s `defer_slice`), against the same answer applied in one, on
+// real SQLite.
+
+fn mss_dump(db : sql::Sql, tags : Bool) -> String {
+  let lines : Array[String] = []
+  for q in [
+    "SELECT * FROM chat ORDER BY station, archived, id",
+    "SELECT * FROM shared_sidecar ORDER BY station, id",
+    "SELECT * FROM shared_mark ORDER BY station, kind, k",
+    "SELECT * FROM chat_tag ORDER BY station, archived, id, tag",
+    if tags { "SELECT * FROM sync_tag ORDER BY station, kind" } else { "SELECT * FROM sync_tag WHERE kind <> 'shared' ORDER BY station, kind" },
+    "SELECT * FROM shared_meta ORDER BY station",
+    "SELECT station, list, confirmed, rev FROM list ORDER BY station, list",
+  ] {
+    for row in mt_rows(db, q) { lines.push(base_codec::json_stringify(base_codec::json_arr(row))) }
+  }
+  lines.join("\n")
+}
+
+/// A delta's rows whose marks moved are written twice when sliced (the marks first, then the row): `made` alternates with
+/// each write of a row, so its sign is the count's parity, not what the row is.
+fn mss_made_kept(db : sql::Sql) -> Unit {
+  mt_run(db, "UPDATE chat SET made = abs(made) WHERE made < 0")
+}
+
+/// The first line two dumps differ at, for a failure to name.
+fn mss_same(got : String, want : String, what : String) -> Unit {
+  let (a, b) = (got.split("\n"), want.split("\n"))
+  for i in 0..<(if a.length() > b.length() { a.length() } else { b.length() }) {
+    let (x, y) = (if i < a.length() { a[i] } else { "" }, if i < b.length() { b[i] } else { "" })
+    ses_must(x == y, what + ": got " + x + " want " + y)
+  }
+}
+
+fn mss_marks(selves : Array[String], empty : Bool = false) -> base_codec::Json {
+  let me : Array[base_codec::Json] = []
+  for s in selves { me.push(base_codec::json_str(s)) }
+  if empty {
+    return base_codec::json_obj([
+      ("selves", base_codec::json_arr(me)),
+      ("pins", base_codec::json_obj([])),
+      ("reads", base_codec::json_obj([])),
+      ("hidden", base_codec::json_arr([])),
+      ("muted", base_codec::json_arr([])),
+    ])
+  }
+  base_codec::json_obj([
+    ("selves", base_codec::json_arr(me)),
+    ("pins", base_codec::json_obj([("sh-0", base_codec::json_int(5001)), ("sh-5", base_codec::json_int(5002))])),
+    ("reads", base_codec::json_obj([("300", base_codec::json_int(4)), ("307", base_codec::json_int(3))])),
+    ("hidden", base_codec::json_arr([base_codec::json_int(302)])),
+    ("muted", base_codec::json_arr([])),
+  ])
+}
+
+/// What is kept before (`before`), what the station lists (`truth`), read whole (`GET /chats?shared`) or as a delta
+/// (`POST /changed/shared`), and the identity the marks answer names.
+struct MssCase {
+  before : Array[base_codec::Json]
+  truth : Array[base_codec::Json]
+  delta : Bool
+  selves : Array[String]
+}
+
+struct MssRun {
+  sh : sqlite_shell::SqliteShell
+  ev : StationEvents
+  sy : SyncScheduler
+  auth : AuthGenTracker
+  reading : Int
+  confirmed : Array[String]
+  // (the sidecars written between the marks answer and the first turn after it; -1 before it ran)
+  probe : Array[Int]
+  probe_confirmed : Array[Int]
+}
+
+/// A core whose station's list or delta is staged behind pending marks.
+fn mss_open(rt : effect::Runtime, name : String, c : MssCase, empty_marks : Bool = false, begin_heard : Bool = false, refetch : Bool = false, peer : Bool = false) -> MssRun {
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let core = or_core(rt, sh, name)
+  let ev = core.events
+  b6c1_seed_baseline(ev, c.before)
+  mt_run(ev.db, "INSERT INTO list (station, list, confirmed, rev) VALUES (?, 'chats', NULL, 7)", params=[base_codec::json_str(ev.station)])
+  let _ = pcb_ok(ev.db.flush_soon())
+  let confirmed : Array[String] = []
+  let probe = [-1]
+  let probe_confirmed = [-1]
+  let tr = StationTransport::{
+    request_k: fn(m, p, _headers, body, k) {
+      if m == "POST" && p == "/changed/shared" {
+        if c.delta {
+          k(effect::Exit::Succeeded(b6c1_station_changed_reply(body, c.truth, headers=[("etag", "fresh")])))
+        } else {
+          k(effect::Exit::Succeeded(HttpReply::{ status: 413, headers: [], body: "too large".to_bytes() }))
+        }
+      } else if m == "GET" && p == "/chats?shared=1" {
+        let body = base_codec::json_stringify(base_codec::json_arr(c.truth)).to_bytes()
+        k(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [("etag", "fresh")], body }))
+      } else if m == "GET" && p == "/chats?marks=1&own=1" {
+        let at = sh.ran.length()
+        let _ = rt.fork_quiet_named("marks-probe", fn(done : (effect::Exit[Unit]) -> Unit) -> Unit {
+          probe[0] = fsl_writes(sh, at, sh.ran.length())
+          probe_confirmed[0] = confirmed.length()
+          done(effect::Exit::Succeeded(()))
+        })
+        k(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [], body: base_codec::json_stringify(mss_marks(c.selves, empty=empty_marks)).to_bytes() }))
+      } else {
+        k(effect::Exit::Succeeded(HttpReply::{ status: 404, headers: [], body: "no".to_bytes() }))
+      }
+    },
+    stream_k: fn(_p, _h, _c, _k) -> Unit {},
+  }
+  let auth = AuthGenTracker::new()
+  let sy = SyncScheduler::new("ws", ev.station, ev, tr)
+  if peer { sy.set_serving_link_getter(fn() -> (Int, Int64) { (1, 5L) }) }
+  sy.set_cred_epoch_getter(fn() -> Int64 { 1L })
+  sy.set_account_epoch_getter(fn() -> Int64 { 1L })
+  sy.set_auth_tracker(auth)
+  sy.set_on_resource_confirmed(fn(resource, _gen, _epoch) { confirmed.push(resource) })
+  let reading = if begin_heard { ev.heard_reading() } else { 0 }
+  ev.marks_pending = true
+  let staged : Array[effect::Exit[Int]] = []
+  let _ = rt.fork_quiet_named("staged-list", fn(done : (effect::Exit[Unit]) -> Unit) -> Unit {
+    sy.fetch_snapshot_k(effect::priority_shown(), fn(ex : effect::Exit[Int]) -> Unit {
+      staged.push(ex)
+      done(effect::Exit::Succeeded(()))
+    }, allow_cred_retry=false)
+  })
+  let _ = rt.run_ready()
+  ses_must(staged.length() == 1 && staged[0] is effect::Exit::Succeeded(_), name + " list read")
+  ses_must(ev.has_staged_shared() && confirmed.length() == 0, name + " staged behind the marks")
+  if refetch {
+    mt_run(ev.db, "UPDATE chat SET json = '{}' WHERE id = 'sh-10'")
+    let _ = pcb_ok(ev.db.flush_soon())
+    ev.shared_refetch = true
+  }
+  MssRun::{ sh, ev, sy, auth, reading, confirmed, probe, probe_confirmed }
+}
+
+/// The same answer applied in one burst over the same staged list (and the same stream event after it).
+fn mss_reference(rt : effect::Runtime, c : MssCase, live : Array[wire::Event], empty_marks : Bool = false, refetch : Bool = false) -> String {
+  let r = mss_open(rt, "marks-staged-reference", c, empty_marks~, refetch~)
+  let _ = pcb_ok(r.ev.apply_marks_to_db(mss_marks(c.selves, empty=empty_marks), true, shared_fence=r.sy.shared_read_fence()))
+  if live.length() > 0 {
+    let _ = pcb_ok(r.ev.apply_sse_batch(live))
+    mss_made_kept(r.ev.db)
+  }
+  let out = mss_dump(r.ev.db, live.length() == 0)
+  r.sh.dispose()
+  out
+}
+
+/// The marks answer read; `mode` names what happens after its first slice. Answers the slices' sidecar writes.
+fn mss_run(name : String, c : MssCase, mode : String = "", rt : effect::Runtime = effect::Runtime::new(), empty_marks : Bool = false, begin_heard : Bool = false, refetch : Bool = false) -> (MssRun, Array[Int], Array[effect::Exit[Array[String]]]) {
+  let r = mss_open(rt, name, c, empty_marks~, begin_heard~, refetch~)
+  let answers : Array[effect::Exit[Array[String]]] = []
+  let _ = rt.fork_quiet_named("marks", fn(done : (effect::Exit[Unit]) -> Unit) -> Unit {
+    r.sy.fetch_marks_k(effect::priority_shown(), fn(ex : effect::Exit[Array[String]]) -> Unit {
+      if begin_heard {
+        r.ev.heard_list_read("marks", r.reading, ex is effect::Exit::Succeeded(_))
+      }
+      answers.push(ex)
+      done(effect::Exit::Succeeded(()))
+    }, allow_cred_retry=false)
+  })
+  let mark = [r.sh.ran.length()]
+  let slices : Array[Int] = []
+  let _ = rt.run_ready_while(fn() -> Bool {
+    let now = r.sh.ran.length()
+    let w = fsl_writes(r.sh, mark[0], now)
+    mark[0] = now
+    if w == 0 { return true }
+    slices.push(w)
+    ses_must(w <= SHARED_DELTA_SLICE_ROWS, name + " slice of " + w.to_string() + " rows")
+    if answers.length() == 0 {
+      ses_must(r.confirmed.length() == 0, name + " confirmed before its last slice")
+      ses_must(r.ev.shared_list_read, name + " the list read while sliced")
+    }
+    if slices.length() == 1 {
+      match mode {
+        "live" => {
+          let _ = pcb_ok(r.ev.apply_sse_batch([wire::Event::{ id: Some("live.1"), name: "chat-shared", data: base_codec::json_stringify(ses_shared_row(30, rev=3)) }]))
+        }
+        "transport" => r.sy.transport_epoch += 1L
+        "auth" => { let _ = r.auth.bump_workspace("ws") }
+        _ => ()
+      }
+      mark[0] = r.sh.ran.length()
+    }
+    true
+  })
+  ses_must(answers.length() == 1, name + " answered once")
+  ses_must(r.ev.woke.shared_slice_touched.is_none() && !r.ev.woke.shared_slice_applying, name + " released its slice")
+  ses_must(!r.ev.has_staged_shared() && !r.ev.marks_pending && !r.ev.shared_list_read, name + " staged rows taken")
+  (r, slices, answers)
+}
+
+fn mss_rows(from : Int, to : Int, rev : Int) -> Array[base_codec::Json] {
+  let out : Array[base_codec::Json] = []
+  for i in from..<to { out.push(ses_shared_row(i, rev~)) }
+  out
+}
+
+fn mss_selves(r : MssRun) -> String {
+  sql::col_text(mt_rows(r.ev.db, "SELECT selves FROM shared_meta")[0], 0)
+}
+
+test "marks staged slices: a whole list released by the marks answer is sliced after the answer's wake and matches one burst" {
+  // (the first 24 rows kept as the station tells them; the marks move four of them, which are never kept)
+  let before = mss_rows(0, 24, 2)
+  for row in mss_rows(24, 48, 1) { before.push(row) }
+  for row in mss_rows(48, 52, 1) { before.push(row) }
+  let c = MssCase::{ before, truth: mss_rows(0, 48, 2), delta: false, selves: ["alice@example.com"] }
+  let (r, slices, answers) = mss_run("marks-staged-whole", c)
+  ses_must(r.probe[0] == 0 && r.probe_confirmed[0] == 0, "the marks answer's wake writes no listed row")
+  ses_must(slices.length() >= 2, "sliced: " + slices.length().to_string())
+  ses_must(answers[0] is effect::Exit::Succeeded(_), "answered")
+  ses_must(r.confirmed.length() == 1 && r.confirmed[0] == "chats:" + r.ev.station, "chats confirmed once, after the last slice")
+  ses_must(r.sy.completed_order.join(",") == "snapshot,marks", "ordered " + r.sy.completed_order.join(","))
+  ses_must(r.ev.read_sync_tag("shared") is Some(("fresh", _)), "validator kept")
+  let got = mss_dump(r.ev.db, true)
+  r.sh.dispose()
+  ses_must(got == mss_reference(effect::Runtime::new(), c, []), "every kept column matches one burst")
+}
+
+test "marks staged slices: a large delta and its removals are sliced, and a stream change between slices wins" {
+  let before = mss_rows(0, 44, 1)
+  let truth = mss_rows(0, 36, 2)
+  for row in mss_rows(36, 40, 1) { truth.push(row) }
+  let c = MssCase::{ before, truth, delta: true, selves: ["alice@example.com"] }
+  let (r, slices, answers) = mss_run("marks-staged-delta", c, mode="live")
+  ses_must(r.probe[0] == 0, "the marks answer's wake writes no delta row")
+  ses_must(slices.length() >= 3 && answers[0] is effect::Exit::Succeeded(_), "sliced: " + slices.length().to_string())
+  ses_must(r.confirmed.length() == 1, "chats confirmed once")
+  ses_must(r.ev.read_sync_tag("shared").is_none(), "no validator over a live change")
+  let rows = mt_rows(r.ev.db, "SELECT digest FROM shared_sidecar WHERE id = 'sh-30'")
+  ses_must(rows.length() == 1 && sql::col_text(rows[0], 0) == "dig-30-3", "the live change wins")
+  ses_must(mt_rows(r.ev.db, "SELECT 1 FROM shared_sidecar WHERE id IN ('sh-40','sh-41','sh-42','sh-43')").length() == 0, "removed")
+  mss_made_kept(r.ev.db)
+  let got = mss_dump(r.ev.db, false)
+  r.sh.dispose()
+  let live = [wire::Event::{ id: Some("live.1"), name: "chat-shared", data: base_codec::json_stringify(ses_shared_row(30, rev=3)) }]
+  mss_same(got, mss_reference(effect::Runtime::new(), c, live), "every kept column matches one burst and the event after it")
+}
+
+test "marks staged slices: a new identity rewrites every row and its meta last; cut short, keeps the old one and reads again" {
+  let c = MssCase::{ before: mss_rows(0, 32, 2), truth: mss_rows(0, 32, 2), delta: false, selves: ["alice@example.com", "alias@example.com"] }
+  let (r, slices, answers) = mss_run("marks-staged-selves", c)
+  ses_must(answers[0] is effect::Exit::Succeeded(_) && slices.length() == 2, "every row rewritten: " + slices.length().to_string())
+  ses_must(mss_selves(r).contains("alias@example.com") && !r.ev.shared_refetch, "the new identity kept last")
+  let got = mss_dump(r.ev.db, true)
+  r.sh.dispose()
+  ses_must(got == mss_reference(effect::Runtime::new(), c, []), "every kept column matches one burst")
+  let (cut, cut_slices, cut_answers) = mss_run("marks-staged-selves-cut", c, mode="transport")
+  ses_must(cut_slices.length() == 1 && cut_answers[0] is effect::Exit::Succeeded(_), "cut after its first slice")
+  ses_must(cut.confirmed.length() == 0 && cut.ev.read_sync_tag("shared").is_none(), "nothing confirmed")
+  ses_must(!mss_selves(cut).contains("alias@example.com") && cut.ev.shared_refetch, "the old identity kept, the list read again")
+  cut.sh.dispose()
+}
+
+test "marks staged slices: a list within one slice is written with the answer, in its wake" {
+  let c = MssCase::{ before: mss_rows(0, 12, 1), truth: mss_rows(0, 12, 2), delta: false, selves: ["alice@example.com"] }
+  let (r, slices, answers) = mss_run("marks-staged-small", c)
+  ses_must(answers[0] is effect::Exit::Succeeded(_) && slices.length() == 1, "one write")
+  ses_must(r.probe[0] == 12 && r.probe_confirmed[0] == 1, "written and confirmed before the next turn")
+  let got = mss_dump(r.ev.db, true)
+  r.sh.dispose()
+  ses_must(got == mss_reference(effect::Runtime::new(), c, []), "every kept column matches one burst")
+}
+
+test "marks staged slices: cut short under the same identity, the list is read again whole" {
+  let before = mss_rows(0, 40, 1)
+  for mode in [false, true] {
+    let c = MssCase::{ before, truth: mss_rows(0, 36, 2), delta: mode, selves: ["alice@example.com"] }
+    let (cut, slices, answers) = mss_run("marks-staged-cut-" + mode.to_string(), c, mode="transport")
+    ses_must(slices.length() == 1 && answers[0] is effect::Exit::Succeeded(_), "cut after its first slice")
+    ses_must(cut.confirmed.length() == 0 && cut.ev.read_sync_tag("shared").is_none(), "nothing confirmed")
+    ses_must(cut.ev.shared_refetch, "the list read again whole")
+    cut.sh.dispose()
+  }
+}
+
+test "marks staged slices: auth_stale mid-slice still succeeds marks, leaves marks unowed, and refetch confirms chats" {
+  let c = MssCase::{ before: mss_rows(0, 40, 1), truth: mss_rows(0, 36, 2), delta: false, selves: ["alice@example.com"] }
+  let rt = effect::Runtime::new()
+  let (r, slices, answers) = mss_run("marks-staged-auth-recover", c, mode="auth", rt~, begin_heard=true)
+  ses_must(slices.length() == 1 && answers[0] is effect::Exit::Succeeded(_), "marks succeeded after mid-slice auth_stale")
+  ses_must(!r.ev.cursor.owes("marks") && r.ev.cursor.owes("chats"), "marks not owed, chats owed")
+  ses_must(r.confirmed.length() == 0 && r.ev.shared_refetch && !r.ev.shared_list_read && r.ev.read_sync_tag("shared").is_none(), "awaits shared refetch")
+  let recovered : Array[effect::Exit[Int]] = []
+  if answers[0] is effect::Exit::Succeeded(_) && r.ev.shared_refetch {
+    let _ = rt.fork_quiet_named("shared-refetch", fn(done : (effect::Exit[Unit]) -> Unit) -> Unit {
+      r.sy.fetch_snapshot_k(effect::priority_shown(), fn(ex : effect::Exit[Int]) -> Unit {
+        r.ev.heard_list_read("chats", r.reading, ex is effect::Exit::Succeeded(_))
+        recovered.push(ex)
+        done(effect::Exit::Succeeded(()))
+      }, allow_cred_retry=false)
+    })
+    let _ = rt.run_ready()
+  }
+  ses_must(recovered.length() == 1 && recovered[0] is effect::Exit::Succeeded(_), "refetch succeeded")
+  ses_must(r.confirmed.length() == 1 && r.confirmed[0] == "chats:" + r.ev.station, "chats confirmed once on refetch")
+  ses_must(!r.ev.shared_refetch && !r.ev.shared_list_read && !r.ev.cursor.owes("chats") && !r.ev.cursor.owes("marks"), "recovered cleanly")
+  ses_must(r.ev.read_sync_tag("shared") is Some(("fresh", _)), "validator kept after refetch")
+  let got = mss_dump(r.ev.db, true)
+  r.sh.dispose()
+  ses_must(got == mss_reference(effect::Runtime::new(), c, []), "recovered db matches one burst")
+}
+
+test "marks staged slices: pre-existing shared_refetch rewrites every row even when marks and digests match" {
+  let c = MssCase::{ before: mss_rows(0, 32, 2), truth: mss_rows(0, 32, 2), delta: false, selves: ["alice@example.com"] }
+  let (r, slices, answers) = mss_run("marks-staged-pre-refetch", c, empty_marks=true, refetch=true)
+  ses_must(answers[0] is effect::Exit::Succeeded(_) && slices.length() == 2, "all 32 rows rewritten: " + slices.length().to_string())
+  ses_must(r.confirmed.length() == 1 && !r.ev.shared_refetch && !r.ev.shared_list_read, "refetch cleared and confirmed")
+  let row = mt_rows(r.ev.db, "SELECT json FROM chat WHERE id = 'sh-10'")
+  ses_must(row.length() == 1 && sql::col_text(row[0], 0) != "{}", "stale chat row rewritten")
+  let got = mss_dump(r.ev.db, true)
+  r.sh.dispose()
+  ses_must(got == mss_reference(effect::Runtime::new(), c, [], empty_marks=true, refetch=true), "matches one burst under shared_refetch")
+}

@@ -1,0 +1,103 @@
+import "base_codec"
+
+/// The fields of sfbase's Attachment, read on the core thread.
+#derive(Eq)
+pub struct TypedThingFile {
+  pub name : String
+  pub path : String
+  pub size : Double
+  pub width : Double
+  pub height : Double
+  pub thumbhash : String
+  pub owner : String
+  pub upload : String
+  pub duration : Double
+  pub frames : Int
+  pub held : Bool
+}
+
+#derive(Eq)
+pub struct TypedChatThing {
+  pub key : String
+  pub seq : Double
+  pub by : String
+  pub url : String
+  pub site : String
+  pub title : String
+  pub peek : String
+  pub repository : String
+  pub number : Int
+  pub count : Int
+  pub state : String
+  pub checks_failed : Int
+  pub created_ago : String
+  pub updated_ago : String
+  pub file : Option[TypedThingFile]
+}
+
+#derive(Eq)
+pub struct TypedThingGroup {
+  pub clock : String
+  pub by : String
+  pub words : String
+  pub items : ImmArray[TypedChatThing]
+}
+
+#derive(Eq)
+pub struct TypedThingDay {
+  pub day : String
+  pub groups : ImmArray[TypedThingGroup]
+}
+
+#derive(Eq)
+pub struct TypedChatThingsView {
+  pub media : ImmArray[TypedChatThing]
+  pub files : ImmArray[TypedChatThing]
+  pub links : ImmArray[TypedChatThing]
+  pub pulls : ImmArray[TypedChatThing]
+  pub media_days : ImmArray[TypedThingDay]
+  pub head : BusJson
+}
+
+fn bthings(root : Option[base_codec::Json], key : String) -> ImmArray[TypedChatThing] {
+  let rows = bitems(root, key)
+  let out : Array[TypedChatThing] = Array::with_capacity(rows.length())
+  for row in rows {
+    let v = Some(row)
+    let time = bfield(v, "time")
+    let f = bfield(v, "file")
+    let file = if f is Some(base_codec::Json::Obj(_)) {
+      Some(TypedThingFile::{
+        name: btext(f, "name"), path: btext(f, "path"), size: bnumber(f, "size"), width: bnumber(f, "width"),
+        height: bnumber(f, "height"), thumbhash: btext(f, "thumbhash"), owner: btext(f, "owner"), upload: btext(f, "upload"),
+        duration: bnumber(f, "duration"), frames: bnumber(f, "frames").to_int(), held: bflag(f, "held"),
+      })
+    } else { None }
+    out.push(TypedChatThing::{
+      key: btext(v, "key"), seq: bnumber(v, "seq"), by: btext(v, "by"), url: btext(v, "url"),
+      site: btext(v, "site"), title: btext(v, "title"), peek: btext(v, "peek"), repository: btext(v, "repository"),
+      number: bnumber(v, "number").to_int(), count: bnumber(v, "count").to_int(), state: btext(v, "state"), checks_failed: bnumber(bfield(v, "checks"), "failed").to_int(),
+      created_ago: btext(bfield(time, "createdAt"), "ago"), updated_ago: btext(bfield(time, "updatedAt"), "ago"), file,
+    })
+  }
+  out.take_imm()
+}
+
+pub fn typed_chat_things_from_base(j : base_codec::Json) -> TypedChatThingsView {
+  let v = Some(j)
+  let days : Array[TypedThingDay] = []
+  for d in bitems(v, "mediaDays") {
+    let groups : Array[TypedThingGroup] = []
+    for row in bitems(Some(d), "groups") {
+      let g = Some(row)
+      groups.push(TypedThingGroup::{ clock: btext(g, "clock"), by: btext(g, "by"), words: btext(g, "words"), items: bthings(g, "items") })
+    }
+    days.push(TypedThingDay::{ day: btext(Some(d), "day"), groups: groups.take_imm() })
+  }
+  TypedChatThingsView::{
+    media: bthings(v, "media"), files: bthings(v, "files"), links: bthings(v, "links"), pulls: bthings(v, "pulls"),
+    media_days: days.take_imm(), head: head_of_value(j, ["media", "files", "links", "pulls", "mediaDays"]),
+  }
+}
+
+pub fn typed_chat_things_same(a : TypedChatThingsView, b : TypedChatThingsView) -> Bool { a == b }

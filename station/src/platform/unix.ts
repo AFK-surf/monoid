@@ -10,6 +10,7 @@ import { randomUUID } from "node:crypto";
 import { promisify } from "node:util";
 import { wall } from "../ops/fibers.ts";
 import type { Env, Found, Host, HostSample, Platform, ProcessIdentity, ProcessInfo } from "./index.ts";
+import { unixPaths } from "./paths.ts";
 import { holder, installJobCli, jobCliFound, osCpuTicks } from "./processes.ts";
 import { cmdlineUsesProfile, elasticMemory, fieldOrNull, firstWord, idleOfIoreg, isDom0MemAnswer, isPageSize, isMonoidStationVm, parseF64, parseLsof, parseAuxvPageSize, parseMounts, parseProcStat, parsePs, parseTopMem, parseU64, pressureOfAvailable, pressureOfLevel, pressureOfMemoryPsi, pressureOfSwap, pressureOfSwaplessAnon, procIdentityOf, procStatTicks, swapoutsOf, swapUsedOf, trim, worsePressure } from "./text.ts";
 
@@ -113,17 +114,6 @@ export function isBackgroundWrapperExecFailure(
   return false;
 }
 
-/// files.rs `clean` on Unix: the path absolute (a leading `/`), `.` and `..` worked out lexically.
-function clean(path: string): string {
-  const out: string[] = [];
-  for (const part of path.split("/")) {
-    if (part === "" || part === ".") continue;
-    if (part === "..") out.pop();
-    else out.push(part);
-  }
-  return `/${out.join("/")}`;
-}
-
 /// When `pid` started (ms): from its elapsed time as ps says it ([[dd-]hh:]mm:ss). Not waited on: under memory pressure
 /// a process takes seconds to start, and every device and agent waited on each one the main thread started.
 async function startTimeOf(pid: number): Promise<number | null> {
@@ -174,20 +164,23 @@ async function processIdentitySoon(pid: number): Promise<ProcessIdentity | null>
 }
 
 /// macOS's memory (host.memory) from what sysctl and vm_stat said; `swap` asked only when the rest is known.
-function macMemoryOf(totalText: string | null, vm: string | null, swap: () => string | null): HostSample["memory"] {
+export function macMemoryOf(totalText: string | null, vm: string | null, swap: () => string | null): HostSample["memory"] {
   const total = parseU64(totalText ?? "") ?? 0;
   if (vm !== null) {
     const after = vm.split("page size of ")[1];
     const page = after !== undefined ? parseU64(firstWord(after)) : null;
-    const anonymous = fieldOrNull(vm, "Anonymous pages");
+    // `vm_stat`'s "Pages free" already excludes "Pages speculative", while "File-backed pages"
+    // (`external_page_count`) includes speculative pages. Summing the disjoint reclaimable pools directly avoids
+    // double-counting Apple Silicon Metal/MLX wired shared buffers, which XNU counts in both "Anonymous pages"
+    // and "Pages wired down".
+    const free = fieldOrNull(vm, "Pages free");
+    const external = fieldOrNull(vm, "File-backed pages");
     const purgeable = fieldOrNull(vm, "Pages purgeable");
-    const wired = fieldOrNull(vm, "Pages wired down");
-    const compressed = fieldOrNull(vm, "Pages occupied by compressor");
-    if (total > 0 && page !== null && page > 0 && anonymous !== null && purgeable !== null && wired !== null && compressed !== null) {
-      const used = Math.max(anonymous - purgeable + wired + compressed, 0) * page;
+    if (total > 0 && page !== null && page > 0 && free !== null && external !== null && purgeable !== null) {
+      const avail = Math.min((free + external + purgeable) * page, total);
       const usedText = swap()?.split("used = ")[1]?.split("M")[0];
       const swapMb = usedText === undefined ? null : parseF64(usedText);
-      return { totalBytes: total, usedBytes: Math.min(used, total), swapUsedBytes: swapMb === null ? null : Math.round(swapMb * 1024 * 1024) };
+      return { totalBytes: total, usedBytes: total - avail, swapUsedBytes: swapMb === null ? null : Math.round(swapMb * 1024 * 1024) };
     }
   }
   return { totalBytes: total, usedBytes: 0, swapUsedBytes: null, known: false };
@@ -674,7 +667,7 @@ export const unix: Platform = {
     });
     return new Promise((resolve, reject) => {
       server.once("error", reject);
-      server.listen(path, () => {
+      server.listen(path, () => { // local-listen: a Unix socket at the path the caller gives
         server.off("error", reject);
         resolve({
           close() {
@@ -775,23 +768,7 @@ export const unix: Platform = {
     return rss;
   },
 
-  paths: {
-    separator: "/",
-    sep: "/",
-    clean,
-    key: (path) => path,
-    within: (path, dir) => dir === "/" || path === dir || path.startsWith(`${dir}/`),
-    isRootName: () => false,
-    rooted: (path) => path.startsWith("/"),
-    join: (base, given) => (given.startsWith("/") || base === "" ? given : base.endsWith("/") ? base + given : `${base}/${given}`),
-    relativeIn(root, path) {
-      // Path::strip_prefix: whole components of the root.
-      if (path === root) return "";
-      const prefix = root.endsWith("/") ? root : `${root}/`;
-      return path.startsWith(prefix) ? path.slice(prefix.length) : null;
-    },
-    isDrivePath: () => false,
-  },
+  paths: unixPaths,
 
   async disks(home) {
     const found: { name: string; path: string }[] = [];
@@ -857,6 +834,12 @@ export const unix: Platform = {
     return `linux_${arch}`;
   },
   agyStaging: (env, url) => (env.HOME ? join(env.HOME, ".cache", "antigravity", "staging", url.includes(".tar.gz") ? "agy.tar.gz" : "agy") : null),
+  muslSoon: async () => {
+    if (process.platform !== "linux") return false;
+    const there = (f: string) => access(f).then(() => true, () => false);
+    return (await there("/lib/libc.musl-x86_64.so.1")) || (await there("/lib/libc.musl-aarch64.so.1"));
+  },
+  claudeDownload: (env, version, build) => (env.HOME ? join(env.HOME, ".claude", "downloads", `claude-${version}-${build}`) : null),
   /// In the background of a shell that ends at once: the installer is nobody's child here, and outlives both a handover
   /// (this process is let go) and a restart (the service's processes are stopped).
   installerExt: "sh",
@@ -973,10 +956,12 @@ export const unix: Platform = {
         readFile("/proc/meminfo", "utf8"),
         readFile("/proc/pressure/memory", "utf8").catch(() => null),
       ]);
-      // Every field in kB, as /proc/meminfo writes them: compared as they are.
-      const available = fieldOrNull(info, "MemAvailable");
-      const total = fieldOrNull(info, "MemTotal");
-      const swapless = pressureOfSwaplessAnon(fieldOrNull(info, "AnonPages"), fieldOrNull(info, "Shmem"), fieldOrNull(info, "SwapTotal"), total);
+      // `/proc/meminfo` fields are in KiB; convert available/total to bytes for `pressureOfAvailable`'s byte caps.
+      const availableKib = fieldOrNull(info, "MemAvailable");
+      const totalKib = fieldOrNull(info, "MemTotal");
+      const available = availableKib === null ? null : availableKib * 1024;
+      const total = totalKib === null ? null : totalKib * 1024;
+      const swapless = pressureOfSwaplessAnon(fieldOrNull(info, "AnonPages"), fieldOrNull(info, "Shmem"), fieldOrNull(info, "SwapTotal"), totalKib);
       return worsePressure(worsePressure(pressureOfAvailable(available, total), pressureOfMemoryPsi(psi, available, total)), swapless);
     } catch {
       return null;
@@ -1070,4 +1055,5 @@ export const unix: Platform = {
   hasSpotlight: MACOS,
   hasUnixSockets: true,
   desktopScreen: MACOS ? "helper" : process.platform === "linux" ? "x11" : null,
+  readFileCommand: (path) => ({ command: "cat", args: [path] }),
 };

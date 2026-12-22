@@ -1,0 +1,131 @@
+// The target as the outbox knew it, even if its change has been rolled back by the time
+// the frame is taken. Never derive an upload's thread from "outbox" or a call's params.
+import "protocol"
+import "sql"
+import "store"
+
+struct OverlayTarget {
+  event : CoreEvent
+  thread : Int
+}
+
+// Identity survives partial takes and filtering revoked events. Bound the hints even
+// when a driver clears or takes the outbox directly. A miss only broadens a refresh.
+fn LocalOutbox::tell_target(self : LocalOutbox, event : CoreEvent, thread : Option[Int]) -> Unit {
+  let targets = self.overlay_targets
+  if self.outbox.waiting() == 0 { targets.clear() }
+  if thread is Some(th) && th > 0 && targets.length() < 64 {
+    targets.push(OverlayTarget::{ event, thread: th })
+  }
+  self.outbox.tell(event)
+}
+
+fn ChangingOverlay::change_thread(self : ChangingOverlay) -> Option[Int] {
+  if self.restore_guard || self.chat_id == "" || self.chat_id.starts_with("new:") { return None }
+  if self.http_path.starts_with("/threads/") && self.resolved_thread is Some(th) {
+    if !self.http_path.starts_with("/threads/" + th.to_string() + "/") { return None }
+    if self.chat_id.starts_with("thread:") && self.chat_id != "thread:" + th.to_string() { return None }
+  } else if self.chat_id.starts_with("thread:") || !self.http_path.starts_with("/sessions/") || parse_session_from_path_or_id(self.http_path, "") != Some(self.chat_id) {
+    return None
+  }
+  self.resolved_thread
+}
+
+fn LocalOutbox::tell_change(self : LocalOutbox, change : ChangingOverlay) -> Unit {
+  self.tell_target(CoreEvent::OverlayApplied(change.station, change.chat_id, change.op_kind), change.change_thread())
+}
+
+fn LocalOutbox::take_overlay_thread(self : LocalOutbox, event : CoreEvent) -> Option[Int] {
+  for i in 0..<self.overlay_targets.length() {
+    let target = self.overlay_targets[i]
+    if physical_equal(target.event, event) {
+      let last = self.overlay_targets.length() - 1
+      if i < last { self.overlay_targets[i] = self.overlay_targets[last] }
+      let _ = self.overlay_targets.pop()
+      return Some(target.thread)
+    }
+  }
+  None
+}
+
+fn ClientCore::overlay_stable(self : ClientCore, st : String) -> Bool {
+  let frame = self.frame_touched
+  let ws = self.membership.station_workspace(st)
+  ws != "" && st.starts_with(ws + "/") && st.length() > ws.length() + 1 && self.can_read_station(st) &&
+  !self.membership.has_pending_auth_confirm(ws) && (frame.overlay_moved < 0L ||
+    (frame.overlay_moved == self.db.table_generation("moved") && frame.overlay_auth == self.auth.aggregate_auth_gen()))
+}
+
+fn ClientCore::overlay_station(self : ClientCore, t : ChatTally, st : String) -> Unit {
+  t.chat = true
+  if !self.overlay_stable(st) || (t.overlay_station is Some(other) && other != st) {
+    t.chat_all = true
+  }
+  t.overlay_station = Some(st)
+}
+
+// Include both the station named on the page and where it was last read. All unresolved
+// readers pass through ChatRefresh::Chat's normal non-row path.
+fn ClientCore::include_overlay_station(self : ClientCore, t : ChatTally, subs : Array[(Int64, protocol::Topic)]) -> Unit {
+  let at = match t.overlay_station { Some(st) => st; None => return }
+  if t.chat_all || t.threads.length() > 0 || t.scopes.length() > 0 {
+    t.chat_all = true
+    return
+  }
+  t.non_row_touch = true
+  for sub in subs {
+    if self.chat_sub_resolved_target(sub.0) is Some((dest, Some(th))) {
+      let raw = topic_text(sub.1, "station")
+      if !raw.contains("/") || raw == at || dest == at || !dest.contains("/") {
+        t.threads.set(chat_thread_key(dest, th), true)
+      }
+    }
+  }
+}
+
+fn ClientCore::overlay_chat(self : ClientCore, t : ChatTally, hint : Option[Int], at : String, target : String, kind : String) -> Unit {
+  t.chat = true
+  if kind == "pending_queue" || (kind == "upload" && hint.is_none()) {
+    self.overlay_station(t, at)
+    return
+  }
+  if !self.overlay_stable(at) || hint.is_none() ||
+  !(kind == "session.delete" || kind == "upload" || kind == "rename" || kind == "pin" || kind == "archive" ||
+    kind == "chat.rename" || kind == "chat.pin" || kind == "chat.archive" || kind == "chat.unarchive" ||
+    kind == "chat.hide" || kind == "chat.mute" || kind == "chat.keep" || kind == "decision.dismiss" || kind == "decision.close") {
+    t.chat_all = true
+    return
+  }
+  let th = hint.unwrap_or(0)
+  let ws = self.membership.station_workspace(at)
+  // A session selector can have moved independently of a thread. Any failed lookup
+  // leaves the existing full pass in place, including for an archived row.
+  let miss : Array[Bool] = []
+  let moved = if kind == "upload" || target.starts_with("thread:") {
+    store::resolve_chat_now_by_thread(self.db, at, th, out_first_miss=Some(miss))
+  } else {
+    if self.lookup_thread_for_session(at, target) != Some(th) { t.chat_all = true; return }
+    match store::resolve_chat_now(self.db, at, target, out_first_miss=Some(miss)) {
+      sql::SqlResult::Ok(None) if miss.length() > 0 => {
+        miss.clear()
+        store::resolve_chat_now_by_thread(self.db, at, th, out_first_miss=Some(miss))
+      }
+      other => other
+    }
+  }
+  match moved {
+    sql::SqlResult::Ok(Some(loc)) => {
+      if loc.thread is Some(dest) && dest > 0 && self.membership.station_workspace(loc.station) == ws && self.can_read_station(loc.station) {
+        t.threads.set(chat_thread_key(loc.station, dest), true)
+      } else { t.chat_all = true }
+    }
+    sql::SqlResult::Err(_) => t.chat_all = true
+    sql::SqlResult::Ok(None) if miss.length() == 0 => t.chat_all = true
+    sql::SqlResult::Ok(None) => if kind != "upload" && !self.frame_touched.archive_changed && self.pending_dirty_rows.length() == 0 &&
+    self.pending_dirty_stations.length() == 0 && !self.rows_memo.lists_have_openers() {
+      t.overlay_workspace = Some(ws)
+    }
+  }
+  t.non_row_touch = true
+  t.threads.set(chat_thread_key(at, th), true)
+}

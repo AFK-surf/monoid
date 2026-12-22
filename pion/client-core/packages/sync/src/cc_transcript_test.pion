@@ -11,6 +11,18 @@ import "protocol"
 import "sql"
 import "store"
 
+/// Resolve all windows synchronously for the cache assertions below.
+fn ClientCore::transcript_unbroken_low(self : ClientCore, st : String, key : String) -> Int {
+  while true {
+    match self.transcript_unbroken_low_step(st, key) {
+      TranscriptUnbrokenStep::Done(low) => return low
+      TranscriptUnbrokenStep::Error => panic("transcript probe failed")
+      TranscriptUnbrokenStep::Yield => ()
+    }
+  }
+  0
+}
+
 // ── what the stand-in database keeps of them ──
 
 fn tr_rows_of(db : SimAccountDb, st : String, key : String) -> Array[(Int, String)] {
@@ -36,35 +48,70 @@ fn tr_rows_of(db : SimAccountDb, st : String, key : String) -> Array[(Int, Strin
 
 /// What the stand-in database answers of `store`'s `transcript.pion` (a transcript by number, a session's detail and
 /// its place among the listed); none for any other statement.
+/// A session's row as `put_summary_in_burst` reads it (`ord, summary, listed`, its key first where asked; no more, so
+/// never `exact`): listed and placed where the list holds it.
+fn tr_session_row(self : SimAccountDb, rk : String, summary : String, key : Option[String]) -> base_codec::Json {
+  let (ord, listed) = match self.tr_listed.get(rk) { Some(o) => (o, 1); None => (0, 0) }
+  let cols : Array[base_codec::Json] = []
+  match key {
+    Some(x) => cols.push(base_codec::json_str(x))
+    None => ()
+  }
+  cols.push(base_codec::json_int(ord))
+  cols.push(base_codec::json_str(summary))
+  cols.push(base_codec::json_int(listed))
+  base_codec::json_arr(cols)
+}
+
 fn SimAccountDb::tr_answer(self : SimAccountDb, op : String, stmt : String, p : Array[base_codec::Json]) -> Option[shell::AskResult] {
+  let queries = sim_tr_answer_queries()
+  let stmt_id = queries.index.get(stmt).unwrap_or(-1)
   let rows : Array[base_codec::Json] = []
   let mut changed = 0
   let k = p_str(p, 0) + ":" + p_str(p, 1)
-  if stmt == "SELECT i FROM transcript WHERE station = ? AND session = ? ORDER BY i" {
+  if stmt_id == queries.q_select_1_from_transcript_where_station_and_session {
+    for r in tr_rows_of(self, p_str(p, 0), p_str(p, 1)) {
+      if r.0 >= p_int(p, 2) {
+        rows.push(base_codec::json_arr([base_codec::json_int(1)]))
+        break
+      }
+    }
+  } else if stmt_id == queries.q_select_i_from_transcript_where_station_and_session {
     for r in tr_rows_of(self, p_str(p, 0), p_str(p, 1)) {
       rows.push(base_codec::json_arr([base_codec::json_int(r.0)]))
     }
-  } else if stmt == "SELECT i FROM transcript WHERE station = ? AND session = ? AND i >= ? AND i <= ? ORDER BY i" {
+  } else if stmt_id == queries.q_select_i_from_transcript_where_station_and_session_2 {
     for r in tr_rows_of(self, p_str(p, 0), p_str(p, 1)) {
       if r.0 >= p_int(p, 2) && r.0 <= p_int(p, 3) {
         rows.push(base_codec::json_arr([base_codec::json_int(r.0)]))
       }
     }
-  } else if stmt == "SELECT (SELECT i FROM transcript WHERE station = ?1 AND session = ?2 ORDER BY i LIMIT 1), (SELECT i FROM transcript WHERE station = ?1 AND session = ?2 ORDER BY i DESC LIMIT 1)" {
+  } else if stmt_id == queries.q_select_i_from_transcript_where_station_and_session_3 {
+    let held = tr_rows_of(self, p_str(p, 0), p_str(p, 1))
+    let lo = p_int(p, 2)
+    let hi = p_int(p, 3)
+    let mut i = held.length() - 1
+    while i >= 0 {
+      if held[i].0 >= lo && held[i].0 <= hi {
+        rows.push(base_codec::json_arr([base_codec::json_int(held[i].0)]))
+      }
+      i -= 1
+    }
+  } else if stmt_id == queries.q_select_select_i_from_transcript_where_station_1 {
     let held = tr_rows_of(self, p_str(p, 0), p_str(p, 1))
     if held.length() == 0 {
       rows.push(base_codec::json_arr([base_codec::Json::Null, base_codec::Json::Null]))
     } else {
       rows.push(base_codec::json_arr([base_codec::json_int(held[0].0), base_codec::json_int(held[held.length() - 1].0)]))
     }
-  } else if stmt == "SELECT min(i), max(i), count(*) FROM transcript WHERE station = ? AND session = ?" {
+  } else if stmt_id == queries.q_select_min_i_max_i_count_from_transcript {
     let held = tr_rows_of(self, p_str(p, 0), p_str(p, 1))
     if held.length() == 0 {
       rows.push(base_codec::json_arr([base_codec::Json::Null, base_codec::Json::Null, base_codec::json_int(0)]))
     } else {
       rows.push(base_codec::json_arr([base_codec::json_int(held[0].0), base_codec::json_int(held[held.length() - 1].0), base_codec::json_int(held.length())]))
     }
-  } else if stmt == "SELECT count(*) FROM transcript WHERE station = ? AND session = ? AND i >= ? AND i <= ?" {
+  } else if stmt_id == queries.q_select_count_from_transcript_where_station_and_session {
     let mut n = 0
     for r in tr_rows_of(self, p_str(p, 0), p_str(p, 1)) {
       if r.0 >= p_int(p, 2) && r.0 <= p_int(p, 3) {
@@ -72,26 +119,31 @@ fn SimAccountDb::tr_answer(self : SimAccountDb, op : String, stmt : String, p : 
       }
     }
     rows.push(base_codec::json_arr([base_codec::json_int(n)]))
-  } else if stmt == "SELECT i, json FROM transcript WHERE station = ? AND session = ? AND i >= ? AND i <= ? ORDER BY i" {
+  } else if stmt_id == queries.q_select_i_json_from_transcript_where_station_and {
     for r in tr_rows_of(self, p_str(p, 0), p_str(p, 1)) {
       if r.0 >= p_int(p, 2) && r.0 <= p_int(p, 3) {
         rows.push(base_codec::json_arr([base_codec::json_int(r.0), base_codec::json_str(r.1)]))
       }
     }
-  } else if stmt == "INSERT OR REPLACE INTO transcript (station, session, i, json) VALUES (?, ?, ?, ?)" {
-    let kept : Array[(String, String, Int, String)] = []
-    for r in self.transcripts {
-      if !(r.0 == p_str(p, 0) && r.1 == p_str(p, 1) && r.2 == p_int(p, 2)) {
-        kept.push(r)
+  } else if stmt.starts_with("INSERT OR REPLACE INTO transcript (station, session, i, json) VALUES ") {
+    // One row or many (`transcript_put` writes up to 64 a statement), four parameters a row, left to right.
+    let mut at = 0
+    while at + 3 < p.length() {
+      let kept : Array[(String, String, Int, String)] = []
+      for r in self.transcripts {
+        if !(r.0 == p_str(p, at) && r.1 == p_str(p, at + 1) && r.2 == p_int(p, at + 2)) {
+          kept.push(r)
+        }
       }
+      kept.push((p_str(p, at), p_str(p, at + 1), p_int(p, at + 2), p_str(p, at + 3)))
+      self.transcripts.clear()
+      for r in kept {
+        self.transcripts.push(r)
+      }
+      changed += 1
+      at += 4
     }
-    kept.push((p_str(p, 0), p_str(p, 1), p_int(p, 2), p_str(p, 3)))
-    self.transcripts.clear()
-    for r in kept {
-      self.transcripts.push(r)
-    }
-    changed = 1
-  } else if stmt == "DELETE FROM transcript WHERE station = ? AND session = ? AND i > ?" || stmt == "DELETE FROM transcript WHERE station = ? AND session = ?" {
+  } else if stmt_id == queries.q_delete_from_transcript_where_station_and_session_and || stmt_id == queries.q_delete_from_transcript_where_station_and_session {
     let cut = stmt.ends_with("i > ?")
     let kept : Array[(String, String, Int, String)] = []
     for r in self.transcripts {
@@ -105,19 +157,38 @@ fn SimAccountDb::tr_answer(self : SimAccountDb, op : String, stmt : String, p : 
     for r in kept {
       self.transcripts.push(r)
     }
-  } else if stmt == "SELECT summary FROM session WHERE station = ? AND key = ?" ||
-  stmt == "SELECT summary FROM session WHERE station = ? AND key = ? AND listed = 1" {
+  } else if stmt_id == queries.q_hot_session_one {
+    match self.sessions.get(k) {
+      Some(s) => rows.push(tr_session_row(self, k, s, None))
+      None => ()
+    }
+  } else if stmt_id == queries.q_hot_session_many {
+    let keys = match base_codec::json_parse(p_str(p, 1)) {
+      base_codec::JsonParseResult::Ok(base_codec::Json::Arr(xs)) => xs
+      _ => []
+    }
+    for kj in keys {
+      let key = match kj { base_codec::Json::Str(x) => x; _ => continue }
+      let rk = p_str(p, 0) + ":" + key
+      match self.sessions.get(rk) {
+        Some(s) => rows.push(tr_session_row(self, rk, s, Some(key)))
+        None => ()
+      }
+    }
+  } else if stmt_id == queries.q_select_summary_from_session_where_station_and_key ||
+  stmt_id == queries.q_select_summary_from_session_where_station_and_key_2 {
     let listed_only = stmt.ends_with("listed = 1")
     match self.sessions.get(k) {
       Some(s) => if !listed_only || self.tr_listed.get(k).is_some() { rows.push(base_codec::json_arr([base_codec::json_str(s)])) }
       None => ()
     }
-  } else if stmt == "SELECT summary FROM session WHERE station = ? AND listed = 1 ORDER BY ord" {
-    let found : Array[(Int, String)] = []
+  } else if stmt_id == queries.q_select_summary_from_session_where_station_and_listed || stmt_id == queries.q_sql_sessions_listed_owners {
+    let prefix = p_str(p, 0) + ":"
+    let found : Array[(Int, String, String)] = []
     for key in self.tr_listed.keys() {
-      if key.starts_with(p_str(p, 0) + ":") {
+      if key.starts_with(prefix) {
         match (self.tr_listed.get(key), self.sessions.get(key)) {
-          (Some(o), Some(s)) => found.push((o, s))
+          (Some(o), Some(s)) => found.push((o, key.slice(prefix.length(), key.length()), s))
           _ => ()
         }
       }
@@ -133,37 +204,99 @@ fn SimAccountDb::tr_answer(self : SimAccountDb, op : String, stmt : String, p : 
       found[j] = x
     }
     for f in found {
-      rows.push(base_codec::json_arr([base_codec::json_str(f.1)]))
+      if stmt_id == queries.q_sql_sessions_listed_owners {
+        if base_codec::json_parse(f.2) is base_codec::JsonParseResult::Ok(summary) {
+          let fields : Array[base_codec::Json] = [base_codec::json_str(f.1)]
+          for field in ["key", "workspace"] {
+            fields.push(match base_codec::json_get(summary, field) {
+              Some(v) => base_codec::json_str(base_codec::json_stringify(v))
+              None => base_codec::json_null()
+            })
+          }
+          rows.push(base_codec::json_arr(fields))
+        }
+        continue
+      }
+      rows.push(base_codec::json_arr([base_codec::json_str(f.2)]))
     }
-  } else if stmt == "SELECT 1 FROM session WHERE station = ? AND key = ?" {
+  } else if stmt_id == queries.q_select_1_from_session_where_station_and_key {
     if self.sessions.get(k).is_some() || self.tr_details.get(k).is_some() {
       rows.push(base_codec::json_arr([base_codec::json_int(1)]))
     }
-  } else if stmt == "SELECT detail FROM session WHERE station = ? AND key = ?" {
+  } else if stmt_id == queries.q_select_detail_from_session_where_station_and_key {
     match self.tr_details.get(k) {
       Some(d) => rows.push(base_codec::json_arr([base_codec::json_str(d)]))
       None => if self.sessions.get(k).is_some() { rows.push(base_codec::json_arr([base_codec::Json::Null])) }
     }
-  } else if stmt == "INSERT INTO session (station, key, listed, ord, detail) VALUES (?, ?, 0, 0, ?)" {
+  } else if stmt_id == queries.q_insert_into_session_station_key_listed_ord_detail {
     self.tr_details.set(k, p_str(p, 2))
     changed = 1
-  } else if stmt == "UPDATE session SET detail = ? WHERE station = ? AND key = ?" {
+  } else if stmt_id == queries.q_update_session_set_detail_where_station_and_key {
     self.tr_details.set(p_str(p, 1) + ":" + p_str(p, 2), p_str(p, 0))
     changed = 1
   } else if stmt.starts_with("INSERT INTO session (station, key, listed, ord, last_active, process, connect, archived_at, turns, summary) VALUES (?, ?, 1, ?,") {
-    self.sessions.set(k, p_str(p, 8))
-    self.tr_listed.set(k, p_int(p, 2))
-    changed = 1
-  } else if stmt == "SELECT key FROM session WHERE station = ? AND listed = 1" {
+    // (`SESSION_UPSERT_BATCH` rows a statement, 9 parameters each)
+    let mut at = 0
+    while at + 9 <= p.length() {
+      let rk = p_str(p, at) + ":" + p_str(p, at + 1)
+      self.sessions.set(rk, p_str(p, at + 8))
+      self.tr_listed.set(rk, p_int(p, at + 2))
+      changed += 1
+      at += 9
+    }
+  } else if stmt_id == queries.q_select_key_ord_last_active_process_connect_archived {
+    let prefix = p_str(p, 0) + ":"
+    for key in self.tr_listed.keys() {
+      if !key.starts_with(prefix) { continue }
+      let summary = self.sessions.get(key).unwrap_or("{}")
+      let sj = match base_codec::json_parse(summary) {
+        base_codec::JsonParseResult::Ok(v) => v
+        _ => base_codec::Json::Null
+      }
+      let num = fn(f : String) -> base_codec::Json {
+        match base_codec::json_get(sj, f) { Some(base_codec::Json::Num(n, r)) => base_codec::Json::Num(n, r); _ => base_codec::Json::Null }
+      }
+      let text = fn(f : String) -> base_codec::Json {
+        match base_codec::json_get(sj, f) { Some(base_codec::Json::Str(v)) => base_codec::json_str(v); _ => base_codec::Json::Null }
+      }
+      let kind = fn(f : String) -> base_codec::Json {
+        base_codec::json_str(match num(f) { base_codec::Json::Null => "null"; _ => "integer" })
+      }
+      rows.push(base_codec::json_arr([
+        base_codec::json_str(key.slice(prefix.length(), key.length())), base_codec::json_int(self.tr_listed.get(key).unwrap_or(0)),
+        num("lastActiveAt"), text("process"), text("connect"), num("archivedAt"), num("turns"), base_codec::json_str(summary),
+        kind("lastActiveAt"), kind("archivedAt"), kind("turns"),
+      ]))
+    }
+  } else if stmt.starts_with("UPDATE session SET listed = 0 WHERE station = ? AND key IN (") {
+    for i in 1..<p.length() {
+      self.tr_listed.remove(p_str(p, 0) + ":" + p_str(p, i))
+      changed += 1
+    }
+  } else if stmt_id == queries.q_select_key_from_session_where_station_and_listed {
     for key in self.tr_listed.keys() {
       if key.starts_with(p_str(p, 0) + ":") {
         rows.push(base_codec::json_arr([base_codec::json_str(key.slice(p_str(p, 0).length() + 1, key.length()))]))
       }
     }
-  } else if stmt == "UPDATE session SET listed = 0 WHERE station = ? AND key = ?" {
+  } else if stmt_id == queries.q_insert_or_ignore_into_list_station_list_values {
+    self.lists.set(p_str(p, 0) + ":sessions", true)
+    changed = 1
+  } else if stmt_id == queries.q_select_1_from_list_where_station_and_list {
+    if self.lists.get(p_str(p, 0) + ":sessions").is_some() {
+      rows.push(base_codec::json_arr([base_codec::json_int(1)]))
+    }
+  } else if stmt_id == queries.q_select_1_from_session_where_station_and_listed {
+    for key in self.tr_listed.keys() {
+      if key.starts_with(p_str(p, 0) + ":") {
+        rows.push(base_codec::json_arr([base_codec::json_int(1)]))
+        break
+      }
+    }
+  } else if stmt_id == queries.q_update_session_set_listed_0_where_station_and {
     self.tr_listed.remove(k)
     changed = 1
-  } else if stmt.starts_with("SELECT t.json, t.last, t.read, t.unread FROM json_each(?) AS k CROSS JOIN thread AS t") {
+  } else if stmt.starts_with("SELECT t.json, t.last, t.read, t.unread, t.id FROM json_each(?) AS k CROSS JOIN thread AS t") {
     let st = p_str(p, 1)
     match base_codec::json_parse(p_str(p, 0)) {
       base_codec::JsonParseResult::Ok(base_codec::Json::Arr(xs)) => {
@@ -174,7 +307,7 @@ fn SimAccountDb::tr_answer(self : SimAccountDb, op : String, stmt : String, p : 
               match self.threads.get(st + ":" + tid.to_string()) {
                 Some(tj) => {
                   let marks = self.thread_marks.get(st + ":" + tid.to_string()).unwrap_or([base_codec::Json::Null, base_codec::Json::Null, base_codec::Json::Null])
-                  rows.push(base_codec::json_arr([base_codec::json_str(tj), marks[0], marks[1], marks[2]]))
+                  rows.push(base_codec::json_arr([base_codec::json_str(tj), marks[0], marks[1], marks[2], base_codec::json_int(tid)]))
                 }
                 None => ()
               }
@@ -398,6 +531,7 @@ test "transcript: a chat reading what its agent said in Slack brings a page as a
   let _ = rt.run_ready()
   // (a chat shown whose agent was in Slack: an agent at work for weeks, 277,000 items in its transcript)
   core.chat_reads_now(tr_st() + "\u{1}42\u{1}", [(tr_st(), "k1")])
+  rt.advance(0)
   let _ = rt.run_ready()
   tr_must(station.count(TR_LATEST) == 1, "its latest page asked: " + tr_asked(station))
   station.answer(TR_LATEST, 200, tr_page(276800, 200, 277000))
@@ -443,6 +577,7 @@ test "transcript: a chat reading what its agent said in Slack, opened again afte
   }
   core.transcript_put_db(tr_st(), "k1", old, None)
   core.chat_reads_now(tr_st() + "\u{1}42\u{1}", [(tr_st(), "k1")])
+  rt.advance(0)
   let _ = rt.run_ready()
   // what is held answered, the station saying how far it goes now
   // (what is held unbroken: the page before it, as the chat is first shown; its answer says how far it goes now)
@@ -486,6 +621,7 @@ test "transcript: a chat reading what its agent said in Slack reads a hole in it
   core.transcript_put_db(tr_st(), "k1", [item(276900)], None)
   core.transcript_raise(tr_st(), "k1", 276999)
   core.chat_reads_now(tr_st() + "\u{1}42\u{1}", [(tr_st(), "k1")])
+  rt.advance(0)
   let _ = rt.run_ready()
   let after = "/sessions/k1/timeline?after=276900&before=1000000000000000&limit=200&brief=1"
   tr_must(station.count(after) == 1, "what came after what is held in its latest page asked: " + tr_asked(station))
@@ -547,7 +683,7 @@ test "transcript: a stream's live events: steps, phase, rate and work said; a ti
   let (core, sim) = tr_core(rt, station)
   core.events.start(rt)
   let _ = rt.run_ready()
-  tr_must(station.streams.length() == 1 && station.streams[0] == "/events?running=1&views=1&rows=1&shared=1&overviewPatch=1&profilePatch=1&spare=1", "opened asking the live events of none: " + station.streams.join(","))
+  tr_must(station.streams.length() == 1 && station.streams[0] == "/events?running=1&overviewPatch=1&profilePatch=1&spare=1", "opened asking the live events of none: " + station.streams.join(","))
   let _ = tr_sub(core, 1, "live", "k1")
   let _ = rt.run_ready()
   tr_must(station.streams.length() >= 2 && station.streams[station.streams.length() - 1].contains("spare=1&open=k1"), "asked again for k1's: " + station.streams.join(","))
@@ -1053,77 +1189,75 @@ test "transcript span cache skips SQLite rescans across puts and backfills, isol
     }
     out
   }
-  // 1) Cold miss caches None; subsequent puts (latest page, backward Before pages, hole, overwrite, hole fill) keep span_reads == 1
+  // 1) Cold miss caches Empty with 0 span_reads; subsequent puts maintain unbroken_low incrementally with 0 span_reads
   tr_must(core.transcript_unbroken_low(st, "k1") == 0, "empty transcript unbroken low is 0")
-  tr_must(core.transcripts.span_reads == 1, "cold miss performs 1 SQLite span read")
+  tr_must(core.transcripts.span_reads == 0, "transcript_unbroken_low never calls transcript_span_cached")
+  tr_must(core.transcripts.unbroken_probe_reads == 0, "empty transcript needs 0 probe windows")
   tr_must(core.transcript_unbroken_low(st, "k1") == 0, "repeated empty read hits cache")
-  tr_must(core.transcripts.span_reads == 1, "repeated empty read does 0 SQLite span reads")
 
   core.transcript_put_db(st, "k1", page(400, 200), None)
   tr_must(core.transcript_unbroken_low(st, "k1") == 400, "after latest page 400..599 unbroken low is 400")
-  tr_must(core.transcripts.span_reads == 1, "putting latest page keeps span cached")
+  tr_must(core.transcripts.unbroken_probe_reads == 0, "putting latest page updates unbroken_low in O(1)")
 
   // Backward Before page 200..399
   core.transcript_put_db(st, "k1", page(200, 200), None)
   tr_must(core.transcript_unbroken_low(st, "k1") == 200, "after Before page 200..399 unbroken low is 200")
-  tr_must(core.transcripts.span_reads == 1, "Before backfill keeps span cached")
+  tr_must(core.transcripts.unbroken_probe_reads == 0, "Before backfill updates unbroken_low in O(1)")
 
   // Disjoint earlier page 0..99 leaves hole 100..199
   core.transcript_put_db(st, "k1", page(0, 100), None)
   tr_must(core.transcript_unbroken_low(st, "k1") == 200, "hole at 100..199 keeps unbroken low at 200")
-  tr_must(core.transcripts.span_reads == 1, "disjoint page keeps span cached")
+  tr_must(core.transcripts.unbroken_probe_reads == 0, "disjoint page keeps unbroken_low cached")
 
-  // Overwriting existing index (identical and modified) does not inflate count or trigger SQLite span read
+  // Overwriting existing index (identical and modified) does not invalidate unbroken_low cache
   core.transcript_put_db(st, "k1", [(599, item("m599")), (598, item("m598-edited"))], None)
   tr_must(core.transcript_unbroken_low(st, "k1") == 200, "overwrite keeps unbroken low at 200")
-  tr_must(core.transcripts.span_reads == 1, "overwrite keeps span cached")
+  tr_must(core.transcripts.unbroken_probe_reads == 0, "overwrite keeps unbroken_low cached")
 
-  // Filling the hole 100..199 restores unbroken span 0..599 (count == 600)
+  // Filling the hole 100..199 bridges into 0..99 and probes 1 window (0..99) to resolve unbroken low to 0
   core.transcript_put_db(st, "k1", page(100, 100), None)
   tr_must(core.transcript_unbroken_low(st, "k1") == 0, "filling hole restores unbroken low to 0")
-  tr_must(core.transcripts.span_reads == 1, "filling hole keeps span cached")
-  tr_must(core.transcript_span_cached(st, "k1") == store::transcript_span(core.db, st, "k1"), "cached span matches SQLite exactly")
+  tr_must(core.transcripts.unbroken_probe_reads == 1, "bridging hole probes 1 bounded window")
+  tr_must(core.transcripts.span_reads == 0, "still 0 transcript_span_cached reads")
 
-  // 2) Writing another session k2 must not invalidate k1's cached span
+  // 2) Writing another session k2 must not invalidate k1's cached unbroken_low
   core.transcript_put_db(st, "k2", page(10, 5), None)
   tr_must(core.transcript_unbroken_low(st, "k1") == 0, "k1 stays valid after k2 write")
-  tr_must(core.transcripts.span_reads == 1, "writing k2 does not invalidate k1 span cache")
+  tr_must(core.transcripts.unbroken_probe_reads == 1, "writing k2 does not invalidate k1 unbroken cache")
   tr_must(core.transcript_unbroken_low(st, "k2") == 10, "k2 cold read returns 10")
-  tr_must(core.transcripts.span_reads == 2, "k2 cold read increments span_reads to 2")
+  tr_must(core.transcripts.unbroken_probe_reads == 2, "k2 cold read probes 1 window")
 
   // 3) cut_after invalidates k1 and recomputes from SQLite, without invalidating k2
   core.transcript_put_db(st, "k1", [], Some(299))
   tr_must(core.transcript_unbroken_low(st, "k2") == 10, "k2 stays cached after k1 cut_after")
-  tr_must(core.transcripts.span_reads == 2, "k1 cut_after does not invalidate k2")
+  tr_must(core.transcripts.unbroken_probe_reads == 2, "k1 cut_after does not invalidate k2")
   tr_must(core.transcript_unbroken_low(st, "k1") == 0, "k1 recomputed after cut_after")
-  tr_must(core.transcripts.span_reads == 3, "cut_after triggers 1 SQLite span read for k1")
-  tr_must(core.transcript_span_cached(st, "k1") == Some((0, 299, 300)), "k1 span reflects cut_after=299")
+  tr_must(core.transcripts.unbroken_probe_reads == 3, "cut_after triggers 1 bounded probe window for k1")
 
-  // 4) transcript_forget_db invalidates k1
-  core.transcript_forget_db(st, "k1")
+  // 4) Skipping from zero invalidates k1
+  core.transcript_skip(st, "k1", 0, 0)
   tr_must(core.transcript_unbroken_low(st, "k1") == 0, "forgotten k1 has unbroken low 0")
-  tr_must(core.transcripts.span_reads == 4, "transcript_forget_db invalidates k1 span cache")
-  tr_must(core.transcript_span_cached(st, "k1").is_none(), "forgotten k1 span is None")
+  tr_must(core.transcripts.unbroken_probe_reads == 3, "forgotten k1 resolves empty via transcript_ends")
 
   // 5) Direct store::transcript_put bypassing ClientCore invalidates via transcript_table_gen
   let _ = store::transcript_put(core.db, st, "k1", [(5, item("direct-5")), (6, item("direct-6"))], None)
   tr_must(core.transcript_unbroken_low(st, "k1") == 5, "direct SQL write visible after transcript_table_gen bump")
-  tr_must(core.transcripts.span_reads == 5, "direct SQL write invalidates span cache")
+  tr_must(core.transcripts.unbroken_probe_reads == 4, "direct SQL write invalidates unbroken cache")
 
-  // 6) drop_stations drops only dropped stations' spans; clear drops all
+  // 6) drop_stations drops only dropped stations' entries; clear drops all
   let _ = store::transcript_put(core.db, st2, "other", [(3, item("o3"))], None)
   tr_must(core.transcript_unbroken_low(st2, "other") == 3, "st2 cold read returns 3")
-  tr_must(core.transcripts.span_reads == 6, "st2 cold read increments span_reads to 6")
+  tr_must(core.transcripts.unbroken_probe_reads == 5, "st2 cold read probes 1 window")
   core.transcripts.drop_stations([st])
   tr_must(core.transcript_unbroken_low(st2, "other") == 3, "st2 stays cached after dropping st")
-  tr_must(core.transcripts.span_reads == 6, "dropping st does not invalidate st2")
+  tr_must(core.transcripts.unbroken_probe_reads == 5, "dropping st does not invalidate st2")
   tr_must(core.transcript_unbroken_low(st, "k1") == 5, "st k1 recomputes after drop_stations")
-  tr_must(core.transcripts.span_reads == 7, "drop_stations invalidates st spans")
+  tr_must(core.transcripts.unbroken_probe_reads == 6, "drop_stations invalidates st entries")
 
   core.transcripts.clear()
-  tr_must(core.transcripts.spans.length() == 0, "clear empties span cache")
+  tr_must(core.transcripts.unbroken.length() == 0, "clear empties unbroken cache")
   tr_must(core.transcript_unbroken_low(st2, "other") == 3, "st2 recomputes after clear")
-  tr_must(core.transcripts.span_reads == 8, "clear invalidates all spans")
+  tr_must(core.transcripts.unbroken_probe_reads == 7, "clear invalidates all entries")
 
   // 7) Bounded LRU cap (SPAN_CACHE_LIMIT = 256): hot k1 survives while untouched k2 is evicted
   let _ = core.transcript_unbroken_low(st, "k2")
@@ -1132,8 +1266,85 @@ test "transcript span cache skips SQLite rescans across puts and backfills, isol
     let _ = core.transcript_unbroken_low(st, "k1")
     let _ = core.transcript_unbroken_low(st, "bg-" + i.to_string())
   }
-  tr_must(core.transcripts.spans.length() <= 256, "span cache stays bounded to 256, got " + core.transcripts.spans.length().to_string())
-  tr_must(core.transcripts.spans.get(tk(st, "k1")).is_some(), "hot k1 survives LRU eviction")
-  tr_must(core.transcripts.spans.get(tk(st, "k2")).is_none(), "untouched k2 is evicted past 256 limit")
+  tr_must(core.transcripts.unbroken.length() <= 256, "unbroken cache stays bounded to 256, got " + core.transcripts.unbroken.length().to_string())
+  tr_must(core.transcripts.unbroken.get(tk(st, "k1")).is_some(), "hot k1 survives LRU eviction")
+  tr_must(core.transcripts.unbroken.get(tk(st, "k2")).is_none(), "untouched k2 is evicted past 256 limit")
+  tr_must(core.transcripts.span_reads == 0, "zero transcript_span_cached reads across entire test")
   core.stop()
+}
+
+// Intern the exact statements once. Aliases share an ID so an earlier
+// prefix check or a state-dependent branch still takes precedence.
+struct SimTrAnswerQueries {
+  index : Map[String, Int]
+  q_select_1_from_transcript_where_station_and_session : Int
+  q_select_i_from_transcript_where_station_and_session : Int
+  q_select_i_from_transcript_where_station_and_session_2 : Int
+  q_select_i_from_transcript_where_station_and_session_3 : Int
+  q_select_select_i_from_transcript_where_station_1 : Int
+  q_select_min_i_max_i_count_from_transcript : Int
+  q_select_count_from_transcript_where_station_and_session : Int
+  q_select_i_json_from_transcript_where_station_and : Int
+  q_delete_from_transcript_where_station_and_session_and : Int
+  q_delete_from_transcript_where_station_and_session : Int
+  q_hot_session_one : Int
+  q_hot_session_many : Int
+  q_select_summary_from_session_where_station_and_key : Int
+  q_select_summary_from_session_where_station_and_key_2 : Int
+  q_select_summary_from_session_where_station_and_listed : Int
+  q_sql_sessions_listed_owners : Int
+  q_select_1_from_session_where_station_and_key : Int
+  q_select_detail_from_session_where_station_and_key : Int
+  q_insert_into_session_station_key_listed_ord_detail : Int
+  q_update_session_set_detail_where_station_and_key : Int
+  q_select_key_ord_last_active_process_connect_archived : Int
+  q_select_key_from_session_where_station_and_listed : Int
+  q_insert_or_ignore_into_list_station_list_values : Int
+  q_select_1_from_list_where_station_and_list : Int
+  q_select_1_from_session_where_station_and_listed : Int
+  q_update_session_set_listed_0_where_station_and : Int
+}
+
+let SIM_TR_ANSWER_QUERIES : Array[SimTrAnswerQueries] = []
+
+fn sim_tr_answer_queries() -> SimTrAnswerQueries {
+  if SIM_TR_ANSWER_QUERIES.length() == 0 {
+    let index : Map[String, Int] = Map::new()
+    let add = fn(text : String) -> Int {
+      if index.get(text) is Some(id) { return id }
+      let id = index.length()
+      index.set(text, id)
+      id
+    }
+    SIM_TR_ANSWER_QUERIES.push(SimTrAnswerQueries::{
+      index,
+      q_select_1_from_transcript_where_station_and_session: add("SELECT 1 FROM transcript WHERE station = ? AND session = ? AND i >= ? LIMIT 1"),
+      q_select_i_from_transcript_where_station_and_session: add("SELECT i FROM transcript WHERE station = ? AND session = ? ORDER BY i"),
+      q_select_i_from_transcript_where_station_and_session_2: add("SELECT i FROM transcript WHERE station = ? AND session = ? AND i >= ? AND i <= ? ORDER BY i"),
+      q_select_i_from_transcript_where_station_and_session_3: add("SELECT i FROM transcript WHERE station = ? AND session = ? AND i BETWEEN ? AND ? ORDER BY i DESC"),
+      q_select_select_i_from_transcript_where_station_1: add("SELECT (SELECT i FROM transcript WHERE station = ?1 AND session = ?2 ORDER BY i LIMIT 1), (SELECT i FROM transcript WHERE station = ?1 AND session = ?2 ORDER BY i DESC LIMIT 1)"),
+      q_select_min_i_max_i_count_from_transcript: add("SELECT min(i), max(i), count(*) FROM transcript WHERE station = ? AND session = ?"),
+      q_select_count_from_transcript_where_station_and_session: add("SELECT count(*) FROM transcript WHERE station = ? AND session = ? AND i >= ? AND i <= ?"),
+      q_select_i_json_from_transcript_where_station_and: add("SELECT i, json FROM transcript WHERE station = ? AND session = ? AND i >= ? AND i <= ? ORDER BY i"),
+      q_delete_from_transcript_where_station_and_session_and: add("DELETE FROM transcript WHERE station = ? AND session = ? AND i > ?"),
+      q_delete_from_transcript_where_station_and_session: add("DELETE FROM transcript WHERE station = ? AND session = ?"),
+      q_hot_session_one: add(HOT_SESSION_ONE),
+      q_hot_session_many: add(HOT_SESSION_MANY),
+      q_select_summary_from_session_where_station_and_key: add("SELECT summary FROM session WHERE station = ? AND key = ?"),
+      q_select_summary_from_session_where_station_and_key_2: add("SELECT summary FROM session WHERE station = ? AND key = ? AND listed = 1"),
+      q_select_summary_from_session_where_station_and_listed: add("SELECT summary FROM session WHERE station = ? AND listed = 1 ORDER BY ord"),
+      q_sql_sessions_listed_owners: add(store::sql_sessions_listed_owners()),
+      q_select_1_from_session_where_station_and_key: add("SELECT 1 FROM session WHERE station = ? AND key = ?"),
+      q_select_detail_from_session_where_station_and_key: add("SELECT detail FROM session WHERE station = ? AND key = ?"),
+      q_insert_into_session_station_key_listed_ord_detail: add("INSERT INTO session (station, key, listed, ord, detail) VALUES (?, ?, 0, 0, ?)"),
+      q_update_session_set_detail_where_station_and_key: add("UPDATE session SET detail = ? WHERE station = ? AND key = ?"),
+      q_select_key_ord_last_active_process_connect_archived: add("SELECT key, ord, last_active, process, connect, archived_at, turns, summary, typeof(last_active), typeof(archived_at), typeof(turns) FROM session WHERE station = ? AND listed = 1"),
+      q_select_key_from_session_where_station_and_listed: add("SELECT key FROM session WHERE station = ? AND listed = 1"),
+      q_insert_or_ignore_into_list_station_list_values: add("INSERT OR IGNORE INTO list(station, list) VALUES (?, 'sessions')"),
+      q_select_1_from_list_where_station_and_list: add("SELECT 1 FROM list WHERE station = ? AND list = 'sessions'"),
+      q_select_1_from_session_where_station_and_listed: add("SELECT 1 FROM session WHERE station = ? AND listed = 1 LIMIT 1"),
+      q_update_session_set_listed_0_where_station_and: add("UPDATE session SET listed = 0 WHERE station = ? AND key = ?"),
+    })
+  }
+  SIM_TR_ANSWER_QUERIES[0]
 }

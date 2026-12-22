@@ -1,0 +1,204 @@
+// `client.wake` at 33 stations (`dispatch.pion`, `wake.pion`, `drain.pion`): the message answers `{}` and says its
+// frame, but every station's reconnect and probe it set going is left to the wakes after it (`on_wake`), run a task a
+// step (`tick_noted`, each task noted as itself, `task:…`): one a wake while the app's messages wait, the rest once none
+// waits, never all inside the message as its `drain_in:call:client.wake`.
+
+import "base_codec"
+
+fn wcs_must(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("wake call slice: " + msg)
+  }
+}
+
+/// The 64-hex id of the test's station `i`.
+fn wcs_station(i : Int) -> String {
+  let hex = "0123456789abcdef"
+  let tail = hex.slice(i / 16, i / 16 + 1) + hex.slice(i % 16, i % 16 + 1)
+  let mut s = ""
+  for _ in 0..<62 {
+    s = s + "5"
+  }
+  s + tail
+}
+
+/// The stations dialled so far (`iroh.connect` asked of the shell), by id, each as often as it was.
+fn wcs_dialled(h : Harness) -> Array[String] {
+  let out : Array[String] = []
+  for c in h.held {
+    if c.op == "iroh.connect" {
+      match base_codec::json_get(c.args, "addr") {
+        Some(addr) => match base_codec::json_get(addr, "id") {
+          Some(base_codec::Json::Str(id)) => out.push(id)
+          _ => ()
+        }
+        None => ()
+      }
+    }
+  }
+  out
+}
+
+/// Where the runtime stands: tasks ready and readied so far. Running a task moves one of them (it ends, or readies
+/// another), so a wake that ran one leaves it changed.
+fn wcs_runtime_mark(h : Harness) -> (Int, Int64) {
+  (h.rt.holding().1, h.rt.ready_mark())
+}
+
+fn wcs_send_only(json : String) -> Unit {
+  let b = json.to_bytes()
+  let none = Bytes::new(0)
+  pion_core_runtime_send(bytes_data_ptr(b), b.length().to_int64(), bytes_data_ptr(none), 0L)
+  let _ = b.length()
+}
+
+test "wake call slice: client.wake at 33 stations answers at once and leaves their reconnects to the wakes after it" {
+  let h = Harness::new()
+  let sess = signed_in_session(h)
+  read_me(h, sess)
+  answer_me(h, [IT_WS1])
+  let stations : Array[String] = []
+  for i in 0..<33 {
+    stations.push(wcs_station(i))
+  }
+  answer_workspace(h, IT_WS1, stations)
+  pr_answer_store_and_binds(h)
+  let _ = h.rt.run_ready()
+  for st in stations {
+    wcs_must(linked(sess, IT_WS1, st), "station linked: " + st)
+  }
+  wcs_must(h.rt.idle(), "nothing ready before the wake")
+  let dialled_before = wcs_dialled(h).length()
+  set_current_session(Some(sess))
+  pion_rt_test_set_queued(0L, 0L)
+  pion_rt_test_set_mono_us(5_000_000L)
+  pion_rt_test_emitted_clear()
+
+  // The message: answered, every stream told of the wake; none of the 33 stations' reconnects run inside it.
+  wcs_send_only("{\"id\":700,\"call\":\"client.wake\",\"params\":{\"away\":60000}}")
+  wcs_must(emitted("\"id\":700,\"ok\":{}") == 1, "answered {}: " + emitted_text())
+  wcs_must(!h.rt.idle(), "the stations' reconnects left ready for the wakes after the message")
+  wcs_must(wcs_dialled(h).length() == dialled_before, "no station dialled inside the message")
+  let mut noted = 0
+  for st in stations {
+    match sess.core.station_events(IT_WS1 + "/" + st) {
+      Some(ev) => if ev.wake_gen() == 1 { noted += 1 }
+      None => ()
+    }
+  }
+  // (a wake of many stations tells `WAKE_BATCH` of them in the message, the rest a batch at a time after: wake.pion)
+  wcs_must(noted == WAKE_BATCH, "the first batch's streams noted the wake in the message itself, got " + noted.to_string())
+
+  // The app's messages waiting throughout: each wake runs one task and gives way, so it moves the work on and
+  // dials one station at most; the wakes after them, and the batches after those, reach every station, each once.
+  pion_rt_test_set_queued(1L, 0L)
+  let mut wakes = 0
+  let mut steps = 0
+  while true {
+    while !h.rt.idle() {
+      let mark = wcs_runtime_mark(h)
+      let dialled = wcs_dialled(h).length()
+      let due = pion_core_runtime_on_wake()
+      wakes += 1
+      wcs_must(due == 0L, "a wake behind waiting messages comes again at once, got " + due.to_string())
+      let now = wcs_runtime_mark(h)
+      wcs_must(now.0 != mark.0 || now.1 != mark.1, "wake " + wakes.to_string() + " ran a task")
+      wcs_must(wcs_dialled(h).length() <= dialled + 1, "wake " + wakes.to_string() + " dialled one station at most")
+      wcs_must(wakes < 1000, "finished within bounded wakes")
+    }
+    let mut all = 0
+    for st in stations {
+      match sess.core.station_events(IT_WS1 + "/" + st) {
+        Some(ev) => if ev.wake_gen() == 1 { all += 1 }
+        None => ()
+      }
+    }
+    if all == 33 {
+      break
+    }
+    // (the next batch's time)
+    h.rt.advance(WAKE_SHOWN_STEP_MS)
+    steps += 1
+    wcs_must(steps < 40, "every station's stream told within bounded batches, " + all.to_string())
+  }
+  wcs_must(wakes >= 1, "the wakes after the message ran its work")
+  let dialled = wcs_dialled(h)
+  wcs_must(dialled.length() == dialled_before + 33, "every station dialled once: " + (dialled.length() - dialled_before).to_string())
+  let seen : Map[String, Bool] = Map::new()
+  for i in dialled_before..<dialled.length() {
+    seen.set(dialled[i], true)
+  }
+  for st in stations {
+    wcs_must(seen.contains(st), "station dialled: " + st)
+  }
+  pion_rt_test_set_queued(0L, 0L)
+  pion_rt_test_set_mono_us(0L)
+  stop_runtime_session(sess)
+}
+
+/// Each account's station's stream told of `wake_gen` `gen`.
+fn wcs_noted(slot : RuntimeSession, st : String, gen : Int) -> Bool {
+  match slot.core.station_events(st) {
+    Some(ev) => ev.wake_gen() == gen
+    None => false
+  }
+}
+
+test "wake call slice: two accounts running, client.wake told to both leaves both slots' reconnects to the wakes after it" {
+  let h = Harness::new()
+  let a = sl_account("a")
+  let b = sl_account("b")
+  let sess = sl_session(h, a, [a, b])
+  let bs = sl_open(h, sess, b.sub)
+  sl_me_came(h, sess, a, [SL_WP], [SL_STP])
+  sl_me_came(h, bs, b, [SL_WC], [SL_STC])
+  pr_answer_store_and_binds(h)
+  let _ = h.rt.run_ready()
+  let _ = drain_and_emit(sess)
+  let _ = h.rt.run_ready()
+  wcs_must(slots_multi(sess) && sess.slots.others.length() == 1, "two accounts running")
+  wcs_must(h.rt.idle(), "nothing ready before the wake")
+  set_current_session(Some(sess))
+  pion_rt_test_set_queued(0L, 0L)
+  pion_rt_test_emitted_clear()
+  wcs_send_only("{\"id\":710,\"call\":\"client.wake\",\"params\":{\"away\":60000}}")
+  wcs_must(emitted("\"id\":710,\"ok\":{}") == 1, "answered {} once: " + emitted_text())
+  wcs_must(wcs_noted(sess, SL_WP + "/" + SL_STP, 1) && wcs_noted(bs, SL_WC + "/" + SL_STC, 1), "both accounts' streams noted the wake in the message")
+  wcs_must(!h.rt.idle(), "both slots' reconnects left for the wakes after the message")
+  let mut wakes = 0
+  while !h.rt.idle() {
+    let _ = pion_core_runtime_on_wake()
+    wakes += 1
+    wcs_must(wakes < 200, "finished within bounded wakes")
+  }
+  stop_runtime_session(sess)
+}
+
+test "wake call slice: an account deferred beside the one running, client.wake leaves the running one's reconnects to the wakes after it" {
+  let h = Harness::new()
+  let a = sl_account("a")
+  let b = sl_account("b")
+  let sess = sl_session(h, a, [a, b])
+  open_startup_slots(sess, true)
+  sl_me_came(h, sess, a, [SL_WP], [SL_STP])
+  pr_answer_store_and_binds(h)
+  let _ = h.rt.run_ready()
+  let _ = drain_and_emit(sess)
+  let _ = h.rt.run_ready()
+  wcs_must(slots_multi(sess) && sess.slots.others.length() == 0 && sess.slots.deferred.length() == 1, "one running, one deferred")
+  wcs_must(h.rt.idle(), "nothing ready before the wake")
+  set_current_session(Some(sess))
+  pion_rt_test_set_queued(0L, 0L)
+  pion_rt_test_emitted_clear()
+  wcs_send_only("{\"id\":720,\"call\":\"client.wake\",\"params\":{\"away\":60000}}")
+  wcs_must(emitted("\"id\":720,\"ok\":{}") == 1, "answered {} once: " + emitted_text())
+  wcs_must(wcs_noted(sess, SL_WP + "/" + SL_STP, 1), "the running account's stream noted the wake in the message")
+  wcs_must(!h.rt.idle(), "its reconnect left for the wakes after the message")
+  let mut wakes = 0
+  while !h.rt.idle() {
+    let _ = pion_core_runtime_on_wake()
+    wakes += 1
+    wcs_must(wakes < 200, "finished within bounded wakes")
+  }
+  stop_runtime_session(sess)
+}

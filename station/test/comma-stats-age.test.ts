@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
-import { installStatsAge, STATS_AGE_CANDIDATES, statsAgeCandidates, statsAgeReady, statsAgeStep } from "../src/comma/stats-age.ts";
+import { installStatsAge, STATS_AGE_CANDIDATES, STATS_AGE_CANDIDATES_SCOPED, statsAgeCandidates, statsAgeReady, statsAgeStep } from "../src/comma/stats-age.ts";
 
 const schema = `CREATE TABLE stats_index (key TEXT PRIMARY KEY, source TEXT NOT NULL, kind TEXT NOT NULL,
   rev INTEGER NOT NULL, json TEXT NOT NULL, removed INTEGER NOT NULL DEFAULT 0);`;
@@ -174,4 +174,80 @@ test("removed rows need no body read until an older writer restores one", () => 
     assert.equal(parsed, 1);
     assert.deepEqual(statsAgeCandidates(db, "2026-11-01").map((row) => byKey(row.key)), ["gone"]);
   } finally { JSON.parse = parse; db.close(); }
+});
+
+const fromDay = "2026-11-01";
+const scopedKeys = (db: DatabaseSync, ...stations: string[]) =>
+  statsAgeCandidates(db, fromDay, stations).map(row => byKey(row.key));
+const history = `WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<300)
+  INSERT INTO stats_index SELECT 'old'||i,'','',1,'{"day":"2020-01-01"}',0 FROM n;`;
+
+test("station candidates keep ambiguous rows and errors and use both covering indexes", () => {
+  const db = new DatabaseSync(":memory:");
+  try {
+    db.exec(schema + history);
+    const put = db.prepare("INSERT INTO stats_index VALUES (?, '', '', 1, ?, 0)");
+    for (let i = 0; i < 50; i++) {
+      const station = "st-" + String(i).padStart(4, "0");
+      for (const day of [fromDay, "2026-11-02"]) put.run(station + day, JSON.stringify({ day, station }));
+    }
+    const fields = ["", ',"station":null', ',"station":""', ',"station":"x","station":"st-0007"',
+      ',"station":"😀"', ',"station":123', ',"station":"a\\u0000b"', ',"station":"\\ud800"'];
+    fields.forEach((field, i) => put.run(String(i), `{"day":"${fromDay}"${field}}`));
+    put.run("bad", "{");
+    put.run("throws", '{"day":{"toString":0},"station":"other"}');
+    installStatsAge(db);
+    finish(db);
+    const other = ["5", "6", "7", "bad", "throws"];
+    assert.deepEqual(scopedKeys(db, "st-0007", "st-0007"), ["st-00072026-11-01", "st-00072026-11-02", "3", ...other]);
+    assert.deepEqual(scopedKeys(db, ""), ["0", "1", "2", ...other]);
+    assert.deepEqual(scopedKeys(db, "😀"), ["4", ...other]);
+    assert.deepEqual(scopedKeys(db), other);
+    for (const unsafe of ["\0", "\ud800"]) assert.equal(scopedKeys(db, unsafe).length, 110);
+    const rows = statsAgeCandidates(db, fromDay, []);
+    assert.throws(() => JSON.parse(rows.at(-1)!.json).day >= fromDay, TypeError);
+    const plan = db.prepare("EXPLAIN QUERY PLAN " + STATS_AGE_CANDIDATES_SCOPED)
+      .all({ "?1": fromDay, "?2": '["st-0007"]' }).map(r => r.detail).join("\n");
+    assert.match(plan, /COVERING INDEX comma_stats_age_station/);
+    assert.match(plan, /COVERING INDEX comma_stats_age_day/);
+    assert.doesNotMatch(plan, /SCAN (s|a|stats_index|comma_stats_age)\b/);
+  } finally { db.close(); }
+});
+
+test("a four-column age index upgrades in batches and detects old repairs and rebuilds", () => {
+  const db = new DatabaseSync(":memory:");
+  try {
+    db.exec(schema + history + `
+      INSERT INTO stats_index VALUES ('one','','',1,'{"day":"2026-11-01","station":"a"}',0);
+      CREATE TABLE comma_stats_age (id INTEGER PRIMARY KEY, generation INTEGER NOT NULL, kind INTEGER NOT NULL, day TEXT NOT NULL);
+      CREATE INDEX comma_stats_age_day ON comma_stats_age (generation,kind,day,id);
+      INSERT INTO comma_stats_age SELECT rowid,1,1,json_extract(json,'$.day') FROM stats_index;
+      CREATE TABLE comma_stats_age_progress(id INTEGER PRIMARY KEY, cursor INTEGER, last INTEGER, done INTEGER, generation INTEGER, schema_version INTEGER);
+      CREATE TRIGGER old_writer AFTER UPDATE OF json ON stats_index BEGIN UPDATE comma_stats_age SET kind=0,day='' WHERE id=NEW.rowid; END;
+      INSERT INTO comma_stats_age_progress SELECT 1,301,301,1,1,schema_version FROM pragma_schema_version;`);
+    assert.equal(statsAgeReady(db), false);
+    installStatsAge(db);
+    assert.equal(statsAgeReady(db), false);
+    assert.deepEqual(statsAgeStep(db), { visited: 64, done: false });
+    finish(db);
+    assert.equal(statsAgeReady(db, 0), true);
+    assert.deepEqual(scopedKeys(db, "b"), []);
+    db.exec(`UPDATE stats_index SET json='{"day":"2026-11-01","station":"b"}' WHERE key='one'`);
+    assert.deepEqual(scopedKeys(db, "b"), ["one"]);
+    db.exec(`INSERT INTO comma_stats_age(id,generation,kind,day) VALUES(301,2,1,'2026-11-01')
+      ON CONFLICT(id) DO UPDATE SET generation=excluded.generation,kind=excluded.kind,day=excluded.day`);
+    assert.equal(statsAgeReady(db, 0), false);
+    assert.deepEqual(scopedKeys(db, "b"), ["one"]);
+    assert.deepEqual(scopedKeys(db, "a"), ["one"]);
+    assert.deepEqual(statsAgeStep(db, 1), { visited: 1, done: true });
+    assert.deepEqual(scopedKeys(db, "a"), []);
+    db.exec(`VACUUM;
+      UPDATE comma_stats_age_progress SET generation=3,schema_version=(SELECT schema_version FROM pragma_schema_version);
+      UPDATE comma_stats_age SET generation=3,station='stale';`);
+    assert.equal(statsAgeReady(db, null), false);
+    assert.deepEqual(statsAgeStep(db), { visited: 64, done: false });
+    finish(db);
+    assert.deepEqual(scopedKeys(db, "b"), ["one"]);
+    assert.deepEqual(scopedKeys(db, "a"), []);
+  } finally { db.close(); }
 });

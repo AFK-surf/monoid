@@ -1,9 +1,11 @@
+import "comma_ui"
 import "ui"
 
 // Outlined control edges share one hairline thickness (`B0_5`, `control_edge_w`):
 // - `control_edge`: non-form outlined parts (filter pills, choice cards, avatar/swatch rings) use `Line` at rest and
 //   `Border` (`line_strong`) while pointed at (`Bg` when `solid`).
-// - `field_edge`: form controls (`input_node`, `textarea_node`, `select_node`) keep a light, crisp hairline over both
+// - In Comma, fields always have a visible primary border, even on solid panels.
+// - In the default look, `field_edge`: form controls (`input_node`, `textarea_node`, `select_node`) keep a light, crisp hairline over both
 //   translucent liquid glass dialogs and solid surfaces: in light mode, 65% of `Border` toward `Surface` (`#D7D9DC`) at
 //   rest and `Border` (`#C1C4C9`) when hot/focused; in dark mode, `Border` (`#44464B`) at rest and halfway toward
 //   `FieldHover` (`#515359`) when hot/focused (stepping to `Border` / `FieldHover` under Increase Contrast; `Bg` when
@@ -15,6 +17,14 @@ import "ui"
 // moved to 00_init_order.pion: control_edge_w
 
 ///|
+/// How thick an outlined control's edge is as the look has it: a hairline; in Comma's look a control's outline, a
+/// point (InputBase's ring-1, Dropdown's border: comma_control_edge_w). Read untracked: a change of the look makes
+/// what draws it again.
+pub fn control_edge_now() -> Double {
+  if comma_look_set.untracked() { comma_control_edge_w } else { control_edge_w }
+}
+
+///|
 /// An outlined non-form control's edge now: `hot` (pointed at) the theme's `Border`; `solid` (on the page's own ground,
 /// no line of its own) the ground's; else the theme's `Line`.
 pub fn control_edge(hot? : Bool, solid? : Bool) -> (Double, Int64) {
@@ -22,18 +32,21 @@ pub fn control_edge(hot? : Bool, solid? : Bool) -> (Double, Int64) {
   let solid = match solid { Some(v) => v, None => false }
 
   let t = ui::tree_theme()
-  (control_edge_w, t.color(if hot { .Border } else if solid { .Bg } else { ui::Color::Line }))
+  (control_edge_now(), t.color(if hot { .Border } else if solid { .Bg } else { ui::Color::Line }))
 }
 
 ///|
 /// An outlined form control's edge now (`input_node`, `textarea_node`, `select_node`): keeps a delicate 0.5pt hairline
 /// that stays distinct on translucent liquid glass dialogs without looking heavy. Light: `#D7D9DC` rest -> `Border`
 /// (`#C1C4C9`) hot; dark: `Border` (`#44464B`) rest -> `#515359` hot; `solid` at rest stays `Bg`; Increase Contrast
-/// uses full `Border` / `FieldHover`.
+/// uses full `Border` / `FieldHover`. Comma keeps a full point around solid fields too.
 pub fn field_edge(hot? : Bool, solid? : Bool) -> (Double, Int64) {
   let hot = match hot { Some(v) => v, None => false }
   let solid = match solid { Some(v) => v, None => false }
 
+  if comma_look_set.untracked() {
+    return comma_ui::field_edge(hot=hot, high_contrast=ui::more_contrast(), hover_ink=theme().p.line_strong, high_contrast_ink=ui::tree_theme().color(.FieldHover))
+  }
   let t = ui::tree_theme()
   let c = if hot {
     if ui::more_contrast() {
@@ -50,5 +63,5 @@ pub fn field_edge(hot? : Bool, solid? : Bool) -> (Double, Int64) {
   } else {
     mix(t.color(.Border), 0.65, t.color(.Surface))
   }
-  (control_edge_w, c)
+  (control_edge_now(), c)
 }

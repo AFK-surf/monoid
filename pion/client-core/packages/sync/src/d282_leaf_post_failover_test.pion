@@ -1,0 +1,219 @@
+// An ingress whose attach POST goes silent with no wake to say so (a station's rolling upgrade, a relay frozen, a
+// browser's network gone quiet): the POST's bound starts only once the lock and the endpoint's configure are behind
+// it, so a stall is judged by `POST_FAILOVER_TIMEOUT_MS` of the POST alone, never by the whole `ATTACH_TIMEOUT_MS` it
+// can no longer reach. Where a link waits to take over, the silent owner is aborted at `POST_FAILOVER_TIMEOUT_MS`, so
+// the dials under way attach through the successor within the same budget; the sole link is marked stalled but kept,
+// and a healthy POST shorter than the bound, or one whose bound the configure cut short, is never taken for a stall.
+
+import "base_codec"
+import "effect"
+import "mesh"
+
+fn d282_must(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("d282 leaf post failover: " + msg)
+  }
+}
+
+// (`A`'s policy names none of the links that come to take over, as in d259: a dial of one of them would otherwise go
+// through `A` itself, its own link waiting on the POST that stalls; a successor's config names it as an ingress)
+
+/// The bounded cause a failed prepare says.
+fn d282_cause(out : Array[effect::Exit[Option[String]]]) -> String {
+  if out.length() != 1 {
+    return ""
+  }
+  match out[0] {
+    effect::Exit::Failed(e) => match mesh::mesh_error_of(e) { Some(me) => me.cause; None => "" }
+    _ => ""
+  }
+}
+
+/// The clock let run, 10ms at a time, until `peer`'s policy stream opens or `ms` pass: when it opened, from `t0`.
+fn d282_until_events(net : LfNet, peer : String, ms : Int, t0 : Int64) -> Int64 {
+  let mut left = ms
+  while net.events_of(peer).length() == 0 && left > 0 {
+    net.settle(ms=10)
+    left -= 10
+  }
+  net.rt.now() - t0
+}
+
+/// Every POST held and not yet answered of `peer`, answered now.
+fn d282_answer_posts(net : LfNet, peer : String, from : Int) -> Int {
+  let posts = net.posts()
+  net.post_hold = false
+  let mut n = 0
+  for i in from..<posts.length() {
+    if posts[i].peer == peer {
+      net.request_came(posts[i])
+      n += 1
+    }
+  }
+  n
+}
+
+test "d282: a sole ingress whose POST goes silent past a configure is marked stalled, kept, and taken over by the next link at once" {
+  let net = lf_net()
+  net.admits.set(LF_D, "{\"ok\":true,\"meshLeaf\":true}")
+  let (sm, _) = lf_linked(net, d259_config([]))
+  // the endpoint takes 50ms to configure the scope, then A never answers the POST
+  net.hold_ops.push("iroh.meshConfigure")
+  net.post_hold = true
+  let t0 = net.rt.now()
+  let (_, early) = start_leaf_prepare(net, sm, LF_B)
+  net.settle(ms=50)
+  d282_must(net.held_ops.length() == 1, "the configure asked and held")
+  net.hold_ops.clear()
+  net.answer_held("iroh.meshConfigure")
+  net.settle(ms=0)
+  d282_must(net.posts().length() == 1 && net.posts()[0].peer == LF_A, "the POST asked of A after the configure")
+  net.settle(ms=(t0 + ATTACH_TIMEOUT_MS.to_int64() + 50L - net.rt.now()).to_int())
+  d282_must(lf_failed(early, "leaf attach timed out") && d282_cause(early) == "leaf_post_timeout", "the dial fails at its budget: " + d256_said(early))
+  d282_must(net.count("iroh.meshRemove") == 0, "the sole ingress's scope is kept")
+  d282_must(net.events_of(LF_A).length() == 1, "A kept its stream: no link waits to take over")
+  // a healthy link comes: the silent owner, marked stalled 2450ms into a 2500ms budget, gives way to it at once
+  let _ = lf_connect(net, lf_station(net, sm, LF_D))
+  d282_must(net.events_of(LF_D).length() == 1, "D took over from the stalled A as it linked")
+  net.answer(net.events_of(LF_D)[0], 200, d259_config([LF_D]), hold=true)
+  net.post_hold = false
+  net.settle()
+  d282_must(lf_scope_is(lf_prepare(net, sm, LF_B), Some(LF_SCOPE1)), "D serves the next dial")
+  let posts = net.posts()
+  d282_must(posts[posts.length() - 1].peer == LF_D, "asked of D")
+  d282_must(net.count("iroh.meshRemove") == 0, "the scope is kept across the handover")
+}
+
+test "d282: dials whose ingress goes silent with a link waiting attach through it within one attach budget" {
+  let net = lf_net()
+  net.admits.set(LF_D, "{\"ok\":true,\"meshLeaf\":true}")
+  let (sm, _) = lf_linked(net, d259_config([]))
+  let _ = lf_connect(net, lf_station(net, sm, LF_D))
+  d282_must(net.events_of(LF_D).length() == 0, "D waits its turn behind A")
+  // no wake: the endpoint configures in 20ms, A never answers a POST
+  net.hold_ops.push("iroh.meshConfigure")
+  net.post_hold = true
+  let t0 = net.rt.now()
+  let out1 : Array[effect::Exit[Option[String]]] = []
+  let out2 : Array[effect::Exit[Option[String]]] = []
+  let out3 : Array[effect::Exit[Option[String]]] = []
+  let at : Array[Int64] = []
+  d259_prepare(net, sm, LF_B, out1, at)
+  d259_prepare(net, sm, LF_B, out2, at)
+  d259_prepare(net, sm, D259_H, out3, at)
+  net.settle(ms=20)
+  net.hold_ops.clear()
+  net.answer_held("iroh.meshConfigure")
+  net.settle(ms=0)
+  d282_must(net.posts().length() == 2, "one POST of B, the dial beside it joined, and one of H: " + net.posts().length().to_string())
+  let posts_before = net.posts().length()
+  net.settle(ms=POST_FAILOVER_TIMEOUT_MS - 20)
+  d282_must(out1.length() == 0 && out2.length() == 0 && out3.length() == 0, "A's POSTs still waited for just short of POST_FAILOVER_TIMEOUT_MS")
+  d282_must(net.events_of(LF_D).length() == 0, "D not yet taken over")
+  let opened = d282_until_events(net, LF_D, 200, t0)
+  d282_must(net.events_of(LF_D).length() == 1, "D took over from the silent A")
+  d282_must(opened <= (20 + POST_FAILOVER_TIMEOUT_MS + 30).to_int64(), "A aborted at POST_FAILOVER_TIMEOUT_MS of its POST: D opened at " + opened.to_string() + "ms")
+  net.settle(ms=200)
+  net.answer(net.events_of(LF_D)[0], 200, d259_config([LF_D]), hold=true)
+  net.settle(ms=200)
+  d282_must(d282_answer_posts(net, LF_D, posts_before) == 2, "B and H asked again of D, once each")
+  let left = t0 + ATTACH_TIMEOUT_MS.to_int64() + 100L - net.rt.now()
+  net.settle(ms=left.to_int())
+  d282_must(lf_scope_is(out1, Some(LF_SCOPE1)), "the first dial of B attaches through D: " + d256_said(out1))
+  d282_must(lf_scope_is(out2, Some(LF_SCOPE1)), "the dial joined on it too: " + d256_said(out2))
+  d282_must(lf_scope_is(out3, Some(LF_SCOPE1)), "and the dial of H: " + d256_said(out3))
+  for t in at {
+    d282_must(t - t0 < ATTACH_TIMEOUT_MS.to_int64(), "within one attach budget: " + (t - t0).to_string() + "ms")
+  }
+  d282_must(net.count("iroh.meshRemove") == 0, "the scope is kept across the handover")
+}
+
+test "d282: a dial crosses a silent owner's POST and a successor's stalled first config to attach on the next within one budget" {
+  let net = lf_net()
+  net.admits.set(LF_C, "{\"ok\":true,\"meshLeaf\":true}")
+  net.admits.set(LF_D, "{\"ok\":true,\"meshLeaf\":true}")
+  let (sm, _) = lf_linked(net, d259_config([]))
+  let _ = lf_connect(net, lf_station(net, sm, LF_C))
+  let _ = lf_connect(net, lf_station(net, sm, LF_D))
+  net.post_hold = true
+  let t0 = net.rt.now()
+  let out : Array[effect::Exit[Option[String]]] = []
+  let at : Array[Int64] = []
+  d259_prepare(net, sm, LF_B, out, at)
+  net.settle(ms=0)
+  let posts_before = net.posts().length()
+  // A's POST silent: C takes over at POST_FAILOVER_TIMEOUT_MS and never says its first config
+  let c_at = d282_until_events(net, LF_C, POST_FAILOVER_TIMEOUT_MS + 100, t0)
+  d282_must(net.events_of(LF_C).length() == 1 && c_at <= (POST_FAILOVER_TIMEOUT_MS + 30).to_int64(), "C took over at POST_FAILOVER_TIMEOUT_MS: " + c_at.to_string() + "ms")
+  let d_at = d282_until_events(net, LF_D, FOLLOW_INIT_TIMEOUT_MS + 100, t0)
+  d282_must(net.events_of(LF_D).length() == 1 && d_at <= (POST_FAILOVER_TIMEOUT_MS + FOLLOW_INIT_TIMEOUT_MS + 50).to_int64(), "D took over as C's first config stalled: " + d_at.to_string() + "ms")
+  net.settle(ms=100)
+  net.answer(net.events_of(LF_D)[0], 200, d259_config([LF_D]), hold=true)
+  net.settle(ms=100)
+  d282_must(d282_answer_posts(net, LF_D, posts_before) == 1, "B asked again of D")
+  let left = t0 + ATTACH_TIMEOUT_MS.to_int64() + 100L - net.rt.now()
+  net.settle(ms=left.to_int())
+  d282_must(lf_scope_is(out, Some(LF_SCOPE1)), "the dial attaches on D: " + d256_said(out))
+  d282_must(at.length() == 1 && at[0] - t0 < ATTACH_TIMEOUT_MS.to_int64(), "within one attach budget")
+  d282_must(net.count("iroh.meshRemove") == 0, "the scope is kept across both handovers")
+}
+
+test "d282: a slow healthy POST of the sole ingress gets the whole attach budget" {
+  let net = lf_net()
+  let (sm, _) = lf_linked(net, d259_config([]))
+  net.post_hold = true
+  let out : Array[effect::Exit[Option[String]]] = []
+  let at : Array[Int64] = []
+  d259_prepare(net, sm, LF_B, out, at)
+  net.settle(ms=1800)
+  d282_must(out.length() == 0, "a 1800ms POST with no link waiting is not cut short: " + d256_said(out))
+  d282_must(d282_answer_posts(net, LF_A, 0) == 1, "one POST of A")
+  net.settle(ms=50)
+  d282_must(lf_scope_is(out, Some(LF_SCOPE1)), "the slow POST attaches: " + d256_said(out))
+  d282_must(net.events_of(LF_A).length() == 1 && net.count("iroh.meshRemove") == 0, "A kept its stream and the scope")
+}
+
+test "d282: a healthy POST shorter than POST_FAILOVER_TIMEOUT_MS is waited for with a link waiting" {
+  let net = lf_net()
+  net.admits.set(LF_D, "{\"ok\":true,\"meshLeaf\":true}")
+  let (sm, _) = lf_linked(net, d259_config([]))
+  let _ = lf_connect(net, lf_station(net, sm, LF_D))
+  net.post_hold = true
+  let out : Array[effect::Exit[Option[String]]] = []
+  let at : Array[Int64] = []
+  d259_prepare(net, sm, LF_B, out, at)
+  net.settle(ms=1000)
+  d282_must(out.length() == 0, "the POST still waited for: " + d256_said(out))
+  d282_must(d282_answer_posts(net, LF_A, 0) == 1, "one POST of A")
+  net.settle(ms=50)
+  d282_must(lf_scope_is(out, Some(LF_SCOPE1)), "a 1000ms POST attaches on A: " + d256_said(out))
+  net.settle(ms=ATTACH_TIMEOUT_MS)
+  d282_must(net.events_of(LF_D).length() == 0, "the standby never took over")
+  d282_must(net.events_of(LF_A).length() == 1, "A kept its stream")
+}
+
+test "d282: a POST whose bound a slow configure cut short is not taken for a stall" {
+  let net = lf_net()
+  net.admits.set(LF_D, "{\"ok\":true,\"meshLeaf\":true}")
+  let (sm, _) = lf_linked(net, d259_config([]))
+  let _ = lf_connect(net, lf_station(net, sm, LF_D))
+  // the endpoint takes 1500ms to configure: the POST is left 1000ms, short of POST_FAILOVER_TIMEOUT_MS
+  net.hold_ops.push("iroh.meshConfigure")
+  net.post_hold = true
+  let t0 = net.rt.now()
+  let (_, early) = start_leaf_prepare(net, sm, LF_B)
+  net.settle(ms=1500)
+  net.hold_ops.clear()
+  net.answer_held("iroh.meshConfigure")
+  net.settle(ms=0)
+  d282_must(net.posts().length() == 1, "the POST asked of A after the configure")
+  net.settle(ms=(t0 + ATTACH_TIMEOUT_MS.to_int64() + 50L - net.rt.now()).to_int())
+  d282_must(lf_failed(early, "leaf attach timed out") && d282_cause(early) == "leaf_post_timeout", "the dial fails at its budget: " + d256_said(early))
+  d282_must(net.events_of(LF_D).length() == 0, "A, silent 1000ms, is not marked stalled for the standby")
+  // A answers the next dial's POST at once
+  net.post_hold = false
+  d282_must(lf_scope_is(lf_prepare(net, sm, LF_B), Some(LF_SCOPE1)), "A serves the next dial")
+  let posts = net.posts()
+  d282_must(posts[posts.length() - 1].peer == LF_A, "asked of A")
+  d282_must(net.events_of(LF_D).length() == 0 && net.count("iroh.meshRemove") == 0, "the standby never took over, scope kept")
+}

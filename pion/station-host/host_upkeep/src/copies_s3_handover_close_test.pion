@@ -1,0 +1,88 @@
+import "station_sys"
+import "host_runtime"
+
+// copies.ts `#close` with `handover`: the S3 worker is aborted at once, never drained; a cold stop still waits for it.
+fn s3hc_backup(data : String) -> S3Backup {
+  S3Backup::{
+    drained: Channel::new(1),
+    pending: Mutex::new([]), running: Mutex::new([host_runtime::CancelToken::new()]),
+    status: Mutex::new(Map::new()), rtts: Mutex::new(Map::new()), plane: None, wake: Channel::new(1), woken: AtomicInt::new(0), closed: AtomicInt::new(0), history: CopyHistory::load(data), retry_gate: RetryGate::load(data, 0L),
+  }
+}
+
+fn s3hc_token(s3 : S3Backup) -> host_runtime::CancelToken {
+  let t = s3.running.with_lock(fn(items) { items[0] })
+  t
+}
+
+test "S3 close at a handover cancels the worker's sync at once and waits for no drain" (w : World) {
+  station_sys::set_world(w)
+  let (parent, data) = rw3_tmp("s3-handover-close")
+  let s3 = s3hc_backup(data)
+  let token = s3hc_token(s3)
+  // (no worker ever drains: a cold close would wait its whole ten seconds)
+  let began = clock_monotonic_us()
+  s3.close(handover=true)
+  let took_ms = (clock_monotonic_us() - began) / 1000L
+  debug_assert(took_ms < 5000L, "a handover's close waited for the worker: " + took_ms.to_string() + " ms")
+  debug_assert(s3.closed.load() != 0, "closed")
+  debug_assert(host_runtime::cancelled(token), "the sync under way is cancelled")
+  debug_assert(host_runtime::cancelled(s3hc_token(s3)), "no new token for the worker to sync with")
+  debug_assert(s3.drained.recv_timeout(0L).is_err(), "close never waited on the drain")
+  // (the worker wakes once more, then finds its wake closed)
+  let mut ended = false
+  for _ in 0..<2 { match s3.wake.recv_timeout(0L) { Ok(None) => ended = true; _ => () } }
+  debug_assert(ended, "the worker's wake is closed")
+  let _ = remove_tree_under_root(parent, data)
+}
+
+test "S3 cold close still waits for the worker's drain and leaves its sync running" (w : World) {
+  station_sys::set_world(w)
+  let (parent, data) = rw3_tmp("s3-cold-close")
+  let s3 = s3hc_backup(data)
+  let token = s3hc_token(s3)
+  // (the worker levelled its last and ended)
+  s3.drained.close()
+  s3.close()
+  debug_assert(s3.closed.load() != 0, "closed")
+  debug_assert(s3.woken.load() > 0, "the worker was woken for its last level")
+  debug_assert(!host_runtime::cancelled(token), "a drained worker's sync is not cancelled")
+  let _ = remove_tree_under_root(parent, data)
+}
+
+fn s3hc_sampled() -> Option[S3Backup] {
+  UPLOAD_SAMPLER.with_lock(fn(kept) { if kept.length() > 0 { Some(kept[0]) } else { None } })
+}
+
+fn s3hc_sample(s3 : S3Backup) -> Unit {
+  UPLOAD_SAMPLER.with_lock(fn(kept) { kept.clear(); kept.push(s3) })
+}
+
+test "S3 close lets the process-wide sampler go of the worker it closed, never of a newer one" (w : World) {
+  station_sys::set_world(w)
+  let (parent, data) = rw3_tmp("s3-close-sampler")
+  let older = s3hc_backup(data)
+  let newer = s3hc_backup(data)
+  s3hc_sample(newer)
+  // (an older worker closed after a newer one started leaves the newer one sampled)
+  older.close(handover=true)
+  match s3hc_sampled() { Some(b) => debug_assert(physical_equal(b,newer),"the newer worker stays sampled"); None => panic("the newer worker was let go") }
+  // A worker can set closed before it leaves the sampler.
+  newer.closed.store(1)
+  let older2 = s3hc_backup(data)
+  older2.close(handover=true)
+  match s3hc_sampled() {
+    Some(b) => ca_round_must(physical_equal(b, newer), "only the sampled worker can remove itself")
+    None => panic("the older worker removed the closed newer worker")
+  }
+  ca_round_must(newer.drained.recv_timeout(0L).is_err(), "the newer worker has yet to drain")
+  newer.close(handover=true)
+  ca_round_must(s3hc_sampled() is None,"a closed worker at a handover is no longer sampled")
+  let cold = s3hc_backup(data)
+  s3hc_sample(cold)
+  cold.drained.close()
+  cold.close()
+  debug_assert(s3hc_sampled() is None,"a closed worker at a cold stop is no longer sampled")
+  debug_assert(upload_rtts().length() == 0,"no round trips are sampled once it closed")
+  let _ = remove_tree_under_root(parent, data)
+}

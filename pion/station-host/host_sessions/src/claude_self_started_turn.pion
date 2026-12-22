@@ -1,0 +1,192 @@
+import "base_codec"
+import "host_runtime"
+import "sql_db"
+
+// Look at a line without advancing the runner's replay offset. The actor must
+// own a turn before we can publish even its first event.
+enum ClaudeRead {
+  Line(ScannedLine)
+  Stderr(Bytes)
+  Pause
+  Exited(String)
+  Disconnected
+}
+
+fn BoundedLineScanner::claude_read(self : BoundedLineScanner, read : () -> Result[AgentOutput,String]) -> Result[ClaudeRead,String] {
+  if self.pending.length() == 0 {
+    match read()? {
+      Exited(detail) => return Ok(ClaudeRead::Exited(detail))
+      Closed => return Ok(ClaudeRead::Disconnected)
+      Idle => return Ok(ClaudeRead::Pause)
+      ErrorStream(bytes) => return Ok(ClaudeRead::Stderr(bytes))
+      Out(bytes) => {
+        let (lines,_) = self.push(bytes)
+        if lines.length() == 0 { return Ok(ClaudeRead::Pause) }
+        self.pending = lines
+      }
+    }
+  }
+  Ok(ClaudeRead::Line(self.pending[self.cursor]))
+}
+
+fn BoundedLineScanner::flush_ack(self : BoundedLineScanner, consumed : (Int64) -> Unit) -> Unit {
+  if self.unacked > 0L {
+    let n = self.unacked
+    self.unacked = 0L
+    consumed(n)
+  }
+}
+
+fn BoundedLineScanner::ack_line(self : BoundedLineScanner, consumed : (Int64) -> Unit) -> Unit {
+  self.unacked = self.unacked + self.pending[self.cursor].wire_bytes()
+  self.cursor = self.cursor + 1
+  if self.cursor == self.pending.length() {
+    self.pending = []
+    self.cursor = 0
+    self.flush_ack(consumed)
+  }
+}
+
+struct ClaudeIdle {
+  scanner : BoundedLineScanner
+  credential : ActiveCredential
+  io : AgentIo
+}
+
+fn claude_starts(frame : base_codec::Json, whole : Bool) -> Bool {
+  match field(frame,"type") {
+    "assistant" | "stream_event" | "user" | "result" => true
+    "system" if whole => field(frame,"subtype") == "init" || (field(frame,"subtype") == "status" && field(frame,"status") == "requesting")
+    _ => false
+  }
+}
+
+// Process one idle line. If a user turn won admission, its prompt is still
+// in the mailbox. Drain through the result while output continues.
+fn ClaudeIdle::follow(self : ClaudeIdle, w : World, input : RunnerInput, admit : () -> Option[WarmTurn]) -> Result[Option[WarmTurn],String] {
+  let mut draining = false
+  let mut pauses = 0
+  while !host_runtime::cancelled(input.stop) {
+    match self.scanner.claude_read(self.io.read)? {
+      Exited(detail) => {
+        self.scanner.flush_ack(self.io.consumed)
+        return Err(if detail != "" { "agent exited (" + detail + ")" } else { "agent exited" })
+      }
+      Disconnected => {
+        self.scanner.flush_ack(self.io.consumed)
+        return Err("agent disconnected")
+      }
+      Pause => {
+        // After init/status Claude may wait for the queued prompt without
+        // sending a result. Yield after two quiet reads so both sides can run.
+        if draining {
+          pauses = pauses + 1
+          if pauses >= 2 {
+            self.scanner.flush_ack(self.io.consumed)
+            return Ok(None)
+          }
+        }
+      }
+      Stderr(_) => ()
+      Line(item) => {
+        pauses = 0
+        let frame = match item {
+          Whole(b) => match base_codec::json_parse(b.to_string()) { Ok(j) => j; _ => base_codec::json_null() }
+          Skipped(_,head,_) => rpc_head(head)
+        }
+        let kind = field(frame,"type")
+        if !draining && claude_starts(frame,item is Whole(_)) {
+          match admit() {
+            Some(t) => {
+              self.scanner.flush_ack(self.io.consumed)
+              return Ok(Some(t))
+            }
+            None => {
+              if host_runtime::cancelled(input.stop) {
+                self.scanner.flush_ack(self.io.consumed)
+                return Err("agent stopped")
+              }
+              draining = true
+            }
+          }
+        }
+        if kind == "control_request" && field(prop(frame,"request"),"subtype") == "oauth_token_refresh" {
+          match claude_refresh(Some(w),input,self.credential,frame,self.io.write,None) {
+            Ok(_) => ()
+            Err(err) => {
+              self.scanner.flush_ack(self.io.consumed)
+              return Err(err)
+            }
+          }
+        }
+        self.scanner.ack_line(self.io.consumed)
+        if kind == "result" {
+          self.scanner.flush_ack(self.io.consumed)
+          return Ok(None)
+        }
+      }
+    }
+    if !draining {
+      self.scanner.flush_ack(self.io.consumed)
+      return Ok(None)
+    }
+  }
+  self.scanner.flush_ack(self.io.consumed)
+  Err("agent stopped")
+}
+
+fn request_self_turn(input : RunnerInput, stamp : String) -> Option[WarmTurn] {
+  let reply : Channel[Option[WarmTurn]] = Channel::new(1)
+  if !input.report(Request::SelfStarted(input.key,stamp,reply)) { return None }
+  while !host_runtime::cancelled(input.stop) {
+    match reply.recv_timeout(100L) {
+      Ok(Some(turn)) => return turn
+      Ok(None) => return None
+      Err(_) => ()
+    }
+  }
+  None
+}
+
+fn self_started(w : World, e : SessionEngine, db : sql_db::Db, owner : TurnOwner, key : String, stamp : String) -> Option[WarmTurn] {
+  let slot = match owner.warm.get(key) {
+    Some(r) if r.stamp == stamp && r.signature != "" && !host_runtime::cancelled(r.stop) && !warm_runner_outlived(r, clock_now_ms(w)) => r
+    _ => return None
+  }
+  if owner.cmft.reopen_on_end.contains(key) || owner.active.contains(key) || owner.stopping.contains(key) || owner.clearing.contains(key) || owner.switching.contains(key) || owner.suspending.contains(key) || owner.afresh_pending.contains(key) || owner.rooms.held(key) { return None }
+  let target = base_codec::json_str(key)
+  let row = match db.first("SELECT * FROM sessions WHERE key=?1 AND archived_at IS NULL", [target]) { Ok(Some(r)) => r; _ => return None }
+  let thread = match session_notice_thread(db,key) { Ok(Some(t)) => t; Ok(None) => 0L; Err(_) => return None }
+  let cmft_prepared = match cmft_prepare_turn(db,owner.cmft,key) {
+    Ok(p) => p
+    Err(_) => return None
+  }
+  let turn = new_id(w)
+  if turn == "" { return None }
+  let made : Result[host_runtime::Mailbox[String],String] = host_runtime::Mailbox::new(4)
+  let steer = match made { Ok(m) => m; Err(_) => return None }
+  let by = base_codec::json_obj([("profile",sql_db::row_val(row,"profile")),("thread",sql_db::int64_to_json(thread))])
+  if e.start_turn_for(owner.wall_ms(w),turn,target,"input",by,quiet=true).is_err() {
+    steer.release(w)
+    return None
+  }
+  if e.store("setRunning",[target,base_codec::json_bool(true)]).is_err() {
+    let _ = db.run_outflow_session("DELETE FROM turns WHERE id=?1 AND session_key=?2 AND ended_at IS NULL",[base_codec::json_str(turn),target], key)
+    steer.release(w)
+    return None
+  }
+  // As for an ordinary input, the new latest row supersedes the old
+  // declaration. Keep that historical turn intact.
+  cancel_waiting(owner,key)
+  let _ = owner.waited.remove(key)
+  slot.idle_at = -1L
+  let stop = host_runtime::CancelToken::new()
+  let profile = text_column(row,"profile")
+  owner.active.set(key,Running::{progress_post:false,progress_seq:0L,pending:None,tried:[profile],profile:profile,prompt:"",steerable:true,stop:stop,turn:turn,input:steer,unread:false,unread_threads:Map::new(),held:Map::new(),next_held:0,thread_id:thread,trigger_ts:"",opening:false,direct_ack:0,compact:false})
+  sync_owner_read_procs(owner)
+  cmft_turn_started(w,db,owner,key,row,cmft_prepared)
+  owner.borrow.sync_local_active(owner)
+  told_session(owner,key)
+  let input = RunnerInput::{compact:false,data:owner.data,profile_home:"",mcp_url:"",credential:"",model:text_column(row,"model"),effort:text_column(row,"effort"),instructions:"",skills_dir:None,ws:text_column(row,"ws"),share:owner.borrow.share,resume:text_column(row,"runtime_session_id"),sessions:owner.box,inbox:steer,events:owner.events,key:key,turn:turn,stop:stop}
+  Some(WarmTurn::{mar:None,input:input,prompt:"",warm_only:false})
+}

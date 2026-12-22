@@ -1,20 +1,21 @@
 fn ScreenViews::child_opened(self : ScreenViews, parent : String, child : String) -> Unit {
-  let views = self.views.lock()
-  for id in views.keys() {
-    let open = views[id]
-    if open.screen != parent || open.agent || open.view.control.load() == 0 || open.view.ended.load() != 0 { continue }
-    let children = open.view.children.lock()
-    if children.length() < 32 { children.push(child) }
-    open.view.children.unlock()
-  }
-  self.views.unlock()
+  self.views.with_lock(fn(views) {
+    for id in views.keys() {
+      let open = views[id]
+      if open.screen != parent || open.agent || open.view.control.load() == 0 || open.view.ended.load() != 0 { continue }
+      open.view.children.with_lock(fn(children) {
+        if children.length() < 32 { children.push(child) }
+      })
+    }
+  })
 }
 
 fn ScreenView::take_children(self : ScreenView) -> Array[String] {
-  let children = self.children.lock()
-  let pending = children.copy()
-  children.clear()
-  self.children.unlock()
+  let pending : Array[String] = []
+  self.children.with_lock(fn(children) {
+    for c in children { pending.push(c) }
+    children.clear()
+  })
   pending
 }
 

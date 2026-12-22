@@ -31,16 +31,15 @@ fn resolve_session_by_dir(data : String, dir : String) -> Option[String] {
   if dir == "" { return None }
   let db = match sql_db::Db::attach(data + "/stillfail.db") { Ok(d) => d; Err(_) => return None }
   let cache = {
-    let m = PROC_CWD_ARCHIVED_CACHE.lock()
-    let c = match m.get(data) {
-      Some(existing) => existing
-      None => {
-        let created = ArchivedDirCache::new()
-        m.set(data, created)
-        created
+    // (a cache is a handle of its own lock, shared by design)
+    let created = ArchivedDirCache::new()
+    let mut c = created
+    PROC_CWD_ARCHIVED_CACHE.with_lock(fn(m) {
+      match m.get(data) {
+        Some(existing) => c = existing
+        None => m.set(data, created)
       }
-    }
-    PROC_CWD_ARCHIVED_CACHE.unlock()
+    })
     c
   }
   let found = session_at_dir(db, dir, cache)

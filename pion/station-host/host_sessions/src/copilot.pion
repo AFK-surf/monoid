@@ -37,7 +37,7 @@ fn find_copilot_sdk(w : World, data : String) -> Option[String] {
 }
 
 fn copilot_bridge_path(w : World, data : String, assets : String) -> String {
-  match env_get(w, "STILLFAIL_COPILOT_BRIDGE") {
+  match session_env_get(w, "STILLFAIL_COPILOT_BRIDGE") {
     Some(p) if p.trim() != "" => return p.trim()
     _ => ()
   }
@@ -267,7 +267,7 @@ pub fn copilot_run_bridge_proc(
   for pair in env_pairs {
     effective_env.push(pair)
   }
-  let base_path = env_get(w, "PATH").unwrap_or("")
+  let base_path = session_env_get(w, "PATH").unwrap_or("")
   host_upkeep::apply_own_nodes_to_env(effective_env, base_path, cwd, station_sys::os_name(), station_sys::arch_name())
   let env_map : Map[String, String] = Map::new()
   for pair in effective_env {
@@ -334,8 +334,8 @@ pub fn copilot_run_bridge_proc(
           stop,
           deadline_us,
           timeout_ms,
-          fn(ms : Int) -> Result[proc::ReadChunk, String] { proc::child_read_stdout_timeout(w, child, 65536, ms) },
-          fn(ms : Int) -> Result[proc::ReadChunk, String] { proc::child_read_stderr_timeout(w, child, 65536, ms) },
+          fn(ms : Int) -> Result[proc::ReadChunk, String] { Ok(proc::child_read_stdout_timeout(w, child, 65536, ms)?) },
+          fn(ms : Int) -> Result[proc::ReadChunk, String] { Ok(proc::child_read_stderr_timeout(w, child, 65536, ms)?) },
         )
       }
       host_runtime::cancel(finished)
@@ -427,6 +427,10 @@ fn copilot_sdk_models_with(
     Err(e) => return Err((false, e))
   }
   let env_pairs = copilot_models_env(station_env, profile, sdk)
+  if let Err(e) = apply_pool_egress_to_env_pairs(None, data, profile.id, "", env_pairs) {
+    copilot_rm_tree(tmp_home)
+    return Err((false, e))
+  }
   let payload_fields : Array[(String, base_codec::Json)] = [
     ("token", base_codec::json_str(token)),
     ("home", base_codec::json_str(tmp_home)),
@@ -553,8 +557,8 @@ fn copilot_models_with(
   }
 }
 
-/// Preserves the previously saved `models` array when a check fails (`models: null`), while
-/// allowing an explicit empty catalog (`models: []`) to replace the saved list (`accounts/index.ts:2300-2306`).
+/// Preserves the previously saved `models` array and its catalog metadata when a check fails (`models: null`), while
+/// allowing an explicit empty catalog (`models: []`) to replace the saved list (`accounts/index.ts:2975-2982`).
 pub fn preserve_prior_models(prev_check : Option[base_codec::Json], next_check : base_codec::Json) -> base_codec::Json {
   if !(prop(next_check, "models") is Null) {
     return next_check
@@ -566,20 +570,21 @@ pub fn preserve_prior_models(prev_check : Option[base_codec::Json], next_check :
     }
     None => None
   }
-  match (prev_models, next_check) {
-    (Some(ms), Obj(fields)) => {
+  match (prev_check, prev_models, next_check) {
+    (Some(prev), Some(ms), Obj(fields)) => {
       let out : Array[(String, base_codec::Json)] = []
-      let mut replaced = false
       for pair in fields {
-        if pair.0 == "models" {
-          out.push(("models", ms))
-          replaced = true
-        } else {
-          out.push(pair)
-        }
+        out.push(pair)
       }
-      if !replaced {
-        out.push(("models", ms))
+      base_codec::json_obj_set(out, "models", ms)
+      for k in ["modelEfforts", "modelEffortDefaults", "modelEffortErrors", "codexUltrafastModels", "fusion"] {
+        if k == "modelEffortErrors" && !(prop(next_check, "modelEfforts") is Null) { continue }
+        if prop(next_check, k) is Null {
+          match base_codec::json_get(prev, k) {
+            Some(v) if !(v is Null) => base_codec::json_obj_set(out, k, v)
+            _ => ()
+          }
+        }
       }
       base_codec::json_obj(out)
     }
@@ -593,9 +598,9 @@ let PROFILE_CHECK_LATEST : Mutex[Map[String, Int64]] = Mutex::new(Map::new())
 /// Reserves a monotonic check ticket for profile `id` before starting an off-thread check.
 pub fn begin_profile_check_ticket(id : String) -> Int64 {
   let seq = PROFILE_CHECK_SEQ.fetch_add(1).to_int64() + 1L
-  let m = PROFILE_CHECK_LATEST.lock()
-  m.set(id, seq)
-  PROFILE_CHECK_LATEST.unlock()
+  PROFILE_CHECK_LATEST.with_lock(fn(m) {
+    m.set(id, seq)
+  })
   seq
 }
 
@@ -603,9 +608,10 @@ fn is_profile_check_current(id : String, ticket : Int64) -> Bool {
   if ticket <= 0L {
     return true
   }
-  let m = PROFILE_CHECK_LATEST.lock()
-  let cur = m.get(id).unwrap_or(0L)
-  PROFILE_CHECK_LATEST.unlock()
+  let cur = PROFILE_CHECK_LATEST.with_lock(fn(m) {
+    let cur = m.get(id).unwrap_or(0L)
+    cur
+  })
   ticket >= cur
 }
 
@@ -637,9 +643,9 @@ pub fn keep_profile_check_at(
     }
   }
   let kept = preserve_prior_models(prev, check)
-  let _ = db.run(
+  let _ = db.run_profile_status_profile(
     "INSERT INTO profile_status(profile,check_json,checked_at) VALUES(?1,?2,?3) ON CONFLICT(profile) DO UPDATE SET check_json=excluded.check_json,checked_at=excluded.checked_at",
-    [base_codec::json_str(id), base_codec::json_str(base_codec::json_stringify(kept)), sql_db::int64_to_json(now_ms)],
+    [base_codec::json_str(id), base_codec::json_str(base_codec::json_stringify(kept)), sql_db::int64_to_json(now_ms)], id
   )
   kept
 }

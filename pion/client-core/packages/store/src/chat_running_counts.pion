@@ -1,0 +1,31 @@
+// Fleet includes led and hidden chats. Count the same nonempty ids as the
+// fallback. During migration a write affects only the completed key prefix.
+import "sql"
+
+pub let RUN_FILL_TABLE : String = "CREATE TABLE IF NOT EXISTS chat_running_counts_fill (k INTEGER PRIMARY KEY CHECK(k=1),station TEXT,archived INTEGER,id TEXT) WITHOUT ROWID"
+
+fn run_count_defs(filling : Bool) -> Array[(String, String)] {
+  let name = if filling { "chat_running_counts_fill" } else { "chat_running_counts" }
+  let table = if filling { RUN_FILL_TABLE } else { "CREATE TABLE IF NOT EXISTS chat_running_counts (station TEXT PRIMARY KEY,n INTEGER NOT NULL) WITHOUT ROWID" }
+  let counted = fn(r : String) -> String {
+    let live = r + ".archived=0 AND " + r + ".state IS 'run' AND " + r + ".id<>''"
+    if filling { live + " AND (" + r + ".station," + r + ".archived," + r + ".id)<=(SELECT station,archived,id FROM chat_running_counts_fill WHERE k=1)" } else { live }
+  }
+  let old = counted("old")
+  let next = counted("new")
+  let take = " BEGIN UPDATE chat_running_counts SET n=n-1 WHERE station=old.station"
+  let trim = "; DELETE FROM chat_running_counts WHERE station=old.station AND n<=0;"
+  let add = "INSERT INTO chat_running_counts SELECT new.station,1 WHERE " + next
+  let bump = " ON CONFLICT DO UPDATE SET n=n+1; END"
+  let changed = "(old.station,old.archived,old.state,old.id) IS NOT (new.station,new.archived,new.state,new.id)"
+  [
+    (name, table),
+    (name + "_put", "CREATE TRIGGER " + name + "_put AFTER INSERT ON chat WHEN " + next + " BEGIN INSERT INTO chat_running_counts VALUES(new.station,1)" + bump),
+    (name + "_set", "CREATE TRIGGER " + name + "_set AFTER UPDATE OF station,archived,state,id ON chat WHEN " + changed + " AND (" + old + " OR " + next + ")" + take + " AND " + old + trim + add + bump),
+    (name + "_drop", "CREATE TRIGGER " + name + "_drop AFTER DELETE ON chat WHEN " + old + take + trim + " END"),
+  ]
+}
+
+pub fn maint_run_counts(db : sql::Sql, b : Option[sql::Budget], n : Int) -> MaintStepped {
+  maint_counts(db, b, n, CountSource::Running)
+}

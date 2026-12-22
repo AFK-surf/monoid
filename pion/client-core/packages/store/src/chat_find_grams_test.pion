@@ -1,0 +1,47 @@
+import "base_codec"
+import "sql"
+
+fn cfgt_must(cond : Bool, what : String) -> Unit {
+  if !cond { panic(what) }
+}
+
+fn cfgt_sorted(m : Map[String, Bool]) -> Array[String] {
+  let out = m.keys()
+  out.sort()
+  out
+}
+
+let CFGT_TEXTS : Array[String] = [
+  "", " ", "a", "ab", "deploy the board", "deploy\tthe\nboard\r", "迁移任务 迁移", "🚀🔥✨ 🚀", "é è ê", "café\u{301}",
+  "q\"uote\\back", "ctl\u{1}\u{1f}x", "aa aa aa", "x  y", "设计 board 设计board", "tag1\ntag2\nproj",
+]
+
+test "a chat's rest grams leave out its title's as all of them less the title's did" {
+  for title in CFGT_TEXTS {
+    let t : Map[String, Bool] = Map::new()
+    chat_find_grams_into(title, t)
+    for rest in CFGT_TEXTS {
+      let all : Map[String, Bool] = Map::new()
+      chat_find_grams_into(rest, all)
+      let want : Map[String, Bool] = Map::new()
+      for g in all.keys() {
+        if !t.contains(g) { want.set(g, true) }
+      }
+      let got = chat_find_rest_grams(rest, t)
+      cfgt_must(cfgt_sorted(got) == cfgt_sorted(want), "rest " + rest + " of title " + title)
+    }
+  }
+}
+
+test "a gram list is the JSON array of its strings a stringify of them writes" {
+  let lists : Array[Array[String]] = [[], [""], ["a"], CFGT_TEXTS, ["\u{7f}", "\u{0}", "\\", "\"", "/", "\u{2028}"]]
+  for grams in lists {
+    let arr : Array[base_codec::Json] = []
+    for g in grams { arr.push(base_codec::json_str(g)) }
+    let want = base_codec::json_stringify(base_codec::json_arr(arr))
+    match chat_find_grams_arr(grams) {
+      sql::SqlParam::Text(got) => cfgt_must(got == want, "array " + want)
+      _ => panic("text")
+    }
+  }
+}

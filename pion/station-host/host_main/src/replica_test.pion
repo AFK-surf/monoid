@@ -56,14 +56,14 @@ test "P2-2: replica exporter actor trims idle child and restarts on demand via E
   debug_assert(!k5 && a5.is_none() && r_stop.recv() == Some(Ok(())) && closes == 3, "Stop closes restarted exporter")
 }
 
-test "P1-7: disabled ExporterHandle (no reader) fails fast across 10 consecutive calls with zero blocking" {
+test "P1-7: disabled ExporterHandle (no reader) fails fast across 10 consecutive calls with zero blocking" (w : World) {
   let disabled = ExporterHandle::new(false)
   let started = clock_monotonic_us()
   let mut i = 0
   while i < 10 {
     let ens = ensure_exporter_running(disabled)
     debug_assert(ens.is_err(), "ensure_exporter_running returns unavailable error when no reader")
-    let (rel, progs) = trim_exporter_idle(disabled)
+    let (rel, progs) = trim_exporter_idle(w, disabled)
     debug_assert(rel == 0L && progs.length() == 0, "trim_exporter_idle returns 0 immediately when no reader")
     i = i + 1
   }
@@ -143,4 +143,81 @@ test "W16B.12: slow replica exporter killed and reaped during normal shutdown re
     fn(_msg : String) -> Unit { () },
   )
   debug_assert(res4 == Err("replica exporter did not end in time"), "non-shutdown timeout must fail")
+}
+
+// (not `debug_assert`: a release build drops what it calls)
+fn w24_must(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic(msg)
+  }
+}
+
+test "W24: the export's answer is made whole once, at the read ending its line (a line over 64 KiB in many reads)" {
+  let reply = ExporterReply::new()
+  let sb = StringBuilder()
+  sb.write_string("{\"id\":7,\"answer\":{\"heads\":{\"w\":{\"files\":{")
+  for i in 0..<5000 {
+    if i > 0 { sb.write_string(",") }
+    sb.write_string("\"" + i.to_string() + "abcdefabcdefabcdefabcdef\":" + i.to_string())
+  }
+  sb.write_string("}}}}}\n")
+  let whole = sb.to_string()
+  let bytes = whole.to_bytes()
+  w24_must(bytes.length() > 65536 * 2, "the line spans several 64 KiB reads")
+  let mut at = 0
+  let mut got : Option[String] = None
+  let mut reads = 0
+  while at < bytes.length() {
+    let end = if at + 65536 < bytes.length() { at + 65536 } else { bytes.length() }
+    let part = bytes.slice(at, end)
+    reads = reads + 1
+    match reply.take(part) {
+      Ok(Some(text)) => {
+        w24_must(end == bytes.length() && got.is_none(), "the line once, at the read ending it")
+        got = Some(text)
+      }
+      Ok(None) => w24_must(end < bytes.length(), "no line before its newline")
+      Err(e) => panic(e)
+    }
+    at = end
+  }
+  w24_must(reads >= 3, "read in pieces")
+  w24_must(got == Some(whole), "the whole line, once")
+  let small = ExporterReply::new()
+  w24_must(small.take("{\"id\":1".to_bytes()) == Ok(None), "no newline yet")
+  w24_must(small.take(",\"answer\":{}}\n".to_bytes()) == Ok(Some("{\"id\":1,\"answer\":{}}\n")), "joined at its newline")
+}
+
+test "D270: a handover's copies stop drains nothing and gives the exporter 200 ms; a cold stop drains within 2 s" {
+  let (drain, grace) = copies_stop_plan(true)
+  debug_assert(!drain && grace == 200L, "handover: next process takes the deletions up")
+  let (cold_drain, cold_grace) = copies_stop_plan(false)
+  debug_assert(cold_drain && cold_grace == 2000L, "cold stop: deletions exported first")
+}
+
+test "replica exporter close shares one deadline and skips the RPC without grace" {
+  let exporter = ExporterHandle::new(true)
+  debug_assert(exporter.close_grace_ms.load() == 2000, "runtime closes get two seconds")
+  debug_assert(exporter_close_deadline(123L, 2000L) == 2000123L, "cold stop")
+  debug_assert(exporter_close_deadline(123L, 200L) == 200123L, "handover")
+  debug_assert(exporter_close_deadline(123L, 0L) == 123L, "drain used all the grace")
+  debug_assert(exporter_close_deadline(123L, -1L) == 123L, "drain exceeded the grace")
+}
+
+test "replica exporter shutdown accepts a late reap only after a shutdown timeout" {
+  let warnings : Array[String] = []
+  let warn = fn(msg : String) -> Unit { warnings.push(msg) }
+  let timeout : Result[Unit, String] = Err("replica exporter did not end in time")
+  let failed : Result[Unit, String] = Err("replica exporter wait failed: no child")
+  let killed : Result[Unit, String] = Err("replica exporter exited with an error")
+  debug_assert(reconcile_exporter_shutdown(Ok(()), None, true, warn) == Ok(()), "already done")
+  debug_assert(reconcile_exporter_shutdown(timeout, Some(failed), true, warn) == failed, "wait failed")
+  debug_assert(reconcile_exporter_shutdown(timeout, None, true, warn) == timeout, "no reap")
+  debug_assert(reconcile_exporter_shutdown(timeout, Some(Ok(())), false, warn) == timeout, "still running")
+  debug_assert(reconcile_exporter_shutdown(failed, Some(Ok(())), true, warn) == failed, "earlier wait failure")
+  debug_assert(warnings.length() == 0, "only late reaps warn")
+  debug_assert(reconcile_exporter_shutdown(timeout, Some(Ok(())), true, warn) == Ok(()), "late clean exit")
+  debug_assert(warnings.length() == 1 && warnings[0] == "replica exporter ended late after shutdown timeout; reaped cleanly", "clean exit warning")
+  debug_assert(reconcile_exporter_shutdown(timeout, Some(killed), true, warn) == Ok(()), "late forced exit")
+  debug_assert(warnings.length() == 2 && warnings[1] == "replica exporter killed and reaped late during shutdown: replica exporter exited with an error", "forced exit warning")
 }

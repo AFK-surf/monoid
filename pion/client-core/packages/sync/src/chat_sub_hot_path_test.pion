@@ -1,0 +1,241 @@
+// End-to-end real-SQLite tests for Wave 2 #94 Track B5-cj (`subscribe:chat` / `refresh:chat` hot path):
+// S1: active chat agent with 20 session_job rows + SSE session summary update -> 0 session_job/group_concat SQL, byte-identical to cold core.
+// S2: two stations sharing MdStores -> station A flush does not force station B to rerun sql_md_reading_prefixes.
+// S3: chat_shown_out incremental ChatView shaping across refresh, message append, and switch-back + account reset clear.
+
+import "base_codec"
+import "crypto"
+import "effect"
+import "present"
+import "protocol"
+import "sql"
+import "sqlite_shell"
+import "store"
+
+fn b5cj_must(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("chat_sub_hot_path_test failed: " + msg)
+  }
+}
+
+fn b5cj_sha(j : base_codec::Json) -> String {
+  crypto::sha256_hex(base_codec::json_stringify(j).to_bytes())
+}
+
+fn b5cj_event_val(ev : Option[protocol::CoreEvent]) -> base_codec::Json {
+  match ev {
+    Some(protocol::CoreEvent::Value(_, v, _)) => v
+    _ => panic("expected CoreEvent::Value")
+  }
+}
+
+fn b5cj_seed_chat(core : ClientCore, st : String, th : Int, sess_key : String, msg_count : Int, opened_count : Int, job_count : Int) -> Unit {
+  let opened : Array[base_codec::Json] = []
+  for i in 0..<opened_count {
+    opened.push(base_codec::json_obj([
+      ("id", base_codec::json_str("op-" + i.to_string())),
+      ("session", base_codec::json_str("op-" + i.to_string())),
+      ("thread", base_codec::json_int(1000 + i)),
+      ("title", base_codec::json_str("Opened " + i.to_string())),
+      ("agents", base_codec::json_arr([co_agent("op-" + i.to_string())])),
+    ]))
+  }
+  let rows : Array[base_codec::Json] = [
+    base_codec::json_obj([
+      ("id", base_codec::json_str(sess_key)),
+      ("session", base_codec::json_str(sess_key)),
+      ("thread", base_codec::json_int(th)),
+      ("title", base_codec::json_str("Hot chat " + th.to_string())),
+      ("agents", base_codec::json_arr([co_agent(sess_key)])),
+    ]),
+  ]
+  for o in opened { rows.push(o) }
+  let evs = core.events
+  match evs.apply_snapshot(base_codec::json_arr(rows)) {
+    sql::SqlResult::Err(e) => panic("apply_snapshot: " + e.to_string())
+    _ => ()
+  }
+  let t = base_codec::json_obj([
+    ("id", base_codec::json_int(th)),
+    ("surface", base_codec::json_str("ember")),
+    ("channel", base_codec::json_str("EMBER")),
+    ("threadTs", base_codec::json_str(th.to_string() + ".0")),
+    ("title", base_codec::json_str("Hot chat " + th.to_string())),
+    ("createdAt", base_codec::json_int64(1_789_000_000_000L)),
+    ("last", base_codec::json_int(msg_count)),
+  ])
+  let _ = sql::Burst::new(core.db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] { put_thread_in_burst(b, st, t, None) })
+  let entries : Array[base_codec::Json] = []
+  for n in 1..<(msg_count + 1) {
+    entries.push(co_entry(n, 0, thread=th))
+  }
+  let _ = evs.apply_thread_entries(th, base_codec::json_obj([("last", base_codec::json_int(msg_count)), ("entries", base_codec::json_arr(entries))]))
+  let _ = core.db.flush_soon()
+  // Seed session + session_detail + job_count session_job rows
+  let summary = base_codec::json_obj([
+    ("key", base_codec::json_str(sess_key)),
+    ("connect", base_codec::json_str("ember")),
+    ("process", base_codec::json_str("running")),
+    ("turns", base_codec::json_int(1)),
+  ])
+  let _ = sql::Burst::new(core.db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[SummaryPut] {
+    evs.put_summary_in_burst(b, summary)
+  })
+  let _ = store::session_detail_put(core.db, st, sess_key, base_codec::json_obj([
+    ("session", summary),
+    ("jobs", base_codec::json_arr([])),
+  ]))
+  if job_count > 0 {
+    let b = sql::Burst::new(core.db)
+    for j in 0..<job_count {
+      match store::session_detail_job_in_burst(b, st, sess_key, base_codec::json_obj([
+        ("id", base_codec::json_str("job-" + j.to_string())),
+        ("status", base_codec::json_str("running")),
+        ("title", base_codec::json_str("Job " + j.to_string())),
+      ])) {
+        sql::SqlResult::Ok(_) => ()
+        sql::SqlResult::Err(e) => panic("job_in_burst: " + e.to_string())
+      }
+    }
+    let _ = b.commit()
+  }
+}
+
+test "S1: SSE session summary update skips JOBS_CARD_CHECK_ONE_arr and matches cold core byte-for-byte" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let core = co_open(rt, s, "b5cj-s1", 0)
+  let sess_key = "s1-agent"
+  b5cj_seed_chat(core, CO_ST, 70, sess_key, 10, 0, 20)
+  let topic = protocol::Topic::{ name: "chat", params: [("station", base_codec::json_str(CO_ST)), ("thread", base_codec::json_int(70))] }
+  let host = core.own_topic_host()
+  // Warm open
+  let _ = b5cj_event_val(core.answer_chat_topic(1L, topic, host))
+  let _ = core.md_stores.flush_all(allow_evict=false)
+  // Apply SSE session summary update via upsert_session_in_burst
+  let summary2 = base_codec::json_obj([
+    ("key", base_codec::json_str(sess_key)),
+    ("connect", base_codec::json_str("ember")),
+    ("process", base_codec::json_str("running")),
+    ("turns", base_codec::json_int(2)),
+  ])
+  let _ = sql::Burst::new(core.db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[SummaryPut] {
+    core.events.put_summary_in_burst(b, summary2)
+  })
+  // Refresh chat topic and assert 0 session_job / group_concat queries
+  let from = s.ran.length()
+  let warm_val = b5cj_event_val(core.answer_chat_topic(2L, topic, host))
+  let mut job_scans = 0
+  let mut job_sql = ""
+  for i in from..<s.ran.length() {
+    if s.ran[i].contains("session_job") || s.ran[i].contains("session_detail_jobs") {
+      job_scans += 1
+      job_sql = s.ran[i]
+    }
+  }
+  b5cj_must(job_scans == 0, "expected 0 session_job/group_concat queries, got " + job_scans.to_string() + ": " + job_sql)
+  // Compare against a clean cold answer (cleared row_caches + chat_shaped)
+  core.db.row_caches.clear()
+  core.device_pages.chat_shaped.clear()
+  core.device_pages.chat_shaped_order.clear()
+  let cold_val = b5cj_event_val(core.answer_chat_topic(3L, topic, host))
+  b5cj_must(b5cj_sha(warm_val) == b5cj_sha(cold_val), "S1 warm output must match cold output byte-for-byte")
+  s.dispose()
+}
+
+test "S2: cross-station MdStores flush does not force another station to rerun sql_md_reading_prefixes" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let core = co_open(rt, s, "b5cj-s2", 0)
+  let _ = store::ensure_md_kept(core.db)
+  let st_a = "ws/st-a"
+  let st_b = "ws/st-b"
+  let ms_a = core.md_stores.for_station(st_a)
+  let ms_b = core.md_stores.for_station(st_b)
+  // Prime station B's older_readings cache
+  let r0 = ms_b.older_readings_present()
+  b5cj_must(r0.is_some(), "station B older_readings_present must succeed")
+  // Write a markdown entry on station A and flush via MdStores::flush_stations (single-station path)
+  ms_a.put_prepared(store::md_key("hello from station A"), "{\"t\":\"p\"}", "chat", 1000L)
+  let _ = core.md_stores.flush_stations([st_a], allow_evict=false)
+  // Station B asks older_readings_present again -> 0 SQL (no sql_md_reading_prefixes rerun)
+  let from = s.ran.length()
+  let r1 = ms_b.older_readings_present()
+  b5cj_must(r1.is_some(), "station B older_readings_present after A flush")
+  let mut prefix_runs = 0
+  for i in from..<s.ran.length() {
+    if s.ran[i].contains("WITH RECURSIVE") && s.ran[i].contains("md_kept") {
+      prefix_runs += 1
+    }
+  }
+  b5cj_must(prefix_runs == 0 && s.ran.length() == from, "expected 0 sql_md_reading_prefixes reruns, got " + prefix_runs.to_string() + " (total SQL " + (s.ran.length() - from).to_string() + ")")
+  s.dispose()
+}
+
+test "S3: chat_shown_out reuses ChatView shape across refresh, append, switch-back, and clears on account switch" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let core = co_open(rt, s, "b5cj-s3", 0)
+  b5cj_seed_chat(core, CO_ST, 80, "s3-agent-1", 100, 20, 0)
+  b5cj_seed_chat(core, CO_ST, 81, "s3-agent-2", 5, 0, 0)
+  let topic1 = protocol::Topic::{ name: "chat", params: [("station", base_codec::json_str(CO_ST)), ("thread", base_codec::json_int(80))] }
+  let topic2 = protocol::Topic::{ name: "chat", params: [("station", base_codec::json_str(CO_ST)), ("thread", base_codec::json_int(81))] }
+  let host = core.own_topic_host()
+  let v1 = b5cj_event_val(core.answer_chat_topic(1L, topic1, host))
+  b5cj_must(core.device_pages.chat_shaped.length() == 1, "chat_shaped should cache topic1")
+  // Repeat refresh -> identical SHA-256 and cached entry reused
+  let v1_ref = b5cj_event_val(core.answer_chat_topic(2L, topic1, host))
+  b5cj_must(b5cj_sha(v1_ref) == b5cj_sha(v1), "refresh matches initial")
+  // Switch to topic2 and back to topic1 -> topic1 still in LRU
+  let _ = b5cj_event_val(core.answer_chat_topic(3L, topic2, host))
+  b5cj_must(core.device_pages.chat_shaped.length() == 2, "chat_shaped holds both chats")
+  let v1_back = b5cj_event_val(core.answer_chat_topic(4L, topic1, host))
+  b5cj_must(b5cj_sha(v1_back) == b5cj_sha(v1), "switch-back matches initial")
+  // Append 1 new message to topic1 -> unchanged messages reused and SHA-256 matches cold as_shaped
+  let prev_msgs = match base_codec::json_get(v1_back, "messages") {
+    Some(base_codec::Json::Arr(xs)) => xs
+    _ => panic("missing messages")
+  }
+  let _ = core.events.apply_thread_entries(80, base_codec::json_obj([
+    ("last", base_codec::json_int(101)),
+    ("entries", base_codec::json_arr([co_entry(101, 0, thread=80)])),
+  ]))
+  let _ = core.db.flush_soon()
+  let v1_app = b5cj_event_val(core.answer_chat_topic(5L, topic1, host))
+  let app_msgs = match base_codec::json_get(v1_app, "messages") {
+    Some(base_codec::Json::Arr(xs)) => xs
+    _ => panic("missing appended messages")
+  }
+  b5cj_must(app_msgs.length() >= 2 && prev_msgs.length() >= 2, "expected messages")
+  // Compare with cold uncached answer
+  core.device_pages.chat_shaped.clear()
+  core.device_pages.chat_shaped_order.clear()
+  let v1_cold = b5cj_event_val(core.answer_chat_topic(6L, topic1, host))
+  b5cj_must(b5cj_sha(v1_app) == b5cj_sha(v1_cold), "appended ChatView must match cold as_shaped byte-for-byte")
+  // Verify direct chat_shown_out reuse preserves physical_equal on unchanged message objects
+  let raw_before = v1_cold
+  let raw_msgs = match base_codec::json_get(raw_before, "messages") {
+    Some(base_codec::Json::Arr(xs)) => xs
+    _ => panic("missing raw messages")
+  }
+  let shaped_before = present::as_shaped("ChatView", raw_before, tolerant=true)
+  let shaped_msgs_before = match base_codec::json_get(shaped_before, "messages") {
+    Some(base_codec::Json::Arr(xs)) => xs
+    _ => panic("missing shaped messages")
+  }
+  let next_msgs = raw_msgs.copy()
+  next_msgs.push(raw_msgs[raw_msgs.length() - 1])
+  let raw_after = present::cj_with(raw_before, "messages", base_codec::json_arr(next_msgs))
+  let shaped_after = present::as_shaped_struct_reuse("ChatView", raw_after, raw_before, shaped_before, tolerant=true)
+  let shaped_msgs_after = match base_codec::json_get(shaped_after, "messages") {
+    Some(base_codec::Json::Arr(xs)) => xs
+    _ => panic("missing shaped_after messages")
+  }
+  b5cj_must(b5cj_sha(shaped_after) == b5cj_sha(present::as_shaped("ChatView", raw_after, tolerant=true)), "reuse matches cold as_shaped")
+  b5cj_must(physical_equal(shaped_msgs_after[0], shaped_msgs_before[0]), "unchanged ChatView message must be physically reused")
+  // Account switch / reset clears chat_shaped
+  b5cj_must(core.device_pages.chat_shaped.length() > 0, "chat_shaped populated before reset")
+  core.clear_account_scoped_runtime_state()
+  b5cj_must(core.device_pages.chat_shaped.length() == 0 && core.device_pages.chat_shaped_order.length() == 0, "account reset must clear chat_shaped")
+  s.dispose()
+}

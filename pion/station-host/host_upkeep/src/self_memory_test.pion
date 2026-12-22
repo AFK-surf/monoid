@@ -113,7 +113,8 @@ fn sm_rig_cfg() -> SelfMemoryConfig {
   }
 }
 
-test "parity(self-memory): soft relief, pressure evictWarm, transient spike, grace, handover, no-launcher, and front limits" {
+test "parity(self-memory): soft relief, pressure evictWarm, transient spike, grace, handover, no-launcher, and front limits" (w : World) {
+  station_sys::set_world(w)
   // 1. Within limits does nothing.
   let g1 = SelfMemoryGovernor::new(sm_rig_cfg(), 32L * SELF_MEM_GIB)
   let mut trims1 = 0

@@ -43,6 +43,8 @@ pub fn preset_one_view(
   names : Map[String, String],
   project : Option[String],
   lang : String,
+  folder : Option[String],
+  title : Option[String] = None,
 ) -> base_codec::Json {
   let name_of = fn(address : String) -> String {
     match names.get(address) {
@@ -79,13 +81,14 @@ pub fn preset_one_view(
     Some(base_codec::Json::Num(n, _)) => if n != 0.0 { fields.push(("model", cj_at(r, "model"))) }
     Some(m) => fields.push(("model", m))
   }
+  if let Some(fid) = folder { fields.push(("folder", base_codec::json_str(fid))) }
   match project {
     Some(p) => fields.push(("project", base_codec::json_str(p)))
     None => ()
   }
   // (`presetMeta`'s summary and maker: a row's runtime and first folder are the list's, not the page's)
   let meta : Array[(String, base_codec::Json)] = []
-  preset_meta(meta, r, names, lang)
+  preset_meta(meta, r, names, lang, title~)
   for p in meta {
     if p.0 == "summary" || p.0 == "maker" {
       fields.push(p)

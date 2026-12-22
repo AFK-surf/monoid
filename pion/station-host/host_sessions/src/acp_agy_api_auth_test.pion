@@ -1,0 +1,195 @@
+// Regression tests for Antigravity CLI API-provider authentication (`gemini-api-key` and `agent-platform`),
+// `GEMINI_API_KEY` redaction, Vertex AI credential file materialization, and `agy_catalog` authentication.
+
+import "base_codec"
+import "host_runtime"
+import "station_drivers"
+import "station_sys"
+
+test "acp_exchange authenticates agy API-provider profiles before session/new and redacts GEMINI_API_KEY" (w : World) {
+  station_sys::set_world(w)
+  if station_sys::os_name() == "win32" { return }
+  let dir = rl_temp_dir("agy-api-auth")
+  let home = dir + "/home"
+  debug_assert(station_sys::mkdir_p(home), "mkdir home")
+
+  // 1. Google Gemini API key profile: authenticates with `gemini-api-key` before `session/new`.
+  let log_g = dir + "/gemini-stdin.log"
+  let script_g =
+  "#!/bin/sh\n" +
+  "authed=0\n" +
+  "while IFS= read -r line; do\n" +
+  "  printf '%s\\n' \"$line\" >> '" + log_g + "'\n" +
+  "  id=$(printf '%s' \"$line\" | sed -n 's/.*\"id\":\"\\([^\"]*\\)\".*/\\1/p')\n" +
+  "  case \"$line\" in\n" +
+  "    *'\"method\":\"initialize\"'*)\n" +
+  "      printf '{\"jsonrpc\":\"2.0\",\"id\":\"%s\",\"result\":{\"protocolVersion\":1,\"authMethods\":[{\"id\":\"oauth-personal\"},{\"id\":\"gemini-api-key\"},{\"id\":\"agent-platform\"}]}}\\n' \"$id\"\n" +
+  "      ;;\n" +
+  "    *'\"method\":\"authenticate\"'*)\n" +
+  "      case \"$line\" in\n" +
+  "        *'\"methodId\":\"gemini-api-key\"'*) authed=1; printf '{\"jsonrpc\":\"2.0\",\"id\":\"%s\",\"result\":{}}\\n' \"$id\" ;;\n" +
+  "        *) printf '{\"jsonrpc\":\"2.0\",\"id\":\"%s\",\"error\":{\"code\":-32000,\"message\":\"wrong auth method\"}}\\n' \"$id\" ;;\n" +
+  "      esac\n" +
+  "      ;;\n" +
+  "    *'\"method\":\"session/new\"'*)\n" +
+  "      if [ \"$authed\" -ne 1 ]; then\n" +
+  "        printf '{\"jsonrpc\":\"2.0\",\"id\":\"%s\",\"error\":{\"code\":-32000,\"message\":\"Authentication required\"}}\\n' \"$id\"\n" +
+  "        exit 0\n" +
+  "      fi\n" +
+  "      printf '{\"jsonrpc\":\"2.0\",\"id\":\"%s\",\"result\":{\"sessionId\":\"11111111-1111-4111-8111-111111111111\",\"models\":{\"currentModelId\":\"gemini-4-neon-medium\",\"availableModels\":[{\"modelId\":\"gemini-4-neon-medium\",\"name\":\"Gemini\"}]}}}\\n' \"$id\"\n" +
+  "      ;;\n" +
+  "    *'\"method\":\"session/prompt\"'*)\n" +
+  "      printf '{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"sessionId\":\"11111111-1111-4111-8111-111111111111\",\"update\":{\"sessionUpdate\":\"agent_message_chunk\",\"content\":{\"type\":\"text\",\"text\":\"ok\"}}}}\\n'\n" +
+  "      printf '{\"jsonrpc\":\"2.0\",\"id\":\"%s\",\"result\":{\"stopReason\":\"end_turn\"}}\\n' \"$id\"\n" +
+  "      exit 0\n" +
+  "      ;;\n" +
+  "  esac\n" +
+  "done\n"
+  let stop1 = host_runtime::CancelToken::new()
+  let (cp1, io1) = rdl_spawn_script_io(982001L, dir, "fake-agy-gemini.sh", script_g, stop1)
+  let (input1, _, _) = rdl_make_input(home, "k-agy-g", "t-1", "", "", "", "", false, stop1)
+  let base_spec1 = acp_live_spec(station_drivers::RuntimeKind::Agy, dir, None)
+  let spec1 = station_drivers::DriverLaunchSpec::{ ..base_spec1, env: [("GEMINI_API_KEY", "test-gemini-secret-xyz")] }
+  let run1 = AcpRun::of(spec1, input1)
+  debug_assert(run1.secrets.contains("test-gemini-secret-xyz"), "GEMINI_API_KEY must be registered for redaction")
+  let p1 = AcpProcess::new(io1, spec1, input1, AgyState::unwatched())
+  let res1 = acp_exchange(None, p1, spec1, rdl_prompt_json("hi"), input1, stop1)
+  let _ = cp1.close()
+  debug_assert(res1.is_ok(), "google agy turn should succeed: " + match res1 { Ok(_) => "ok"; Err(e) => e })
+  let stdin_g = match station_sys::read_file_strict(log_g) { Ok(b) => b.to_string(); Err(e) => panic(e) }
+  debug_assert(stdin_g.contains("\"method\":\"authenticate\"") && stdin_g.contains("\"methodId\":\"gemini-api-key\""), "sent gemini-api-key authenticate")
+  debug_assert(stdin_g.index_of("\"method\":\"authenticate\"") < stdin_g.index_of("\"method\":\"session/new\""), "authenticate preceded session/new")
+
+  // 2. Google Vertex AI profile: authenticates with `agent-platform` before `session/new`,
+  //    and `acp_prepare_launch` materializes and updates `vertex-credentials.json`.
+  let vx_home = dir + "/vx-home"
+  let base_vx_prof = station_drivers::Profile::default("vx1", Some(station_drivers::RuntimeKind::Agy), vx_home)
+  let vx_key1 = "{\"type\":\"service_account\",\"project_id\":\"p1\"}"
+  let vx_prof1 = station_drivers::Profile::{
+    ..base_vx_prof,
+    access_kind: station_drivers::AccessKind::ApiProvider,
+    access_provider: Some("google-vertex"),
+    access_key: "  " + vx_key1 + "  ",
+  }
+  let base_spec2 = acp_live_spec(station_drivers::RuntimeKind::Agy, dir, None)
+  let spec2 = station_drivers::DriverLaunchSpec::{ ..base_spec2, env: [("AGY_ADC_AUTH", "1")] }
+  debug_assert(acp_prepare_launch(station_drivers::RuntimeKind::Agy, vx_prof1, spec2, "k-vx", "", None).is_ok(), "acp_prepare_launch writes vertex key")
+  let key_path = station_drivers::vertex_key_file(vx_home, "/")
+  debug_assert(match station_sys::read_file_strict(key_path) { Ok(b) => b.to_string() == vx_key1; Err(_) => false }, "vertex key written trimmed")
+  let vx_key2 = "{\"type\":\"service_account\",\"project_id\":\"p2\"}"
+  let vx_prof2 = station_drivers::Profile::{ ..vx_prof1, access_key: vx_key2 }
+  debug_assert(acp_prepare_launch(station_drivers::RuntimeKind::Agy, vx_prof2, spec2, "k-vx", "", None).is_ok(), "acp_prepare_launch updates vertex key")
+  debug_assert(match station_sys::read_file_strict(key_path) { Ok(b) => b.to_string() == vx_key2; Err(_) => false }, "vertex key updated")
+
+  let log_v = dir + "/vertex-stdin.log"
+  let script_v =
+  "#!/bin/sh\n" +
+  "authed=0\n" +
+  "while IFS= read -r line; do\n" +
+  "  printf '%s\\n' \"$line\" >> '" + log_v + "'\n" +
+  "  id=$(printf '%s' \"$line\" | sed -n 's/.*\"id\":\"\\([^\"]*\\)\".*/\\1/p')\n" +
+  "  case \"$line\" in\n" +
+  "    *'\"method\":\"initialize\"'*)\n" +
+  "      printf '{\"jsonrpc\":\"2.0\",\"id\":\"%s\",\"result\":{\"protocolVersion\":1,\"authMethods\":[{\"id\":\"oauth-personal\"},{\"id\":\"gemini-api-key\"},{\"id\":\"agent-platform\"}]}}\\n' \"$id\"\n" +
+  "      ;;\n" +
+  "    *'\"method\":\"authenticate\"'*)\n" +
+  "      case \"$line\" in\n" +
+  "        *'\"methodId\":\"agent-platform\"'*) authed=1; printf '{\"jsonrpc\":\"2.0\",\"id\":\"%s\",\"result\":{}}\\n' \"$id\" ;;\n" +
+  "        *) printf '{\"jsonrpc\":\"2.0\",\"id\":\"%s\",\"error\":{\"code\":-32000,\"message\":\"wrong auth method\"}}\\n' \"$id\" ;;\n" +
+  "      esac\n" +
+  "      ;;\n" +
+  "    *'\"method\":\"session/new\"'*)\n" +
+  "      if [ \"$authed\" -ne 1 ]; then\n" +
+  "        printf '{\"jsonrpc\":\"2.0\",\"id\":\"%s\",\"error\":{\"code\":-32000,\"message\":\"Authentication required\"}}\\n' \"$id\"\n" +
+  "        exit 0\n" +
+  "      fi\n" +
+  "      printf '{\"jsonrpc\":\"2.0\",\"id\":\"%s\",\"result\":{\"sessionId\":\"22222222-2222-4222-8222-222222222222\",\"models\":{\"currentModelId\":\"gemini-4-neon-medium\",\"availableModels\":[{\"modelId\":\"gemini-4-neon-medium\",\"name\":\"Gemini\"}]}}}\\n' \"$id\"\n" +
+  "      ;;\n" +
+  "    *'\"method\":\"session/prompt\"'*)\n" +
+  "      printf '{\"jsonrpc\":\"2.0\",\"id\":\"%s\",\"result\":{\"stopReason\":\"end_turn\"}}\\n' \"$id\"\n" +
+  "      exit 0\n" +
+  "      ;;\n" +
+  "  esac\n" +
+  "done\n"
+  let stop2 = host_runtime::CancelToken::new()
+  let (cp2, io2) = rdl_spawn_script_io(982002L, dir, "fake-agy-vertex.sh", script_v, stop2)
+  let (input2, _, _) = rdl_make_input(vx_home, "k-agy-v", "t-2", "", "", "", "", false, stop2)
+  let p2 = AcpProcess::new(io2, spec2, input2, AgyState::unwatched())
+  let res2 = acp_exchange(None, p2, spec2, rdl_prompt_json("hi"), input2, stop2)
+  let _ = cp2.close()
+  debug_assert(res2.is_ok(), "vertex agy turn should succeed: " + match res2 { Ok(_) => "ok"; Err(e) => e })
+  let stdin_v = match station_sys::read_file_strict(log_v) { Ok(b) => b.to_string(); Err(e) => panic(e) }
+  debug_assert(stdin_v.contains("\"method\":\"authenticate\"") && stdin_v.contains("\"methodId\":\"agent-platform\""), "sent agent-platform authenticate")
+
+  // 3. Subscription profile (no GEMINI_API_KEY / AGY_ADC_AUTH) skips `authenticate`,
+  //    and unadvertised authMethods skip `authenticate` even when GEMINI_API_KEY is set.
+  let sub_run = AcpRun::of(base_spec1, input1)
+  let all_methods = base_codec::json_obj([
+    ("authMethods", base_codec::json_arr([
+      base_codec::json_obj([("id", base_codec::json_str("oauth-personal"))]),
+      base_codec::json_obj([("id", base_codec::json_str("gemini-api-key"))]),
+      base_codec::json_obj([("id", base_codec::json_str("agent-platform"))]),
+    ])),
+  ])
+  match sub_run.initialized(all_methods) {
+    Ok(asks) => debug_assert(asks.length() == 0, "subscription profile must not send authenticate")
+    Err(e) => panic("unexpected error: " + e)
+  }
+  let oauth_only = base_codec::json_obj([
+    ("authMethods", base_codec::json_arr([
+      base_codec::json_obj([("id", base_codec::json_str("oauth-personal"))]),
+    ])),
+  ])
+  match run1.initialized(oauth_only) {
+    Ok(asks) => debug_assert(asks.length() == 0, "unadvertised methodId must not send authenticate")
+    Err(e) => panic("unexpected error: " + e)
+  }
+
+  // 4. `agy_catalog` authenticates a `google` api-provider profile when `gemini-api-key` is advertised.
+  let cat_prof = base_codec::json_obj([
+    ("id", base_codec::json_str("ag-gkey")),
+    ("name", base_codec::json_str("ag-gkey")),
+    ("runtime", base_codec::json_str("agy")),
+    ("home", base_codec::json_str("homes/ag-gkey")),
+    ("access", base_codec::json_obj([
+      ("kind", base_codec::json_str("api-provider")),
+      ("provider", base_codec::json_str("google")),
+      ("key", base_codec::json_str("test-gemini-cat-key")),
+    ])),
+  ])
+  let cat_cfg = base_codec::json_obj([("profiles", base_codec::json_arr([cat_prof]))])
+  debug_assert(station_sys::write_file_atomic(dir + "/config.json", base_codec::json_stringify(cat_cfg).to_bytes(), mode=384), "write config")
+  let fake_cat = dir + "/fake-agy-cat.sh"
+  let script_cat =
+  "#!/bin/sh\n" +
+  "authed=0\n" +
+  "while IFS= read -r line; do\n" +
+  "  case \"$line\" in\n" +
+  "    *'\"method\":\"initialize\"'*)\n" +
+  "      printf '{\"jsonrpc\":\"2.0\",\"id\":\"init\",\"result\":{\"protocolVersion\":1,\"authMethods\":[{\"id\":\"gemini-api-key\"}]}}\\n'\n" +
+  "      ;;\n" +
+  "    *'\"method\":\"authenticate\"'*)\n" +
+  "      case \"$line\" in\n" +
+  "        *'\"methodId\":\"gemini-api-key\"'*) authed=1; printf '{\"jsonrpc\":\"2.0\",\"id\":\"auth\",\"result\":{}}\\n' ;;\n" +
+  "        *) printf '{\"jsonrpc\":\"2.0\",\"id\":\"auth\",\"error\":{\"code\":-32000,\"message\":\"wrong method\"}}\\n' ;;\n" +
+  "      esac\n" +
+  "      ;;\n" +
+  "    *'\"method\":\"session/new\"'*)\n" +
+  "      if [ \"$authed\" -ne 1 ]; then\n" +
+  "        printf '{\"jsonrpc\":\"2.0\",\"id\":\"open\",\"error\":{\"code\":-32000,\"message\":\"Authentication required\"}}\\n'\n" +
+  "        exit 0\n" +
+  "      fi\n" +
+  "      printf '{\"jsonrpc\":\"2.0\",\"id\":\"open\",\"result\":{\"sessionId\":\"s1\",\"models\":{\"currentModelId\":\"gemini-4-neon-medium\",\"availableModels\":[{\"modelId\":\"gemini-4-neon-medium\",\"name\":\"Gemini\"}]}}}\\n'\n" +
+  "      exit 0\n" +
+  "      ;;\n" +
+  "  esac\n" +
+  "done\n"
+  debug_assert(station_sys::write_file_atomic(fake_cat, script_cat.to_bytes(), mode=493), "write fake cat")
+  let stop3 = host_runtime::CancelToken::new()
+  match agy_catalog(w, stop3, dir, cat_prof, program=fake_cat) {
+    Ok(c) => debug_assert(c.models == ["gemini-4-neon"], "agy_catalog parsed model after authenticate")
+    Err(e) => panic("expected Ok catalog after authenticate, got: " + e)
+  }
+
+  rl_rm_tree(dir)
+}

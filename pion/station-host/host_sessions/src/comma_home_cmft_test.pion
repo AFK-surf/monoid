@@ -42,7 +42,8 @@ fn home_test_write_cloud(data : String, home : String, station : String, joined 
   let _ = station_sys::write_file_atomic(data + "/mesh/cloud.json", base_codec::json_stringify(doc).to_bytes())
 }
 
-test "comma-home-index: persistent isolation, lone surrogate vs U+FFFD UTF-16LE paths, and bidirectional home-change discard (home->joined & joined->home)" {
+test "comma-home-index: persistent isolation, lone surrogate vs U+FFFD UTF-16LE paths, and bidirectional home-change discard (home->joined & joined->home)" (w : World) {
+  station_sys::set_world(w)
   let dir = age_test_tmp("comma-home-index")
   comma_indexes_dir(dir)
   // 1. Lone surrogate 0xD800 vs U+FFFD 0xFFFD produce distinct UTF-16LE SHA-256 index DB paths
@@ -211,7 +212,7 @@ test "comma-cmft-usage-resend: failed send resends under same id in FIFO order a
     let st = CmftSettling::{ turn: t, turn_id: "t-" + now.to_string(), ended_at: now + 10L, flush_gen: 0L, retry_at_mono: 0L, backoff_ms: 1000L }
     match cmft_emit_settled_usage_on(db, state, bridge, st) { Ok(_) => (); Err(e) => panic(e) }
   }
-  let drain_usages = fn(ch : Channel[host_connects::CommaOutboundCmd]) -> Array[base_codec::Json] {
+  let drain_usages = fn(ch : host_runtime::BoundedChan[host_connects::CommaOutboundCmd]) -> Array[base_codec::Json] {
     let out : Array[base_codec::Json] = []
     while true {
       match ch.try_recv() {
@@ -231,7 +232,7 @@ test "comma-cmft-usage-resend: failed send resends under same id in FIFO order a
   debug_assert(pend1.length() == 1, "1 pending usage while disconnected")
   let kept_json = match base_codec::json_parse(pend1[0]) { Ok(j) => j; Err(e) => panic(e) }
   let kept_id = field(kept_json, "id")
-  let out_ch : Channel[host_connects::CommaOutboundCmd] = Channel::new(16)
+  let out_ch : host_runtime::BoundedChan[host_connects::CommaOutboundCmd] = host_runtime::BoundedChan::new(16)
   bridge.register_worker("comma-2", out_ch)
   cmft_flush_usage_on(state, bridge, "comma-2")
   debug_assert(!state.pending_usage.contains("comma-2"), "pending cleared after flush")

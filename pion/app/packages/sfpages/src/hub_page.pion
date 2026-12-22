@@ -24,6 +24,28 @@ pub fn hub_mark_node(parent : view::View, size : Double, online : () -> Bool) ->
 }
 
 ///|
+/// Monoid Console's mark on a station's compact row (the stations' list, the wide sidebar, the picker): Monoid's own
+/// glyph `size` high, never shrunk, read out and tipped with its whole name (托管 where `console_only`, else Console),
+/// as soft as the row's name while it is not `online`. `drop`: how far down it is drawn from where its row lays it, where
+/// the row lines its words up by their baseline (its foot on the name's baseline, its middle brought to the name's caps').
+pub fn console_mark_node(parent : view::View, size : Double, console_only : () -> Bool, online : () -> Bool, tips : Option[sf::TipLayer], pressed? : () -> Bool, drop? : Double, loc~ : String = "") -> Unit {
+  let named = fn() { sf::t(if console_only() { "web-pages.stations.consoleManaged" } else { "web-pages.stations.consoleMachine" }) }
+  let mark = parent.box(made_for=loc, fn(b) {
+    b.shrink(.Is(0.0)).alpha(.By(fn() { if online() { 1.0 } else { 0.45 } })).says(.By(fn() { Some(view::said(.Image, label=named())) })) |> ignore
+    match drop {
+      Some(d) => b.offset(.Is((0.0, d))) |> ignore
+      Option::None => ()
+    }
+    b.pick(fn() { sf::theme().dark }, fn(m, dark) {
+      sf::drawable_node(m, if dark { "stillfail_mark_dark" } else { "stillfail_mark" }, size) |> ignore
+    })
+  })
+  if tips is Some(tl) {
+    sf::tip_node(tl, mark, fn() { sf::t(if console_only() { "web-pages.stations.consoleManagedTip" } else { "web-pages.stations.consoleMachineTip" }) }, within=true, pressed?=pressed) |> ignore
+  }
+}
+
+///|
 /// The Hub's state at the end of its title line, as a station's is (`station_side_state_node`): up, how many of the
 /// workspace's stations it reaches and the green dot; on its way back, the spinner and its words; else the grey ring.
 pub fn hub_state_node(parent : view::View, hub : () -> Option[codec::Json]) -> Unit {
@@ -75,7 +97,6 @@ pub fn hub_net_node(parent : view::View, hub : () -> Option[codec::Json]) -> Uni
   let ink = fn() {
     match level() {
       "red" => sf::theme().p.red
-      "amber" => sf::theme().p.warn_ink
       _ => sf::theme().p.muted
     }
   }
@@ -113,6 +134,8 @@ pub fn hub_line_node(parent : view::View, hub : () -> Option[codec::Json], side?
     sf::nav_meta_node(parent, host)
     parent.box(fn(sp) { sp.grow(.Is(1.0)).shrink(.Is(1.0)).min_width(.Is(Some(0.0))) |> ignore }) |> ignore
   } else {
+    // (where its name begins, past its mark, as a station's second line does)
+    parent.padding(.Is((ui::Space::S5.px() + ui::Space::S2.px(), 0.0, 0.0, 0.0))) |> ignore
     sf::words_node(parent, host, fn() { sl_meta_muted_cut })
     .grow(.Is(1.0))
     .shrink(.Is(1.0))
@@ -131,10 +154,10 @@ pub fn hub_row_node(b : view::View, hub : () -> Option[codec::Json], press : () 
   sf::card_piece_node(b, fn() { sf::CardPiece::CardWhole }, wide_group=true, wide_group_ends_pad=true, fn(card) {
     card.box(fn(row) {
       row.transitions_only() |> ignore
-      sf::style_node(row, fn() { sl_row_multi() })
-      row.radius(.Is(sf::look_corner(sf::row_corner))) |> ignore
+      sf::style_node(row, fn() { sf::list_row_style_own(row, sl_row_multi()) })
+      row.radius(.Is(sf::list_row_corner_own(row, sf::row_corner))) |> ignore
       sf::hover_ground_node(row)
-      sf::rippled_node(row, press, sf::row_corner, hub_title)
+      sf::rippled_node(row, press, sf::list_row_corner_own(row, sf::row_corner), hub_title)
       row.box(fn(head) {
         sf::style_node(head, fn() { sl_head() })
         head.box(fn(m) {

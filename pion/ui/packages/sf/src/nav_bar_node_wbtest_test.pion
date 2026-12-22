@@ -27,12 +27,69 @@ test "nav bar node: back where it says where to; with nowhere back, no back at a
   collections::opt_unwrap(ui::view_tree()).event(t.time(), fn() { back.set("文件") })
   t.run_for(ui::move_most_ms)
   if !(t.query(view::Role::Link, label="文件") is Some(_)) { panic("assertion failed at nav_bar_node_wbtest.mbt:23: expected true") }
-  // (icon-only 40x40 circular back button matching narrow_page_node and chat_bar_node: no visible back text)
+  // (icon-only circular back button scaled by native input: 36x36 on mouse still.fail, 40x40 on touch)
   let rect = t.get(view::Role::Link, label="文件").rect
   if !((rect.0 - pg_back_pill_x).abs() < 0.5) { panic("assertion failed at nav_bar_node_wbtest.mbt:26: back x=\{dmath::format_double_shortest(rect.0)}") }
   if !((rect.1 - pg_back_top).abs() < 0.5) { panic("assertion failed at nav_bar_node_wbtest.mbt:27: back y=\{dmath::format_double_shortest(rect.1)}") }
-  if !((rect.2 - pg_back_pill_h).abs() < 0.5 && (rect.3 - pg_back_pill_h).abs() < 0.5) { panic("assertion failed at nav_bar_node_wbtest.mbt:28: back circle=\{repr_tuple([dmath::format_double_shortest(rect.0), dmath::format_double_shortest(rect.1), dmath::format_double_shortest(rect.2), dmath::format_double_shortest(rect.3)])}") }
+  let want_h = nav_pill_h()
+  if !((rect.2 - want_h).abs() < 0.5 && (rect.3 - want_h).abs() < 0.5) { panic("assertion failed at nav_bar_node_wbtest.mbt:28: back circle=\{repr_tuple([dmath::format_double_shortest(rect.0), dmath::format_double_shortest(rect.1), dmath::format_double_shortest(rect.2), dmath::format_double_shortest(rect.3)])}") }
   if !(t.find("文件") is Option::None) { panic("assertion failed at nav_bar_node_wbtest.mbt:29: no visible text inside circular back button") }
+}
+
+///|
+test "nav bar, narrow page actions, and quiet row follow native input scale (mouse desktop vs touch phone)" {
+  for cfg in [(0, false, 36.0, 32.0, 36.0), (0, true, 32.0, 28.0, 32.0), (2, false, 40.0, 34.0, 44.0)] {
+    let (pf, comma, want_pill, want_key, want_row) = cfg
+    set_comma_look(comma)
+    let t = ui::Tester::new(fn(_c) { }, w=480.0, h=640.0, platform=pf, loc="src/controls/nav_bar_node_wbtest_test.pion:45@ui")
+    ui::set_view_app(fn(root) {
+      ui::set_tree_theme(ui_theme_now)
+      set_comma_look(comma)
+      root.box(fn(col) {
+        col.grow(.Is(1.0), loc="src/controls/nav_bar_node_wbtest_test.pion@ui") |> ignore
+        nav_bar_node(col, fn() { "返回" }, fn() { "文档" }, fn() { }, trailing=fn(e) {
+          round_key_node(e, "share", fn() { "分享" }, fn() { }, loc="src/controls/nav_bar_node_wbtest_test.pion@ui")
+        }, loc="src/controls/nav_bar_node_wbtest_test.pion@ui")
+        let row_wrap = col.box(fn(w) {
+          w.width(.Is(Some(480.0)), loc="src/controls/nav_bar_node_wbtest_test.pion@ui") |> ignore
+          if comma && pf == 0 {
+            w.lends(panel_in_lent, PanelIn::{ ..panel_in_of(w), small: true }) |> ignore
+          }
+          quiet_row_node(w, fn() { "信息" }, press=fn() { }, fn(r) {
+            words_node(r, fn() { "信息" }, fn() { ui::text_style(size=.Ui, color=.Fg) }, loc="src/controls/nav_bar_node_wbtest_test.pion@ui") |> ignore
+          }, loc="src/controls/nav_bar_node_wbtest_test.pion@ui") |> ignore
+        }, loc="src/controls/nav_bar_node_wbtest_test.pion@ui")
+        let _ = row_wrap
+        let p = col.box(fn(b) {
+          b.grow(.Is(1.0), loc="src/controls/nav_bar_node_wbtest_test.pion@ui") |> ignore
+          page_node(b, fn() { "页面" }, fn() { ["b0"] }, fn(v, _) {
+            v.box(fn(x) { x.height(.Is(Some(40.0)), loc="src/controls/nav_bar_node_wbtest_test.pion@ui") |> ignore }, loc="src/controls/nav_bar_node_wbtest_test.pion@ui") |> ignore
+          }, on_back=fn() { }, frame=fn() { PageFrame::{ back: Some("设置"), top: 0.0, foot: 0.0, named: false } }, actions=fn(a) {
+            bar_actions_pill_node(a, fn() { true }, count=fn() { 1 }, fn(g) {
+              icon_button_node(g, "plus", fn() { "新建" }, fn() { }, loc="src/controls/nav_bar_node_wbtest_test.pion@ui") |> ignore
+            }, loc="src/controls/nav_bar_node_wbtest_test.pion@ui")
+          })
+        }, loc="src/controls/nav_bar_node_wbtest_test.pion@ui")
+        let _ = p
+      }, loc="src/controls/nav_bar_node_wbtest_test.pion@ui") |> ignore
+    }, theme=ui_theme_now)
+    t.run_for(ui::move_most_ms)
+    let back_rect = t.get(view::Role::Link, label="返回").rect
+    let share_rect = t.get(view::Role::Button, label="分享").rect
+    let add_rect = t.get(view::Role::Button, label="新建").rect
+    let row_rect = t.get(view::Role::Button, label="信息").rect
+    if (back_rect.3 - want_pill).abs() >= 0.5 { panic("pf=\{pf} comma=\{comma}: back pill h=\{back_rect.3} want=\{want_pill}") }
+    if (share_rect.3 - want_key).abs() >= 0.5 { panic("pf=\{pf} comma=\{comma}: nav trailing key h=\{share_rect.3} want=\{want_key}") }
+    if (add_rect.3 - want_key).abs() >= 0.5 { panic("pf=\{pf} comma=\{comma}: bar_actions key h=\{add_rect.3} want=\{want_key}") }
+    if (row_rect.3 - want_row).abs() >= 0.5 { panic("pf=\{pf} comma=\{comma}: quiet_row h=\{row_rect.3} want=\{want_row}") }
+    let pills = collections::arr_filter(t.drawn_glass(), fn(g) { g.4 == 6 })
+    for g in pills {
+      if (g.3 - want_pill).abs() >= 0.5 { panic("pf=\{pf} comma=\{comma}: glass pill h=\{g.3} want=\{want_pill}") }
+    }
+    if t.corner_faults() != [] { panic("pf=\{pf} comma=\{comma}: corner faults") }
+    if t.audit() != [] { panic("pf=\{pf} comma=\{comma}: audit faults") }
+  }
+  set_comma_look(false)
 }
 
 ///|

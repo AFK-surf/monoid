@@ -372,6 +372,10 @@ fn run_sandbox_port_forwarder(
   reactor.close(w)
 }
 
+fn sandbox_bridge_shell_dir(root_path : String, tmp : String) -> String {
+  if root_path != "" { root_path + "/shell" } else { tmp + "/stillfail-bridge-shell" }
+}
+
 pub fn run_sandbox_bridge(w : World, bridge_path : String, spec_json : String) -> Int {
   let spec = match base_codec::json_parse(spec_json) {
     Ok(v) => v
@@ -403,7 +407,7 @@ pub fn run_sandbox_bridge(w : World, bridge_path : String, spec_json : String) -
   ssh_args.push(remote_cmd)
 
   let root_path = match base_codec::json_get(spec, "root") { Some(r) => field(r, "path"); None => "" }
-  let shell_dir = if root_path != "" { root_path + "/shell" } else { "/tmp/stillfail-bridge-shell" }
+  let shell_dir = sandbox_bridge_shell_dir(root_path, station_sys::tmpdir())
   let _ = station_sys::mkdir_p(shell_dir)
   if !host_shim::start(shell_dir, false) { io_eprintln(w, "sandbox: cannot start event loop"); return 255 }
 
@@ -441,7 +445,7 @@ pub fn run_sandbox_bridge(w : World, bridge_path : String, spec_json : String) -
     program: ssh_argv[0],
     args: ssh_args,
     env: None,
-    cwd: station_sys::getcwd().unwrap_or("/tmp"),
+    cwd: station_sys::getcwd().unwrap_or(station_sys::tmpdir()),
     new_pgid: false,
     strip_malloc_space_efficient: true,
     pipe_stdin: true,

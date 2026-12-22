@@ -1,3 +1,4 @@
+import "station_sys"
 import "base_codec"
 import "host_mesh"
 import "host_runtime"
@@ -23,9 +24,9 @@ test "a chat handed away is reached only from a session of its own workspace" {
 
 test "a whole move takes only the workspace's chats in sight here" {
   let db = move_db()
-  let home = chats_in(db,"w1","w1")
+  let home = match chats_in(db,"w1","w1") { Ok(xs) => xs; Err(e) => panic(e) }
   debug_assert(home.length() == 2 && home.contains("me") && home.contains("here"),"the home workspace: chats of none, not handed")
-  let other = chats_in(db,"w1","w2")
+  let other = match chats_in(db,"w1","w2") { Ok(xs) => xs; Err(e) => panic(e) }
   debug_assert(other.length() == 2 && other.contains("them") && other.contains("w2-here"),"another workspace: its own alone, never the home one's")
   db.close()
 }
@@ -78,17 +79,18 @@ test "a chat said gone takes no letter here, from this station or another" {
 }
 
 test "MoveHandle peer route list covers every handled move.* method without overlapping remote SERVED" {
-  for m in ["move.open","move.arrived","move.accounts","move.uses","move.setting.values","move.chats.live","move.back","move.told","move.unused"] {
-    debug_assert(MOVE_SERVED.contains(m),"MoveHandle must register " + m)
+  for m in ["move.open","move.arrived","move.accounts","move.uses","move.setting.values","move.chats.live","move.back","move.told","move.result","move.unused"] {
+    debug_assert(base_codec::string_in(MOVE_SERVED, m),"MoveHandle must register " + m)
   }
-  debug_assert(!MOVE_SERVED.contains("move."),"MoveHandle must not claim broad move. prefix")
+  debug_assert(!base_codec::string_in(MOVE_SERVED, "move."),"MoveHandle must not claim broad move. prefix")
   for m in MOVE_SERVED {
-    debug_assert(!SERVED.contains(m),"MOVE_SERVED must not collide with remote SERVED: " + m)
+    debug_assert(!base_codec::string_in(SERVED, m),"MOVE_SERVED must not collide with remote SERVED: " + m)
     debug_assert(!m.starts_with("move.vault."),"MOVE_SERVED must not overlap move.vault.*: " + m)
   }
 }
 
-test "MoveHandle peer_tool holds UpdateHold while executing both told and direct paths and releases on completion or error" {
+test "MoveHandle peer_tool holds UpdateHold while executing both told and direct paths and releases on completion or error" (w : World) {
+  station_sys::set_world(w)
   let h = MoveHandle::{
     asks: Channel::new(4),
     peers: host_mesh::PeerQueue::new(),
@@ -112,6 +114,7 @@ test "MoveHandle peer_tool holds UpdateHold while executing both told and direct
     once: host_mesh::OnceBook::new(),
     move_off: AtomicInt::new(0),
     turn_wait_ch: Mutex::new(Map::new()),
+    shown: MovingOut::new(),
   }
   let plane = host_mesh::PlaneInbox::new()
   let base = host_runtime::update_holds_count()
@@ -180,7 +183,8 @@ test "MoveHandle peer_tool holds UpdateHold while executing both told and direct
   debug_assert(host_runtime::update_holds_count() == base, "early refusal leaves UpdateHold count at base")
 }
 
-test "MoveHandle page_from_held serves active-turn held_plan with 0 SQLite/RPC calls, preserves setting conflicts, and overlays moving state" {
+test "MoveHandle page_from_held serves active-turn held_plan with 0 SQLite/RPC calls, preserves setting conflicts, and overlays moving state" (w : World) {
+  station_sys::set_world(w)
   let data = station_sys::tmpdir() + "/move-held-page-" + clock_monotonic_us().to_string()
   debug_assert(station_sys::mkdir_p(data), "mkdir data")
   let settings_items : Array[base_codec::Json] = [
@@ -230,6 +234,7 @@ test "MoveHandle page_from_held serves active-turn held_plan with 0 SQLite/RPC c
     once: host_mesh::OnceBook::new(),
     move_off: AtomicInt::new(0),
     turn_wait_ch: Mutex::new(Map::new()),
+    shown: MovingOut::new(),
   }
   h.held_plan.set("w1\nst-peer", snap)
   let moving = base_codec::json_obj([
@@ -299,7 +304,8 @@ test "MoveHandle page_from_held serves active-turn held_plan with 0 SQLite/RPC c
   debug_assert(p2_ids.length() == 1 && p2_ids[0] == "c-2", "cursor pagination on held_plan must slice to [c-2], got: " + page2.body)
 }
 
-test "MoveHandle turn_loop publishes held_plan on Go before run_scheduled_go and clears it on end" {
+test "MoveHandle turn_loop publishes held_plan on Go before run_scheduled_go and clears it on end" (w : World) {
+  station_sys::set_world(w)
   let h = MoveHandle::{
     asks: Channel::new(8),
     peers: host_mesh::PeerQueue::new(),
@@ -323,6 +329,7 @@ test "MoveHandle turn_loop publishes held_plan on Go before run_scheduled_go and
     once: host_mesh::OnceBook::new(),
     move_off: AtomicInt::new(0),
     turn_wait_ch: Mutex::new(Map::new()),
+    shown: MovingOut::new(),
   }
   let snap = host_upkeep::MoveSnapshot::{
     to: "st-b",
@@ -375,4 +382,281 @@ test "fetch_peer_accounts_with sends move.accounts RPC and fails closed on peer 
     Err("unreached")
   })
   debug_assert(none_opt.is_none() && err_fail == "unreached", "peer failure must return (None, err): " + err_fail)
+}
+
+test "page_needs_peer_accounts includes chats and connects alongside accounts and all-modules, and skips other modules or empty target" {
+  debug_assert(page_needs_peer_accounts("st-pool", ""), "all modules needs peer accounts")
+  debug_assert(page_needs_peer_accounts("st-pool", "accounts"), "accounts module needs peer accounts")
+  debug_assert(page_needs_peer_accounts("st-pool", "chats"), "chats module needs peer accounts for console_only and omitted account needs")
+  debug_assert(page_needs_peer_accounts("st-pool", "connects"), "connects module needs peer accounts for bound connect console_only preview")
+  debug_assert(!page_needs_peer_accounts("st-pool", "repos"), "repos module skips peer accounts")
+  debug_assert(!page_needs_peer_accounts("st-pool", "settings"), "settings module skips peer accounts")
+  debug_assert(!page_needs_peer_accounts("st-pool", "jobs"), "jobs module skips peer accounts")
+  debug_assert(!page_needs_peer_accounts("st-pool", "vault"), "vault module skips peer accounts")
+  debug_assert(!page_needs_peer_accounts("", ""), "empty target skips peer accounts")
+  debug_assert(!page_needs_peer_accounts("", "accounts"), "empty target accounts skips peer accounts")
+  debug_assert(!page_needs_peer_accounts("", "chats"), "empty target chats skips peer accounts")
+  debug_assert(!page_needs_peer_accounts("", "connects"), "empty target connects skips peer accounts")
+}
+
+test "move_chat_group_with skips ensure_vaults and hand_group when console_only runtime check fails" (w : World) {
+  station_sys::set_world(w)
+  let dir = station_sys::tmpdir() + "/move-group-zero-vault-" + host_upkeep::random_hex(6)
+  debug_assert(station_sys::mkdir_p(dir), "mkdir")
+  let db = match sql_db::Db::create(dir + "/stillfail.db") { Ok(d) => d; Err(e) => panic("db: " + e.message) }
+  debug_assert(db.exec("CREATE TABLE sessions (key TEXT PRIMARY KEY, ws TEXT, archived_at INTEGER, profile TEXT, runtime TEXT); CREATE TABLE handed_over (session TEXT, station TEXT);").is_ok(), "schema")
+  debug_assert(db.exec("INSERT INTO sessions (key, ws, archived_at, profile, runtime) VALUES ('c-acp', 'ws-1', NULL, '', 'acp');").is_ok(), "seed")
+  db.close()
+  let h = MoveHandle::{
+    asks: Channel::new(8),
+    peers: host_mesh::PeerQueue::new(),
+    turns: Channel::new(8),
+    state: Mutex::new(Map::new()),
+    share: None,
+    waiting: Mutex::new(Map::new()),
+    pending: Mutex::new(Map::new()),
+    logins: host_upkeep::MachineLogins::new(),
+    rosters: host_mesh::RosterLatch::new(),
+    exchanging: Mutex::new(Map::new()),
+    exchanging_waiter: Mutex::new(Map::new()),
+    unanswered: Mutex::new(Map::new()),
+    sizes: host_upkeep::MoveSizes::open(dir + "/sizes"),
+    sizes_wake: host_mesh::RosterLatch::new(),
+    usage_wake: host_mesh::RosterLatch::new(),
+    usage_stop: AtomicInt::new(0),
+    usage_pending: Mutex::new([]),
+    held_plan: host_upkeep::HeldMovePlans::new(),
+    stop_token: host_runtime::CancelToken::new(),
+    once: host_mesh::OnceBook::new(),
+    move_off: AtomicInt::new(0),
+    turn_wait_ch: Mutex::new(Map::new()),
+    shown: MovingOut::new(),
+  }
+  let lang = host_upkeep::Words::{ lang: station_ops::lang_of(Some("en")), product: station_ops::stillfail_product() }
+  for eff_with_needs in [true, false] {
+    let mut ensure_vaults_calls = 0
+    let mut hand_group_calls = 0
+    let moved_state : Map[String, Bool] = Map::new()
+    let lent : Array[String] = []
+    let r = h.move_chat_group_with(
+      dir, "ws-1", "ws-1", "c-acp", lang, false, "", 0.0, eff_with_needs, moved_state, lent,
+      fn(_k : String) -> Result[Unit, String] { ensure_vaults_calls = ensure_vaults_calls + 1; Ok(()) },
+      fn(_k : String) -> Result[host_upkeep::ChatLend, String] { Err("This station's accounts are managed by Monoid Console, and it has no ACP pool account available in this workspace") },
+      fn(_k : String, _l : host_upkeep::ChatLend) -> Unit { () },
+      fn(_k : String) -> Result[String, String] { Err("This station's accounts are managed by Monoid Console, and it has no ACP pool account available in this workspace") },
+      fn(_ks : Array[String], _sf : String, _wo : Bool) -> Result[Unit, String] { hand_group_calls = hand_group_calls + 1; Ok(()) },
+      fn(_k : String) -> host_upkeep::HandEnd { host_upkeep::HandEnd::NotGone },
+      fn(_e : String) -> Unit { () },
+      fn(_k : String) -> Unit { () },
+      fn(_ks : Array[String]) -> Unit { () },
+    )
+    match r {
+      Err(e) => debug_assert(e.contains("Monoid Console"), "must return consolePoolMissing: " + e)
+      Ok(_) => panic("must refuse when lend_one/waits_one fails")
+    }
+    debug_assert(ensure_vaults_calls == 0, "ensure_vaults must not run when account check fails")
+    debug_assert(hand_group_calls == 0, "hand_group must not run when account check fails")
+  }
+  let _ = station_sys::unlink(dir + "/stillfail.db")
+}
+
+test "move: fetch_peer_accounts_with probes empty config when probe_empty is true and returns consoleOnly" {
+  let empty_cfg = base_codec::json_obj([("profiles", base_codec::json_arr([]))])
+  let pool_profiles : Array[base_codec::Json] = [
+    base_codec::json_obj([
+      ("id", base_codec::json_str("pool-cc")),
+      ("runtime", base_codec::json_str("claude")),
+      ("share", base_codec::json_obj([("id", base_codec::json_str("sh-cc")), ("borrowed", base_codec::json_bool(true)), ("origin", base_codec::json_str("pool")), ("workspaces", base_codec::json_arr([base_codec::json_str("ws-1")]))])),
+      ("access", base_codec::json_obj([("kind", base_codec::json_str("subscription"))])),
+    ]),
+  ]
+  let mut calls = 0
+  let (ans_opt, err) = fetch_peer_accounts_with("", empty_cfg, "st-src", "st-pool", fn(req : base_codec::Json) -> Result[base_codec::Json, String] {
+    calls = calls + 1
+    debug_assert(field(req, "method") == "move.accounts", "must send move.accounts")
+    Ok(host_upkeep::move_accounts_answer_of(pool_profiles, req, fn() -> Map[String, Bool] { Map::new() }, console_only=true, ws="ws-1", home="ws-1"))
+  }, probe_empty=true)
+  debug_assert(calls == 1 && err == "", "probe_empty=true must send 1 move.accounts RPC")
+  match ans_opt {
+    Some(ans) => debug_assert(prop(ans, "consoleOnly") is Bool(true), "answer must carry consoleOnly: true")
+    None => panic("expected peer answer")
+  }
+}
+
+test "move: build_chat_move_items refuses withheld-profile Codex chat, multi-session group, and peer_accounts_err in out.refused with zero vault/lend/handover side effects" (w : World) {
+  station_sys::set_world(w)
+  let dir = station_sys::tmpdir() + "/move-build-items-refuse-" + host_upkeep::random_hex(6)
+  debug_assert(station_sys::mkdir_p(dir), "mkdir")
+  let cfg = "{\"profiles\":[{\"id\":\"p-wh\",\"name\":\"Withheld Codex\",\"runtime\":\"codex\",\"withheld\":[\"ws-1\"]}]}"
+  debug_assert(station_sys::write_file_atomic(dir + "/config.json", cfg.to_bytes(), 384), "write cfg")
+  let db = match sql_db::Db::create(dir + "/stillfail.db") { Ok(d) => d; Err(e) => panic("db: " + e.message) }
+  debug_assert(db.exec("CREATE TABLE sessions (key TEXT PRIMARY KEY, ws TEXT, conv TEXT, archived_at INTEGER, profile TEXT, runtime TEXT); CREATE TABLE handed_over (session TEXT, station TEXT);").is_ok(), "schema")
+  debug_assert(db.exec("INSERT INTO sessions (key, ws, conv, archived_at, profile, runtime) VALUES ('c-wh', 'ws-1', NULL, NULL, 'p-wh', 'codex'), ('c-grp-cc', 'ws-1', 'conv-1', NULL, 'p-cc', 'claude'), ('c-grp-cx', 'ws-1', 'conv-1', NULL, 'p-cx', 'codex');").is_ok(), "seed")
+  db.close()
+  let lang = host_upkeep::Words::{ lang: station_ops::lang_of(Some("en")), product: station_ops::stillfail_product() }
+  let claude_pool = base_codec::json_obj([
+    ("here", base_codec::json_obj([])),
+    ("hosts", base_codec::json_obj([])),
+    ("machines", base_codec::json_obj([])),
+    ("consoleOnly", base_codec::json_bool(true)),
+    ("consolePoolRuntimes", base_codec::json_arr([base_codec::json_str("claude")])),
+  ])
+  let run_case = fn(chat_id : String, pa : Option[base_codec::Json], pa_err : String, with_needs : Bool, arrive_stopped : Bool) -> (station_replica::MoveOutcome, Int) {
+    let mut move_calls = 0
+    let state_of = fn(_it : station_replica::MoveItem) -> station_replica::MoveItemStateKind { station_replica::MoveItemStateKind::Here }
+    let mods : Array[station_replica::MoveModule] = [
+      noop_move_module("accounts", [], fn(_ws : String, _to : String) -> Result[Array[station_replica::MoveItem], String] { Ok([]) }, fn(_i, _d, _wf) { Ok(()) }, fn(_i, _s, _wf) { Ok(()) }, state_of),
+      noop_move_module("chats", ["accounts"],
+        fn(_ws : String, _to : String) -> Result[Array[station_replica::MoveItem], String] {
+          build_chat_move_items(dir, "ws-1", "ws-1", lang, [chat_id], pa, pa_err, here="st-src", w=Some(w))
+        },
+        fn(_i, _d, _wf) { move_calls = move_calls + 1; Ok(()) },
+        fn(_i, _s, _wf) { Ok(()) },
+        state_of, has_stop=true),
+    ]
+    let sched = match station_replica::MoveScheduler::new(mods) { Ok(s) => s; Err(e) => panic("sched: " + e) }
+    let sel = station_replica::MoveSelection::{
+      module_id: Some("chats"),
+      item: Some(chat_id),
+      all: false,
+      with_needs: with_needs,
+      follow: [],
+      arrive_stopped: arrive_stopped,
+      history: None,
+      ask_history: false,
+    }
+    let out = match sched.move_forward("ws-1", "st-pool", sel) { Ok(o) => o; Err(e) => panic("move_forward: " + e) }
+    (out, move_calls)
+  }
+  for with_needs in [true, false] {
+    for arrive_stopped in [false, true] {
+      let (out_wh, calls_wh) = run_case("c-wh", Some(claude_pool), "", with_needs, arrive_stopped)
+      debug_assert(out_wh.refused.length() == 1 && out_wh.failures.length() == 0 && out_wh.done.length() == 0 && calls_wh == 0, "withheld Codex chat must be refused with 0 side effects")
+      debug_assert(out_wh.refused[0].why.contains("Monoid Console") && out_wh.refused[0].why.contains("Codex"), "withheld refusal must name Monoid Console & Codex: " + out_wh.refused[0].why)
+
+      let (out_err, calls_err) = run_case("c-wh", None, "peer refused", with_needs, arrive_stopped)
+      debug_assert(out_err.refused.length() == 1 && out_err.failures.length() == 0 && out_err.done.length() == 0 && calls_err == 0, "peer_accounts_err must be refused with 0 side effects")
+    }
+  }
+  let (out_grp, calls_grp) = run_case("c-grp-cc", Some(claude_pool), "", true, false)
+  debug_assert(out_grp.refused.length() == 1 && out_grp.failures.length() == 0 && out_grp.done.length() == 0 && calls_grp == 0, "multi-session group with Codex member must be refused with 0 side effects")
+  debug_assert(out_grp.refused[0].why.contains("Monoid Console") && out_grp.refused[0].why.contains("Codex"), "group refusal must name Codex: " + out_grp.refused[0].why)
+  let _ = station_sys::unlink(dir + "/stillfail.db")
+  let _ = station_sys::unlink(dir + "/config.json")
+}
+
+test "move: build_chat_move_items enforces workspace movability without leaking foreign runtime and fails closed on DB error" (w : World) {
+  station_sys::set_world(w)
+  let dir = station_sys::tmpdir() + "/move-ws-bound-" + host_upkeep::random_hex(6)
+  debug_assert(station_sys::mkdir_p(dir), "mkdir")
+  let cfg = "{\"profiles\":[{\"id\":\"p-cx\",\"name\":\"Lin Codex\",\"runtime\":\"codex\",\"access\":{\"kind\":\"subscription\"}}]}"
+  debug_assert(station_sys::write_file_atomic(dir + "/config.json", cfg.to_bytes(), 384), "write cfg")
+  let db = match sql_db::Db::create(dir + "/stillfail.db") { Ok(d) => d; Err(e) => panic("db: " + e.message) }
+  debug_assert(db.exec("CREATE TABLE sessions (key TEXT PRIMARY KEY, ws TEXT, conv TEXT, archived_at INTEGER, profile TEXT, runtime TEXT); CREATE TABLE handed_over (session TEXT, station TEXT);").is_ok(), "schema")
+  debug_assert(db.exec("INSERT INTO sessions (key, ws, conv, archived_at, profile, runtime) VALUES ('c-ws2', 'ws-2', NULL, NULL, 'p-cx', 'codex'), ('c-arch-ws2', 'ws-2', NULL, 100, 'p-cx', 'codex'), ('c-gone', 'ws-1', NULL, NULL, 'p-cx', 'codex'), ('c-arch', 'ws-1', NULL, 100, 'p-cx', 'codex'), ('c-local', 'ws-1', NULL, NULL, 'p-cx', 'codex'); INSERT INTO handed_over (session, station) VALUES ('c-gone', 'st-other');").is_ok(), "seed")
+  db.close()
+  let lang = host_upkeep::Words::{ lang: station_ops::lang_of(Some("en")), product: station_ops::stillfail_product() }
+  let claude_pool = base_codec::json_obj([("here", base_codec::json_obj([])), ("hosts", base_codec::json_obj([])), ("machines", base_codec::json_obj([])), ("consoleOnly", base_codec::json_bool(true)), ("consolePoolRuntimes", base_codec::json_arr([base_codec::json_str("claude")]))])
+  let items = match build_chat_move_items(dir, "ws-1", "ws-1", lang, ["c-ws2", "c-arch-ws2", "c-gone", "c-arch", "c-local"], Some(claude_pool), "", here="st-src", w=Some(w)) { Ok(xs) => xs; Err(e) => panic(e) }
+  for i in 0..<3 {
+    let why = match items[i].cannot { Some(s) => s; None => panic("non-movable must be blocked") }
+    debug_assert(why.contains("of this workspace here to move") && !why.contains("Codex") && !why.contains("Monoid Console"), "must not leak foreign runtime: " + why)
+  }
+  let arch_why = match items[3].cannot { Some(s) => s; None => panic("in-ws archived Codex must enter consolePoolRuntimes check") }
+  debug_assert(arch_why.contains("Monoid Console") && arch_why.contains("Codex"), "archived Codex refusal: " + arch_why)
+  let local_why = match items[4].cannot { Some(s) => s; None => panic("local Codex must be refused") }
+  debug_assert(local_why.contains("Monoid Console") && local_why.contains("Codex"), "local Codex refusal: " + local_why)
+  debug_assert(build_chat_move_items(dir + "/missing-db-dir", "ws-1", "ws-1", lang, ["c-local"], Some(claude_pool), "").is_err(), "missing DB must fail closed")
+  let legacy_covered = base_codec::json_obj([("here", base_codec::json_obj([("own:p-cx@st-src", base_codec::json_str("pool-cx"))])), ("hosts", base_codec::json_obj([])), ("machines", base_codec::json_obj([])), ("consoleOnly", base_codec::json_bool(true))])
+  let fb_ok = match build_chat_move_items(dir, "ws-1", "ws-1", lang, ["c-local"], Some(legacy_covered), "", here="st-src", w=Some(w)) { Ok(xs) => xs; Err(e) => panic(e) }
+  debug_assert(fb_ok[0].cannot.is_none(), "legacy consoleOnly without consolePoolRuntimes must allow when here covers profile")
+  let legacy_uncovered = base_codec::json_obj([("here", base_codec::json_obj([])), ("hosts", base_codec::json_obj([])), ("machines", base_codec::json_obj([])), ("consoleOnly", base_codec::json_bool(true))])
+  let fb_no = match build_chat_move_items(dir, "ws-1", "ws-1", lang, ["c-local"], Some(legacy_uncovered), "", here="st-src", w=Some(w)) { Ok(xs) => xs; Err(e) => panic(e) }
+  debug_assert(match fb_no[0].cannot { Some(s) => s.contains("Monoid Console"); None => false }, "legacy consoleOnly uncovered must refuse")
+  let _ = station_sys::unlink(dir + "/stillfail.db")
+  let _ = station_sys::unlink(dir + "/config.json")
+}
+
+test "move: job move with withheld Codex chat refuses via shared precheck with zero vault, lend, handover, or job-stop side effects" (w : World) {
+  station_sys::set_world(w)
+  let dir = station_sys::tmpdir() + "/move-job-precheck-" + host_upkeep::random_hex(6)
+  debug_assert(station_sys::mkdir_p(dir), "mkdir")
+  let cfg = "{\"profiles\":[{\"id\":\"p-wh\",\"name\":\"Withheld Codex\",\"runtime\":\"codex\",\"withheld\":[\"ws-1\"]}]}"
+  debug_assert(station_sys::write_file_atomic(dir + "/config.json", cfg.to_bytes(), 384), "write cfg")
+  let db = match sql_db::Db::create(dir + "/stillfail.db") { Ok(d) => d; Err(e) => panic("db: " + e.message) }
+  debug_assert(db.exec("CREATE TABLE sessions (key TEXT PRIMARY KEY, ws TEXT, conv TEXT, archived_at INTEGER, profile TEXT, runtime TEXT); CREATE TABLE handed_over (session TEXT, station TEXT);").is_ok(), "schema")
+  debug_assert(db.exec("INSERT INTO sessions (key, ws, conv, archived_at, profile, runtime) VALUES ('c-wh', 'ws-1', NULL, NULL, 'p-wh', 'codex'), ('c-there', 'ws-1', NULL, NULL, 'p-wh', 'codex'); INSERT INTO handed_over (session, station) VALUES ('c-there', 'st-pool');").is_ok(), "seed")
+  db.close()
+  let kept = base_codec::json_obj([("session", base_codec::json_str("c-wh")), ("name", base_codec::json_str("nightly")), ("schedule", base_codec::json_obj([("id", base_codec::json_str("sch-1"))]))])
+  let kept_there = base_codec::json_obj([("session", base_codec::json_str("c-there")), ("name", base_codec::json_str("nightly")), ("schedule", base_codec::json_obj([("id", base_codec::json_str("sch-2"))]))])
+  debug_assert(host_upkeep::move_jobs_set_kept(dir, "c-wh#nightly", kept).is_ok(), "seed kept job")
+  debug_assert(host_upkeep::move_jobs_set_kept(dir, "c-there#nightly", kept_there).is_ok(), "seed kept job there")
+  let lang = host_upkeep::Words::{ lang: station_ops::lang_of(Some("en")), product: station_ops::stillfail_product() }
+  let claude_pool = base_codec::json_obj([("here", base_codec::json_obj([])), ("hosts", base_codec::json_obj([])), ("machines", base_codec::json_obj([])), ("consoleOnly", base_codec::json_bool(true)), ("consolePoolRuntimes", base_codec::json_arr([base_codec::json_str("claude")]))])
+  let ji_pool = match build_job_move_items(dir, "ws-1", "ws-1", "st-pool", lang, "c-wh#nightly", true, Some(claude_pool), "", here="st-src", w=Some(w)) { Ok(xs) => xs; Err(e) => panic(e) }
+  debug_assert(match ji_pool[0].cannot { Some(s) => s.contains("Monoid Console") && s.contains("Codex"); None => false }, "job plan must refuse withheld Codex chat")
+  let ji_err = match build_job_move_items(dir, "ws-1", "ws-1", "st-pool", lang, "c-wh#nightly", true, None, "peer refused") { Ok(xs) => xs; Err(e) => panic(e) }
+  debug_assert(ji_err[0].cannot.is_some() && ji_err[0].again, "job plan must refuse on peer_accounts_err")
+  let ji_there = match build_job_move_items(dir, "ws-1", "ws-1", "st-pool", lang, "c-there#nightly", true, Some(claude_pool), "") { Ok(xs) => xs; Err(e) => panic(e) }
+  debug_assert(ji_there[0].cannot.is_none(), "job plan must allow when chat_on_to == true")
+  let h = MoveHandle::{ asks: Channel::new(8), peers: host_mesh::PeerQueue::new(), turns: Channel::new(8), state: Mutex::new(Map::new()), share: None, waiting: Mutex::new(Map::new()), pending: Mutex::new(Map::new()), logins: host_upkeep::MachineLogins::new(), rosters: host_mesh::RosterLatch::new(), exchanging: Mutex::new(Map::new()), exchanging_waiter: Mutex::new(Map::new()), unanswered: Mutex::new(Map::new()), sizes: host_upkeep::MoveSizes::open(dir + "/sizes"), sizes_wake: host_mesh::RosterLatch::new(), usage_wake: host_mesh::RosterLatch::new(), usage_stop: AtomicInt::new(0), usage_pending: Mutex::new([]), held_plan: host_upkeep::HeldMovePlans::new(), stop_token: host_runtime::CancelToken::new(), once: host_mesh::OnceBook::new(), move_off: AtomicInt::new(0), turn_wait_ch: Mutex::new(Map::new()), shown: MovingOut::new() }
+  let mut vault_c = 0
+  let mut lend_c = 0
+  let mut hand_c = 0
+  let mut stop_c = 0
+  let mut start_c = 0
+  let fail_wh = h.move_single_job_with(dir, "ws-1", lang, "st-pool", "ws-1", "c-wh#nightly", true, [], [], [], fn(_s) { Ok([]) }, fn(_id) { stop_c = stop_c + 1; Ok(()) }, fn(_j) { () }, fn(_j) { start_c = start_c + 1; Ok(()) }, fn(_k) { vault_c = vault_c + 1; Ok(()) }, fn(_k) { lend_c = lend_c + 1; Ok(host_upkeep::ChatLend::{ names: [], fresh: [], added: [] }) }, fn(_k, _l) { () }, fn(_ks, _sf, _nh) { hand_c = hand_c + 1; Ok(()) }, fn(_k) { host_upkeep::HandEnd::NotGone }, fn(_e) { () }, fn(_k) { () }, peer_accounts=Some(claude_pool), peer_accounts_err="", here="st-src", w_opt=Some(w))
+  debug_assert(field(fail_wh, "error").contains("Monoid Console") && vault_c == 0 && lend_c == 0 && hand_c == 0 && stop_c == 0 && start_c == 0, "job move refused with 0 side effects: " + base_codec::json_stringify(fail_wh))
+  let ok_there = h.move_single_job_with(dir, "ws-1", lang, "st-pool", "ws-1", "c-there#nightly", true, [], [], [], fn(_s) { Ok([]) }, fn(_id) { Ok(()) }, fn(_j) { () }, fn(_j) { start_c = start_c + 1; Ok(()) }, fn(_k) { Ok(()) }, fn(_k) { Ok(host_upkeep::ChatLend::{ names: [], fresh: [], added: [] }) }, fn(_k, _l) { () }, fn(_ks, _sf, _nh) { Ok(()) }, fn(_k) { host_upkeep::HandEnd::NotGone }, fn(_e) { () }, fn(_k) { () }, peer_accounts=Some(claude_pool), peer_accounts_err="", here="st-src", w_opt=Some(w))
+  debug_assert(ok_there is Null && start_c == 1, "chat_on_to==true control must call ask_start once")
+  let _ = station_sys::unlink(dir + "/stillfail.db")
+  let _ = station_sys::unlink(dir + "/config.json")
+}
+
+test "move: move_rest skips MoveHost/share.take on consoleOnly or peer_accounts_err and keeps connects with unmoved chats while normal peer still moves accounts" (w : World) {
+  station_sys::set_world(w)
+  let console_ans = base_codec::json_obj([("consoleOnly", base_codec::json_bool(true))])
+  let normal_ans = base_codec::json_obj([("here", base_codec::json_obj([]))])
+  debug_assert(!move_rest_should_move_accounts(Some(console_ans), ""), "consoleOnly skips accounts")
+  debug_assert(!move_rest_should_move_accounts(None, "peer refused"), "peer_accounts_err skips accounts")
+  debug_assert(move_rest_should_move_accounts(Some(normal_ans), ""), "normal peer moves accounts")
+  debug_assert(move_rest_should_move_accounts(None, ""), "no peer_accounts moves accounts")
+  let dir = station_sys::tmpdir() + "/move-rest-guard-" + host_upkeep::random_hex(6)
+  debug_assert(station_sys::mkdir_p(dir), "mkdir")
+  let cfg = "{\"profiles\":[{\"id\":\"p-cx\",\"name\":\"Lin Codex\",\"runtime\":\"codex\",\"access\":{\"kind\":\"subscription\"}}],\"connects\":[]}"
+  debug_assert(station_sys::write_file_atomic(dir + "/config.json", cfg.to_bytes(), 384), "write cfg")
+  let db = match sql_db::Db::create(dir + "/stillfail.db") { Ok(d) => d; Err(e) => panic("db: " + e.message) }
+  debug_assert(db.exec("CREATE TABLE sessions (key TEXT PRIMARY KEY, ws TEXT, connect TEXT, archived_at INTEGER, profile TEXT, runtime TEXT); CREATE TABLE handed_over (session TEXT, station TEXT);").is_ok(), "schema")
+  debug_assert(db.exec("INSERT INTO sessions (key, ws, connect, archived_at, profile, runtime) VALUES ('c-cx', 'ws-1', 'sl-1', NULL, 'p-cx', 'codex');").is_ok(), "seed")
+  db.close()
+  debug_assert(connect_has_unmoved_chats(dir, "ws-1", "ws-1", "sl-1") == Ok(true), "connect with unmoved Codex chat stays")
+  debug_assert(connect_has_unmoved_chats(dir, "ws-1", "ws-1", "sl-empty") == Ok(false), "connect without unmoved chats may move")
+  let h = MoveHandle::{ asks: Channel::new(8), peers: host_mesh::PeerQueue::new(), turns: Channel::new(8), state: Mutex::new(Map::new()), share: None, waiting: Mutex::new(Map::new()), pending: Mutex::new(Map::new()), logins: host_upkeep::MachineLogins::new(), rosters: host_mesh::RosterLatch::new(), exchanging: Mutex::new(Map::new()), exchanging_waiter: Mutex::new(Map::new()), unanswered: Mutex::new(Map::new()), sizes: host_upkeep::MoveSizes::open(dir + "/sizes"), sizes_wake: host_mesh::RosterLatch::new(), usage_wake: host_mesh::RosterLatch::new(), usage_stop: AtomicInt::new(0), usage_pending: Mutex::new([]), held_plan: host_upkeep::HeldMovePlans::new(), stop_token: host_runtime::CancelToken::new(), once: host_mesh::OnceBook::new(), move_off: AtomicInt::new(0), turn_wait_ch: Mutex::new(Map::new()), shown: MovingOut::new() }
+  let plane = host_mesh::PlaneInbox::new()
+  let box_res : Result[host_runtime::Mailbox[Request], String] = host_runtime::Mailbox::new(4)
+  let box = match box_res { Ok(b) => b; Err(e) => panic("box: " + e) }
+  let share_ch : Channel[host_upkeep::ShareMsg] = Channel::new(4)
+  scope(w, fn(s : Scope) -> Unit {
+    mco_spawn_plane(s, plane)
+    let mut move_host_calls = 0
+    let send_fn = fn(m : host_upkeep::ShareMsg) -> Bool {
+      match m {
+        host_upkeep::ShareMsg::MoveHost(_, _, _, reply, _) => {
+          move_host_calls = move_host_calls + 1
+          let _ = reply.send(Err("observed-move-host"))
+          share_ch.send(move m)
+        }
+        _ => share_ch.send(move m)
+      }
+    }
+    let r_console = h.move_rest(w, dir, plane, box, "st-pool", "ws-1", Map::new(), [], peer_accounts=Some(console_ans), peer_accounts_err="", share_send=Some(send_fn))
+    debug_assert(r_console is Null && move_host_calls == 0, "consoleOnly move_rest must emit 0 MoveHost")
+    let r_err = h.move_rest(w, dir, plane, box, "st-pool", "ws-1", Map::new(), [], peer_accounts=None, peer_accounts_err="peer refused", share_send=Some(send_fn))
+    debug_assert(r_err is Null && move_host_calls == 0, "peer_accounts_err move_rest must emit 0 MoveHost")
+    let r_norm = h.move_rest(w, dir, plane, box, "st-norm", "ws-1", Map::new(), [], peer_accounts=Some(normal_ans), peer_accounts_err="", share_send=Some(send_fn))
+    debug_assert(field(r_norm, "error") == "observed-move-host" && move_host_calls == 1, "normal peer control must emit MoveHost: " + base_codec::json_stringify(r_norm))
+    plane.input.close()
+  })
+  let _ = station_sys::unlink(dir + "/stillfail.db")
+  let _ = station_sys::unlink(dir + "/config.json")
 }

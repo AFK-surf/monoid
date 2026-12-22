@@ -66,7 +66,19 @@ test("blackbox QUIC door: backpressured control-stream write-queue drain, deaf-p
   const addon = loadAddon([process.env.STILLFAIL_MESH_NATIVE!]);
   const bound = () => addon.bind({ secretKey: randomBytes(32), relayUrls: [], alpns: [], discovery: false, dht: false, bindAddr: "127.0.0.1:0" });
   const eps = [await bound(), await bound(), await bound(), await bound(), await bound()];
-  const within = <T>(p: Promise<T>, what: string) => Promise.race([p, new Promise<never>((_, reject) => setTimeout(() => reject(new Error(`${what} not within 10s`)), 10000))]);
+  const within = async <T>(p: Promise<T>, what: string, suffix = "not within 10s"): Promise<T> => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      return await Promise.race([
+        p,
+        new Promise<never>((_, reject) => {
+          timer = setTimeout(() => reject(new Error(`${what} ${suffix}`)), 10000);
+        }),
+      ]);
+    } finally {
+      if (timer !== undefined) clearTimeout(timer);
+    }
+  };
   try {
     const port = await given("mesh listening", () => station.meshPort(), station.err);
     await given("online at the plane", () => readJson(join(a.data, "run", "presence.json"))?.online === true, station.err);
@@ -115,10 +127,7 @@ test("blackbox QUIC door: backpressured control-stream write-queue drain, deaf-p
     const deafConn = await eps[0]!.connect({ id: a.id, relays: [], ips: [at] }, ADMIN_ALPN);
     const deafCtrl = await deafConn.openBi();
     await writeLine(deafCtrl, { credential: "bad.jwt.token" });
-    const deafCloseReason = await Promise.race([
-      deafConn.closed(),
-      new Promise<never>((_, reject) => setTimeout(() => reject(new Error("deaf refused door did not close within 10s")), 10000)),
-    ]);
+    const deafCloseReason = await within(deafConn.closed(), "deaf refused door", "did not close within 10s");
     assert.ok(String(deafCloseReason).includes("credential_refused"), `expected credential_refused close, got ${JSON.stringify(deafCloseReason)}`);
 
     // 2. Live QUIC control-stream backpressure saturation (>4 MiB stream_receive_window) & drain:
@@ -193,10 +202,7 @@ test("blackbox QUIC door: backpressured control-stream write-queue drain, deaf-p
     const expiring = await openAdminConn(eps[2]!, a.id, at, shortCred);
     assert.equal(expiring.helloReply.ok, true);
     await sendBurst(expiring.ctrl, BURST);
-    const expiredReason = await Promise.race([
-      expiring.conn.closed(),
-      new Promise<never>((_, reject) => setTimeout(() => reject(new Error("expiring door with saturated control stream did not close within 10s")), 10000)),
-    ]);
+    const expiredReason = await within(expiring.conn.closed(), "expiring door with saturated control stream", "did not close within 10s");
     assert.ok(String(expiredReason).includes("credential_expired"), `expected credential_expired close, got ${JSON.stringify(expiredReason)}`);
 
     // Station remains responsive after both deaf refusal and unread-control expiry closes.

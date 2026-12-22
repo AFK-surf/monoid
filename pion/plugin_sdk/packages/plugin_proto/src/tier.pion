@@ -79,6 +79,7 @@ pub fn permissions(m : Manifest) -> Array[Permission] {
       if s.score {
         hooks.push("score")
       }
+      if s.decide { hooks.push("decide") }
       out.push(perm("sched.hooks", hooks, Tier::Tier1PureWorkspace, "参与调度决策（" + join(hooks, "、") + "），纯计算、无网络"))
     }
     None => ()
@@ -86,6 +87,12 @@ pub fn permissions(m : Manifest) -> Array[Permission] {
   for v in c.views {
     let t = if v.slot == "message_card" { Tier::Tier0Ephemeral } else { Tier::Tier1PureWorkspace }
     out.push(perm("ui.view", [v.slot, v.title], t, "显示界面：" + v.slot + (if v.title.length() > 0 { "「" + v.title + "」" } else { "" })))
+  }
+  for s in caps.ui_services {
+    out.push(perm("ui.service", [s.station, s.job_name], Tier::Tier2Networked, "在主视图中内嵌站端 Web 服务（含实时网页内容）：" + s.station + " / " + s.job_name))
+  }
+  for f in caps.ui_files {
+    out.push(perm("ui.file", [f.station, f.root, f.path], Tier::Tier1PureWorkspace, "在主视图中内嵌站端文件：" + f.station + " (" + f.root + ") / " + f.path))
   }
   for t in c.tools {
     out.push(perm("tool", [t.name], Tier::Tier2Networked, "向智能体提供工具 " + t.name))

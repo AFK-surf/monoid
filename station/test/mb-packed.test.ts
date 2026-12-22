@@ -49,9 +49,10 @@ import {
 import { IDLE_MS, PackedProgram } from "../src/sessions/packed-mb.ts";
 import { checksum, fileOf, gnuHeader, numberInto, packTree, padding, tarOfHeaders, unpackArchive } from "./reference/workspace-archive.ts";
 import { SEGMENT, framesOf, readSegments, seekTable, segmented, segmentedBytes, segmentedSoon, segmentsFrom, unpackedWhole } from "./reference/packed.ts";
+import { readerSkip } from "./prereq.ts";
 
 const binary = pionBinary();
-const skip = binary === null ? "stillfail-pion is not built here (pion/station/scripts/build.sh)" : false;
+const skip = readerSkip(binary, "stillfail-pion is not built here (pion/station/scripts/build.sh)");
 
 const dirs: string[] = [];
 let program: PackedProgram | null = null;

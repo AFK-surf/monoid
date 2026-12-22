@@ -1,4 +1,4 @@
-{"env":{"MBUI_CLOUD":"http://127.0.0.1:18787","MBUI_CORE_ACCOUNT":"{\"sub\":\"alice\",\"email\":\"alice@example.test\",\"name\":\"Name of alice\",\"picture\":\"\",\"access\":\"-\",\"refresh\":\"-\",\"accessExpires\":1795195581}","MBUI_DOWNLOADS_DIR":"/test-worktree/apps/mbui/out/e2e/mac/01-sheets_sinking/downloads","MBUI_PLACES_BAR":"1","MBUI_DEVICES":"1","MBUI_STATION_ROWS":"1","MBUI_HAVE_SAME":"1","MBUI_OUTLINE":"1","MBUI_CONNECT_ROWS":"1","MBUI_KEEP_CHAT":"1","MBUI_CHAT_ROW":"1","MBUI_CHATS_WINDOW":"1","MBUI_MARKS_ONE":"1","MBUI_PROFILE_ROWS":"1","MBUI_HOME_SAME":"1","MBUI_SWITCH_AHEAD":"1","MBUI_STATION_UPDATES":"1","MBUI_STATION_MOVE":"1","MBUI_TERMINALS":"1","MBUI_AGENT_RATES":"1","MBUI_SWR_VIEWS":"1","MBUI_OPEN_WHOLE":"1","MBUI_PAGE_PICTURES":"1","MBUI_START_PAGE":"1"}}
+{"env":{"STILLFAIL_APP_CLOUD":"http://127.0.0.1:18787","STILLFAIL_CORE_ACCOUNT":"{\"sub\":\"alice\",\"email\":\"alice@example.test\",\"name\":\"Name of alice\",\"picture\":\"\",\"access\":\"-\",\"refresh\":\"-\",\"accessExpires\":1795195581}","INVAR_DOWNLOADS_DIR":"/test-worktree/apps/mbui/out/e2e/mac/01-sheets_sinking/downloads","STILLFAIL_PLACES_BAR":"1","STILLFAIL_DEVICES":"1","STILLFAIL_STATION_ROWS":"1","STILLFAIL_HAVE_SAME":"1","STILLFAIL_OUTLINE":"1","STILLFAIL_CONNECT_ROWS":"1","STILLFAIL_KEEP_CHAT":"1","STILLFAIL_CHAT_ROW":"1","STILLFAIL_CHATS_WINDOW":"1","STILLFAIL_MARKS_ONE":"1","STILLFAIL_PROFILE_ROWS":"1","STILLFAIL_HOME_SAME":"1","STILLFAIL_SWITCH_AHEAD":"1","STILLFAIL_STATION_UPDATES":"1","STILLFAIL_STATION_MOVE":"1","STILLFAIL_TERMINALS":"1","STILLFAIL_AGENT_RATES":"1","STILLFAIL_SWR_VIEWS":"1","STILLFAIL_OPEN_WHOLE":"1","STILLFAIL_PAGE_PICTURES":"1","STILLFAIL_START_PAGE":"1"}}
 {"host":{"localStation":null}}
 {"out":{"id":1,"call":"client.device","params":{"client":"still.fail mbui","app":"android","model":""}},"w":1795195284134.735}
 {"out":{"id":2,"subscribe":{"topic":"prefs"},"keyed":true},"w":1795195284135.176}
@@ -20,7 +20,6 @@
 {"frame":346142689.0683751,"w":1795195284283.769}
 {"out":{"id":10,"call":"chats.window","params":{"scope":"01M7WZM4AG00CGTGBN2RYQ90G5","mine":false,"rows":30}},"w":1795195284286.796}
 {"out":{"id":9,"subscribe":{"topic":"chats","scope":"01M7WZM4AG00CGTGBN2RYQ90G5","mine":false},"keyed":true},"w":1795195284286.822}
-{"out":{"id":11,"subscribe":{"topic":"changelog","news":true},"keyed":true},"w":1795195284286.909}
 {"out":{"id":12,"subscribe":{"topic":"longJobs","scope":"01M7WZM4AG00CGTGBN2RYQ90G5"},"keyed":true},"w":1795195284286.919}
 {"out":{"id":13,"subscribe":{"topic":"lock","workspace":"01M7WZM4AG00CGTGBN2RYQ90G5"},"keyed":true},"w":1795195284286.938}
 {"out":{"id":14,"subscribe":{"topic":"workspaceMarks"},"keyed":true},"w":1795195284286.945}
@@ -36,7 +35,6 @@
 {"in":{"id":8,"ok":null},"w":1795195284297.543}
 {"in":{"id":10,"ok":null},"w":1795195284297.558}
 {"in":{"id":9,"value":{"stations":[{"station":"01M7WZM4AG00CGTGBN2RYQ90G5/99fc0f0923fc4c9360645b5602052da7bd2493497a33de6bb6f134bb70da935e"}],"days":[{"daysAgo":0,"label":"今天","items":[{"id":"chat:c-d3729bd79b2ed75572032e414bbcc69d","session":"chat:c-d3729bd79b2ed75572032e414bbcc69d","thread":1,"title":"端到端测试的对话","agents":[{"runtime":"claude","agentText":"默认模型"}],"last":{"seq":2,"by":{"mine":false},"preview":"你好，我是测试用的 agent"},"unread":true,"station":"01M7WZM4AG00CGTGBN2RYQ90G5/99fc0f0923fc4c9360645b5602052da7bd2493497a33de6bb6f134bb70da935e","stationName":"willow","people":[{"id":"alice@example.test","email":"alice@example.test","shown":{"name":"Name of alice","picture":"https://example.test/p.png","mine":true}}],"creator":{"id":"alice@example.test"},"peopleText":"你 发起","pinned":false,"swipeArchive":true,"hidden":false,"tone":"done"}]}],"more":null,"trouble":null,"members":1,"leading":"agents","glyph":{"online":1,"dim":0,"connecting":0,"failing":0,"working":0,"asleep":false,"summary":"willow","label":"1 台 station，1 台在线","running":0,"now":"暂无 agent 在运行","unit":"个 agent 正在运行"},"note":{"reading":false,"text":null,"failing":[],"empty":false},"syncing":null}},"w":1795195284297.574}
-{"in":{"id":11,"value":{"app":"android","tabs":[],"loading":false}},"w":1795195284298.681}
 {"in":{"id":12,"value":{"groups":[],"lit":false,"ids":[]}},"w":1795195284298.724}
 {"in":{"id":13,"value":{"available":true,"locked":false,"notice":true,"role":"owner","manages":true,"owner":true,"canSign":true,"signs":false,"me":{"device":"a66de0fe05fdd0227982cbe157418e5bfb0d4ca4369181f71016e0bf31d00ad7","code":"RJU-UZN","kind":"app","confirmed":false,"waiting":false},"signers":0,"members":[],"stations":[{"id":"99fc0f0923fc4c9360645b5602052da7bd2493497a33de6bb6f134bb70da935e","name":"willow","version":"0.1.0","online":true,"protected":false}],"protected":0,"renew":[],"attention":0,"pending":[]}},"w":1795195284298.758}
 {"in":{"id":14,"value":{"workspaces":{"01M7WZM4AG00CGTGBN2RYQ90G5":{"alert":0,"unread":1,"tone":"done","label":"1 个有新消息","badge":1,"workspaceName":"Dev","items":[{"kind":"done","workspace":"01M7WZM4AG00CGTGBN2RYQ90G5","station":"01M7WZM4AG00CGTGBN2RYQ90G5/99fc0f0923fc4c9360645b5602052da7bd2493497a33de6bb6f134bb70da935e","stationName":"willow","session":"chat:c-d3729bd79b2ed75572032e414bbcc69d","thread":1,"title":"端到端测试的对话","what":"","seq":2,"at":1795195281861}],"mineTone":"done"}},"badge":1,"badgeKinds":{"on":true,"wait":true,"failed":true,"done":true,"message":true,"services":true}}},"w":1795195284298.801}
@@ -44,7 +42,7 @@
 {"out":{"id":5,"unsubscribe":true},"w":1795195284326.961}
 {"step":"# written by scripts/rerecord.sh from its test (src/sfreplay/emit.mbt): not edited by hand","w":1795195284326.976}
 {"step":"timeout 90000","w":1795195284326.98}
-{"step":"#env MBUI_PLATFORM=android","w":1795195284326.984}
+{"step":"#env INVAR_PLATFORM=android","w":1795195284326.984}
 {"step":"until 端到端测试","w":1795195284326.986}
 {"step":"wait 500","w":1795195284327.053}
 {"in":{"id":15,"value":{"doing":[]}},"w":1795195284426.36}
@@ -115,11 +113,9 @@
 {"frame":346144050.0682917,"w":1795195285644.224}
 {"out":{"id":13,"unsubscribe":true},"w":1795195285645.043}
 {"out":{"id":15,"unsubscribe":true},"w":1795195285645.073}
-{"out":{"id":11,"unsubscribe":true,"keep":true},"w":1795195285645.084}
 {"out":{"id":19,"unsubscribe":true,"keep":true},"w":1795195285645.095}
 {"out":{"id":12,"unsubscribe":true,"keep":true},"w":1795195285645.103}
 {"out":{"id":16,"unsubscribe":true},"w":1795195285645.109}
-{"in":{"id":11,"v":"0j18476e3n1e:0"},"w":1795195285645.705}
 {"in":{"id":19,"v":"0j18476e3n1e:1"},"w":1795195285645.748}
 {"in":{"id":12,"v":"0j18476e3n1e:2"},"w":1795195285645.761}
 {"frame":346144066.74533343,"w":1795195285660.918}
@@ -136,14 +132,12 @@
 {"step":"tap icon:chats","w":1795195285811.499}
 {"out":{"id":25,"subscribe":{"topic":"lock","workspace":"01M7WZM4AG00CGTGBN2RYQ90G5"},"keyed":true},"w":1795195285812.104}
 {"out":{"id":26,"subscribe":{"topic":"longJobs","scope":"01M7WZM4AG00CGTGBN2RYQ90G5"},"keyed":true,"have":"0j18476e3n1e:2"},"w":1795195285812.241}
-{"out":{"id":27,"subscribe":{"topic":"changelog","news":true},"keyed":true,"have":"0j18476e3n1e:0"},"w":1795195285812.39}
 {"out":{"id":28,"subscribe":{"topic":"doing"},"keyed":true},"w":1795195285812.462}
 {"out":{"id":29,"subscribe":{"topic":"stationUpdates","scope":"01M7WZM4AG00CGTGBN2RYQ90G5"},"keyed":true,"have":"0j18476e3n1e:1"},"w":1795195285812.521}
 {"out":{"id":30,"subscribe":{"topic":"driveTransfers","workspace":"01M7WZM4AG00CGTGBN2RYQ90G5"},"keyed":true},"w":1795195285812.593}
 {"step":"tap icon:chats","acted":true,"w":1795195285812.99}
 {"in":{"id":25,"value":{"available":true,"locked":false,"notice":true,"role":"owner","manages":true,"owner":true,"canSign":true,"signs":false,"me":{"device":"a66de0fe05fdd0227982cbe157418e5bfb0d4ca4369181f71016e0bf31d00ad7","code":"RJU-UZN","kind":"app","confirmed":false,"waiting":false},"signers":0,"members":[],"stations":[{"id":"99fc0f0923fc4c9360645b5602052da7bd2493497a33de6bb6f134bb70da935e","name":"willow","version":"0.1.0","online":true,"protected":false}],"protected":0,"renew":[],"attention":0,"pending":[]}},"w":1795195285813.128}
 {"in":{"id":26,"same":true},"w":1795195285813.22}
-{"in":{"id":27,"same":true},"w":1795195285813.248}
 {"in":{"id":28,"value":{"doing":[]}},"w":1795195285813.267}
 {"in":{"id":29,"same":true},"w":1795195285813.276}
 {"in":{"id":30,"value":{"supported":true,"loaded":true,"transfers":[]}},"w":1795195285813.287}

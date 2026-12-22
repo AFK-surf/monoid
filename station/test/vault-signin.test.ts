@@ -588,3 +588,50 @@ test("a tab's form decides on its address read once just before typing, by exact
   const sibling = await drive(form, "https://github.com", { password: "pw" }, new Set(), async () => {}, { uri: "https://github.com/login", match: 0 });
   assert.deepEqual(sibling, { state: "person", why: "elsewhere" });
 });
+
+test("external sign_in passes the calling session to screenLink for joined-workspace links", async () => {
+  const posted: string[] = [];
+  const seen: Array<{ tab: string; session: string | undefined }> = [];
+  const db = new DatabaseSync(":memory:");
+  const hub = {
+    store: {
+      getSession: () => ({ archivedAt: null }),
+      starter: () => "pat@example.com",
+      latestThread: () => ({ connect: "slack-1", thread: { id: 1, channel: "C1", threadTs: "1.0", surface: "slack:T1" } }) as any,
+      sessionThreadById: () => ({ connect: "slack-1", thread: { id: 1, channel: "C1", threadTs: "1.0", surface: "slack:T1" } }) as any,
+      insertMessage: () => [1],
+      pendingCardHeader: () => null,
+      withdrawCard: () => true,
+      restateCard: () => true,
+      subscribe: () => {},
+    },
+    chat: () => ({ post: async (_w: any, text: string) => (posted.push(text), "ts1") }),
+    shared: () => {},
+    notify: () => {},
+  };
+  const signIns = new SignIns({
+    db, hub, now: () => 1_800_000_000_000, after: () => () => {},
+    workspace: () => "w2",
+    screenLink: (tab, session) => {
+      seen.push({ tab, session });
+      return session === "s-joined" ? `https://app.monoid.build/w/w2/s/st/screen/browser%3A${tab}` : null;
+    },
+    id: () => "g-joined",
+    browser: {
+      tabs: () => [{ id: "T9", url: "https://github.com/login" }],
+      look: async () => ({ username: true, password: true, code: false, blocked: false }),
+      drive: async () => ({ state: "left" }),
+    },
+    vault: {
+      listed: () => null,
+      held: () => null,
+      use: async () => "",
+      keep: async () => "",
+    },
+  });
+  await signIns.ask("s-joined", { site: "github.com", reason: "check PR" });
+  assert.deepEqual(seen, [{ tab: "T9", session: "s-joined" }]);
+  assert.equal(posted.length, 1);
+  assert.match(posted[0]!, /https:\/\/app\.monoid\.build\/w\/w2\/s\/st\/screen\/browser%3AT9/);
+  await signIns.close();
+});

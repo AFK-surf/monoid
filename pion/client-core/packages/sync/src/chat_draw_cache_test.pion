@@ -1,0 +1,78 @@
+import "base_codec"
+import "effect"
+import "present"
+import "sql"
+import "sqlite_shell"
+import "store"
+
+test "station resolution across pages follows writes and a lost deferred commit" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let core = co_open(rt, s, "station-links", 0)
+  let db = core.db
+  let cache = core.station_now_cache.entries
+  let old = "ws/old"
+  dns_must(dns_ok(core.station_now_cached(old)) == old && cache.contains(old), "first read")
+  let before = s.ran.length()
+  dns_must(dns_ok(core.station_now_cached(old)) == old && s.ran.length() == before, "no SQL")
+  dns_ok(store::upsert_station_doc(db, CO_ST, "overview", "{\"copies\":{\"formerly\":[\"old\"]}}"))
+  dns_must(dns_ok(core.station_now_cached(old)) == CO_ST, "station changed")
+  let _ = dns_ok(db.run_soon("DELETE FROM station WHERE address = 'ws/a'", [], fn(_go : () -> Unit) -> () -> Unit { fn() -> Unit {} }))
+  dns_must(dns_ok(core.station_now_cached(old)) == old, "inside batch")
+  s.fail_commits = 1
+  dns_must(db.flush_soon() is sql::SqlResult::Err(_) && dns_ok(core.station_now_cached(old)) == CO_ST, "rollback")
+  db.set_read_only(true)
+  let _ = dns_ok(core.station_now_cached("ws/ro"))
+  dns_must(!cache.contains("ws/ro"), "read only")
+  db.set_read_only(false)
+  db.row_caches.remove("station_formerly")
+  s.refuse.set("sql.all", "disk I/O error")
+  dns_must(core.station_now_cached("ws/err") is sql::SqlResult::Err(_) && !cache.contains("ws/err"), "error")
+  s.refuse.clear()
+  let _ = dns_ok(core.station_now_cached("ws/err"))
+  dns_must(cache.contains("ws/err"), "retry")
+  db.close()
+  dns_must(core.station_now_cached(old) is sql::SqlResult::Err(_), "closed")
+  s.dispose()
+}
+
+test "linked agents cross pages by record and language with FIFO eviction" {
+  let cache = LinkedAgentsCache::new()
+  let raw = "{\"agents\":[{\"key\":\"k\",\"runtime\":\"claude\"}]}"
+  let page = DrawReads::new()
+  let first = page.agents_of("a", Some(raw), "en", Some(cache))
+  dns_must(physical_equal(first, DrawReads::new().agents_of("b", Some(raw), "en", Some(cache))), "cross page")
+  let other = cache.read(raw, "zh")
+  dns_must(!physical_equal(first, other), "other language")
+  for i in 0..<510 { let _ = cache.read(i.to_string(), "en") }
+  dns_must(physical_equal(cache.read(raw, "en"), first), "still present")
+  let _ = cache.read("{}", "en")
+  dns_must(cache.entries.length() == 512 && !cache.entries.contains(raw + "\u{1}en") && physical_equal(cache.read(raw, "zh"), other), "oldest evicted")
+  dns_must(physical_equal(first, page.agents_of("a", Some(raw), "en", Some(cache))), "page still holds it")
+  cache.clear()
+  dns_must(cache.entries.length() == 0 && cache.keys.length() == 0, "released")
+}
+
+test "relative markdown and bare URLs retain both hrefs for one linked record" {
+  let rel = "[child](/chats/sub-0)"
+  let url = "https://app.still.fail/o/ws/a/sub-0"
+  dns_must(hrefs_in(rel).join("") == "/chats/sub-0" && hrefs_in(url).join("") == url, "both forms")
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let core = co_open(rt, s, "draw-hrefs", 0)
+  let page = DrawReads::new()
+  let view = base_codec::json_obj([("messages", base_codec::json_arr([base_codec::json_obj([("text", base_codec::json_str(rel + " " + url))])]))])
+  let before = core.drawn_named_seq.n
+  let out = core.draw_files_and_links(view, CO_ST, page, "en")
+  let chats = present::hw_arr(present::hw_arr(out, "messages")[0], "chats")
+  dns_must(core.drawn_named_seq.n == before + 1L && page.linked_agents.length() == 1, "one target")
+  dns_must(chats.length() == 2 && present::hw_str(chats[0], "href") == Some("/chats/sub-0") && present::hw_str(chats[1], "href") == Some(url), "both hrefs in order")
+  let again = DrawReads::new()
+  let start = s.ran.length()
+  let next = core.draw_files_and_links(view, CO_ST, again, "en")
+  dns_must(s.ran.length() == start && base_codec::json_stringify(next) == base_codec::json_stringify(out), "same draw on a fresh page without SQL")
+  dns_must(core.station_now_cache.entries.contains(CO_ST) && core.linked_agents_cache.entries.length() == 1, "shared entries")
+  core.clear_account_scoped_runtime_state()
+  dns_must(core.station_now_cache.entries.length() == 0 && core.linked_agents_cache.entries.length() == 0, "account cleared")
+  s.dispose()
+}

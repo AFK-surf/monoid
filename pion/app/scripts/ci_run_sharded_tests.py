@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Sharded Pion package test runner with strict `pionc` `-2` batch-token protocol,
-compiler `testmeta` index verification, and exact ordered-line known-upstream-red matching.
+compiler test-list verification, and exact ordered-line known-upstream-red matching.
 
 Protocol (mirrors `AFK-surf/pion` `compiler/src/cli/main.pion` `drv_exec_test_batch`):
   - Invokes `<testbin> -2 <tok> <idx_0> ... <idx_{K-1}>` with a unique per-batch
@@ -16,7 +16,8 @@ Protocol (mirrors `AFK-surf/pion` `compiler/src/cli/main.pion` `drv_exec_test_ba
 Hardening guarantees:
   - Parses `[targets]` in `pion.toml` to exclude non-native `.pion` files during
     discovery, AND cross-checks the discovered ordered test list against the
-    compiled `testmeta` file produced by `pionc` (exiting 2 on any mismatch).
+    one `pionc test --no-run --json` reports for the linked testbin (exiting 2 on
+    any mismatch).
   - Fails loudly (exit 2) if `pkg_dir` or `pion.toml` is missing, the package has
     0 tests, filters match 0 tests, the requested shard has 0 tests, or any entry
     in `--known-fail-file` does not exist in the unsharded filtered test set.
@@ -27,7 +28,8 @@ Hardening guarantees:
     so any crash, signal, fixture error, or geometric regression (e.g. `346×8` vs
     `346×80`) fails CI loudly (exit 1).
   - Any allowlisted test that now passes emits a `::notice::` so the allowlist
-    can be tightened.
+    can be tightened. An entry may name the rates it fails at (`"fps": [120]`):
+    every other rate's pass holds that test to passing.
 """
 from __future__ import annotations
 import argparse
@@ -39,10 +41,159 @@ import os
 import re
 import secrets
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
+import threading
 import time
+
+
+_ACTIVE_LOCK = threading.Lock()
+_ACTIVE_PROCS: set[subprocess.Popen[str]] = set()
+_ACTIVE_SNAPSHOT: tuple[subprocess.Popen[str], ...] = ()
+_CANCEL_EVENT = threading.Event()
+_FORCE_KILLED = False
+
+
+class _CancelledError(Exception):
+    pass
+
+
+class _SignalCancel(BaseException):
+    def __init__(self, signum: int) -> None:
+        super().__init__(f"cancelled by signal {signum}")
+        self.signum = signum
+
+
+def _close_proc_pipes(proc: subprocess.Popen[str]) -> None:
+    for stream in (proc.stdout, proc.stderr):
+        if stream is not None:
+            try:
+                stream.close()
+            except Exception:
+                pass
+
+
+def _add_active_proc_locked(proc: subprocess.Popen[str]) -> None:
+    global _ACTIVE_SNAPSHOT
+    _ACTIVE_PROCS.add(proc)
+    _ACTIVE_SNAPSHOT = tuple(_ACTIVE_PROCS)
+
+
+def _discard_active_proc_locked(proc: subprocess.Popen[str]) -> None:
+    global _ACTIVE_SNAPSHOT
+    _ACTIVE_PROCS.discard(proc)
+    _ACTIVE_SNAPSHOT = tuple(_ACTIVE_PROCS)
+
+
+def _signal_proc_group(proc: subprocess.Popen[str], sig: int) -> bool:
+    pid = proc.pid
+    if not pid or pid <= 0:
+        return False
+    try:
+        if os.name == "posix":
+            os.killpg(pid, sig)
+        elif sig == signal.SIGTERM:
+            proc.terminate()
+        else:
+            proc.kill()
+        return True
+    except (ProcessLookupError, PermissionError, OSError):
+        return False
+
+
+def _force_kill_snapshot() -> None:
+    # Lock-free escalation so a repeated signal never deadlocks if the main thread holds _ACTIVE_LOCK.
+    global _FORCE_KILLED
+    _FORCE_KILLED = True
+    for proc in _ACTIVE_SNAPSHOT:
+        if proc.returncode is None and proc.pid and proc.pid > 0:
+            _signal_proc_group(proc, signal.SIGKILL)
+
+
+def _terminate_procs(procs: list[subprocess.Popen[str]], grace_s: float = 0.5) -> None:
+    if not procs:
+        return
+    targets: list[subprocess.Popen[str]] = []
+    first_sig = signal.SIGKILL if _FORCE_KILLED else signal.SIGTERM
+    for proc in procs:
+        if proc.returncode is None and proc.pid and proc.pid > 0:
+            if _signal_proc_group(proc, first_sig):
+                targets.append(proc)
+    if not targets:
+        return
+    interrupted: _SignalCancel | None = None
+    if first_sig != signal.SIGKILL:
+        deadline = time.monotonic() + max(0.0, grace_s)
+        try:
+            while time.monotonic() < deadline:
+                alive = [p for p in targets if p.returncode is None]
+                if not alive:
+                    return
+                targets = alive
+                time.sleep(0.05)
+        except _SignalCancel as exc:
+            interrupted = exc
+        for proc in targets:
+            if proc.returncode is None and proc.pid and proc.pid > 0:
+                _signal_proc_group(proc, signal.SIGKILL)
+    for proc in targets:
+        if proc.returncode is None:
+            try:
+                proc.wait(timeout=1.0)
+            except (subprocess.TimeoutExpired, OSError):
+                pass
+    if interrupted is not None:
+        raise interrupted
+
+
+def _terminate_active_procs(grace_s: float = 0.5) -> None:
+    with _ACTIVE_LOCK:
+        procs = list(_ACTIVE_PROCS)
+    _terminate_procs(procs, grace_s=grace_s)
+
+
+def _run_managed(
+    cmd: list[str],
+    *,
+    env: dict[str, str] | None = None,
+) -> subprocess.CompletedProcess[str]:
+    proc: subprocess.Popen[str] | None = None
+    try:
+        with _ACTIVE_LOCK:
+            if _CANCEL_EVENT.is_set():
+                raise _CancelledError("cancelled")
+            proc = subprocess.Popen(
+                cmd,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+                env=env,
+                start_new_session=(os.name == "posix"),
+            )
+            _add_active_proc_locked(proc)
+        stdout, stderr = proc.communicate()
+    except BaseException:
+        if proc is not None:
+            _terminate_procs([proc])
+        raise
+    finally:
+        if proc is not None:
+            with _ACTIVE_LOCK:
+                _discard_active_proc_locked(proc)
+            _close_proc_pipes(proc)
+    if _CANCEL_EVENT.is_set():
+        raise _CancelledError("cancelled")
+    return subprocess.CompletedProcess(cmd, proc.returncode, stdout, stderr)
+
+
+def _handle_signal(signum: int, _frame) -> None:
+    already = _CANCEL_EVENT.is_set()
+    _CANCEL_EVENT.set()
+    if already:
+        _force_kill_snapshot()
+    raise _SignalCancel(signum)
 
 
 TEST_RE = re.compile(r'^test\s+"((?:\\.|[^"\\])*)"\s*\{', re.M)
@@ -52,7 +203,8 @@ PANIC_PREFIX_RE = re.compile(r"^pion panic at [^\n:]+:\d+:\s*")
 def parse_non_native_src_files(pkg_dir: str) -> set[str]:
     """Return `src/<fn>` filenames excluded from `native` by `[targets]` in `pion.toml`."""
     toml_path = os.path.join(pkg_dir, "pion.toml")
-    text = open(toml_path, encoding="utf-8").read()
+    with open(toml_path, encoding="utf-8") as f:
+        text = f.read()
     m = re.search(r"^\[targets\]\s*\n([\s\S]*?)(?=^\[|\Z)", text, re.M)
     if not m:
         return set()
@@ -83,7 +235,8 @@ def discover_tests(pkg_dir: str) -> list[tuple[int, str, str]]:
         fn = os.path.basename(path)
         if fn in excluded:
             continue
-        text = open(path, encoding="utf-8").read()
+        with open(path, encoding="utf-8") as f:
+            text = f.read()
         for m in TEST_RE.finditer(text):
             raw = m.group(1)
             try:
@@ -93,32 +246,6 @@ def discover_tests(pkg_dir: str) -> list[tuple[int, str, str]]:
             out.append((idx, fn, name))
             idx += 1
     return out
-
-
-def unescape_testmeta_line(s: str) -> str:
-    """Exact port of `drv_testmeta_unescape` from `AFK-surf/pion` `main.pion`."""
-    out: list[str] = []
-    i = 0
-    n = len(s)
-    while i < n:
-        ch = s[i]
-        if ch == "\\" and i + 1 < n:
-            nxt = s[i + 1]
-            if nxt == "\\":
-                out.append("\\")
-            elif nxt == "n":
-                out.append("\n")
-            elif nxt == "r":
-                out.append("\r")
-            elif nxt == "t":
-                out.append("\t")
-            else:
-                out.append(ch + nxt)
-            i += 2
-        else:
-            out.append(ch)
-            i += 1
-    return "".join(out)
 
 
 def parse_batch_tokens(out: str, tok: str) -> tuple[int, bool, str]:
@@ -159,7 +286,8 @@ def load_known_fails(path: str | None) -> dict[str, dict]:
     if not os.path.isfile(path):
         sys.stderr.write(f"FAIL: --known-fail-file not found: {path}\n")
         sys.exit(2)
-    raw = json.load(open(path, encoding="utf-8"))
+    with open(path, encoding="utf-8") as f:
+        raw = json.load(f)
     if not isinstance(raw, dict) or not isinstance(raw.get("tests"), dict):
         sys.stderr.write(f"FAIL: --known-fail-file must be JSON with a top-level 'tests' object: {path}\n")
         sys.exit(2)
@@ -171,8 +299,22 @@ def load_known_fails(path: str | None) -> dict[str, dict]:
                 f"FAIL: known-fail entry {name!r} in {path} must define non-empty string list 'expected_lines'\n"
             )
             sys.exit(2)
+        fps = spec.get("fps")
+        if fps is not None and (
+            not isinstance(fps, list) or not fps or not all(isinstance(x, int) and not isinstance(x, bool) and x > 0 for x in fps)
+        ):
+            sys.stderr.write(f"FAIL: known-fail entry {name!r} in {path} has 'fps' that is not a non-empty list of positive ints\n")
+            sys.exit(2)
         out[name] = {"expected_lines": [x.strip() for x in exp]}
+        if fps is not None:
+            out[name]["fps"] = list(fps)
     return out
+
+
+def known_fails_at(known_fails: dict[str, dict], fps: int | None) -> dict[str, dict]:
+    """The entries that hold for a pass at `fps` (an entry with `fps` only at those rates; every other rate's pass, and
+    one with no rate, holds that test to passing)."""
+    return {n: s for n, s in known_fails.items() if "fps" not in s or (fps is not None and fps in s["fps"])}
 
 
 def match_known_fail(spec: dict, returncode: int, full_detail: str) -> tuple[bool, str]:
@@ -193,142 +335,77 @@ def match_known_fail(spec: dict, returncode: int, full_detail: str) -> tuple[boo
     return True, ""
 
 
-def resolve_shard_tmp_parent(cas_dir: str) -> str | None:
-    """Return a writable directory on the same filesystem as `cas_dir` (or `None` to use system temp).
-
-    `pionc` stages compiled objects under `$PION_CACHE_DIR` (`ws_stage/`, `ssa_tmp/`) and atomically
-    `rename()`s them into `$PION_CACHE_DIR/obj/` (which is symlinked to `cas_dir/obj`). When `/tmp`
-    is a separate filesystem (e.g. `tmpfs`), placing `iso_cas` under `/tmp` fails `rename()` with
-    `EXDEV` (`failed to publish CAS object`). Placing the temp dir beside `cas_dir` avoids `EXDEV`
-    without polluting `cas_dir` itself.
-    """
-    abs_cas = os.path.abspath(cas_dir)
-    os.makedirs(abs_cas, exist_ok=True)
-    cas_dev = os.stat(abs_cas).st_dev
-    default_tmp = tempfile.gettempdir()
-    try:
-        if os.stat(default_tmp).st_dev == cas_dev:
-            return None
-    except OSError:
-        pass
-    parent = os.path.dirname(abs_cas)
-    for cand in (parent, abs_cas):
-        try:
-            if (
-                cand
-                and os.path.isdir(cand)
-                and os.stat(cand).st_dev == cas_dev
-                and os.access(cand, os.W_OK | os.X_OK)
-            ):
-                return cand
-        except OSError:
-            continue
-    return None
-
-
-def prepare_isolated_cas(cas_dir: str, tmp_dir: str) -> tuple[str, str, str]:
-    """Create an isolated `testbin/`+`testmeta/` CAS view sharing cached build artifacts and git checkouts.
-
-    CRITICAL invariants matching `AFK-surf/pion` `compiler/src/cli/main.pion`:
-    - `pins/` (and per-process staging dirs like `priv_obj/`, `testbin/`, `testmeta/`) MUST be real
-      directories (`lstat_kind == 2`), NEVER symlinks: `drv_cas_pin_open` refuses a symlinked `pins/`
-      and returns `lock_handle = -1`, which disables CAS object publication (`can_publish = false`) AND
-      triggers an infinite `chunk_evicted` retry loop in `reap_one_worker` whenever a worker compiles
-      a split package (`sfpages`, `sffixture`, etc.) that reuses any cached chunk `.o` from `obj/`.
-    - When `PION_CACHE_DIR` is set, `pionc` resolves git checkouts at `$PION_CACHE_DIR/git` (and
-      canonicalizes it via `drv_git_cache_root`), so symlinking `git` to `$CAS/git` or sibling
-      `~/.cache/pion/git` avoids re-cloning git deps while preserving a real `<git>/pins/` directory.
-    """
-    abs_cas = os.path.abspath(cas_dir)
-    os.makedirs(abs_cas, exist_ok=True)
-    iso_cas = os.path.join(tmp_dir, "cas")
-    tb_dir = os.path.join(iso_cas, "testbin")
-    tm_dir = os.path.join(iso_cas, "testmeta")
-    os.makedirs(tb_dir, exist_ok=True)
-    os.makedirs(tm_dir, exist_ok=True)
-    for local_sub in ("pins", "priv_obj"):
-        os.makedirs(os.path.join(iso_cas, local_sub), exist_ok=True)
-    for sub in ("obj", "sig", "ccver", "ssa", "bin", "rt", "usig", "hstat"):
-        real_sub = os.path.join(abs_cas, sub)
-        os.makedirs(real_sub, exist_ok=True)
-        os.symlink(real_sub, os.path.join(iso_cas, sub))
-    git_in_cas = os.path.join(abs_cas, "git")
-    sibling_git = os.path.join(os.path.dirname(abs_cas), "git")
-    if os.path.isdir(git_in_cas):
-        real_git = git_in_cas
-    elif os.path.isdir(sibling_git):
-        real_git = sibling_git
-    else:
-        os.makedirs(git_in_cas, exist_ok=True)
-        real_git = git_in_cas
-    os.symlink(real_git, os.path.join(iso_cas, "git"))
-    return iso_cas, tb_dir, tm_dir
+# Invar's run-wide tester switches (`ui/src/tester_fps.pion`): read only from the build's defines (`build_define`), never
+# from the process environment, so a frame rate or the motion judge is a testbin of its own.
+TEST_SWITCH_ENV = ("INVAR_TEST_FPS", "INVAR_TEST_MOTION", "MBUI_TEST_FPS", "MBUI_TEST_MOTION")
 
 
 def build_and_find_testbin(
     pionc: str,
     pkg_dir: str,
-    tmp_dir: str,
+    out_bin: str,
     all_tests: list[tuple[int, str, str]],
-) -> str:
-    """Link `<pkg_dir>`'s testbin into an isolated `testbin/`+`testmeta/` dir while sharing CAS `obj`/`sig`/`ccver`/`git`,
-    and cross-check the compiler's `testmeta` ordered test list against `all_tests`."""
-    cas_dir = os.environ.get("PION_CACHE_DIR") or os.path.expanduser("~/.cache/pion/cas")
-    iso_cas, tb_dir, tm_dir = prepare_isolated_cas(cas_dir, tmp_dir)
+    defines: dict[str, str] | None = None,
+) -> tuple[str, dict[str, str]]:
+    """Link `<pkg_dir>`'s testbin with `pionc test --release --no-run --json [-D K=V ...] -o <out_bin>` (pionc's own
+    build-only contract, on the real CAS) and cross-check the compiler's ordered test list against `all_tests`."""
     env = os.environ.copy()
-    env["PION_CACHE_DIR"] = iso_cas
-    # Linking only needs the compiled testbin + testmeta; never run motion judge or FPS sweeps on the probe test.
-    env.pop("MBUI_TEST_MOTION", None)
-    env.pop("MBUI_TEST_FPS", None)
-    filter_arg = all_tests[0][2] if all_tests else "__pion_ci_build_only_no_match__"
-    r_link = subprocess.run(
-        [pionc, "test", "--release", "--filter", filter_arg, pkg_dir],
-        capture_output=True,
-        text=True,
+    define_args: list[str] = []
+    for key, val in sorted((defines or {}).items()):
+        define_args += ["-D", f"{key}={val}"]
+    r = _run_managed(
+        [pionc, "test", "--release", "--no-run", "--json", *define_args, "-o", out_bin, pkg_dir],
         env=env,
     )
-    bins = [
-        p
-        for p in glob.glob(os.path.join(tb_dir, "*"))
-        if os.path.isfile(p) and os.access(p, os.X_OK)
-    ]
-    if not bins:
+    if r.returncode != 0:
         sys.stderr.write(
-            f"FAIL: pionc test build failed for {pkg_dir} (rc={r_link.returncode}):\n{r_link.stdout}\n{r_link.stderr}\n"
+            f"FAIL: pionc test --no-run failed for {pkg_dir} (rc={r.returncode}):\n{r.stdout}\n{r.stderr}\n"
         )
         sys.exit(2)
-    if len(bins) != 1:
-        sys.stderr.write(f"FAIL: expected 1 compiled testbin in {tb_dir}, found {len(bins)}: {bins}\n")
+    try:
+        payload = json.loads(r.stdout)
+    except json.JSONDecodeError as e:
+        sys.stderr.write(f"FAIL: pionc test --no-run --json printed no JSON for {pkg_dir} ({e}):\n{r.stdout}\n{r.stderr}\n")
+        sys.exit(2)
+    if not isinstance(payload, dict) or payload.get("ok") is not True:
+        sys.stderr.write(f"FAIL: pionc test --no-run --json did not report ok for {pkg_dir}:\n{r.stdout}\n{r.stderr}\n")
+        sys.exit(2)
+    bins = payload.get("binaries")
+    if not isinstance(bins, list) or len(bins) != 1 or not isinstance(bins[0], dict):
+        n = len(bins) if isinstance(bins, list) else -1
+        sys.stderr.write(f"FAIL: expected 1 compiled testbin for {pkg_dir}, pionc reported {n}:\n{r.stdout}\n")
+        sys.exit(2)
+    binary = bins[0].get("binary")
+    if not isinstance(binary, str) or not (os.path.isfile(binary) and os.access(binary, os.X_OK)):
+        sys.stderr.write(f"FAIL: pionc's testbin for {pkg_dir} is missing or not executable: {binary!r}\n")
+        sys.exit(2)
+    if os.path.realpath(binary) != os.path.realpath(out_bin):
+        sys.stderr.write(f"FAIL: pionc linked {pkg_dir}'s testbin at {binary!r}, not the asked {out_bin!r}\n")
+        sys.exit(2)
+    bin_env = bins[0].get("env", {})
+    if not isinstance(bin_env, dict) or not all(isinstance(k, str) and isinstance(v, str) for k, v in bin_env.items()):
+        sys.stderr.write(f"FAIL: pionc reported a malformed env for {pkg_dir}'s testbin: {bin_env!r}\n")
+        sys.exit(2)
+    compiled_names = bins[0].get("tests")
+    if not isinstance(compiled_names, list) or not all(isinstance(x, str) for x in compiled_names):
+        sys.stderr.write(f"FAIL: pionc reported no test list for {pkg_dir}: {compiled_names!r}\n")
         sys.exit(2)
 
-    # Cross-check compiler `testmeta` ordered test list against source-discovered `all_tests`.
-    bin_base = os.path.basename(bins[0])
-    meta_files = [p for p in glob.glob(os.path.join(tm_dir, "*")) if os.path.isfile(p)]
-    matched_meta: list[str] | None = None
-    for mp in meta_files:
-        raw_lines = open(mp, encoding="utf-8").read().splitlines()
-        if raw_lines and raw_lines[0].strip() == bin_base:
-            matched_meta = [unescape_testmeta_line(ln) for ln in raw_lines[1:]]
-            break
-    if matched_meta is None:
-        sys.stderr.write(
-            f"FAIL: compiler testmeta for testbin {bin_base!r} not found in {tm_dir} (files={meta_files})\n"
-        )
-        sys.exit(2)
+    # Cross-check the compiler's ordered test list against source-discovered `all_tests`.
     discovered_names = [name for _, _, name in all_tests]
-    if discovered_names != matched_meta:
+    if discovered_names != compiled_names:
         sys.stderr.write(
             f"FAIL: test index order mismatch between discover_tests ({len(discovered_names)}) "
-            f"and compiler testmeta ({len(matched_meta)}) for {pkg_dir}\n"
+            f"and pionc's test list ({len(compiled_names)}) for {pkg_dir}\n"
         )
-        for i in range(max(len(discovered_names), len(matched_meta))):
+        for i in range(max(len(discovered_names), len(compiled_names))):
             d = discovered_names[i] if i < len(discovered_names) else "<EOF>"
-            m = matched_meta[i] if i < len(matched_meta) else "<EOF>"
+            m = compiled_names[i] if i < len(compiled_names) else "<EOF>"
             if d != m:
-                sys.stderr.write(f"  first diff at idx {i}: discovered={d!r} vs testmeta={m!r}\n")
+                sys.stderr.write(f"  first diff at idx {i}: discovered={d!r} vs pionc={m!r}\n")
                 break
         sys.exit(2)
-    return bins[0]
+    return binary, bin_env
 
 
 def parse_fps_list(raw: str | None) -> list[int | None]:
@@ -357,7 +434,7 @@ def run_chunk(
     k = len(chunk)
     if k > 1:
         cmd = [testbin, "-2", tok] + [str(idx) for idx, _ in chunk]
-        r = subprocess.run(cmd, capture_output=True, text=True, env=env)
+        r = _run_managed(cmd, env=env)
         cnt, ended, _ = parse_batch_tokens(r.stdout or "", tok)
         if r.returncode == 0 and cnt == k + 1 and ended:
             return [(name, True, 0, "") for _, name in chunk]
@@ -365,7 +442,7 @@ def run_chunk(
     out: list[tuple[str, bool, int, str]] = []
     for idx, name in chunk:
         tok1 = f"__PION_SHARD_DONE_{secrets.token_hex(12)}__"
-        r2 = subprocess.run([testbin, "-2", tok1, str(idx)], capture_output=True, text=True, env=env)
+        r2 = _run_managed([testbin, "-2", tok1, str(idx)], env=env)
         cnt, ended, clean_out = parse_batch_tokens(r2.stdout or "", tok1)
         if r2.returncode == 0 and cnt == 2 and ended:
             out.append((name, True, 0, ""))
@@ -387,7 +464,8 @@ def load_weights(path: str | None) -> tuple[float, dict[str, float], dict[str, f
     All values must be positive numbers; missing tests fall back to file weight or 1.0."""
     if not path:
         return 0.0, {}, {}
-    data = json.load(open(path, encoding="utf-8"))
+    with open(path, encoding="utf-8") as f:
+        data = json.load(f)
     if not isinstance(data, dict):
         raise ValueError("weights file must be a JSON object")
     heavy_s = float(data.get("heavy_singleton_s", 0.0))
@@ -423,18 +501,18 @@ def test_weight(fn: str, name: str, tests_w: dict[str, float], files_w: dict[str
 
 def partition_tests(
     selected: list[tuple[int, str, str]],
-    k: int,
+    shards: frozenset[int],
     n: int,
     tests_w: dict[str, float],
     files_w: dict[str, float],
 ) -> list[tuple[int, str, str]]:
-    """Partition `selected` into shard `k/n`.
+    """Select the requested buckets from the same partition of all tests.
     When weights are provided and `n > 1`, uses deterministic Longest-Processing-Time-first (LPT)
     greedy bin-packing (tie-breaking by original position) so every test lands in exactly one shard."""
     if n == 1:
         return list(selected)
     if not tests_w and not files_w:
-        return [item for i, item in enumerate(selected) if (i % n) == (k - 1)]
+        return [item for i, item in enumerate(selected) if i % n + 1 in shards]
     weighted = [
         (test_weight(fn, name, tests_w, files_w), pos, (idx, fn, name))
         for pos, (idx, fn, name) in enumerate(selected)
@@ -446,7 +524,7 @@ def partition_tests(
         target = min(range(n), key=lambda s: (loads[s], s))
         buckets[target].append(item)
         loads[target] += w
-    return buckets[k - 1]
+    return [item for i, bucket in enumerate(buckets, 1) if i in shards for item in bucket]
 
 
 def sha256_file(path: str) -> str:
@@ -469,6 +547,7 @@ def save_testbin(
     dst_bin: str,
     pkg_dir: str,
     all_tests: list[tuple[int, str, str]],
+    bin_env: dict[str, str],
 ) -> None:
     """Save a compiled testbin + companion metadata for same-job reuse across steps."""
     os.makedirs(os.path.dirname(os.path.abspath(dst_bin)), exist_ok=True)
@@ -480,6 +559,7 @@ def save_testbin(
         "pkg_dir": os.path.abspath(pkg_dir),
         "binary_sha256": sha256_file(dst_bin),
         "tests": [name for _, _, name in all_tests],
+        "env": bin_env,
     }
     tmp_meta = f"{testbin_meta_path(dst_bin)}.tmp.{os.getpid()}"
     with open(tmp_meta, "w", encoding="utf-8") as f:
@@ -491,7 +571,7 @@ def verify_reused_testbin(
     bin_path: str,
     pkg_dir: str,
     all_tests: list[tuple[int, str, str]],
-) -> str:
+) -> tuple[str, dict[str, str]]:
     """Verify a same-job saved testbin matches `pkg_dir`, `binary_sha256`, and discovered `tests`."""
     if not (os.path.isfile(bin_path) and os.access(bin_path, os.X_OK)):
         sys.stderr.write(f"FAIL: --reuse-testbin binary not found or not executable: {bin_path}\n")
@@ -500,7 +580,8 @@ def verify_reused_testbin(
     if not os.path.isfile(mp):
         sys.stderr.write(f"FAIL: --reuse-testbin companion metadata missing: {mp}\n")
         sys.exit(2)
-    meta = json.load(open(mp, encoding="utf-8"))
+    with open(mp, encoding="utf-8") as f:
+        meta = json.load(f)
     if meta.get("pkg_dir") != os.path.abspath(pkg_dir):
         sys.stderr.write(
             f"FAIL: --reuse-testbin pkg_dir mismatch: saved={meta.get('pkg_dir')!r} vs requested={os.path.abspath(pkg_dir)!r}\n"
@@ -521,7 +602,11 @@ def verify_reused_testbin(
             f"vs discovered={len(discovered_names)}\n"
         )
         sys.exit(2)
-    return bin_path
+    saved_env = meta.get("env")
+    if not isinstance(saved_env, dict) or not all(isinstance(k, str) and isinstance(v, str) for k, v in saved_env.items()):
+        sys.stderr.write(f"FAIL: --reuse-testbin companion metadata has no testbin env: {mp}\n")
+        sys.exit(2)
+    return bin_path, saved_env
 
 
 def build_chunks(
@@ -556,10 +641,93 @@ def build_chunks(
     return chunks
 
 
-def main() -> int:
+def parse_shard_spec(raw: str) -> tuple[frozenset[int], int]:
+    parts = raw.split("/")
+    if len(parts) != 2:
+        raise ValueError(f"invalid shard {raw!r}")
+    ids = [int(k) for k in parts[0].split(",")]
+    shards = frozenset(ids)
+    n = int(parts[1])
+    if len(shards) != len(ids) or not all(1 <= k <= n for k in shards):
+        raise ValueError(f"invalid shard {raw!r}")
+    return shards, n
+
+
+def select_tests(
+    all_tests: list[tuple[int, str, str]],
+    pkg_dir: str,
+    include_file: list[str],
+    include_file_substr: list[str],
+    include_name_substr: list[str],
+    exclude_file_substr: list[str],
+    flag_prefix: str = "",
+) -> list[tuple[int, str, str]]:
+    """Filter `all_tests` by exclude/include selectors, failing closed (exit 2) on any 0-match selector."""
+    eligible: list[tuple[int, str, str]] = []
+    for idx, fn, name in all_tests:
+        if exclude_file_substr and any(s in fn for s in exclude_file_substr):
+            continue
+        eligible.append((idx, fn, name))
+
+    if include_file:
+        unmatched_exact = [
+            f for f in include_file if not any(fn == f for _, fn, _ in eligible)
+        ]
+        if unmatched_exact:
+            sys.stderr.write(
+                f"FAIL: --{flag_prefix}include-file selector(s) matched 0 tests in {pkg_dir}: {unmatched_exact} "
+                f"(exclude={exclude_file_substr}, total={len(all_tests)})\n"
+            )
+            sys.exit(2)
+
+    if include_file_substr:
+        unmatched = [
+            s for s in include_file_substr if not any(s in fn for _, fn, _ in eligible)
+        ]
+        if unmatched:
+            sys.stderr.write(
+                f"FAIL: --{flag_prefix}include-file-substr selector(s) matched 0 tests in {pkg_dir}: {unmatched} "
+                f"(exclude={exclude_file_substr}, total={len(all_tests)})\n"
+            )
+            sys.exit(2)
+
+    if include_name_substr:
+        unmatched_names = [
+            s for s in include_name_substr if not any(s in name for _, _, name in eligible)
+        ]
+        if unmatched_names:
+            sys.stderr.write(
+                f"FAIL: --{flag_prefix}include-name-substr selector(s) matched 0 tests in {pkg_dir}: {unmatched_names} "
+                f"(exclude={exclude_file_substr}, total={len(all_tests)})\n"
+            )
+            sys.exit(2)
+
+    has_include = bool(include_file or include_file_substr or include_name_substr)
+    exact_files = set(include_file)
+    selected: list[tuple[int, str, str]] = []
+    for idx, fn, name in eligible:
+        if has_include and not (
+            fn in exact_files
+            or any(s in fn for s in include_file_substr)
+            or any(s in name for s in include_name_substr)
+        ):
+            continue
+        selected.append((idx, fn, name))
+
+    if not selected:
+        sys.stderr.write(
+            f"FAIL: 0 tests matched {flag_prefix}filters in {pkg_dir} "
+            f"(include_file={include_file}, include={include_file_substr}, include_name={include_name_substr}, "
+            f"exclude={exclude_file_substr}, total={len(all_tests)})\n"
+        )
+        sys.exit(2)
+    return selected
+
+
+def _main_impl() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("pkg_dir")
-    ap.add_argument("--shard", required=True, help="1-indexed k/N (e.g. 1/4)")
+    ap.add_argument("--shard", required=True, help="1-indexed shard(s), e.g. 1/4 or 1,2/3")
     ap.add_argument("--include-file", action="append", default=[])
     ap.add_argument("--include-file-substr", action="append", default=[])
     ap.add_argument("--exclude-file-substr", action="append", default=[])
@@ -572,6 +740,7 @@ def main() -> int:
     ap.add_argument("--known-fail-file", default=None)
     ap.add_argument("--weights-file", default=None)
     ap.add_argument("--save-testbin", default=None)
+    ap.add_argument("--build-only", action="store_true", help="Save the package testbin without running tests")
     ap.add_argument("--reuse-testbin", default=None)
     ap.add_argument("--chunk-size", type=int, default=8)
     ap.add_argument("--jobs", type=int, default=max(1, min(os.cpu_count() or 4, 4)))
@@ -579,12 +748,64 @@ def main() -> int:
     ap.add_argument(
         "--fps",
         default=None,
-        help="Optional comma-separated MBUI_TEST_FPS values (e.g. 60,120) run across one shared worker pool on one linked testbin",
+        help="Optional comma-separated frame rates (e.g. 60,120): one pass each, on a testbin built with -D INVAR_TEST_FPS=<fps>, all in one shared worker pool",
     )
+    ap.add_argument(
+        "--judge",
+        action="store_true",
+        help="Build the --fps passes' testbins with -D INVAR_TEST_MOTION=judge too (Invar's motion judge)",
+    )
+    ap.add_argument(
+        "--motion-fps",
+        default=None,
+        help="Optional comma-separated frame rates (e.g. 60,120) for additional motion judge passes, each on a testbin built with -D INVAR_TEST_MOTION=judge -D INVAR_TEST_FPS=<fps>, scheduled in the same worker pool",
+    )
+    ap.add_argument("--motion-shard", default=None, help="1-indexed k/N for --motion-fps (default 1/1)")
+    ap.add_argument("--motion-include-file", action="append", default=[])
+    ap.add_argument("--motion-include-file-substr", action="append", default=[])
+    ap.add_argument("--motion-include-name-substr", action="append", default=[])
+    ap.add_argument("--motion-exclude-file-substr", action="append", default=[])
+    ap.add_argument("--motion-weights-file", default=None)
+    ap.add_argument("--motion-chunk-size", type=int, default=None)
+    ap.add_argument("--motion-known-fail-file", default=None)
     args = ap.parse_args()
 
+    if args.build_only and not args.save_testbin:
+        ap.error("--build-only requires --save-testbin")
     if args.save_testbin and args.reuse_testbin:
         sys.stderr.write("FAIL: --save-testbin and --reuse-testbin are mutually exclusive\n")
+        return 2
+
+    leaked = [k for k in TEST_SWITCH_ENV if k in os.environ]
+    if leaked:
+        sys.stderr.write(
+            f"FAIL: {', '.join(leaked)} set in the environment: Invar reads its tester switches only when the tests are "
+            "built, so the run would not be what it says; use --fps, --judge or --motion-fps\n"
+        )
+        return 2
+    if args.judge and args.fps is None:
+        sys.stderr.write("FAIL: --judge requires --fps\n")
+        return 2
+    if (args.fps is not None or args.judge) and (args.save_testbin or args.reuse_testbin or args.build_only):
+        sys.stderr.write("FAIL: --save-testbin/--reuse-testbin/--build-only carry the testbin built with no defines; not with --fps/--judge\n")
+        return 2
+
+    if args.chunk_size <= 0:
+        sys.stderr.write(f"FAIL: --chunk-size must be positive, got {args.chunk_size}\n")
+        return 2
+
+    motion_flags_set = any([
+        args.motion_shard is not None,
+        bool(args.motion_include_file),
+        bool(args.motion_include_file_substr),
+        bool(args.motion_include_name_substr),
+        bool(args.motion_exclude_file_substr),
+        args.motion_weights_file is not None,
+        args.motion_chunk_size is not None,
+        args.motion_known_fail_file is not None,
+    ])
+    if motion_flags_set and args.motion_fps is None:
+        sys.stderr.write("FAIL: --motion-* options require --motion-fps\n")
         return 2
 
     try:
@@ -593,17 +814,45 @@ def main() -> int:
         sys.stderr.write(f"FAIL: invalid --fps {args.fps!r}: {e}\n")
         return 2
 
+    motion_fps_passes: list[int] = []
+    if args.motion_fps is not None:
+        try:
+            motion_fps_passes = [x for x in parse_fps_list(args.motion_fps) if x is not None]
+        except ValueError as e:
+            sys.stderr.write(f"FAIL: invalid --motion-fps {args.motion_fps!r}: {e}\n")
+            return 2
+
+    if args.motion_chunk_size is not None and args.motion_chunk_size <= 0:
+        sys.stderr.write(f"FAIL: --motion-chunk-size must be positive, got {args.motion_chunk_size}\n")
+        return 2
+
     try:
         heavy_singleton_s, tests_w, files_w = load_weights(args.weights_file)
     except (OSError, ValueError, json.JSONDecodeError) as e:
         sys.stderr.write(f"FAIL: invalid --weights-file {args.weights_file!r}: {e}\n")
         return 2
 
-    k_s, n_s = args.shard.split("/")
-    k, n = int(k_s), int(n_s)
-    if not (1 <= k <= n):
-        sys.stderr.write(f"FAIL: invalid shard {args.shard}\n")
+    m_heavy_singleton_s, m_tests_w, m_files_w = 0.0, {}, {}
+    if args.motion_weights_file is not None:
+        try:
+            m_heavy_singleton_s, m_tests_w, m_files_w = load_weights(args.motion_weights_file)
+        except (OSError, ValueError, json.JSONDecodeError) as e:
+            sys.stderr.write(f"FAIL: invalid --motion-weights-file {args.motion_weights_file!r}: {e}\n")
+            return 2
+
+    try:
+        shards, n = parse_shard_spec(args.shard)
+    except ValueError as e:
+        sys.stderr.write(f"FAIL: {e}\n")
         return 2
+
+    motion_spec = args.motion_shard or "1/1"
+    if args.motion_fps is not None:
+        try:
+            motion_shards, mn = parse_shard_spec(motion_spec)
+        except ValueError as e:
+            sys.stderr.write(f"FAIL: invalid --motion-shard: {e}\n")
+            return 2
 
     pionc = os.environ.get("PIONC", "pionc")
     all_tests = discover_tests(args.pkg_dir)
@@ -611,63 +860,20 @@ def main() -> int:
         sys.stderr.write(f"FAIL: 0 tests discovered in {args.pkg_dir}\n")
         return 2
 
-    eligible: list[tuple[int, str, str]] = []
-    for idx, fn, name in all_tests:
-        if args.exclude_file_substr and any(s in fn for s in args.exclude_file_substr):
-            continue
-        eligible.append((idx, fn, name))
+    if args.build_only:
+        with tempfile.TemporaryDirectory(prefix="pion-shard-") as tmp_dir:
+            testbin, bin_env = build_and_find_testbin(pionc, args.pkg_dir, os.path.join(tmp_dir, "testbin"), all_tests)
+            save_testbin(testbin, args.save_testbin, args.pkg_dir, all_tests, bin_env)
+        return 0
 
-    if args.include_file:
-        unmatched_exact = [
-            f for f in args.include_file if not any(fn == f for _, fn, _ in eligible)
-        ]
-        if unmatched_exact:
-            sys.stderr.write(
-                f"FAIL: --include-file selector(s) matched 0 tests in {args.pkg_dir}: {unmatched_exact} "
-                f"(exclude={args.exclude_file_substr}, total={len(all_tests)})\n"
-            )
-            return 2
-
-    if args.include_file_substr:
-        unmatched = [
-            s for s in args.include_file_substr if not any(s in fn for _, fn, _ in eligible)
-        ]
-        if unmatched:
-            sys.stderr.write(
-                f"FAIL: --include-file-substr selector(s) matched 0 tests in {args.pkg_dir}: {unmatched} "
-                f"(exclude={args.exclude_file_substr}, total={len(all_tests)})\n"
-            )
-            return 2
-
-    if args.include_name_substr:
-        unmatched_names = [
-            s for s in args.include_name_substr if not any(s in name for _, _, name in eligible)
-        ]
-        if unmatched_names:
-            sys.stderr.write(
-                f"FAIL: --include-name-substr selector(s) matched 0 tests in {args.pkg_dir}: {unmatched_names} "
-                f"(exclude={args.exclude_file_substr}, total={len(all_tests)})\n"
-            )
-            return 2
-
-    has_include = bool(args.include_file or args.include_file_substr or args.include_name_substr)
-    exact_files = set(args.include_file)
-    selected: list[tuple[int, str, str]] = []
-    for idx, fn, name in eligible:
-        if has_include and not (
-            fn in exact_files
-            or any(s in fn for s in args.include_file_substr)
-            or any(s in name for s in args.include_name_substr)
-        ):
-            continue
-        selected.append((idx, fn, name))
-
-    if not selected:
-        sys.stderr.write(
-            f"FAIL: 0 tests matched filters in {args.pkg_dir} "
-            f"(include_file={args.include_file}, include={args.include_file_substr}, include_name={args.include_name_substr}, exclude={args.exclude_file_substr}, total={len(all_tests)})\n"
-        )
-        return 2
+    selected = select_tests(
+        all_tests,
+        args.pkg_dir,
+        args.include_file,
+        args.include_file_substr,
+        args.include_name_substr,
+        args.exclude_file_substr,
+    )
 
     known_fails = load_known_fails(args.known_fail_file)
     selected_names = {name for _, _, name in selected}
@@ -679,29 +885,126 @@ def main() -> int:
         )
         return 2
 
-    shard_tests = partition_tests(selected, k, n, tests_w, files_w)
+    shard_tests = partition_tests(selected, shards, n, tests_w, files_w)
     print(
-        f"Shard {k}/{n} for {args.pkg_dir}: {len(shard_tests)}/{len(selected)} tests "
+        f"Shard {args.shard} for {args.pkg_dir}: {len(shard_tests)}/{len(selected)} tests "
         f"(total pkg tests={len(all_tests)}, jobs={args.jobs}, chunk={args.chunk_size}, known_fails={len(known_fails)})",
         flush=True,
     )
     if not shard_tests:
         if args.allow_empty_shard:
             return 0
-        sys.stderr.write(f"FAIL: shard {k}/{n} selected 0 tests (only {len(selected)} selected tests total)\n")
+        sys.stderr.write(f"FAIL: shard {args.shard} selected 0 tests (only {len(selected)} selected tests total)\n")
         return 2
+
+    motion_shard_tests: list[tuple[int, str, str]] = []
+    motion_known_fails: dict[str, dict] = {}
+    motion_chunk_size = args.motion_chunk_size if args.motion_chunk_size is not None else args.chunk_size
+    if motion_fps_passes:
+        motion_selected = select_tests(
+            all_tests,
+            args.pkg_dir,
+            args.motion_include_file,
+            args.motion_include_file_substr,
+            args.motion_include_name_substr,
+            args.motion_exclude_file_substr,
+            flag_prefix="motion-",
+        )
+        motion_known_fails = load_known_fails(args.motion_known_fail_file)
+        motion_selected_names = {name for _, _, name in motion_selected}
+        stale_motion_known = sorted(name for name in motion_known_fails if name not in motion_selected_names)
+        if stale_motion_known:
+            sys.stderr.write(
+                f"FAIL: --motion-known-fail-file contains {len(stale_motion_known)} test name(s) not present in selected motion tests "
+                f"for {args.pkg_dir}: {stale_motion_known}\n"
+            )
+            return 2
+        motion_shard_tests = partition_tests(motion_selected, motion_shards, mn, m_tests_w, m_files_w)
+        print(
+            f"Motion shard {motion_spec} for {args.pkg_dir}: {len(motion_shard_tests)}/{len(motion_selected)} tests "
+            f"(fps={','.join(str(x) for x in motion_fps_passes)}, jobs={args.jobs}, chunk={motion_chunk_size}, known_fails={len(motion_known_fails)})",
+            flush=True,
+        )
+        if not motion_shard_tests and not args.allow_empty_shard:
+            sys.stderr.write(
+                f"FAIL: motion shard {motion_spec} selected 0 tests (only {len(motion_selected)} selected motion tests total)\n"
+            )
+            return 2
 
     any_failed = False
     t_all = time.monotonic()
-    cas_dir = os.environ.get("PION_CACHE_DIR") or os.path.expanduser("~/.cache/pion/cas")
-    tmp_parent = None if args.reuse_testbin else resolve_shard_tmp_parent(cas_dir)
-    with tempfile.TemporaryDirectory(prefix="pion-shard-", dir=tmp_parent) as tmp_dir:
-        if args.reuse_testbin:
-            testbin = verify_reused_testbin(args.reuse_testbin, args.pkg_dir, all_tests)
-        else:
-            testbin = build_and_find_testbin(pionc, args.pkg_dir, tmp_dir, all_tests)
-            if args.save_testbin:
-                save_testbin(testbin, args.save_testbin, args.pkg_dir, all_tests)
+    with tempfile.TemporaryDirectory(prefix="pion-shard-") as tmp_dir:
+        # One testbin per distinct set of build defines the passes ask for, the first linked alone and the rest side by
+        # side (pionc's CAS is shared safely between processes): the plain one (no defines), each --fps rate's, each
+        # --motion-fps rate's.
+        def pass_defines(fps: int | None, judge: bool) -> dict[str, str]:
+            d: dict[str, str] = {}
+            if judge:
+                d["INVAR_TEST_MOTION"] = "judge"
+            if fps is not None:
+                d["INVAR_TEST_FPS"] = str(fps)
+            return d
+
+        def variant_key(d: dict[str, str]) -> tuple[tuple[str, str], ...]:
+            return tuple(sorted(d.items()))
+
+        variants: dict[tuple[tuple[str, str], ...], dict[str, str]] = {}
+        for fps in fps_passes:
+            d = pass_defines(fps, args.judge)
+            variants.setdefault(variant_key(d), d)
+        if motion_shard_tests:
+            for mfps in motion_fps_passes:
+                d = pass_defines(mfps, True)
+                variants.setdefault(variant_key(d), d)
+        built: dict[tuple[tuple[str, str], ...], tuple[str, dict[str, str]]] = {}
+        to_build: list[tuple[tuple[tuple[str, str], ...], dict[str, str]]] = []
+        for key, d in variants.items():
+            if not d and args.reuse_testbin:
+                built[key] = verify_reused_testbin(args.reuse_testbin, args.pkg_dir, all_tests)
+            else:
+                to_build.append((key, d))
+        t_build = time.monotonic()
+        # The first testbin is linked alone: what pionc learns of the package's tests (its `testmeta`, which CI's saved
+        # CAS drops with `--drop-testbin`) does not depend on the defines, so the rest find it made instead of each
+        # making it again side by side (3 variants: 31-33 CPU-s side by side, 10-11 CPU-s first-then-rest).
+        def link(i: int, d: dict[str, str]) -> tuple[str, dict[str, str]]:
+            return build_and_find_testbin(pionc, args.pkg_dir, os.path.join(tmp_dir, f"testbin{i}"), all_tests, d)
+
+        if to_build:
+            built[to_build[0][0]] = link(0, to_build[0][1])
+        if len(to_build) > 1:
+            bex = concurrent.futures.ThreadPoolExecutor(max_workers=len(to_build) - 1)
+            try:
+                futs = {key: bex.submit(link, i, d) for i, (key, d) in enumerate(to_build) if i > 0}
+                for key, fut in futs.items():
+                    built[key] = fut.result()
+            except BaseException:
+                _CANCEL_EVENT.set()
+                _terminate_active_procs()
+                bex.shutdown(wait=True, cancel_futures=True)
+                raise
+            else:
+                bex.shutdown(wait=True)
+        if to_build:
+            print(
+                f"Linked {len(to_build)} testbin(s) for {args.pkg_dir} in {time.monotonic() - t_build:.1f}s: "
+                + ", ".join(" ".join(f"-D {k}={v}" for k, v in key) or "(no defines)" for key, _ in to_build),
+                flush=True,
+            )
+        # Builds whose defines differ must differ: one that came out the same was a run its switch never reached.
+        by_sha: dict[str, tuple[tuple[str, str], ...]] = {}
+        for key, (b, _) in built.items():
+            sha = sha256_file(b)
+            if sha in by_sha:
+                sys.stderr.write(
+                    f"FAIL: testbins built with {dict(by_sha[sha]) or 'no defines'} and {dict(key) or 'no defines'} are the "
+                    f"same bytes: {args.pkg_dir}'s tests read neither switch, so these passes would all run one test\n"
+                )
+                sys.exit(2)
+            by_sha[sha] = key
+        if args.save_testbin:
+            testbin, bin_env = built[variant_key({})]
+            save_testbin(testbin, args.save_testbin, args.pkg_dir, all_tests, bin_env)
         weighted_chunks = build_chunks(
             shard_tests,
             args.chunk_size,
@@ -710,38 +1013,73 @@ def main() -> int:
             tests_w=tests_w,
             files_w=files_w,
         )
+        motion_weighted_chunks = (
+            build_chunks(
+                motion_shard_tests,
+                motion_chunk_size,
+                motion_known_fails,
+                heavy_singleton_s=m_heavy_singleton_s,
+                tests_w=m_tests_w,
+                files_w=m_files_w,
+            )
+            if motion_fps_passes and motion_shard_tests
+            else []
+        )
 
-        # Schedule all (fps, chunk) work items through ONE shared ThreadPoolExecutor,
-        # ordering higher-FPS and heavier chunks first so heavy tests never sit behind
-        # a cross-FPS barrier idling worker cores.
-        pass_envs: dict[int | None, dict[str, str] | None] = {}
+        # Schedule all (pass, chunk) work items across normal + optional motion passes
+        # through ONE shared ThreadPoolExecutor, ordering by estimated chunk duration (LPT)
+        # so heavy normal or motion chunks always start first and never sit behind lighter work.
+        # Each pass runs the testbin under the env pionc gives it (`PION_TEST_PKG_DIR`), as `pionc test` does.
+        # Pass tuple: (shard_str, pass_tag, env, chunks, known_fails, priority_scale)
+        has_normal_weights = bool(tests_w or files_w)
+        has_motion_weights = bool(m_tests_w or m_files_w)
+        normal_fps_sum = float(sum(f for f in fps_passes if f is not None))
+        motion_fps_sum = float(sum(motion_fps_passes))
+        passes: list[tuple[str, str, str, dict[str, str], list[tuple[float, list[tuple[int, str]]]], dict[str, dict], float]] = []
         for fps in fps_passes:
-            if fps is None:
-                pass_envs[fps] = None
+            testbin, bin_env = built[variant_key(pass_defines(fps, args.judge))]
+            e = os.environ.copy()
+            e.update(bin_env)
+            fps_tag = f" [{'judge ' if args.judge else ''}{fps}fps]" if fps is not None else ""
+            if has_normal_weights:
+                fps_scale = (float(fps) / normal_fps_sum) if (fps is not None and normal_fps_sum > 0.0) else 1.0
             else:
-                e = os.environ.copy()
-                e["MBUI_TEST_FPS"] = str(fps)
-                pass_envs[fps] = e
+                fps_scale = (float(fps) / 60.0) if fps is not None else 1.0
+            passes.append((args.shard, fps_tag, testbin, e, weighted_chunks, known_fails_at(known_fails, fps), fps_scale))
 
-        work_items: list[tuple[float, int, int, int | None, list[tuple[int, str]]]] = []
-        for pass_idx, fps in enumerate(fps_passes):
-            fps_scale = float(fps) if fps is not None else 60.0
-            for chunk_idx, (w, chunk) in enumerate(weighted_chunks):
-                work_items.append((w * fps_scale, pass_idx, chunk_idx, fps, chunk))
+        for mfps in motion_fps_passes:
+            if not motion_weighted_chunks:
+                continue
+            testbin, bin_env = built[variant_key(pass_defines(mfps, True))]
+            e = os.environ.copy()
+            e.update(bin_env)
+            if has_motion_weights:
+                m_scale = float(mfps) / motion_fps_sum if motion_fps_sum > 0.0 else 1.0
+            elif has_normal_weights:
+                m_scale = float(mfps) / 60.0
+            else:
+                m_scale = (float(mfps) / 60.0) * 2.0
+            passes.append((motion_spec, f" [motion {mfps}fps]", testbin, e, motion_weighted_chunks, known_fails_at(motion_known_fails, mfps), m_scale))
+
+        work_items: list[tuple[float, int, int, list[tuple[int, str]]]] = []
+        for pass_idx, (_, _, _, _, p_chunks, _, p_scale) in enumerate(passes):
+            for chunk_idx, (w, chunk) in enumerate(p_chunks):
+                work_items.append((w * p_scale, pass_idx, chunk_idx, chunk))
         work_items.sort(key=lambda it: (-it[0], it[1], it[2]))
 
         results_by_pass: dict[int, list[tuple[int, list[tuple[str, bool, int, str]]]]] = {
-            i: [] for i in range(len(fps_passes))
+            i: [] for i in range(len(passes))
         }
         pass_remaining: dict[int, int] = {
-            i: len(weighted_chunks) for i in range(len(fps_passes))
+            i: len(passes[i][4]) for i in range(len(passes))
         }
         pass_elapsed: dict[int, float] = {}
         t_exec = time.monotonic()
-        with concurrent.futures.ThreadPoolExecutor(max_workers=args.jobs) as ex:
+        ex = concurrent.futures.ThreadPoolExecutor(max_workers=args.jobs)
+        try:
             fut_meta = {
-                ex.submit(run_chunk, testbin, chunk, pass_envs[fps]): (pass_idx, chunk_idx)
-                for _, pass_idx, chunk_idx, fps, chunk in work_items
+                ex.submit(run_chunk, passes[pass_idx][2], chunk, passes[pass_idx][3]): (pass_idx, chunk_idx)
+                for _, pass_idx, chunk_idx, chunk in work_items
             }
             for fut in concurrent.futures.as_completed(fut_meta):
                 pass_idx, chunk_idx = fut_meta[fut]
@@ -749,10 +1087,16 @@ def main() -> int:
                 pass_remaining[pass_idx] -= 1
                 if pass_remaining[pass_idx] == 0:
                     pass_elapsed[pass_idx] = time.monotonic() - t_exec
+        except BaseException:
+            _CANCEL_EVENT.set()
+            _terminate_active_procs()
+            ex.shutdown(wait=True, cancel_futures=True)
+            raise
+        else:
+            ex.shutdown(wait=True)
         exec_elapsed = time.monotonic() - t_exec
 
-        for pass_idx, fps in enumerate(fps_passes):
-            fps_tag = f" [{fps}fps]" if fps is not None else ""
+        for pass_idx, (shard_str, pass_tag, _, _, _, p_known_fails, _) in enumerate(passes):
             ordered = sorted(results_by_pass[pass_idx], key=lambda pair: pair[0])
             results: list[tuple[str, bool, int, str]] = []
             for _, batch in ordered:
@@ -765,11 +1109,11 @@ def main() -> int:
             for name, ok, rc, full_detail in results:
                 if ok:
                     passed += 1
-                    if name in known_fails:
+                    if name in p_known_fails:
                         unexpected_passed.append(name)
                 else:
-                    if name in known_fails:
-                        matched, why = match_known_fail(known_fails[name], rc, full_detail)
+                    if name in p_known_fails:
+                        matched, why = match_known_fail(p_known_fails[name], rc, full_detail)
                         if matched:
                             expected_failed += 1
                         else:
@@ -783,27 +1127,55 @@ def main() -> int:
                         unexpected_failed.append((name, f"exit={rc}\n{full_detail[-2000:]}"))
 
             p_elapsed = pass_elapsed.get(pass_idx, exec_elapsed)
-            pool_note = f" (shared pool {exec_elapsed:.1f}s)" if len(fps_passes) > 1 else ""
+            pool_note = f" (shared pool {exec_elapsed:.1f}s)" if len(passes) > 1 else ""
             print(
-                f"Shard {k}/{n}{fps_tag} done in {p_elapsed:.1f}s{pool_note}: "
+                f"Shard {shard_str}{pass_tag} done in {p_elapsed:.1f}s{pool_note}: "
                 f"passed={passed}, expected_upstream_red={expected_failed}, unexpected_failed={len(unexpected_failed)}",
                 flush=True,
             )
             for name in unexpected_passed:
                 print(
-                    f"::notice::Known upstream-red test now PASSES{fps_tag} (remove from allowlist): {name}",
+                    f"::notice::Known upstream-red test now PASSES{pass_tag} (remove from allowlist): {name}",
                     flush=True,
                 )
             for name, detail in unexpected_failed:
-                print(f"::error::FAIL{fps_tag}: {name}\n{detail}", flush=True)
+                print(f"::error::FAIL{pass_tag}: {name}\n{detail}", flush=True)
             if unexpected_failed:
                 any_failed = True
-    if len(fps_passes) > 1:
+    if len(passes) > 1:
         print(
-            f"Shard {k}/{n} all {len(fps_passes)} FPS passes done in {time.monotonic() - t_all:.1f}s",
+            f"Shard {args.shard} all {len(passes)} passes done in {time.monotonic() - t_all:.1f}s",
             flush=True,
         )
     return 1 if any_failed else 0
+
+
+def main() -> int:
+    global _FORCE_KILLED
+    prev_handlers: dict[int, object] = {}
+    try:
+        if threading.current_thread() is threading.main_thread():
+            for sig in (signal.SIGTERM, signal.SIGINT):
+                prev_handlers[sig] = signal.getsignal(sig)
+                signal.signal(sig, _handle_signal)
+        return _main_impl()
+    except _SignalCancel as exc:
+        _CANCEL_EVENT.set()
+        _terminate_active_procs(grace_s=0.0 if _FORCE_KILLED else 0.5)
+        return 128 + exc.signum
+    except KeyboardInterrupt:
+        _CANCEL_EVENT.set()
+        _terminate_active_procs(grace_s=0.0 if _FORCE_KILLED else 0.5)
+        return 130
+    except _CancelledError:
+        _CANCEL_EVENT.set()
+        _terminate_active_procs(grace_s=0.0 if _FORCE_KILLED else 0.5)
+        return 143
+    finally:
+        _CANCEL_EVENT.clear()
+        _FORCE_KILLED = False
+        for sig, prev in prev_handlers.items():
+            signal.signal(sig, prev)
 
 
 if __name__ == "__main__":

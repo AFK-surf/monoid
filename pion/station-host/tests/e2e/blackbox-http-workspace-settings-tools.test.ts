@@ -126,7 +126,7 @@ test("blackbox HTTP: /workspace-settings, /tools/access, /search/settings, /auto
     assert.equal(archSet.status, 200, archSet.text);
     assert.equal(archSet.json?.archiving?.days, 21, archSet.text);
     assert.equal(archSet.json?.archiving?.slackDays, 10, archSet.text);
-    assert.equal(archSet.json?.archiving?.reviewed, true, archSet.text);
+    assert.equal(archSet.json?.archiving?.reviewed, false, archSet.text);
 
     // 6. Restart station and verify every setting persisted.
     await Promise.all(eps.map((e) => e.close()));
@@ -147,7 +147,7 @@ test("blackbox HTTP: /workspace-settings, /tools/access, /search/settings, /auto
     assert.equal(ov.json?.autoChats?.enabled, true, ov.text);
     assert.equal(ov.json?.archiving?.days, 21, ov.text);
     assert.equal(ov.json?.archiving?.slackDays, 10, ov.text);
-    assert.equal(ov.json?.archiving?.reviewed, true, ov.text);
+    assert.equal(ov.json?.archiving?.reviewed, false, ov.text);
     assert.equal(ov.json?.search?.personal, true, ov.text);
     const cfg = readJson(join(a.data, "config.json"));
     assert.equal(cfg?.search?.personal, true);

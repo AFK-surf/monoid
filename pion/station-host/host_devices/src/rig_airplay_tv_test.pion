@@ -106,7 +106,8 @@ test "rig AirPlay & Android TV: verify_signed_rig_device preserves model/protoco
   debug_assert(parse_rig_device_target(ws, empty_tv).is_err(), "empty android_tv target rejected")
 }
 
-test "rig AirPlay & Android TV: reload_one_rig cuts stream on protocol narrowing, expiry sweep cuts expired stream" {
+test "rig AirPlay & Android TV: reload_one_rig cuts stream on protocol narrowing, expiry sweep cuts expired stream" (w : World) {
+  station_sys::set_world(w)
   let seed = Bytes::new(32)
   for i in 0..<32 { seed[i] = 17.to_byte() }
   let genesis = "0c7b6ddc65633400036f001d57f17c3ffef75226a370574a107323588f798ce4"
@@ -207,7 +208,8 @@ test "rig AirPlay & Android TV: reload_one_rig cuts stream on protocol narrowing
   store.close()
 }
 
-test "rig AirPlay & Android TV: 28-CJK-char (84 UTF-8 bytes, 28 UTF-16 units) device name passes verify and reload without held" {
+test "rig AirPlay & Android TV: 28-CJK-char (84 UTF-8 bytes, 28 UTF-16 units) device name passes verify and reload without held" (w : World) {
+  station_sys::set_world(w)
   let seed = Bytes::new(32)
   for i in 0..<32 { seed[i] = 17.to_byte() }
   let genesis = "0c7b6ddc65633400036f001d57f17c3ffef75226a370574a107323588f798ce4"

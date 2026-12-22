@@ -1,0 +1,74 @@
+test "runtime missing: the sessions actor never waits for the updates actor" {
+  let d = UpdatesDoor::new()
+  for kind in ["", "acp", "mar", "station"] { d.runtime_missing(kind) }
+  debug_assert(d.recv(0L).is_err(), "ignored")
+  for _ in 0..<65 { d.runtime_missing("claude") }
+  for _ in 0..<64 {
+    match d.recv(0L) {
+      Ok(Some(RuntimeMissing(rt))) => debug_assert(rt == "claude", "runtime")
+      _ => panic("missing request")
+    }
+  }
+  debug_assert(d.recv(0L).is_err(), "full queue drops the extra hint")
+  d.note_runtime_changed("claude", true, false)
+  d.stop()
+  d.runtime_missing("claude")
+  debug_assert(d.next_runtime_changed() == Some(("claude", true, false)), "queued callback")
+  debug_assert(d.next_runtime_changed().is_none(), "closed")
+}
+
+fn ud_line(latest : Option[String], checked_at : Option[Int64]) -> SoftwareLine {
+  SoftwareLine::{
+    id: "station", name: "Station", installed: true, version: Some("0.1.1300"), latest: latest,
+    newer: latest == Some("0.1.1310"), downgrade: false, earlier: ["0.1.1290"].to_imm(),
+    channel: Some("stable"), auto: Some(true), auto_after: None, overridden: false,
+    override_base: None, override_kind: None, override_note: None, auto_when: ["idle"].to_imm(),
+    auto_held: false, updatable: true, uninstallable: false, repairable: false, unusable: false,
+    note: Some(Said::Text("ok")), state: "idle", progress: None, percent: None,
+    done: None, message: None, checked_at: checked_at,
+  }
+}
+
+test "updates_door show dedupes identical lines and signals on first or any field change" {
+  let d = UpdatesDoor::new()
+  // First show (even empty) signals once.
+  d.show([])
+  debug_assert(d.next_change(), "first empty show signals")
+  // Repeated empty show does not signal.
+  d.show([])
+  debug_assert(d.changes.try_recv().is_err(), "repeated empty show suppressed")
+
+  let base = ud_line(Some("0.1.1300"), Some(1000L))
+  d.show([base])
+  debug_assert(d.next_change(), "first non-empty line signals")
+  // Identical 28-field line is suppressed.
+  let same = ud_line(Some("0.1.1300"), Some(1000L))
+  debug_assert(base.same(same), "identical SoftwareLine::same")
+  d.show([same])
+  debug_assert(d.changes.try_recv().is_err(), "identical line suppressed")
+
+  // Field-by-field changes all trigger a signal.
+  let variants : Array[(String, SoftwareLine)] = [
+    ("latest", SoftwareLine::{ ..base, latest: Some("0.1.1310"), newer: true }),
+    ("checked_at", SoftwareLine::{ ..base, checked_at: Some(2000L) }),
+    ("percent", SoftwareLine::{ ..base, percent: Some(42) }),
+    ("progress", SoftwareLine::{ ..base, progress: Some(Said::key("station.updates.downloading", [("pct", "42")])) }),
+    ("earlier", SoftwareLine::{ ..base, earlier: ["0.1.1290", "0.1.1280"].to_imm() }),
+    ("auto_when", SoftwareLine::{ ..base, auto_when: ["idle", "night"].to_imm() }),
+    ("note", SoftwareLine::{ ..base, note: Some(Said::Text("changed")) }),
+    ("done", SoftwareLine::{ ..base, done: Some(Said::Text("updated")) }),
+    ("message", SoftwareLine::{ ..base, message: Some(Said::Coded("err", "{\"code\":\"x\"}")) }),
+    ("state", SoftwareLine::{ ..base, state: "updating" }),
+    ("auto_held", SoftwareLine::{ ..base, auto_held: true }),
+    ("overridden", SoftwareLine::{ ..base, overridden: true }),
+  ]
+  for entry in variants {
+    let (label, v) = entry
+    debug_assert(!base.same(v), "same detects " + label)
+    d.show([v])
+    debug_assert(d.next_change(), "show signals on " + label)
+    d.show([v])
+    debug_assert(d.changes.try_recv().is_err(), "repeat suppressed after " + label)
+  }
+  d.stop()
+}

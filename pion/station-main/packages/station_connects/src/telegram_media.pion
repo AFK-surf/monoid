@@ -1,0 +1,96 @@
+// What one Telegram post sends, as steps, decided apart from any request: `station/src/telegram/plan.ts`, byte for byte
+// (`telegram_vectors_test.pion`: `posts` and `mediaGroups`). The words go first, as messages; photos then go as albums of at
+// most `TG_ALBUM_FILES` files and `TG_ALBUM_BYTES` bytes; every other file follows as a document. Where the words are short,
+// a single message, and nothing asks for an answer, they go as the first photo's caption instead: one message holds both. A
+// question always goes as a message (a photo's caption cannot be edited as a message's text is, where the question ends).
+
+import "base_codec"
+import "js_json"
+import "station_common"
+
+pub let TG_ALBUM_FILES : Int = 10
+/// An album's files at most 48 MiB: its request carries the form's headers and `media` too, within the 50 MB Telegram takes.
+pub let TG_ALBUM_BYTES : Int64 = 50331648L
+
+/// A file as the plan sees it.
+pub struct TgPlanFile {
+  pub name : String
+  pub size : Int64
+}
+
+/// One step of a post. `Text(chunk, keyboard)`: a message of the post's chunks, the last one with the keyboard. `Photo(file,
+/// caption)` and `Album(files, caption)`: the first photo has the first chunk as its caption. Indexes are in the post's
+/// chunks or files.
+pub enum TgStep {
+  Text(Int, Bool)
+  Photo(Int, Bool)
+  Album(Array[Int], Bool)
+  Document(Int)
+}
+
+/// A step as one line (what the vectors hold): `text 0 keyboard`, `photo 1 caption`, `album 0,1,2`, `document 3`.
+pub fn tg_describe_step(step : TgStep) -> String {
+  match step {
+    Text(chunk, keyboard) => "text " + chunk.to_string() + (if keyboard { " keyboard" } else { "" })
+    Photo(file, caption) => "photo " + file.to_string() + (if caption { " caption" } else { "" })
+    Album(files, caption) => {
+      let ids : Array[String] = []
+      for f in files { ids.push(f.to_string()) }
+      "album " + station_common::join_strings(ids, ",") + (if caption { " caption" } else { "" })
+    }
+    Document(file) => "document " + file.to_string()
+  }
+}
+
+/// The steps of a post of `chunks` and `files`. `asked`: the post is a question (an options or text card); `keyboard`: its
+/// last chunk carries one.
+pub fn tg_post_plan(chunks : Array[TgChunk], files : Array[TgPlanFile], asked : Bool, keyboard : Bool) -> Array[TgStep] {
+  let photos : Array[Int] = []
+  let documents : Array[Int] = []
+  for i in 0..<files.length() {
+    if tg_is_photo(files[i].name, files[i].size) { photos.push(i) } else { documents.push(i) }
+  }
+  let merged = !asked && !keyboard && photos.length() > 0 && chunks.length() == 1 && js_json::utf16_len(chunks[0].md) <= TG_MAX_CAPTION
+  let steps : Array[TgStep] = []
+  if !merged {
+    for i in 0..<chunks.length() { steps.push(TgStep::Text(i, keyboard && i == chunks.length() - 1)) }
+  }
+  let batches : Array[Array[Int]] = []
+  let mut bytes = 0L
+  for i in photos {
+    if batches.length() == 0 || batches[batches.length() - 1].length() >= TG_ALBUM_FILES || bytes + files[i].size > TG_ALBUM_BYTES {
+      batches.push([i])
+      bytes = 0L
+    } else {
+      batches[batches.length() - 1].push(i)
+    }
+    bytes = bytes + files[i].size
+  }
+  for n in 0..<batches.length() {
+    let caption = merged && n == 0
+    if batches[n].length() == 1 { steps.push(TgStep::Photo(batches[n][0], caption)) } else { steps.push(TgStep::Album(batches[n], caption)) }
+  }
+  for i in documents { steps.push(TgStep::Document(i)) }
+  steps
+}
+
+/// An album's `media` field: `count` photos, each `attach://photo<i>`; the first with `caption` (as MarkdownV2 unless `plain`);
+/// where `above`, every item says so (Telegram refuses an album whose items differ) (`mediaGroupJson`).
+pub fn tg_media_group_json(count : Int, caption : Option[String], plain : Bool, above : Bool) -> String {
+  let items : Array[String] = []
+  for i in 0..<count {
+    let mut item = "{\"type\":\"photo\",\"media\":\"attach://photo" + i.to_string() + "\""
+    match caption {
+      Some(text) => {
+        if i == 0 {
+          item = item + ",\"caption\":" + base_codec::json_stringify(base_codec::json_str(text))
+          if !plain { item = item + ",\"parse_mode\":\"MarkdownV2\"" }
+        }
+        if above { item = item + ",\"show_caption_above_media\":true" }
+      }
+      None => ()
+    }
+    items.push(item + "}")
+  }
+  "[" + station_common::join_strings(items, ",") + "]"
+}

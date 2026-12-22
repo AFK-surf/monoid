@@ -1,0 +1,375 @@
+import "json"
+
+extern "C" fn platform_ptr() -> Ptr = "sf_platform"
+fn host_platform() -> String { cstr_to_str(platform_ptr()) }
+
+fn heal_path(w : World, c : Config) -> String {
+  env(w, "STATION_PION", c.app + "/station/" + pion_file)
+}
+
+fn clear_heal(s : State) -> Unit {
+  s.heal_at = never
+  s.heal_installing = false
+  s.heal_install_deadline = never
+  s.heal_poll = never
+  s.heal_app_stamp = ""
+}
+
+// Plan checks and same-version trials have independent deadlines. A check
+// with no update must not postpone a trial.
+fn reset_heal(s : State) -> Unit {
+  clear_heal(s)
+  s.heal_delay = s.times.heal_backoff
+  s.heal_retry_at = never
+  s.heal_retry_delay = s.times.heal_retry
+}
+
+fn heal_retry_cap(s : State) -> Int64 {
+  if s.times.heal_retry_max >= s.times.heal_retry { s.times.heal_retry_max } else { s.times.heal_retry }
+}
+
+fn schedule_heal_retry(s : State, t : Int64) -> Int64 {
+  if s.times.heal_retry <= 0L {
+    s.heal_retry_at = never
+    return 0L
+  }
+  let wait = s.heal_retry_delay
+  s.heal_retry_at = t + wait
+  s.heal_retry_delay = earlier(wait * 2L, heal_retry_cap(s))
+  wait
+}
+
+fn enter_self_heal(w : World, s : State, t : Int64) -> Unit {
+  clear_heal(s)
+  let file = s.c.run + "station.json"
+  let current = parse(read(w, file))
+  if num(current, "pid") != pid() || str(current, "version") != "" || json::as_int(get(current, "startedAt")).unwrap_or(-1L) != 0L {
+    let _ = put(file, "{\"pid\":" + pid().to_string() + ",\"startedAt\":0,\"version\":\"\",\"handoff\":1,\"drain\":1,\"channel\":1,\"renew\":1}\n")
+  }
+  let path = heal_path(w, s.c)
+  if s.heal_retry_at == never && s.times.heal_retry > 0L { let _ = schedule_heal_retry(s, t) }
+  s.heal_app_stamp = stamp(path)
+  s.heal_at = t + s.heal_delay
+  event(w, s, "engine_self_heal_waiting", "\"delayMs\":" + s.heal_delay.to_string() + ",\"pionVersion\":" + quote(release_version(w, path)))
+  s.heal_delay = earlier(s.heal_delay * 2L, s.times.heal_backoff_max)
+}
+
+fn replace_idle(w : World, s : State, upgrade : Bool) -> Bool {
+  if !upgrade || s.stopping || s.current.id != 0 || s.next.id != 0 || s.retiring.id != 0 || s.checking.id != 0 {
+    return false
+  }
+  s.c.cache = []
+  reset_heal(s)
+  s.restart = never
+  forget(s.c.run + "handoff-failed")
+  let e = station(w, s.c, "run")
+  if e.kind == "" || e.kind == "none" {
+    failure(w, s, "cannot run stillfail-station-pion after update")
+    enter_self_heal(w, s, now())
+  } else { launch(w, s, false) }
+  true
+}
+
+fn finish_heal_retry(w : World, s : State, a : Child) -> Unit {
+  a.heal_trial = false
+  forget(s.c.run + "engine-circuit-breaker.json")
+  s.c.latch = ""
+  s.c.durable = false
+  reset_heal(s)
+  info("Pion " + a.engine.version + " is stable after self-heal")
+  event(w, s, "engine_self_heal_recovered", "\"pionVersion\":" + quote(a.engine.version))
+}
+
+fn report_retry_failure(w : World, s : State, t : Int64, version : String, reason : String) -> Unit {
+  let delay = schedule_heal_retry(s, t)
+  let mut fields = "\"pionVersion\":" + quote(version) + ",\"reason\":" + quote(shorten(reason, 240))
+  if delay > 0L { fields = fields + ",\"delayMs\":" + delay.to_string() }
+  warn("self-heal retry failed: " + reason)
+  event(w, s, "engine_self_heal_retry_failed", fields)
+}
+
+fn fail_heal_retry(w : World, s : State, t : Int64, version : String, reason : String) -> Unit {
+  for p in s.abandoned {
+    if p.by != never { s.cold = true }
+  }
+  report_retry_failure(w, s, t, version, reason)
+  enter_self_heal(w, s, t)
+}
+
+fn retry_self_heal(w : World, s : State, t : Int64) -> Unit {
+  s.heal_retry_at = never
+  s.c.cache = []
+  let normal = station(w, s.c, "run")
+  if normal.kind != "" && normal.kind != "none" {
+    reset_heal(s)
+    let _ = spawn_engine(w, s, normal, false, false)
+    return
+  }
+  match select_retry_pion(w, s.c) {
+    Err(reason) => {
+      report_retry_failure(w, s, t, normal.version, reason)
+      if s.heal_at == never { enter_self_heal(w, s, t) }
+    }
+    Ok(e) => {
+      clear_heal(s)
+      info("retrying Pion " + e.version + " with the circuit breaker open")
+      event(w, s, "engine_self_heal_retrying", "\"pionVersion\":" + quote(e.version))
+      if !spawn_engine(w, s, e, false, true) {
+        fail_heal_retry(w, s, t, e.version, "could not start station")
+      }
+    }
+  }
+}
+
+fn heal_failed(w : World, s : State, reason : String) -> Unit {
+  warn(reason)
+  event(w, s, "engine_self_heal_failed", "\"reason\":" + quote(reason))
+  enter_self_heal(w, s, now())
+}
+
+fn heal_origin(cloud : json::JsonValue) -> String {
+  let mut origin = str(cloud, "origin").trim()
+  while origin.ends_with("/") { origin = origin.slice(0, origin.length() - 1) }
+  if origin != "" && str(cloud, "provider") == "comma" { origin = origin + "/stations" }
+  origin
+}
+
+fn heal_channel(config : json::JsonValue, file : String) -> String {
+  let channel = str(config, "updateChannel")
+  if listed("stable,beta", channel) { return channel }
+  if listed("stable,beta", file.trim()) { file.trim() } else { "stable" }
+}
+
+fn heal_lang(config : json::JsonValue) -> String {
+  if ascii_lower(str(config, "language")).starts_with("zh") { "zh" } else { "en" }
+}
+
+fn heal_build(version : String) -> String {
+  if !version.starts_with("0.1.") { return "" }
+  let n = whole(version.slice(4, version.length()))
+  if n < 0 { "" } else { n.to_string() }
+}
+
+fn current_build(file : String, record : json::JsonValue) -> String {
+  if whole(file.trim()) >= 0 { return file.trim() }
+  let build = heal_build(str(record, "pionVersion"))
+  if build == "" { "0" } else { build }
+}
+
+fn bad_builds(record : json::JsonValue) -> String {
+  let a = heal_build(str(record, "pionVersion"))
+  let b = heal_build(str(record, "fallbackPionVersion"))
+  if a == "" { return b }
+  if b == "" || a == b { a } else { a + "," + b }
+}
+
+// station-plan checks quarantine before equality. The build floor already
+// excludes the current release, so let it report up_to_date for that build.
+fn plan_bad_builds(csv : String, current : String) -> String {
+  let mut result = ""
+  for build in csv.split(",") {
+    if build != "" && whole(build) != whole(current) {
+      if result != "" { result = result + "," }
+      result = result + build
+    }
+  }
+  result
+}
+
+fn apply_plan(w : World, s : State, plan : json::JsonValue, script : String, installed : String) -> Unit {
+  if !yes(plan, "ok") {
+    heal_failed(w, s, "stillfail-updater station-plan failed")
+    return
+  }
+  if !yes(plan, "update") {
+    info("self-heal check: no newer release yet")
+    event(w, s, "engine_self_heal_checked", "\"update\":false")
+    enter_self_heal(w, s, now())
+    return
+  }
+  let file = if str(plan, "script") == "" { script } else { str(plan, "script") }
+  let vars = get(plan, "env")
+  if file == "" || str(vars, "STILLFAIL_ORIGIN") == "" || str(vars, "STILLFAIL_RELEASE_SHA256") == "" {
+    heal_failed(w, s, "incomplete station-plan")
+    return
+  }
+  let envs = ["STILLFAIL_DATA=" + s.c.data]
+  match vars {
+    json::JsonValue::JObj(fields) => {
+      for pair in fields {
+        if pair.key != "STILLFAIL_DATA" && !pair.key.contains("=") && json::as_str(pair.value).is_some() {
+          envs.push(pair.key + "=" + str(vars, pair.key))
+        }
+      }
+    }
+    _ => ()
+  }
+  if !install_self_heal(w, s, file, envs, installed) {
+    heal_failed(w, s, "cannot start self-heal installer")
+    return
+  }
+  s.heal_installing = true
+  s.heal_install_deadline = now() + s.times.heal_install_wait
+  s.heal_poll = now() + earlier(500L, s.times.heal_backoff)
+  event(w, s, "engine_self_heal_installing", "\"version\":" + quote(str(plan, "version")))
+}
+
+fn launch_changed_pion(w : World, s : State) -> Bool {
+  let c = s.c
+  let path = heal_path(w, c)
+  let meta = stamp(path)
+  if meta != "" && meta != s.heal_app_stamp {
+    c.cache = []
+    let e = station(w, c, "run")
+    if e.kind == "pion" {
+      reset_heal(s)
+      launch(w, s, false)
+      return true
+    }
+  }
+  false
+}
+
+fn heal_tick(w : World, s : State, t : Int64) -> Unit {
+  if t < s.heal_at && t < s.heal_poll && t < s.heal_install_deadline && t < s.heal_retry_at { return }
+  let c = s.c
+  let exit_file = c.run + "update.exit"
+  let finished = s.heal_installing && fs_exists(w, exit_file)
+  if s.heal_installing {
+    s.heal_at = never
+    if finished {
+      if read(w, exit_file).trim() == "0" {
+        reset_heal(s)
+        c.cache = []
+        launch(w, s, false)
+      } else { heal_failed(w, s, "installer exited unsuccessfully") }
+    } else if t >= s.heal_install_deadline {
+      if !launch_changed_pion(w, s) { heal_failed(w, s, "install_timeout") }
+    } else { s.heal_poll = t + earlier(1000L, s.times.heal_backoff) }
+    return
+  }
+  // The installer swaps the app before it signals us. Starting on that
+  // change would race SIGUSR2 and hand over to a second copy.
+  if launch_changed_pion(w, s) { return }
+  if t >= s.heal_at {
+    s.heal_at = never
+    run_heal_plan(w, s, t)
+  }
+  if !s.heal_installing && !s.stopping && s.current.id == 0 && s.next.id == 0 && s.retiring.id == 0 && t >= s.heal_retry_at {
+    retry_self_heal(w, s, t)
+  }
+}
+
+fn run_heal_plan(w : World, s : State, t : Int64) -> Unit {
+  let c = s.c
+  if fs_exists(w, c.app + "/OVERRIDE") {
+    info("skipping self-heal: local OVERRIDE present")
+    enter_self_heal(w, s, t)
+    return
+  }
+  let origin = heal_origin(parse(read(w, c.data + "/mesh/cloud.json")))
+  if origin == "" {
+    heal_failed(w, s, "cannot self-heal: station not enrolled")
+    return
+  }
+  let config = parse(read(w, config_file(w, c)))
+  let channel = heal_channel(config, read(w, c.app + "/CHANNEL"))
+  let lang = heal_lang(config)
+  let script = self_heal_script_path(c.app, lang, installer_ext, fn(p : String) -> Bool { stamp(p) != "" })
+  let updater = env(w, "UPDATER_BIN", c.app + "/station/" + updater_file)
+  if stamp(script) == "" || stamp(updater) == "" {
+    heal_failed(w, s, "cannot self-heal: missing installer or updater")
+    return
+  }
+  let record = breaker(c.latch)
+  let build = current_build(read(w, c.app + "/BUILD"), record)
+  let args = [updater, "station-plan", "--origin", origin, "--platform", host_platform(), "--channel", channel, "--lang", lang, "--current-build", build, "--script", script, "--work-dir", c.run + "updater-work", "--state-dir", c.run + "updater-state"]
+  let bad = plan_bad_builds(bad_builds(record), build)
+  if bad != "" {
+    args.push("--bad-builds")
+    args.push(bad)
+  }
+  let (_, text) = probe(args, s.times.heal_timeout.to_int(), false)
+  apply_plan(w, s, parse(text), script, "0.1." + build)
+}
+
+fn self_heal_script_path(app : String, lang : String, ext : String, exists : (String) -> Bool) -> String {
+  let local = app + "/bin/install." + lang + ext
+  if exists(local) { local } else { app + "/bin/install.en" + ext }
+}
+
+// Keep these scripts in sync with station-host/host_upkeep's Windows installer.
+fn ps_quote(s : String) -> String { "'" + s.replace("'", "''") + "'" }
+
+fn ps_bom() -> String {
+  let b = Bytes::new(3)
+  b[0] = (0xEF).to_byte()
+  b[1] = (0xBB).to_byte()
+  b[2] = (0xBF).to_byte()
+  b.to_string()
+}
+
+fn win_trim_trailing_seps(path : String) -> String {
+  let mut end = path.length()
+  let keep = if end >= 3 && path.code_unit_at(1) == 58 { 3 } else { 1 }
+  while end > keep && (path.code_unit_at(end - 1) == 47 || path.code_unit_at(end - 1) == 92) { end -= 1 }
+  path.slice(0, end)
+}
+
+fn win_native_path(path : String) -> String { win_trim_trailing_seps(path).replace("/", "\\") }
+
+fn win_self_heal_env_key_ok(k : String) -> Bool {
+  if !k.starts_with("STILLFAIL_") { return false }
+  for i in 10..<k.length() {
+    let c = k.code_unit_at(i)
+    if !(c >= 65 && c <= 90 || c >= 97 && c <= 122 || c >= 48 && c <= 57 || c == 95) { return false }
+  }
+  true
+}
+
+fn win_self_heal_task_spec(data : String, windows_json : json::JsonValue) -> (String, Bool) {
+  let custom = str(windows_json, "task")
+  let base = if custom != "" { custom } else if ascii_lower(leaf(win_trim_trailing_seps(data))) == ".monoid" { "Monoid station" } else { "still.fail station" }
+  (base + " update", yes(windows_json, "admin"))
+}
+
+fn win_self_heal_update_ps1(run_dir : String, envs : Array[String], task : String) -> String {
+  let sb = StringBuilder()
+  sb.write_string(ps_bom())
+  for entry in envs {
+    let mut i = 0
+    while i < entry.length() && entry.code_unit_at(i) != 61 { i += 1 }
+    let key = entry.slice(0, i)
+    if i < entry.length() && win_self_heal_env_key_ok(key) {
+      sb.write_string("$env:" + key + " = " + ps_quote(entry.slice(i + 1, entry.length())) + "\r\n")
+    }
+  }
+  sb.write_string("[Console]::OutputEncoding = [Text.Encoding]::UTF8\r\n")
+  sb.write_string("$run = " + ps_quote(run_dir) + "\r\n")
+  sb.write_string("$log = Join-Path $run 'update.log'\r\n")
+  sb.write_string("$err = Join-Path $run 'update.err'\r\n")
+  sb.write_string("$code = 1\r\n")
+  sb.write_string("try {\r\n")
+  sb.write_string("  $p = Start-Process (Get-Process -Id $PID).Path -ArgumentList '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', ('\"' + (Join-Path $run 'install.ps1') + '\"') -RedirectStandardOutput $log -RedirectStandardError $err -NoNewWindow -PassThru\r\n")
+  sb.write_string("  $null = $p.Handle\r\n")
+  sb.write_string("  $p.WaitForExit()\r\n")
+  sb.write_string("  $code = $p.ExitCode\r\n")
+  sb.write_string("  $said = Get-Content -LiteralPath $err -Raw -Encoding UTF8\r\n")
+  sb.write_string("  if ($said) { Add-Content -LiteralPath $log -Value $said -Encoding UTF8 }\r\n")
+  sb.write_string("} catch { Add-Content -LiteralPath $log -Value ($_ | Out-String) -Encoding UTF8 }\r\n")
+  sb.write_string("Set-Content -LiteralPath (Join-Path $run 'update.exit') -Value $code -Encoding ASCII\r\n")
+  sb.write_string("try { Unregister-ScheduledTask -TaskName " + ps_quote(task) + " -Confirm:$false -ErrorAction Stop } catch {}\r\n")
+  sb.to_string()
+}
+
+fn win_self_heal_register_ps1(app_hidden_exe : String, run_hidden_exe : String, update_ps1 : String, run_dir : String, task : String, admin : Bool) -> String {
+  let level = if admin { "Highest" } else { "Limited" }
+  ps_bom() + "$ErrorActionPreference = 'Stop'\r\n" +
+  "Copy-Item -LiteralPath " + ps_quote(app_hidden_exe) + " -Destination " + ps_quote(run_hidden_exe) + " -Force\r\n" +
+  "$ps = (Get-Process -Id $PID).Path\r\n" +
+  "$action = New-ScheduledTaskAction -Execute " + ps_quote(run_hidden_exe) + " -Argument ('--run \"' + $ps + '\" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File \"' + " + ps_quote(update_ps1) + " + '\"') -WorkingDirectory " + ps_quote(run_dir) + "\r\n" +
+  "$settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit (New-TimeSpan -Hours 1) -MultipleInstances IgnoreNew\r\n" +
+  "$principal = New-ScheduledTaskPrincipal -UserId ([Security.Principal.WindowsIdentity]::GetCurrent().Name) -LogonType Interactive -RunLevel " + level + "\r\n" +
+  "Register-ScheduledTask -TaskName " + ps_quote(task) + " -Action $action -Settings $settings -Principal $principal -Force | Out-Null\r\n" +
+  "Start-ScheduledTask -TaskName " + ps_quote(task)
+}

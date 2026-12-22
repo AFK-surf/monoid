@@ -1,3 +1,4 @@
+import "comma_ui"
 import "collections"
 import "glass"
 import "paint"
@@ -7,29 +8,35 @@ import "view"
 
 // A panel of the presenters' opened by nothing (panel_centred's: the library's dialog, a panel in the middle of the
 // window) as nodes of the window's tree: the presenters' dialog layer (dialog_layer_node: a press outside it closes it,
-// as a dialog's does), its frame as dialog draws it (dialog_w wide, or at least dialog_wide_w where `wide` while
-// respecting a larger `x.w`, the window less dialog_margin at most, no taller than it less dialog_room; 24 in, a line round it, dialog_r round, the panel's ground
+// as a dialog's does), its frame as dialog draws it (dialog_w wide, or an explicit `x.w` greater than panel_w, or at
+// least dialog_wide_w where `wide` while respecting a larger `x.w`, the window less dialog_margin at most, no taller than it less dialog_room; 24 in, a line round it, dialog_r round, the panel's ground
 // and shadow); its head (its title and its close button, what it says under them, or its close button alone in its top
 // corner where it has no title), what it holds and its foot its nodes (panel_nodes), out to the dialog's edges they
 // stand by, the dialog's padding inside them, what it holds scrolling where the window leaves the dialog short of room. Escape, back, a press outside and its close button close it (its gone told); what it holds
 // closes it with what it was given (nothing told).
 
 ///|
-/// 1pt hairline border for floating liquid glass overlays degraded to opaque solid under `MBUI_GLASS=solid`.
+/// 1pt hairline border for floating liquid glass overlays degraded to opaque solid under `INVAR_GLASS=solid`.
 pub fn overlay_solid_edge() -> (Double, Int64) {
-  glass::liquid_overlay_solid_edge()
+  let (width, color) = glass::liquid_overlay_solid_edge()
+  if comma_look_set.untracked() { comma_ui::surface_hairline(edge_w=comma_surface_edge_w, color=fn() { color }) } else { (width, color) }
 }
 
 ///|
 /// Decorates an existing modal dialog container node `v` in place (zero wrapper nodes) with the unified liquid dialog
 /// glass (`@glass.liquid_dialog_glass`: 50% tint, `blur=14`, the same in light and dark; its secondary words keep
-/// >= 4.5:1 by `dialog_lead`'s dark ink), outside-only `glass_overlay_shadow`, and `MBUI_GLASS=solid` `panel_edge()`
+/// >= 4.5:1 by `dialog_lead`'s dark ink), outside-only `glass_overlay_shadow`, and `INVAR_GLASS=solid` `panel_edge()`
 /// hairline fallback.
 pub fn dialog_surface_decorate(v : view::View, edge_w? : Double, clips? : Bool) -> view::View {
-  let edge_w = match edge_w { Some(x) => x, None => 1.0 }
+  let edge_w = match edge_w { Some(x) => x, None => surface_edge_w() }
   let clips = match clips { Some(x) => x, None => true }
 
   floating_host_lend(v)
+  if comma_look_set.untracked() {
+    comma_ui::host_surface_decorate(v, level=.Lg, ground=panel_ground, edge_w=edge_w) |> ignore
+    if clips { v.clips(.Is(true)) |> ignore }
+    return v
+  }
   glass::liquid_dialog_surface_decorate(v, solid=panel_ground, shadow=glass_overlay_shadow, solid_edge=fn() { (edge_w, panel_edge()) }, clips=clips)
 }
 
@@ -37,7 +44,7 @@ pub fn dialog_surface_decorate(v : view::View, edge_w? : Double, clips? : Bool) 
 fn solid_panel_surface(v : view::View) -> view::View {
   v
   .ground(.By(panel_ground), loc="src/controls/panel_centred_node.pion@ui")
-  .edge(.By(fn() { (1.0, panel_edge()) }), loc="src/controls/panel_centred_node.pion@ui")
+  .edge(.By(fn() { (surface_edge_w(), panel_edge()) }), loc="src/controls/panel_centred_node.pion@ui")
   .shadow(.By(glass_overlay_shadow), loc="src/controls/panel_centred_node.pion@ui")
   .shadow_outside(.Is(true), loc="src/controls/panel_centred_node.pion@ui")
   .clips(.Is(true), loc="src/controls/panel_centred_node.pion@ui")
@@ -93,7 +100,7 @@ fn panel_centred_node(parent : view::View, open : () -> Bool, x : PanelOf, close
       let (title, step, _) = now()
       title == "" && step == ""
     }
-    let w = fn() { dmin(if x.wide { dmax(dialog_wide_w, x.w) } else { dialog_w }, over_room(layer).0 - dialog_margin) }
+    let w = fn() { dmin(if x.wide { dmax(dialog_wide_w, x.w) } else if x.w > panel_w { x.w } else { dialog_w }, over_room(layer).0 - dialog_margin) }
     // (what it holds and its head on the line of its words, a row's padding in: panel_centred's)
     let words_in = panel_words - dialog_pad
     // (what is at its foot)
@@ -146,13 +153,15 @@ fn panel_centred_node(parent : view::View, open : () -> Bool, x : PanelOf, close
       // (how far its close button stands out under a titled head with nothing said under it (dialog_close_at's `up`):
       // the body's box starts that much lower and its column's top room is that much less, so what scrolls in it stops
       // clear of the button and what it holds stands where it did)
+      // (how far in its close button's end stands from the dialog's: concentric in its corner, or on its words' line)
+      let close_end = fn() { if x.nodes.close_on_words { dialog_pad } else { dialog_corner_key_inset() } }
       let close_under = fn() {
         // 0 with dialog_r=38 and dialog_corner_key_side=36 (capsule_in(38, 36) = 20 <= dialog_pad = 24);
         // kept parameterized in case dialog_r or key diameter changes.
         if top_share == 0.0 && !x.nodes.heads &&
         !untitled() &&
         now().2 == "" {
-          dmax(0.0, paint::capsule_in(dialog_r, dialog_corner_key_side) - dialog_pad)
+          dmax(0.0, dialog_corner_key_inset() - dialog_pad)
         } else {
           0.0
         }
@@ -196,7 +205,7 @@ fn panel_centred_node(parent : view::View, open : () -> Bool, x : PanelOf, close
       // (its head: its title (its step beside it) and its close button at its end where it has a title, what it says
       // under them where it says something: dialog's, as they are now)
       let close_above = if top_share == 0.0 {
-        dmax(0.0, dialog_pad - paint::capsule_in(dialog_r, dialog_corner_key_side))
+        dmax(0.0, dialog_pad - dialog_corner_key_inset())
       } else {
         0.0
       }
@@ -216,7 +225,7 @@ fn panel_centred_node(parent : view::View, open : () -> Bool, x : PanelOf, close
                 let mut base = dialog_head().then(ui::style(pl=room(words_in)))
                 if live_parts {
                   if top_share == 0.0 {
-                    let close_room = paint::capsule_in(dialog_r, dialog_corner_key_side) - dialog_pad + dialog_corner_key_side + ui::Space::S3.px()
+                    let close_room = close_end() - dialog_pad + dialog_corner_key_side + ui::Space::S3.px()
                     base = base.then(ui::style(pr=room(close_room)))
                   }
                   if close_above > 0.0 {
@@ -239,7 +248,7 @@ fn panel_centred_node(parent : view::View, open : () -> Bool, x : PanelOf, close
               }
               line.box(fn(l) {
                 style_node(l, fn() {
-                  let d = paint::capsule_in(dialog_r, dialog_corner_key_side)
+                  let d = dialog_corner_key_inset()
                   let base = dialog_title_line().then(ui::style(mt=room(d - dialog_pad + head_line_drop(l, .Xl2, leading=.L7, row=dialog_corner_key_side))))
                   if live_parts && now().1 == "" {
                     base.then(ui::style(gap=.S0))
@@ -254,11 +263,11 @@ fn panel_centred_node(parent : view::View, open : () -> Bool, x : PanelOf, close
                 if live_parts {
                   l.pick(along_row=true, fn() { now().0 }, fn(slot_v, text) {
                     slot_v.shrink(.Is(1.0), loc="src/controls/panel_centred_node.pion@ui").min_width(.Is(Some(0.0)), loc="src/controls/panel_centred_node.pion@ui") |> ignore
-                    words_node(slot_v, fn() { text }, fn() { if now().1 != "" { dialog_title_one } else { dialog_title } }, loc="src/controls/panel_centred_node.pion@ui")
+                    words_node(slot_v, fn() { text }, fn() { if x.nodes.title_one_line { dialog_title_cut } else if now().1 != "" { dialog_title_one } else { dialog_title } }, loc="src/controls/panel_centred_node.pion@ui")
                     |> ignore
                   }, loc="src/controls/panel_centred_node.pion@ui")
                 } else {
-                  words_node(l, fn() { now().0 }, fn() { if now().1 != "" { dialog_title_one } else { dialog_title } }, loc="src/controls/panel_centred_node.pion@ui")
+                  words_node(l, fn() { now().0 }, fn() { if x.nodes.title_one_line { dialog_title_cut } else if now().1 != "" { dialog_title_one } else { dialog_title } }, loc="src/controls/panel_centred_node.pion@ui")
                   |> ignore
                 }
                 words_node(l, fn() { now().1 }, fn() { dialog_step }, loc="src/controls/panel_centred_node.pion@ui") |> ignore
@@ -266,7 +275,7 @@ fn panel_centred_node(parent : view::View, open : () -> Bool, x : PanelOf, close
               |> ignore
               if !live_parts || top_share > 0.0 {
                 line.box(fn(at) {
-                  style_node(at, fn() { dialog_close_at(drop=head_line_drop(at, .Xl2, leading=.L7, h=dialog_corner_key_side, row=dialog_corner_key_side)) }, in_row=true, loc="src/controls/panel_centred_node.pion@ui")
+                  style_node(at, fn() { dialog_close_at(drop=head_line_drop(at, .Xl2, leading=.L7, h=dialog_corner_key_side, row=dialog_corner_key_side), end=close_end()) }, in_row=true, loc="src/controls/panel_centred_node.pion@ui")
                   close_node(at)
                 }, loc="src/controls/panel_centred_node.pion@ui")
                 |> ignore
@@ -287,7 +296,7 @@ fn panel_centred_node(parent : view::View, open : () -> Bool, x : PanelOf, close
             words_node(lead, fn() { now().2 }, fn() { dialog_lead }, loc="src/controls/panel_centred_node.pion@ui") |> ignore
           }, loc="src/controls/panel_centred_node.pion@ui")
           if live_parts && !x.nodes.heads && top_share == 0.0 {
-            let extra = paint::capsule_in(dialog_r, dialog_corner_key_side) + dialog_corner_key_side - dialog_pad - ui::Space::S4_5.px()
+            let extra = dialog_corner_key_inset() + dialog_corner_key_side - dialog_pad - ui::Space::S4_5.px()
             part.show(untitled, fn(sp) { sp.height(.Is(Some(extra)), loc="src/controls/panel_centred_node.pion@ui") |> ignore }, loc="src/controls/panel_centred_node.pion@ui")
           }
         }, loc="src/controls/panel_centred_node.pion@ui")
@@ -302,9 +311,9 @@ fn panel_centred_node(parent : view::View, open : () -> Bool, x : PanelOf, close
               row.alpha(.By(fn() { look().words }), loc="src/controls/panel_centred_node.pion@ui") |> ignore
               row.box(fn(at) {
                 style_node(at, fn() {
-                  let d = paint::capsule_in(dialog_r, dialog_corner_key_side)
+                  let d = dialog_corner_key_inset()
                   let drop = head_line_drop(at, .Xl2, leading=.L7, h=dialog_corner_key_side, row=dialog_corner_key_side)
-                  ui::style(mt=room(d - dialog_pad + close_above + drop), mr=room(d))
+                  ui::style(mt=room(d - dialog_pad + close_above + drop), mr=room(close_end()))
                 }, in_row=true, loc="src/controls/panel_centred_node.pion@ui")
                 close_node(at)
               }, loc="src/controls/panel_centred_node.pion@ui")
@@ -401,6 +410,7 @@ fn panel_centred_node(parent : view::View, open : () -> Bool, x : PanelOf, close
       match n.foot {
         Some(f) =>
         d.box(fn(fv) {
+          x.bind_foot(fv)
           style_node(fv, fn() { centred_part_in(0.0, 0.0) }, loc="src/controls/panel_centred_node.pion@ui")
           fv.margin(.Is((-dialog_pad, 0.0, -dialog_pad, 0.0)), loc="src/controls/panel_centred_node.pion@ui").alpha(.By(fn() { look().words }), loc="src/controls/panel_centred_node.pion@ui") |> ignore
           fv.box(fn(row) {

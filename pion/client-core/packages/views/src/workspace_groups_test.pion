@@ -1,0 +1,41 @@
+import "effect"
+import "sqlite_shell"
+import "store"
+
+test "workspace groups cache only authorized totals and invalidate on station writes" {
+  let sh = sqlite_shell::SqliteShell::new(effect::Runtime::new())
+  sh.seed_empty_account("groups")
+  let db = cab_ok(store::open_account_db(sh.sh, "groups")).db
+  let q = store::ChatWindowQuery::{ stations: ["w/a","w/b"], mine: false, hidden: 0, watching: false, apart_threads: [], apart_sessions: [], limit: 10 }
+  let f = store::chat_list_filter_none()
+  let memo = RowsMemo::new()
+  let list = memo.list_for("groups")
+  list.begin(q, f, None, gen=1L)
+  let read = fn(n : Int, latest : Int64, fast : Bool) -> Unit {
+    let total = cab_ok(list.count(db, q, f))
+    let totals : Map[String, GroupCounts] = Map::new()
+    cab_ok(list.group_totals(db, q, f, total, totals))
+    assert_eq(list.workspace_sums.is_some(), fast)
+    assert_eq(total, n)
+    assert_eq(totals.length(), 1)
+    let group = group_counts_of(totals, "project:p")
+    assert_eq(group.chat_count, n)
+    assert_eq(group.latest_active_at, latest)
+  }
+  cab_ok(db.exec("INSERT INTO chat(station,id,archived,ord,json,made,project,last_active) VALUES ('w/a','1',0,1,'{}',5,'p',3),('w/b','2',0,2,'{}',5,'p',4)"))
+  read(2,4L,true)
+  let at = sh.ran.length()
+  read(2,4L,true)
+  assert_eq(sh.ran.length(), at)
+  cab_ok(db.exec("UPDATE chat SET archived=1 WHERE station='w/b'"))
+  memo.invalidate_station("w/b")
+  read(1,3L,true)
+  cab_ok(db.exec("INSERT INTO chat(station,id,archived,ord,json,made,project,last_active) VALUES ('w/gone','3',0,3,'{}',5,'p',99)"))
+  list.begin(q,f,None,gen=2L)
+  read(1,3L,false)
+  let warm = sh.ran.length()
+  read(1,3L,false)
+  assert_eq(sh.ran.length(),warm)
+  db.close()
+  sh.dispose()
+}

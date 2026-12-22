@@ -1,3 +1,4 @@
+import "station_sys"
 import "base_codec"
 import "crypto"
 import "form"
@@ -6,6 +7,7 @@ import "mesh_door"
 import "station_cloud"
 import "station_mesh"
 import "station_rules_bridge"
+import "station_common"
 
 // Phase 3 parity closure tests for:
 // - lock-bodies.test.ts (production PersonSync/bodiesSync driver convergence in both orders + off->open + pre-moved GET /lock/logs)
@@ -153,7 +155,7 @@ fn lpc_open_door(plane : Plane, conn_id : Int64, ep : String, hello : base_codec
     state: mesh_door::DoorConn::new(conn_id),
     control: -1L,
     writing: false,
-    queue: [],
+    queue: station_common::FifoQueue::new(),
     viewer: None,
     lock_id: None,
     named: "",
@@ -400,7 +402,7 @@ test "closure lock-bodies: production PersonSync bodiesSync convergence in both 
   debug_assert(st_d == 200 && gs_d.length() == 0, "other workspace gets exact 0 chains")
   // Stranger device not named by chain is refused at admission.
   let stranger_s = lp_seed(2119)
-  let stranger_v = Viewer::{ sub: "alice", email: "alice@x", name: "alice", role: "owner", workspace: ws, device: "ep-str", home: true, lock_base: Some(lp_pub_hex(stranger_s)), lock_proof: Some(lp_proof(ws, stranger_s, "ep-str")) }
+  let stranger_v = Viewer::{ managed_by_org: false, org_mode: "", sub: "alice", email: "alice@x", name: "alice", role: "owner", workspace: ws, device: "ep-str", home: true, lock_base: Some(lp_pub_hex(stranger_s)), lock_proof: Some(lp_proof(ws, stranger_s, "ep-str")) }
   debug_assert(lock_role_in(c_pre, stranger_v, "owner", None, person_kept(Map::new()), now).is_err(), "stranger device refused on pre-moved chain")
   // Station keeping only bob's log omits unkept carol's log.
   let fs_pre2 = FaultFs::new()
@@ -417,7 +419,8 @@ test "closure lock-bodies: production PersonSync bodiesSync convergence in both 
 
 // ── 2. lock-moved.test.ts closure ──
 
-test "closure lock-moved: waiting moved station kicks open Door on members_changed; off->open kicks unlisted Door" {
+test "closure lock-moved: waiting moved station kicks open Door on members_changed; off->open kicks unlisted Door" (w : World) {
+  station_sys::set_world(w)
   let ws = "ws-closure-moved"
   let now = 1700000300L
   let now_d = now.to_double()
@@ -512,7 +515,8 @@ test "closure lock-moved: waiting moved station kicks open Door on members_chang
 
 // ── 3. lock-root-out.test.ts closure ──
 
-test "closure lock-root-out: existing open Door stays open across ~root removal while build floor updates 9144 -> 9244" {
+test "closure lock-root-out: existing open Door stays open across ~root removal while build floor updates 9144 -> 9244" (w : World) {
+  station_sys::set_world(w)
   let ws = "ws-closure-rootout"
   let now = 1700000400L
   let now_d = now.to_double()
@@ -566,8 +570,8 @@ test "closure lock-root-out: existing open Door stays open across ~root removal 
   let v_before = lpc_must_viewer(door.viewer, "bob before")
   // Before ~root removal: floor is MOVED_FROM_BUILD (9144). Build 9200 passes; 9100 gets 426.
   debug_assert(moved_workspace_floor(store, ws, None, now_d, plane.members.builds) == MOVED_FROM_BUILD, "floor is MOVED_FROM_BUILD before root_out")
-  debug_assert(plane.members.builds.check_floor_and_record(store, v_before, req_with_build("9200"), now, lock_id=door.lock_id).is_none(), "build 9200 passes before root_out (floor 9144)")
-  match plane.members.builds.check_floor_and_record(store, v_before, req_with_build("9100"), now, lock_id=door.lock_id) {
+  debug_assert(plane.members.builds.check_floor_and_record(store, v_before, req_with_build("9200"), now, lock_id=door.lock_id, oldest=0L).is_none(), "build 9200 passes before root_out (floor 9144)")
+  match plane.members.builds.check_floor_and_record(store, v_before, req_with_build("9100"), now, lock_id=door.lock_id, oldest=0L) {
     Some((st, _)) => debug_assert(st == 426, "build 9100 gets 426")
     None => panic("build 9100 must be rejected with 426")
   }
@@ -584,16 +588,17 @@ test "closure lock-root-out: existing open Door stays open across ~root removal 
   debug_assert(plane.members.doors.contains(201L), "bob's open Door MUST stay open after ~root removal")
   // On the SAME open Door, floor is now ROOT_OUT_FROM_BUILD (9244): build 9200 gets 426, build 9244 passes!
   let v_after = lpc_must_viewer(door.viewer, "bob after")
-  match plane.members.builds.check_floor_and_record(store, v_after, req_with_build("9200"), now, lock_id=door.lock_id) {
+  match plane.members.builds.check_floor_and_record(store, v_after, req_with_build("9200"), now, lock_id=door.lock_id, oldest=0L) {
     Some((st, body)) => debug_assert(st == 426 && body.contains("\"update\":true"), "build 9200 rejected with 426 floor 9244 after root_out")
     None => panic("build 9200 must be rejected after root_out")
   }
-  debug_assert(plane.members.builds.check_floor_and_record(store, v_after, req_with_build("9244"), now, lock_id=door.lock_id).is_none(), "build 9244 passes after root_out")
+  debug_assert(plane.members.builds.check_floor_and_record(store, v_after, req_with_build("9244"), now, lock_id=door.lock_id, oldest=0L).is_none(), "build 9244 passes after root_out")
 }
 
 // ── 4. lock-root-gone.test.ts closure ──
 
-test "closure lock-root-gone: two-station Plane::member_line admission divergence after reset_lock" {
+test "closure lock-root-gone: two-station Plane::member_line admission divergence after reset_lock" (w : World) {
+  station_sys::set_world(w)
   let ws = "ws-closure-rg"
   let now = 1700000500L
   let now_d = now.to_double()
@@ -691,7 +696,8 @@ test "closure lock-root-gone: two-station Plane::member_line admission divergenc
 
 // ── 5. lock-root-gone-ways.test.ts closure ──
 
-test "closure lock-root-gone-ways: station-level A4 unmoved device replacement, B1 reset+repin, and B2 reset+new genesis" {
+test "closure lock-root-gone-ways: station-level A4 unmoved device replacement, B1 reset+repin, and B2 reset+new genesis" (w : World) {
+  station_sys::set_world(w)
   let ws = "ws-closure-rgw"
   let now = 1700000600L
   let now_d = now.to_double()

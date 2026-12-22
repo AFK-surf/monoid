@@ -1,0 +1,95 @@
+import "base_codec"
+import "sql_db"
+
+fn dismiss_must(ok : Bool, what : String) -> Unit {
+  if !ok { panic(what) }
+}
+
+test "chats pushed lately are kept bounded and for a day; each person's taken once (notify.ts PushedRecently)" {
+  let kept = PushedRecently::new()
+  kept.pushed("ws", "k", ["Ada@x.com", "bob@x.com"], 0L)
+  dismiss_must(!kept.take("ws", "k", "eve@x.com", 1L), "not pushed to them")
+  dismiss_must(!kept.take("other", "k", "ada@x.com", 1L), "another workspace's")
+  dismiss_must(kept.take("ws", "k", "ada@x.com", 1L), "pushed to her")
+  dismiss_must(!kept.take("ws", "k", "ada@x.com", 2L), "once")
+  dismiss_must(!kept.take("ws", "k", "bob@x.com", PUSHED_TTL_MS), "forgotten after a day")
+  for i in 0..<(PUSHED_KEPT + 1) { kept.pushed("ws", "s" + i.to_string(), ["ada@x.com"], 10L) }
+  dismiss_must(kept.size() == PUSHED_KEPT, "bounded")
+  dismiss_must(!kept.take("ws", "s0", "ada@x.com", 11L), "the least recent let go")
+  dismiss_must(kept.take("ws", "s" + PUSHED_KEPT.to_string(), "ada@x.com", 11L), "the newest kept")
+}
+
+test "only a chat's notices count as pushed: not a manager's alert, a billed or a profile one" {
+  let kept = PushedRecently::new()
+  let notice = fn(session : String, audience : String) -> base_codec::Json {
+    let fs : Array[(String, base_codec::Json)] = [("to", base_codec::json_arr([base_codec::json_str("ada@x.com")])), ("session", base_codec::json_str(session))]
+    if audience != "" { fs.push(("audience", base_codec::json_str(audience))) }
+    base_codec::json_obj(fs)
+  }
+  kept.sent("ws", [notice("billed:claude", ""), notice("profile:p", ""), notice("k2", "managers"), notice("k", "")], 5L)
+  dismiss_must(kept.size() == 1, "one chat kept")
+  dismiss_must(kept.take("ws", "k", "ada@x.com", 6L), "the chat's")
+}
+
+test "a chat newly dismissed or snoozed is put aside once (inbox-state.ts newlyAside)" {
+  let parse = fn(text : String) -> InboxState {
+    match base_codec::json_parse(text) {
+      Ok(j) => match inbox_state_of(j) { Ok(s) => s; Err(e) => panic(e) }
+      Err(e) => panic(e)
+    }
+  }
+  let was = parse("{\"v\":1,\"dismissed\":{\"chat:w1/st/old\":{\"at\":1}},\"snoozed\":{\"chat:w1/st/later\":{\"until\":9000,\"at\":1}}}")
+  let merged = parse("{\"v\":1,\"dismissed\":{\"chat:w1/st/old\":{\"at\":1},\"chat:w1/st/chat:c-1/x\":{\"at\":2},\"chat:w1/st/thread:4\":{\"at\":2},\"fail:w1/st/1@1\":{\"at\":2},\"chat:w1/st/undone\":{\"at\":2,\"deleted\":true},\"chat:w2/st/other\":{\"at\":2},\"chat:w1/st2/elsewhere\":{\"at\":2}},\"snoozed\":{\"chat:w1/st/later\":{\"until\":9000,\"at\":1},\"chat:w1/st/z\":{\"until\":9000,\"at\":2},\"chat:w1/st/woke\":{\"until\":0,\"at\":2}}}")
+  let some = inbox_newly_aside("w1", "st", Some(was), merged, 5000L)
+  dismiss_must(some.length() == 2 && some.contains("chat:c-1/x") && some.contains("z"), "a session's own slashes kept; another workspace's or station's none")
+  let all = inbox_newly_aside("w1", "st", None, merged, 5000L)
+  dismiss_must(all.length() == 4 && all.contains("old") && all.contains("later"), "with none before, all four")
+  let other = inbox_newly_aside("w1", "st2", None, merged, 5000L)
+  dismiss_must(other.length() == 1 && other[0] == "elsewhere", "station st2's own alone")
+  dismiss_must(inbox_newly_aside("w1", "", None, merged, 5000L).length() == 0, "this station's id unknown: none")
+}
+
+test "dismissals go with the first batch on still.fail's plane alone, alone too when no notice goes (plane.ts notify)" {
+  let read = fn(provider : String) -> (String) -> Result[base_codec::Json, String] {
+    let text = "{\"provider\":\"" + provider + "\",\"origin\":\"http://127.0.0.1:9\",\"station\":\"s\",\"workspace\":\"ws\",\"name\":\"w\",\"joined\":[]}"
+    fn(_ : String) -> Result[base_codec::Json, String] { match base_codec::json_parse(text) { Ok(j) => Ok(j); Err(e) => Err(e) } }
+  }
+  let d = base_codec::json_obj([("to", base_codec::json_arr([base_codec::json_str("ada@x.com")])), ("session", base_codec::json_str("k")), ("at", sql_db::int64_to_json(7L))])
+  let posts : Array[base_codec::Json] = []
+  let send = fn(_ : base_codec::Json, _ : String, _ : String, body : base_codec::Json) -> Result[Unit, String] {
+    posts.push(body)
+    Ok(())
+  }
+  dismiss_must(post_cloud_notify_batch_with("/x", None, [], read("stillfail"), send, dismiss=[d]).is_ok(), "sent")
+  dismiss_must(posts.length() == 1, "one post")
+  dismiss_must(base_codec::json_stringify(posts[0]) == "{\"notices\":[],\"dismiss\":[{\"to\":[\"ada@x.com\"],\"session\":\"k\",\"at\":7}]}", "notices then dismiss: " + base_codec::json_stringify(posts[0]))
+  dismiss_must(post_cloud_notify_batch_with("/x", Some("w2"), [], read("comma"), send, dismiss=[d]).is_ok(), "comma ok")
+  dismiss_must(posts.length() == 1, "Comma's plane takes none")
+}
+
+test "Live Activity: only the first actual turn after a request announces a resume" {
+  let q = CloudNotifier::new(0L)
+  let request = base_codec::json_obj([
+    ("kind", base_codec::json_str("block")),
+    ("ws", base_codec::json_str("ws")),
+    ("to", base_codec::json_arr([base_codec::json_str("Ada@example.test")])),
+    ("session", base_codec::json_str("k")),
+  ])
+  q.enqueue([request], 1000L)
+  q.pushed.sent("ws", [request], 1000L)
+  dismiss_must(q.pushed.take("ws", "k", "ada@example.test", 1200L), "read first")
+  q.resumed("ws", "elsewhere", 1300L)
+  q.resumed("other", "k", 1300L)
+  dismiss_must(q.waiting_dismiss.length() == 0, "reading is not answering")
+  q.resumed("ws", "k", 1400L)
+  q.resumed("ws", "k", 1600L)
+  let sent = q.take_dismiss()
+  dismiss_must(sent.length() == 1 && sent[0].0 == "ws", "one dismissal")
+  let wire = sent[0].1
+  dismiss_must(field(wire, "session") == "k" && prop(wire, "resumed") is Bool(true), "resumed")
+  dismiss_must(base_codec::json_stringify(prop(wire, "to")) == "[\"ada@example.test\"]", "only the person asked")
+  q.enqueue([with_key(request, "kind", base_codec::json_str("failed"))], 1700L)
+  q.resumed("ws", "k", 1800L)
+  let retry = q.take_dismiss()
+  dismiss_must(retry.length() == 1 && prop(retry[0].1, "resumed") is Bool(true), "retry after failure")
+}

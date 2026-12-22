@@ -81,7 +81,8 @@ fn ac_cleanup(dir : String, homes : Array[String]) -> Unit {
   let _ = station_sys::rmdir(dir)
 }
 
-test "parity(accounts-console): token renewal persists refresh token to home before config update, propagates config errors, and refuses when signed out" {
+test "parity(accounts-console): token renewal persists refresh token to home before config update, propagates config errors, and refuses when signed out" (w : World) {
+  station_sys::set_world(w)
   let suffix = station_sys::random_hex(6).unwrap_or("000002")
   let dir = station_sys::tmpdir() + "/console-accounts-" + suffix
   let home = dir + "/homes/opencode-go"
@@ -124,7 +125,8 @@ test "parity(accounts-console): token renewal persists refresh token to home bef
   ac_cleanup(dir, ["opencode-go"])
 }
 
-test "parity(accounts-console): manual key given during in-flight renewal is not overwritten" {
+test "parity(accounts-console): manual key given during in-flight renewal is not overwritten" (w : World) {
+  station_sys::set_world(w)
   let suffix = station_sys::random_hex(6).unwrap_or("000003")
   let dir = station_sys::tmpdir() + "/console-race-" + suffix
   let home = dir + "/homes/go"
@@ -151,7 +153,8 @@ test "parity(accounts-console): manual key given during in-flight renewal is not
   ac_cleanup(dir, ["go"])
 }
 
-test "parity(accounts-console): normal profile check recovers persisted token after config write failure without overwriting manual key" {
+test "parity(accounts-console): normal profile check recovers persisted token after config write failure without overwriting manual key" (w : World) {
+  station_sys::set_world(w)
   let suffix = station_sys::random_hex(6).unwrap_or("000004")
   let dir = station_sys::tmpdir() + "/console-recover-" + suffix
   let home = dir + "/homes/go"
@@ -191,7 +194,8 @@ test "parity(accounts-console): normal profile check recovers persisted token af
   ac_cleanup(dir, ["go"])
 }
 
-test "parity(accounts-console): profile_view_with reads opencode-console.json email for opencode-go login profiles" {
+test "parity(accounts-console): profile_view_with reads opencode-console.json email for opencode-go login profiles" (w : World) {
+  station_sys::set_world(w)
   let suffix = station_sys::random_hex(6).unwrap_or("000009")
   let dir = station_sys::tmpdir() + "/console-view-" + suffix
   let home = dir + "/homes/opencode-go"

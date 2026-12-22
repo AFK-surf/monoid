@@ -1,0 +1,82 @@
+// The TUI's words. A key is `tui.ui.<area>.<name>` of client/i18n/catalog/<lang>/tui.json (words_gen.pion is made
+// from it by pion/tui/scripts/gen-words.mjs). Name each key whole at its call: the generator finds the keys said by
+// scanning the sources for their literals.
+
+let current : Array[Lang] = [Lang::En]
+
+/// The language of `tr` and `fill`. Only `app_core::App` sets it (and each test fixture, for its own language): a
+/// test never relies on the language the test before it left.
+pub fn lang() -> Lang { current[0] }
+
+/// Say the words in `lang` from now on. Returns whether that changed the language.
+pub fn set_lang(lang : Lang) -> Bool {
+  let changed = current[0].code() != lang.code()
+  current[0] = lang
+  changed
+}
+
+/// The words of a key in a language; the English words if that language has none, else the key itself.
+pub fn tr_in(lang : Lang, key : String) -> String {
+  let found = word(lang.code(), key)
+  if found != "" { return found }
+  let english = word("en", key)
+  if english != "" { english } else { key }
+}
+
+/// Every key of the catalog (a plural's `#one` line included), for tests that hold each word to a budget.
+pub fn keys() -> Array[String] { all_keys() }
+
+/// The words of a key in the language now.
+pub fn tr(key : String) -> String { tr_in(current[0], key) }
+
+/// One left-to-right scan: each `{name}` of `text` with a value is replaced by it, and the scan goes on after the
+/// inserted value, so a value that holds `{other}` is left as it is. A name with no value stays as written.
+fn replaced(text : String, vars : Array[(String, String)]) -> String {
+  let bytes = text.to_bytes()
+  let out = StringBuilder::new()
+  let mut at = 0
+  while at < bytes.length() {
+    let mut done = false
+    if bytes[at].to_int() == 123 {
+      let mut close = at + 1
+      while close < bytes.length() && bytes[close].to_int() != 125 && bytes[close].to_int() != 123 { close = close + 1 }
+      if close < bytes.length() && bytes[close].to_int() == 125 {
+        let name = bytes.slice(at + 1, close).to_string()
+        for i in 0..<vars.length() {
+          let (key, value) = vars[i]
+          if !done && key == name {
+            out.write_string(value)
+            at = close + 1
+            done = true
+          }
+        }
+      }
+    }
+    if !done {
+      out.write_byte(bytes[at])
+      at = at + 1
+    }
+  }
+  out.to_string()
+}
+
+/// The words of a key with each `{name}` of them replaced by its value.
+pub fn fill_in(lang : Lang, key : String, vars : Array[(String, String)]) -> String {
+  replaced(tr_in(lang, key), vars)
+}
+
+pub fn fill(key : String, vars : Array[(String, String)]) -> String { fill_in(current[0], key, vars) }
+
+/// The words of a key said of `n` things: `{n}` is `n`, and the entry's `one` is taken for 1 where the language has
+/// one (the key's `#one` line), else its `other`.
+pub fn tr_count_in(lang : Lang, key : String, n : Int, vars : Array[(String, String)]) -> String {
+  counted(word(lang.code(), key + "#one"), tr_in(lang, key), n, vars)
+}
+
+fn counted(one : String, other : String, n : Int, vars : Array[(String, String)]) -> String {
+  let all = [("n", n.to_string())]
+  for i in 0..<vars.length() { all.push(vars[i]) }
+  replaced(if n == 1 && one != "" { one } else { other }, all)
+}
+
+pub fn tr_count(key : String, n : Int, vars : Array[(String, String)]) -> String { tr_count_in(current[0], key, n, vars) }

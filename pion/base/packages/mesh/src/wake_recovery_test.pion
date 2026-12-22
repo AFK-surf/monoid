@@ -1,0 +1,360 @@
+// Wake recovery latency tests: zero-open long-away reconnectRelays, restarting active non-wake/wake races,
+// and re-hedging stuck/failed in-progress openings without leaking opening.dials.
+
+import "effect"
+import "base_codec"
+
+fn wr_must(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("wake recovery: " + msg)
+  }
+}
+
+fn wr_wake_trace(restarted_counts : Array[Int64]) -> Trace {
+  Trace::{
+    peer_key: "peer",
+    start_fn: fn(name : String, _parent : Option[String]) -> Span {
+      let seen_restarted : Array[Int64] = [0L]
+      Span::{
+        traceparent_at_send: fn() -> Option[String] { None },
+        set_fn: fn(_k : String, _v : SpanValue) -> Unit { () },
+        own_fn: fn(k : String, v : SpanValue) -> Unit {
+          if name == "mesh.wake" && k == "links_restarted" {
+            match v {
+              SpanValue::Int(n) => seen_restarted[0] = n
+              _ => ()
+            }
+          }
+        },
+        fail_fn: fn() -> Unit { () },
+        end_fn: fn() -> Unit {
+          if name == "mesh.wake" {
+            restarted_counts.push(seen_restarted[0])
+          }
+        },
+      }
+    },
+  }
+}
+
+test "wake recovery (a): open == 0 && away_ms >= 30s reconnects relays; short away or open > 0 does not" {
+  let net = SimNet::new()
+  let tap = pw_tap(net)
+  let _ = net.relay(sim_r1, 20)
+  let (client, server, _, _) = sim_make_pair(net, [sim_r1], [sim_r1])
+  let peer = server.device_id()
+  let main_ep = pw_ep(client.endpoint)
+
+  // open == 0 && away_ms = 5000ms -> reconnectRelays = false
+  let before_short = tap.changes.length()
+  client.wake(away_ms=5000L)
+  wr_must(
+    pw_count(tap, before_short, main_ep, false) == 1 && pw_count(tap, before_short, main_ep, true) == 0,
+    "open == 0 && away_ms=5000ms must keep reconnectRelays=false",
+  )
+
+  // open == 0 && away_ms = 30000ms -> reconnectRelays = true
+  let before_long = tap.changes.length()
+  client.wake(away_ms=wake_reconnect_away_ms)
+  wr_must(
+    pw_count(tap, before_long, main_ep, true) == 1 && pw_count(tap, before_long, main_ep, false) == 0,
+    "open == 0 && away_ms=30000ms must send reconnectRelays=true",
+  )
+
+  // open > 0 && away_ms = 60000ms -> reconnectRelays = false
+  let _ = woke_link(net, client, peer)
+  net.rt.advance(tick_ms + 200)
+  let before_open = tap.changes.length()
+  client.wake(away_ms=60000L)
+  wr_must(
+    pw_count(tap, before_open, main_ep, false) == 1 && pw_count(tap, before_open, main_ep, true) == 0,
+    "open > 0 && away_ms=60000ms must keep reconnectRelays=false",
+  )
+  woke_close(net, client, server)
+}
+
+test "wake recovery (b): active non-wake suspect() race is restarted by suspecting wake and hedges promptly" {
+  let net = SimNet::new()
+  b6_blackhole_ready(net)
+  let r1 = net.relay(sim_r1, 20)
+  let _ = net.relay(sim_r2, 20)
+  let restarted_counts : Array[Int64] = []
+  let (client, server, _, _) = sim_make_pair(net, [sim_r1], [sim_r1, sim_r2], trace=wr_wake_trace(restarted_counts))
+  let peer = server.device_id()
+  let old = woke_link(net, client, peer, theirs=Some([sim_r2]))
+  wr_must(opt_str_is(old.via(), sim_r1), "initial link on r1")
+  // Let pings warm up and pass wake_hedge_window_ms so suspect() starts a non-wake race.
+  net.rt.advance(wake_hedge_window_ms + tick_ms * 2 + 200)
+  r1.down = true
+  // Wait for one missed ping to trigger Mesh::suspect().
+  net.rt.advance(tick_ms + ping_timeout_ms + 200)
+  let pk = Place::{ link_scope: "", peer: peer }.map_key()
+  match client.racing.get(pk) {
+    Some(r) => wr_must(!r.wake, "suspect() started a non-wake race")
+    None => panic("wake recovery: expected active suspect() race")
+  }
+  // Suspecting wake restarts the non-wake race as a wake race.
+  client.wake(away_ms=60000L)
+  match client.racing.get(pk) {
+    Some(r) => wr_must(r.wake, "race restarted with wake=true")
+    None => panic("wake recovery: expected restarted wake race")
+  }
+  wr_must(
+    restarted_counts.length() == 1 && restarted_counts[0] == 1L,
+    "mesh.wake recorded links_restarted=1",
+  )
+  // Hedges onto r2 promptly (well before cold connect_timeout_ms).
+  net.rt.advance(wake_probe_head_start_ms + wake_hedge_dial_ms + 500)
+  match client.current(peer) {
+    Some(cur) => {
+      wr_must(cur.uid != old.uid, "switched to new link promptly")
+      wr_must(opt_str_is(cur.via(), sim_r2), "switched onto alternate relay r2")
+    }
+    None => panic("wake recovery: link missing after restarted race")
+  }
+  woke_close(net, client, server)
+}
+
+test "wake recovery (c): active wake race on dead network is restarted by network=true wake and records links_restarted=1" {
+  let net = SimNet::new()
+  b6_blackhole_ready(net)
+  let r1 = net.relay(sim_r1, 20)
+  let r2 = net.relay(sim_r2, 20)
+  let restarted_counts : Array[Int64] = []
+  let (client, server, _, _) = sim_make_pair(net, [sim_r1], [sim_r1, sim_r2], trace=wr_wake_trace(restarted_counts))
+  let peer = server.device_id()
+  let old = woke_link(net, client, peer, theirs=Some([sim_r2]))
+  net.rt.advance(tick_ms * 2 + 200)
+
+  // Both relays blackholed: first wake starts a wake race that gets stuck.
+  r1.down = true
+  r2.down = true
+  client.wake(away_ms=60000L)
+  wr_must(restarted_counts.length() == 1 && restarted_counts[0] == 0L, "first wake started fresh race")
+  net.rt.advance(wake_probe_head_start_ms + 500)
+  wr_must(client.racing.length() == 1, "wake race still active on dead network")
+  match client.current(peer) {
+    Some(cur) => wr_must(cur.uid == old.uid, "old link still current while network dead")
+    None => panic("wake recovery: link dropped early")
+  }
+
+  // Network recovers on r2 and network=true wake arrives: restarts the stuck wake race.
+  r2.down = false
+  client.wake(network=true)
+  wr_must(restarted_counts.length() == 2 && restarted_counts[1] == 1L, "second wake recorded links_restarted=1")
+  net.rt.advance(wake_hedge_dial_ms + 500)
+  match client.current(peer) {
+    Some(cur) => {
+      wr_must(cur.uid != old.uid, "switched promptly after network=true wake")
+      wr_must(opt_str_is(cur.via(), sim_r2), "switched onto recovered relay r2")
+    }
+    None => panic("wake recovery: link missing after network=true restart")
+  }
+  woke_close(net, client, server)
+}
+
+test "wake recovery (d): in-progress opening is re-hedged on network/retry without leaking opening.dials" {
+  // Part 1: stuck hedge restarted by network=true recovers cleanly with balanced opening.dials.
+  let net = SimNet::new()
+  b6_blackhole_ready(net)
+  let r1 = net.relay(sim_r1, 20)
+  let r2 = net.relay(sim_r2, 20)
+  let (client, server, _, _) = sim_make_pair(net, [sim_r1], [sim_r1, sim_r2])
+  let peer = server.device_id()
+  client.set_ways(peer, theirs=Some([sim_r2]))
+  r1.down = true
+  r2.down = true
+
+  let got : Array[Option[Link]] = [None]
+  let _ = net.rt.fork_quiet(fn(k : (effect::Exit[Unit]) -> Unit) -> Unit {
+    client.link_k(peer, sim_creds("wr-d1"), fn(ex : effect::Exit[Link]) -> Unit {
+      match ex {
+        effect::Exit::Succeeded(l) => got[0] = Some(l)
+        _ => ()
+      }
+      k(effect::Exit::Succeeded(()))
+    })
+  })
+  net.rt.advance(200)
+  let pk = Place::{ link_scope: "", peer: peer }.map_key()
+  let opening = match client.links.get(pk) {
+    Some(op) => op
+    None => panic("wake recovery: expected in-progress opening")
+  }
+  wr_must(opening.result.is_none() && opening.dials == 1, "first dial in progress")
+
+  // First wake starts a hedge on the dead network.
+  client.wake(away_ms=60000L)
+  wr_must(opening.hedge.is_some() && opening.dials == 2, "first hedge active with dials == 2")
+  net.rt.advance(200)
+
+  // Network recovers on r2; network=true wake restarts the stuck hedge without leaking dials.
+  r2.down = false
+  client.wake(network=true)
+  wr_must(opening.hedge.is_some() && opening.dials == 2, "restarted hedge keeps dials == 2 (no leak)")
+  net.rt.advance(wake_hedge_dial_ms + 500)
+  match got[0] {
+    Some(l) => wr_must(opt_str_is(l.via(), sim_r2), "re-hedged opening succeeded on r2")
+    None => panic("wake recovery: re-hedged opening did not complete")
+  }
+  woke_close(net, client, server)
+
+  // Part 2: retry=true restarts hedge and when all relays remain down, opening.dials drains cleanly to 0 and fails.
+  let net2 = SimNet::new()
+  b6_blackhole_ready(net2)
+  let r1b = net2.relay(sim_r1, 20)
+  let r2b = net2.relay(sim_r2, 20)
+  let (client2, server2, _, _) = sim_make_pair(net2, [sim_r1], [sim_r1, sim_r2])
+  let peer2 = server2.device_id()
+  client2.set_ways(peer2, theirs=Some([sim_r2]))
+  r1b.down = true
+  r2b.down = true
+
+  let failed2 : Array[Bool] = [false]
+  let _ = net2.rt.fork_quiet(fn(k : (effect::Exit[Unit]) -> Unit) -> Unit {
+    client2.link_k(peer2, sim_creds("wr-d2"), fn(ex : effect::Exit[Link]) -> Unit {
+      if ex is effect::Exit::Failed(_) {
+        failed2[0] = true
+      }
+      k(effect::Exit::Succeeded(()))
+    })
+  })
+  net2.rt.advance(200)
+  let pk2 = Place::{ link_scope: "", peer: peer2 }.map_key()
+  let opening2 = match client2.links.get(pk2) {
+    Some(op) => op
+    None => panic("wake recovery: expected second opening")
+  }
+  client2.wake(away_ms=60000L)
+  wr_must(opening2.dials == 2, "hedge started with dials == 2")
+  net2.rt.advance(200)
+  client2.wake(retry=true)
+  wr_must(opening2.dials == 2, "retry=true restarted hedge with dials == 2")
+  // Advance past all dial timeouts: opening2 must fail cleanly (not hang due to leaked dials).
+  net2.rt.advance(connect_timeout_ms + onto_max_ms + 5000)
+  wr_must(opening2.dials == 0 && failed2[0], "opening.dials drained to 0 and link_k failed cleanly")
+  woke_close(net2, client2, server2)
+}
+
+test "wake recovery (e): rapid network=true callbacks coalesce within cooldown while >=500ms or retry=true restarts" {
+  // Part 1: active wake race coalesces rapid network=true at t=0, t=100, t=250 and switches cleanly.
+  let net = SimNet::new()
+  let r1 = net.relay(sim_r1, 20)
+  let r2 = net.relay(sim_r2, 200)
+  let restarted_counts : Array[Int64] = []
+  let (client, server, _, _) = sim_make_pair(net, [sim_r1, sim_r2], [sim_r1, sim_r2], trace=wr_wake_trace(restarted_counts))
+  let peer = server.device_id()
+  let old = woke_link(net, client, peer)
+  wr_must(opt_str_is(old.via(), sim_r1), "initial link on faster r1")
+  net.rt.advance(tick_ms * 2 + 200)
+
+  // r1 goes down; r2 is reachable with 200ms one-way latency so the dial takes >250ms to finish.
+  r1.down = true
+  // t=0: first network=true starts a wake race (by_network=true).
+  client.wake(network=true)
+  wr_must(restarted_counts.length() == 1 && restarted_counts[0] == 0L, "t=0 started fresh wake race")
+  let pk = Place::{ link_scope: "", peer: peer }.map_key()
+  let started0 = match client.racing.get(pk) {
+    Some(r) => {
+      wr_must(r.wake && r.by_network, "t=0 race marked wake + by_network")
+      r.started_at
+    }
+    None => panic("wake recovery (e): expected active wake race at t=0")
+  }
+  // t=100: within wake_restart_min_ms -> coalesced (links_restarted == 0), race undisturbed.
+  net.rt.advance(100)
+  client.wake(network=true)
+  wr_must(restarted_counts.length() == 2 && restarted_counts[1] == 0L, "t=100 network=true coalesced")
+  match client.racing.get(pk) {
+    Some(r) => wr_must(r.started_at == started0, "t=100 did not replace active race")
+    None => panic("wake recovery (e): race missing at t=100")
+  }
+  // t=250: still within wake_restart_min_ms -> coalesced (links_restarted == 0).
+  net.rt.advance(150)
+  client.wake(network=true)
+  wr_must(restarted_counts.length() == 3 && restarted_counts[2] == 0L, "t=250 network=true coalesced")
+  match client.racing.get(pk) {
+    Some(r) => wr_must(r.started_at == started0, "t=250 did not replace active race")
+    None => panic("wake recovery (e): race missing at t=250")
+  }
+  // In-flight dial over r2 finishes cleanly without being interrupted by the coalesced network=true wakes.
+  net.rt.advance(1500)
+  match client.current(peer) {
+    Some(cur) => {
+      wr_must(cur.uid != old.uid, "switched cleanly without being interrupted by rapid network=true")
+      wr_must(opt_str_is(cur.via(), sim_r2), "switched onto recovered relay r2")
+    }
+    None => panic("wake recovery (e): link missing after coalesced wake race")
+  }
+
+  // After >= wake_restart_min_ms (500ms), network=true does restart; retry=true restarts immediately.
+  b6_blackhole_ready(net)
+  r1.down = true
+  r2.down = true
+  client.wake(network=true)
+  wr_must(restarted_counts.length() == 4 && restarted_counts[3] == 0L, "fresh wake race on r2")
+  net.rt.advance(wake_restart_min_ms.to_int())
+  client.wake(network=true)
+  wr_must(restarted_counts.length() == 5 && restarted_counts[4] == 1L, "network=true after >=500ms restarts race")
+  net.rt.advance(50)
+  client.wake(retry=true)
+  wr_must(restarted_counts.length() == 6 && restarted_counts[5] == 1L, "retry=true restarts immediately within 50ms")
+  woke_close(net, client, server)
+
+  // Part 2: in-progress Opening hedge coalesces rapid network=true, restarts after >=500ms or on retry=true, no dials leak.
+  let net2 = SimNet::new()
+  b6_blackhole_ready(net2)
+  let r1b = net2.relay(sim_r1, 20)
+  let r2b = net2.relay(sim_r2, 20)
+  let (client2, server2, _, _) = sim_make_pair(net2, [sim_r1], [sim_r1, sim_r2])
+  let peer2 = server2.device_id()
+  client2.set_ways(peer2, theirs=Some([sim_r2]))
+  r1b.down = true
+  r2b.down = true
+
+  let got2 : Array[Option[Link]] = [None]
+  let _ = net2.rt.fork_quiet(fn(k : (effect::Exit[Unit]) -> Unit) -> Unit {
+    client2.link_k(peer2, sim_creds("wr-e2"), fn(ex : effect::Exit[Link]) -> Unit {
+      match ex {
+        effect::Exit::Succeeded(l) => got2[0] = Some(l)
+        _ => ()
+      }
+      k(effect::Exit::Succeeded(()))
+    })
+  })
+  net2.rt.advance(100)
+  let pk2 = Place::{ link_scope: "", peer: peer2 }.map_key()
+  let opening2 = match client2.links.get(pk2) {
+    Some(op) => op
+    None => panic("wake recovery (e): expected in-progress opening")
+  }
+  client2.wake(network=true)
+  let gen0 = opening2.hedge_gen
+  wr_must(opening2.hedge.is_some() && opening2.dials == 2 && opening2.hedge_by_network, "opening hedged by network=true")
+
+  // Rapid network=true within cooldown does not restart hedge.
+  net2.rt.advance(100)
+  client2.wake(network=true)
+  wr_must(opening2.hedge_gen == gen0 && opening2.dials == 2, "t=100 network=true coalesced on opening hedge")
+  net2.rt.advance(150)
+  client2.wake(network=true)
+  wr_must(opening2.hedge_gen == gen0 && opening2.dials == 2, "t=250 network=true coalesced on opening hedge")
+
+  // >= 500ms after hedge_started_at -> network=true restarts hedge cleanly.
+  net2.rt.advance(250)
+  client2.wake(network=true)
+  wr_must(opening2.hedge_gen > gen0 && opening2.dials == 2, "network=true at >=500ms restarts opening hedge")
+  let gen1 = opening2.hedge_gen
+
+  // retry=true immediately restarts hedge regardless of elapsed time.
+  net2.rt.advance(50)
+  r2b.down = false
+  client2.wake(retry=true)
+  wr_must(opening2.hedge_gen > gen1 && opening2.dials == 2, "retry=true restarts opening hedge immediately")
+  net2.rt.advance(wake_hedge_dial_ms + 500)
+  match got2[0] {
+    Some(l) => wr_must(opt_str_is(l.via(), sim_r2), "opening completed cleanly on r2")
+    None => panic("wake recovery (e): opening did not complete")
+  }
+  woke_close(net2, client2, server2)
+}

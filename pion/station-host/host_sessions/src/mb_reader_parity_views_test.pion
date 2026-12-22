@@ -6,6 +6,7 @@ import "readops_core"
 import "sql_db"
 import "station_store"
 import "station_sys"
+import "host_shim"
 
 // Parity tests for Track Test-Matrix-J (mb-reader-* views/usage/files/timeline/perf readops):
 // - station/test/mb-reader-profile-hours.test.ts
@@ -79,7 +80,8 @@ test "mb-reader-profile-hours: quota hours, spend hours, speed quarters, orderin
   db.close()
 }
 
-test "mb-reader-session-files: widgetState valid/invalid/dup/missing and transcriptFile lookup" {
+test "mb-reader-session-files: widgetState valid/invalid/dup/missing and transcriptFile lookup" (w : World) {
+  host_shim::set_world(w)
   let dir = scratch("mb-reader-sfiles")
   debug_assert(station_sys::mkdir_p(dir + "/transcripts/claude/-w-placed"), "mkdir claude")
   debug_assert(station_sys::mkdir_p(dir + "/homes/own/sessions/2026/11/09"), "mkdir codex")
@@ -113,7 +115,8 @@ test "mb-reader-session-files: widgetState valid/invalid/dup/missing and transcr
   host_native::release_shell()
 }
 
-test "mb-reader-session-place: sessionPlace resolves workspace/cwd/agentHome, dir/mime, rejects outside/symlink-escape/NUL" {
+test "mb-reader-session-place: sessionPlace resolves workspace/cwd/agentHome, dir/mime, rejects outside/symlink-escape/NUL" (w : World) {
+  host_shim::set_world(w)
   let dir = scratch("mb-reader-splace")
   let ws = dir + "/w"
   let cwd = ws + "/sub"
@@ -149,7 +152,8 @@ test "mb-reader-session-place: sessionPlace resolves workspace/cwd/agentHome, di
   host_native::release_shell()
 }
 
-test "mb-reader-sessions: summary and sessions list with came_from, handed:/coming:, profiles, usage, and malformed usage" {
+test "mb-reader-sessions: summary and sessions list with came_from, handed:/coming:, profiles, usage, and malformed usage" (w : World) {
+  host_shim::set_world(w)
   let dir = scratch("mb-reader-sessions")
   mb_c_write(dir + "/config.json", "{\"connects\":[{\"id\":\"team\",\"slack\":{\"botName\":\"Helper\",\"team\":{\"id\":\"T1\",\"name\":\"Team\"}}}]}")
   mb_c_write(dir + "/slack-names.json", "{\"u:T1:U1\":{\"person\":{\"name\":\"Una\",\"email\":\"una@x\"}}}")
@@ -184,9 +188,10 @@ test "mb-reader-sessions: summary and sessions list with came_from, handed:/comi
   host_native::release_shell()
 }
 
-test "mb-reader-shared-chats & mb-reader-shared-rows-perf: sharedOf/sharedChats/chatMarks + production SQL EXPLAIN QUERY PLAN" {
+test "mb-reader-shared-chats & mb-reader-shared-rows-perf: sharedOf/sharedChats/chatMarks + production SQL EXPLAIN QUERY PLAN" (w : World) {
+  host_shim::set_world(w)
   let dir = scratch("mb-reader-shared")
-  mb_c_write(dir + "/config.json", "{\"connects\":[{\"id\":\"team\",\"kind\":\"slack\",\"slack\":{\"botName\":\"Helper\",\"team\":{\"id\":\"T1\",\"name\":\"Team One\"}}}],\"automaticDecisions\":{\"completion\":{\"enabled\":true}}}")
+  mb_c_write(dir + "/config.json", "{\"connects\":[{\"id\":\"team\",\"kind\":\"slack\",\"slack\":{\"botName\":\"Helper\",\"team\":{\"id\":\"T1\",\"name\":\"Team One\"}}}]}")
   mb_c_write(dir + "/slack-names.json", "{\"u:T1:U1\":{\"person\":{\"name\":\"Una\",\"email\":\"una@x\"}}}")
   debug_assert(host_native::acquire_shell(dir), "acquire_shell")
   let db = mb_c_db()
@@ -247,7 +252,8 @@ test "mb-reader-shared-chats & mb-reader-shared-rows-perf: sharedOf/sharedChats/
   host_native::release_shell()
 }
 
-test "mb-reader-threads: threads, thread, and session views with opener, letters, unread, handed:/coming:, invalid ids" {
+test "mb-reader-threads: threads, thread, and session views with opener, letters, unread, handed:/coming:, invalid ids" (w : World) {
+  host_shim::set_world(w)
   let dir = scratch("mb-reader-threads")
   mb_c_write(dir + "/config.json", "{\"connects\":[{\"id\":\"team\",\"slack\":{\"botName\":\"Helper\",\"team\":{\"id\":\"T1\",\"name\":\"Team\"}}}]}")
   mb_c_write(dir + "/slack-names.json", "{\"u:T1:U1\":{\"person\":{\"name\":\"Una\"}},\"c:T1:C1\":{\"channel\":\"general\"}}")
@@ -257,6 +263,9 @@ test "mb-reader-threads: threads, thread, and session views with opener, letters
   mb_c_session(db, "a1", "ember", Some("w"), Some("p@x"), None, 100L)
   mb_c_session(db, "sub", "ember", Some("w"), Some("p@x"), None, 100L)
   mb_c_session(db, "gone", "ember", Some("handed:w"), None, None, 100L)
+  // Full cross-station handover: writes a `handed_over` row alongside `ws='handed:<ws>'` (IM zero-file handovers without
+  // a `handed_over` row stay read-only on the source station; see `handed_no_row_get_test.pion`).
+  debug_assert(db.run("INSERT INTO handed_over(session,station,ws,thread,there,at) VALUES('gone','stB','w',1,1,100)", []).is_ok(), "insert handed_over for gone")
   let _ = db.run("UPDATE sessions SET archived_at=50 WHERE key='sub'", [])
 
   let _ = db.run("INSERT INTO threads(id,surface,channel,thread_ts,title,auto_title,created_by,created_at,home) VALUES(1,'chat','CHAT','c','Chat','Auto','p@x',1,'a1')", [])
@@ -280,12 +289,13 @@ test "mb-reader-threads: threads, thread, and session views with opener, letters
   let th_bad = mb_c_read(db, dir, "thread", base_codec::json_obj([("id", base_codec::json_str("abc")), ("viewer", v_w), ("lang", base_codec::json_str("en"))]), "en")
   debug_assert(match th_bad { Err((404, _)) => true; _ => false }, "invalid thread id 404")
   let sess_gone = mb_c_read(db, dir, "session", base_codec::json_obj([("key", base_codec::json_str("gone")), ("viewer", v_w), ("lang", base_codec::json_str("en"))]), "en")
-  debug_assert(match sess_gone { Err((404, _)) => true; _ => false }, "handed: session 404")
+  debug_assert(match sess_gone { Err((404, _)) => true; _ => false }, "handed: session with handed_over row 404")
   db.close()
   host_native::release_shell()
 }
 
-test "mb-reader-timeline: timeline pages and transcriptState on real Claude JSONL transcript" {
+test "mb-reader-timeline: timeline pages and transcriptState on real Claude JSONL transcript" (w : World) {
+  host_shim::set_world(w)
   let dir = scratch("mb-reader-timeline")
   debug_assert(station_sys::mkdir_p(dir + "/transcripts/claude/-w-long"), "mkdir claude")
   mb_c_write(dir + "/config.json", "{\"profiles\":[{\"id\":\"own\",\"home\":\"homes/own\"}]}")
@@ -314,7 +324,8 @@ test "mb-reader-timeline: timeline pages and transcriptState on real Claude JSON
   host_native::release_shell()
 }
 
-test "mb-reader-usage-page & mb-reader-usage: usage page, outflowUsage, usageTurns attribution, and usageCalls keyset paging" {
+test "mb-reader-usage-page & mb-reader-usage: usage page, outflowUsage, usageTurns attribution, and usageCalls keyset paging" (w : World) {
+  host_shim::set_world(w)
   let dir = scratch("mb-reader-usage")
   mb_c_write(dir + "/config.json", "{\"profiles\":[{\"id\":\"cc\",\"name\":\"  Claude  \",\"runtime\":\"claude\",\"access\":{\"kind\":\"subscription\"}}]}")
   debug_assert(host_native::acquire_shell(dir), "acquire_shell")
@@ -371,7 +382,8 @@ test "mb-reader-usage-page & mb-reader-usage: usage page, outflowUsage, usageTur
   host_native::release_shell()
 }
 
-test "mb-reader: WAL checkpoint and unknown op refusal" {
+test "mb-reader: WAL checkpoint and unknown op refusal" (w : World) {
+  host_shim::set_world(w)
   let dir = scratch("mb-reader-ckpt")
   let db_path = dir + "/stillfail.db"
   let db = match sql_db::Db::create(db_path) { Ok(d) => d; Err(e) => panic(e.message) }

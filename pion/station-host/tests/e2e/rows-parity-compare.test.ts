@@ -8,7 +8,7 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import { fakeClaude } from "./cross-engine-harness.ts";
-import { Ids, Namer, checkDerived, checkKept, compare, compareCalls, comparePrompts, compareReads, counted, dump, normalize, promptsIn, timesGiven, type Dump } from "./rows-parity-compare.ts";
+import { Ids, Namer, checkDerived, checkKept, compare, compareCalls, comparePrompts, compareReads, counted, dump, dumpSnapshot, normalize, promptsIn, timesGiven, type Dump } from "./rows-parity-compare.ts";
 
 /// A database as a station's would be after a chat was made in `dir` at `t0`: its own random key and token.
 function made(dir: string, t0: number, key: string, token: string, o: { told?: number | null; connect?: string } = {}) {
@@ -21,6 +21,34 @@ function made(dir: string, t0: number, key: string, token: string, o: { told?: n
   db.close();
   return path;
 }
+
+test("a WAL dump keeps a dropped table in its snapshot after the WITHOUT ROWID fallback", () => {
+  const dir = mkdtempSync(join(tmpdir(), "rp-wal-"));
+  try {
+    const path = join(dir, "stillfail.db");
+    const writer = new DatabaseSync(path);
+    try {
+      writer.exec(`
+        PRAGMA journal_mode = WAL;
+        CREATE TABLE a_wor (id INTEGER PRIMARY KEY) WITHOUT ROWID;
+        INSERT INTO a_wor VALUES (1), (2);
+        CREATE TABLE usage_main_calls (id INTEGER PRIMARY KEY);
+        INSERT INTO usage_main_calls VALUES (3), (4);
+      `);
+      const snapshot = dumpSnapshot(path, () => writer.exec("DROP TABLE usage_main_calls"));
+      assert.deepEqual(snapshot.a_wor!.rows.map((row) => ({ ...row })), [{ id: 1 }, { id: 2 }]);
+      assert.deepEqual(snapshot.usage_main_calls!.rows.map((row) => ({ ...row })), [{ id: 3 }, { id: 4 }]);
+
+      const next = dump(path);
+      assert.equal(next.usage_main_calls, undefined);
+      assert.deepEqual(next.a_wor, snapshot.a_wor);
+    } finally {
+      writer.close();
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
 
 test("two databases written alike compare equal whatever their ids, times and directories", () => {
   const a = mkdtempSync(join(tmpdir(), "rp-a-"));

@@ -487,7 +487,7 @@ fn ClientCore::vault_roster_handoff(
       candidates.push((v, key, until, owned, gone))
     }
   }
-  if candidates.length() == 0 && admitted_keys.length() == 0 && pending.length() == 0 && grants.keys().length() == 0 {
+  if candidates.length() == 0 && admitted_keys.length() == 0 && pending.length() == 0 && grants.length() == 0 {
     return noop
   }
   let epoch = self.account_epoch
@@ -882,11 +882,8 @@ fn ClientCore::vault_rekey_write_k(self : ClientCore, a : RekeyAt, local : Array
 /// here. A view not kept, not naming this workspace or not of its shape is no workspace without stations: two devices
 /// would each make a key under the same epoch.
 fn ClientCore::vault_stationless(self : ClientCore, ws : String, id : String) -> Bool {
-  let view = match store::get_workspace(self.db, ws) {
-    sql::SqlResult::Ok(Some(row)) => match base_codec::json_parse(row.json) {
-      base_codec::JsonParseResult::Ok(j) => j
-      base_codec::JsonParseResult::Err(_) => return false
-    }
+  let view = match self.workspace_doc(ws) {
+    sql::SqlResult::Ok(Some(j)) => j
     _ => return false
   }
   if ws.length() == 0 || vj_field(view, "id") != Some(ws) {

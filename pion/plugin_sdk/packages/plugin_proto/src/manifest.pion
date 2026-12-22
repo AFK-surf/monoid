@@ -49,13 +49,26 @@ pub let MAX_CONCURRENT_OPS : Int64 = 16L
 pub let DEFAULT_CONCURRENT_OPS : Int64 = 4L
 pub let MAX_KV_BYTES : Int64 = 16777216L
 
-pub let VIEW_SLOTS : Array[String] = ["message_card", "sidebar_applet", "settings_panel"]
-pub let HOOK_EVENTS : Array[String] = [
+pub let VIEW_SLOTS : ImmArray[String] = ["message_card", "sidebar_applet", "main_page", "settings_panel"]
+/// Built-in rail icon names a plugin view may declare (`ViewContrib.icon`).
+pub let VIEW_ICONS : ImmArray[String] = [
+  "boxes", "chart", "watch", "terminal", "folder", "file", "monitor", "server", "plug", "quota", "star", "bell", "list",
+]
+/// File extensions a `main_page` view may ask the host to render via `capabilities.uiFiles`.
+pub let UI_FILE_EXTS : ImmArray[String] = [".html", ".htm", ".md", ".markdown", ".mbui"]
+pub let HOOK_EVENTS : ImmArray[String] = [
   "chat.created", "chat.state_changed", "turn.started", "turn.completed", "job.ended", "card.answered",
 ]
-pub let WORKSPACE_READ : Array[String] = ["projects", "chats.meta", "members.public", "stations.meta"]
-pub let PROVIDER_KINDS : Array[String] = ["credentials", "signal"]
-pub let WASM_FEATURES : Array[String] = ["core1", "bulk", "signext", "satftoi"]
+pub let WORKSPACE_READ : ImmArray[String] = ["projects", "chats.meta", "members.public", "stations.meta"]
+pub let PROVIDER_KINDS : ImmArray[String] = ["credentials", "signal", "stt"]
+/// How a speech-to-text provider takes audio: as it is spoken (`stream`) or the whole recording once (`batch`).
+pub let STT_MODES : ImmArray[String] = ["stream", "batch"]
+/// The audio encodings a speech-to-text provider may say it takes.
+pub let STT_FORMATS : ImmArray[String] = ["pcm_s16le", "wav", "ogg/opus", "webm/opus", "mp4", "m4a", "mp3", "flac"]
+/// Longest recording a speech-to-text provider may say it takes, and what one saying none takes.
+pub let MAX_STT_DURATION_SEC : Int64 = 3600L
+pub let DEFAULT_STT_DURATION_SEC : Int64 = 300L
+pub let WASM_FEATURES : ImmArray[String] = ["core1", "bulk", "signext", "satftoi"]
 /// Most extension points this build does not know one manifest may name (`Manifest::unknown_points`).
 pub let MAX_UNKNOWN_POINTS : Int = 16
 
@@ -74,6 +87,7 @@ pub struct WasmRef {
 pub struct SchedContrib {
   pub filter : Bool
   pub score : Bool
+  pub decide : Bool
   pub protocol : Int64
 }
 
@@ -104,6 +118,7 @@ pub struct ViewContrib {
   pub id : String
   pub title : String
   pub mime : String
+  pub icon : String
 }
 
 pub struct ToolContrib {
@@ -118,6 +133,14 @@ pub struct ConnectContrib {
   pub identity_mode : String
 }
 
+/// What a `provider` of kind `stt` says of the audio it takes (`contributes.provider`'s `mode`, `formats`,
+/// `maxDurationSec`; a manifest saying none is a `stream` provider of `pcm_s16le` up to `DEFAULT_STT_DURATION_SEC`).
+pub struct SttContrib {
+  pub mode : String
+  pub formats : Array[String]
+  pub max_duration_sec : Int64
+}
+
 pub struct Contributes {
   pub sched : Option[SchedContrib]
   pub views : Array[ViewContrib]
@@ -125,6 +148,8 @@ pub struct Contributes {
   pub connect : Option[ConnectContrib]
   pub hook_events : Array[String]
   pub provider : Option[String]
+  /// Set exactly where `provider` is `stt`.
+  pub stt : Option[SttContrib]
 }
 
 pub struct NetCap {
@@ -151,6 +176,17 @@ pub struct SecretDecl {
   pub inject : Option[InjectSpec]
 }
 
+pub struct UiServiceTarget {
+  pub station : String
+  pub job_name : String
+}
+
+pub struct UiFileTarget {
+  pub station : String
+  pub root : String
+  pub path : String
+}
+
 pub struct Capabilities {
   pub http : NetCap
   pub ws : NetCap
@@ -159,6 +195,8 @@ pub struct Capabilities {
   pub workspace_read : Array[String]
   pub sched_signal_prefix : Option[String]
   pub identity_claim : Bool
+  pub ui_services : Array[UiServiceTarget]
+  pub ui_files : Array[UiFileTarget]
 }
 
 pub struct Limits {
@@ -222,7 +260,7 @@ pub fn issue_json(i : Issue) -> Json {
   obj([("path", js(i.path)), ("code", js(i.code)), ("message", js(i.message))])
 }
 
-fn contains_str(xs : Array[String], x : String) -> Bool {
+fn contains_str(xs : ImmArray[String], x : String) -> Bool {
   for y in xs {
     if y == x {
       return true
@@ -239,7 +277,7 @@ fn jp(path : String, key : String) -> String {
   }
 }
 
-fn check_keys(v : V, j : Json, path : String, allowed : Array[String]) -> Bool {
+fn check_keys(v : V, j : Json, path : String, allowed : ImmArray[String]) -> Bool {
   match j {
     Json::Obj(fields) => {
       for f in fields {
@@ -485,6 +523,11 @@ pub fn is_ident(s : String) -> Bool {
   true
 }
 
+/// Built-in rail icon name allowlist for a plugin view (`VIEW_ICONS`).
+pub fn is_icon_name(s : String) -> Bool {
+  contains_str(VIEW_ICONS, s)
+}
+
 fn is_printable_text(s : String, max : Int) -> Bool {
   if s.length() > max || !is_valid_utf8(s) {
     return false
@@ -632,7 +675,7 @@ fn note_unknown(v : V, unknown : Array[String], name : String, path : String) ->
 
 fn parse_contributes(v : V, j : Json, sched_said : Option[Int64], unknown : Array[String]) -> Contributes {
   let path = "contributes"
-  let empty = Contributes::{ sched: None, views: [], tools: [], connect: None, hook_events: [], provider: None }
+  let empty = Contributes::{ sched: None, views: [], tools: [], connect: None, hook_events: [], provider: None, stt: None }
   let known = ["sched", "views", "tools", "connect", "hooks", "provider"]
   match j {
     Json::Obj(fields) => {
@@ -664,20 +707,23 @@ fn parse_contributes(v : V, j : Json, sched_said : Option[Int64], unknown : Arra
   match jget(j, "sched") {
     Some(s) =>
     if check_keys(v, s, "contributes.sched", ["hooks", "protocol"]) {
-      let hooks = opt_str_list(v, s, "hooks", "contributes.sched", 2)
+      let hooks = opt_str_list(v, s, "hooks", "contributes.sched", 3)
       let mut filter = false
       let mut score = false
+      let mut decide = false
       for h in hooks {
         if h == "filter" {
           filter = true
         } else if h == "score" {
           score = true
+        } else if h == "decide" {
+          decide = true
         } else {
-          v.add("contributes.sched.hooks", "invalid", "unknown hook `" + h + "` (filter, score)")
+          v.add("contributes.sched.hooks", "invalid", "unknown hook `" + h + "` (filter, score, decide)")
         }
       }
-      if !filter && !score {
-        v.add("contributes.sched.hooks", "missing", "name at least one of filter, score")
+      if !filter && !score && !decide {
+        v.add("contributes.sched.hooks", "missing", "name at least one of filter, score, decide")
       }
       let protocol = match jget(s, "protocol") {
         Some(Json::Int(n)) => {
@@ -697,7 +743,7 @@ fn parse_contributes(v : V, j : Json, sched_said : Option[Int64], unknown : Arra
         }
         None => sched_said.unwrap_or(1L)
       }
-      sched = Some(SchedContrib::{ filter, score, protocol })
+      sched = Some(SchedContrib::{ filter, score, decide, protocol })
     }
     None => ()
   }
@@ -716,14 +762,14 @@ fn parse_contributes(v : V, j : Json, sched_said : Option[Int64], unknown : Arra
           }
           _ => ()
         }
-        if check_keys(v, x, p, ["slot", "id", "title", "mime"]) {
+        if check_keys(v, x, p, ["slot", "id", "title", "mime", "icon"]) {
           let slot = req_str(v, x, "slot", p)
           if slot.length() > 0 && !contains_str(VIEW_SLOTS, slot) {
             v.add(p + ".slot", "invalid", "unknown slot `" + slot + "`")
           }
           let id = opt_str(v, x, "id", p, "")
-          if slot == "sidebar_applet" && id.length() == 0 {
-            v.add(p + ".id", "missing", "a sidebar applet names its id")
+          if (slot == "sidebar_applet" || slot == "main_page") && id.length() == 0 {
+            v.add(p + ".id", "missing", "a " + slot + " view names its id")
           } else if id.length() > 0 && !is_ident(id) {
             v.add(p + ".id", "invalid", "must match [a-z][a-z0-9_]{0,63}")
           }
@@ -735,6 +781,7 @@ fn parse_contributes(v : V, j : Json, sched_said : Option[Int64], unknown : Arra
           }
           let title = opt_str(v, x, "title", p, "")
           let mime = opt_str(v, x, "mime", p, "")
+          let icon = opt_str(v, x, "icon", p, "")
           if !is_printable_text(title, 64) {
             v.add(p + ".title", "invalid", "at most 64 bytes of printable text")
           }
@@ -744,7 +791,10 @@ fn parse_contributes(v : V, j : Json, sched_said : Option[Int64], unknown : Arra
           if !is_printable_text(mime, 128) || mime.index_of(" ") >= 0 {
             v.add(p + ".mime", "invalid", "must be a MIME type")
           }
-          views.push(ViewContrib::{ slot, id, title, mime })
+          if icon.length() > 0 && !is_icon_name(icon) {
+            v.add(p + ".icon", "invalid", "unknown view icon `" + icon + "`")
+          }
+          views.push(ViewContrib::{ slot, id, title, mime, icon })
         }
       }
     }
@@ -824,12 +874,18 @@ fn parse_contributes(v : V, j : Json, sched_said : Option[Int64], unknown : Arra
     None => ()
   }
   let mut provider : Option[String] = None
+  let mut stt : Option[SttContrib] = None
   match jget(j, "provider") {
     // (a kind this build does not know, spelled as a name, is a newer host's point: kept by name, nothing else of it read)
     Some(pj) =>
     match jget(pj, "kind") {
       Some(Json::Str(k)) if k.length() > 0 && !contains_str(PROVIDER_KINDS, k) && is_point_word(k) =>
       note_unknown(v, unknown, "provider." + k, "contributes.provider.kind")
+      Some(Json::Str(k)) if k == "stt" =>
+      if check_keys(v, pj, "contributes.provider", ["kind", "mode", "formats", "maxDurationSec"]) {
+        provider = Some(k)
+        stt = Some(parse_stt(v, pj))
+      }
       _ =>
       if check_keys(v, pj, "contributes.provider", ["kind"]) {
         let k = req_str(v, pj, "kind", "contributes.provider")
@@ -841,11 +897,33 @@ fn parse_contributes(v : V, j : Json, sched_said : Option[Int64], unknown : Arra
     }
     None => ()
   }
-  let c = Contributes::{ sched, views, tools, connect, hook_events, provider }
+  let c = Contributes::{ sched, views, tools, connect, hook_events, provider, stt }
   if !has_any_surface(c) && unknown.length() == 0 {
     v.add("contributes", "missing", "contribute at least one of sched, views, tools, connect, hooks, provider")
   }
   c
+}
+
+// A speech-to-text provider's `mode`, `formats` and `maxDurationSec`, each optional.
+fn parse_stt(v : V, pj : Json) -> SttContrib {
+  let path = "contributes.provider"
+  let mode = opt_str(v, pj, "mode", path, "stream")
+  if !contains_str(STT_MODES, mode) {
+    v.add(path + ".mode", "invalid", "must be `stream` or `batch`")
+  }
+  let said = opt_str_list(v, pj, "formats", path, STT_FORMATS.length())
+  for i, f in said {
+    if !contains_str(STT_FORMATS, f) {
+      v.add(path + ".formats[" + i.to_string() + "]", "invalid", "unknown audio format `" + f + "`")
+    }
+  }
+  match jget(pj, "formats") {
+    Some(Json::Arr(xs)) if xs.length() == 0 => v.add(path + ".formats", "missing", "name at least one audio format")
+    _ => ()
+  }
+  let formats = if said.length() > 0 { said } else { ["pcm_s16le"] }
+  let max_duration_sec = opt_int(v, pj, "maxDurationSec", path, DEFAULT_STT_DURATION_SEC, 1L, MAX_STT_DURATION_SEC)
+  SttContrib::{ mode, formats, max_duration_sec }
 }
 
 // `apiVersions`: an object of point names (`is_api_point_name`) and versions as spelled (`parse_api_version`),
@@ -950,6 +1028,41 @@ fn parse_net(v : V, j : Json, key : String, scheme : String) -> NetCap {
   }
 }
 
+/// Whether `station` is a valid workspace-local station id for `capabilities.uiServices` / `uiFiles`
+/// (1..128 printable bytes, no `/` or `\` so manifests cannot address another workspace).
+pub fn is_valid_ui_station(station : String) -> Bool {
+  station.length() > 0 && is_printable_text(station, 128) && station.index_of("/") < 0 && station.index_of("\\") < 0
+}
+
+/// Whether `root` is a valid station drive root name for `capabilities.uiFiles` (1..64 printable bytes, no path separators or `..`).
+pub fn is_valid_ui_root(root : String) -> Bool {
+  root.length() > 0 && is_printable_text(root, 64) && root.index_of("/") < 0 && root.index_of("\\") < 0 && root != "." &&
+  root != ".."
+}
+
+/// Whether `path` is a safe relative POSIX file path with an allowlisted board extension (`UI_FILE_EXTS`).
+pub fn is_valid_ui_file_path(path : String) -> Bool {
+  if path.length() == 0 || !is_printable_text(path, 256) {
+    return false
+  }
+  if path.starts_with("/") || path.ends_with("/") || path.index_of("\\") >= 0 {
+    return false
+  }
+  let segs = path.split("/")
+  for seg in segs {
+    if seg.length() == 0 || seg == "." || seg == ".." {
+      return false
+    }
+  }
+  let low = ascii_lower(path)
+  for ext in UI_FILE_EXTS {
+    if low.ends_with(ext) && low.length() > ext.length() {
+      return true
+    }
+  }
+  false
+}
+
 fn parse_capabilities(v : V, id : String, j : Option[Json]) -> Capabilities {
   let none = Capabilities::{
     http: NetCap::{ outbound: [], allow_private_ip: false },
@@ -959,13 +1072,20 @@ fn parse_capabilities(v : V, id : String, j : Option[Json]) -> Capabilities {
     workspace_read: [],
     sched_signal_prefix: None,
     identity_claim: false,
+    ui_services: [],
+    ui_files: [],
   }
   let c = match j {
     None => return none
     Some(c) => c
   }
   let path = "capabilities"
-  if !check_keys(v, c, path, ["http", "ws", "kv", "secrets", "workspaceRead", "schedSignal", "identityClaim"]) {
+  if !check_keys(
+    v,
+    c,
+    path,
+    ["http", "ws", "kv", "secrets", "workspaceRead", "schedSignal", "identityClaim", "uiServices", "uiFiles"],
+  ) {
     return none
   }
   let http = parse_net(v, c, "http", "https")
@@ -1088,7 +1208,73 @@ fn parse_capabilities(v : V, id : String, j : Option[Json]) -> Capabilities {
     None => ()
   }
   let identity_claim = opt_bool(v, c, "identityClaim", path)
-  Capabilities::{ http, ws, kv, secrets, workspace_read, sched_signal_prefix, identity_claim }
+  let ui_services : Array[UiServiceTarget] = []
+  match jget(c, "uiServices") {
+    Some(Json::Arr(all)) => {
+      let xs = capped(v, all, "capabilities.uiServices", 8)
+      let seen : Map[String, Bool] = Map([])
+      for i, x in xs {
+        let p = "capabilities.uiServices[" + i.to_string() + "]"
+        if !check_keys(v, x, p, ["station", "jobName"]) {
+          continue
+        }
+        let station = req_str(v, x, "station", p)
+        let job_name = req_str(v, x, "jobName", p)
+        if station.length() > 0 && !is_valid_ui_station(station) {
+          v.add(p + ".station", "invalid", "1..128 bytes of printable text without `/` or `\\`")
+        }
+        if job_name.length() > 0 && !is_printable_text(job_name, 128) {
+          v.add(p + ".jobName", "invalid", "1..128 bytes of printable text")
+        }
+        let k = station + "\u{0}" + job_name
+        if station.length() > 0 && job_name.length() > 0 {
+          if seen.get(k).is_some() {
+            v.add(p, "duplicate", "duplicate uiService target `" + station + "/" + job_name + "`")
+          }
+          seen.set(k, true)
+        }
+        ui_services.push(UiServiceTarget::{ station, job_name })
+      }
+    }
+    Some(_) => v.add("capabilities.uiServices", "type", "must be an array")
+    None => ()
+  }
+  let ui_files : Array[UiFileTarget] = []
+  match jget(c, "uiFiles") {
+    Some(Json::Arr(all)) => {
+      let xs = capped(v, all, "capabilities.uiFiles", 8)
+      let seen : Map[String, Bool] = Map([])
+      for i, x in xs {
+        let p = "capabilities.uiFiles[" + i.to_string() + "]"
+        if !check_keys(v, x, p, ["station", "root", "path"]) {
+          continue
+        }
+        let station = req_str(v, x, "station", p)
+        let root = req_str(v, x, "root", p)
+        let fpath = req_str(v, x, "path", p)
+        if station.length() > 0 && !is_valid_ui_station(station) {
+          v.add(p + ".station", "invalid", "1..128 bytes of printable text without `/` or `\\`")
+        }
+        if root.length() > 0 && !is_valid_ui_root(root) {
+          v.add(p + ".root", "invalid", "must be a plain drive root name (1..64 printable bytes, no path separators)")
+        }
+        if fpath.length() > 0 && !is_valid_ui_file_path(fpath) {
+          v.add(p + ".path", "invalid", "must be a relative POSIX path ending in .html, .htm, .md, .markdown, or .mbui")
+        }
+        let k = station + "\u{0}" + root + "\u{0}" + fpath
+        if station.length() > 0 && root.length() > 0 && fpath.length() > 0 {
+          if seen.get(k).is_some() {
+            v.add(p, "duplicate", "duplicate uiFile target `" + station + "/" + root + "/" + fpath + "`")
+          }
+          seen.set(k, true)
+        }
+        ui_files.push(UiFileTarget::{ station, root, path: fpath })
+      }
+    }
+    Some(_) => v.add("capabilities.uiFiles", "type", "must be an array")
+    None => ()
+  }
+  Capabilities::{ http, ws, kv, secrets, workspace_read, sched_signal_prefix, identity_claim, ui_services, ui_files }
 }
 
 fn host_reachable(http : NetCap, ws : NetCap, host : String) -> Bool {
@@ -1155,7 +1341,7 @@ pub fn parse_manifest(text : String) -> Result[Manifest, Array[Issue]] {
 
 pub fn parse_manifest_json(j : Json) -> Result[Manifest, Array[Issue]] {
   let v = V::{ issues: [] }
-  let top = [
+  let top : ImmArray[String] = [
     "schema", "id", "version", "name", "summary", "abi", "wasm", "contributes", "capabilities", "limits", "apiVersions",
   ]
   if !check_keys(v, j, "", top) {
@@ -1199,7 +1385,7 @@ pub fn parse_manifest_json(j : Json) -> Result[Manifest, Array[Issue]] {
     Some(c) => parse_contributes(v, c, sched_major(api_versions), unknown_points)
     None => {
       v.add("contributes", "missing", "required")
-      Contributes::{ sched: None, views: [], tools: [], connect: None, hook_events: [], provider: None }
+      Contributes::{ sched: None, views: [], tools: [], connect: None, hook_events: [], provider: None, stt: None }
     }
   }
   let capabilities = parse_capabilities(v, id, jget(j, "capabilities"))
@@ -1228,8 +1414,29 @@ pub fn parse_manifest_json(j : Json) -> Result[Manifest, Array[Issue]] {
   contributes.tools.length() == 0 {
     v.add("capabilities.schedSignal", "unused", "schedule signals are written from hooks, tools, connects or providers")
   }
-  if v.issues.length() > 0 {
-    return Err(v.issues)
+  if (capabilities.ui_services.length() > 0 || capabilities.ui_files.length() > 0) && unknown_points.length() == 0 {
+    let mut has_main_page = false
+    for vw in contributes.views {
+      if vw.slot == "main_page" {
+        has_main_page = true
+        break
+      }
+    }
+    if !has_main_page {
+      let p = if capabilities.ui_services.length() > 0 { "capabilities.uiServices" } else { "capabilities.uiFiles" }
+      v.add(p, "unused", "host-mediated service/file embeds require a `main_page` view")
+    }
   }
-  Ok(Manifest::{ id, version, name, summary, wasm, contributes, capabilities, limits, api_versions, unknown_points })
+  let m = Manifest::{ id, version, name, summary, wasm, contributes, capabilities, limits, api_versions, unknown_points }
+  match contributes.sched {
+    Some(s) if s.decide => {
+      let first = SurfaceApiVersion::{ major: 2L, minor: 1L, stage: ApiStage::Ga, pre: 0L }
+      if api_versions.get("sched").is_none() || api_version_cmp(api_version_of(m, "sched"), first) < 0 {
+        v.add("apiVersions.sched", "invalid", "decide requires an explicit sched API of v2.1 or later")
+      }
+    }
+    _ => ()
+  }
+  if v.issues.length() > 0 { return Err(v.issues) }
+  Ok(m)
 }

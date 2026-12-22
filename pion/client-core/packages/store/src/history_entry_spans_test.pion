@@ -1,0 +1,11 @@
+import "sql"
+
+test "an empty entry span batch needs no statement and the ready query reads no thread position" {
+  let fake = FakeDb::new()
+  let db = es_ok(sql::Sql::open(fake.shell, "acct"))
+  fake.ran.clear()
+  es_must(es_ok(history_entry_spans_batch(db, "s", [])).length() == 0 && fake.ran.length() == 0, "empty batch")
+  let q = sql_history_entry_spans_batch()
+  es_must(!q.contains("JOIN thread ") && !q.contains("t.json") && !q.contains("cloudEvicted"), "no position read")
+  db.close()
+}

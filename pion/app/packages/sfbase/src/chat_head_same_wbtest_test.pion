@@ -1,0 +1,105 @@
+import "codec"
+import "collections"
+import "signals"
+import "ui"
+
+// A chat's head (chat_head: what its bar, its composer and whether it needs the viewer read, chat_view_now's) is told
+// as a field its view carries changes — its folder, its pin state — and not as a word
+// comes into its messages, which its head leaves out.
+
+///|
+/// A source whose `chat` topic is `value` as it is now, followed through `changes` (a core subscription's, as it says
+/// them).
+fn head_source(value : signals::Ref[codec::Json], changes : signals::Signal[Int]) -> Source {
+  made_source(topic=fn(name, _) {
+    if name != "chat" {
+      return Option::None
+    }
+    changes.get() |> ignore
+    Some(value.v)
+  })
+}
+
+///|
+/// A chat's topic as the core gives it: `folder` and pin state, and its
+/// `messages` as given.
+fn head_chat(folder : Option[String], pinned : Bool, messages : Array[codec::Json]) -> codec::Json {
+  let o : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([
+    ("title", codec::Json::String("整理发布清单")),
+    ("thread", codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::Number(11.0, Option::None))]))),
+    ("messages", codec::Json::Array(messages)),
+  ])
+  match folder {
+    Some(p) => o.set("pinFolder", codec::Json::String(p))
+    Option::None => ()
+  }
+  if pinned {
+    o.set("pinned", codec::Json::True)
+  }
+  o.set("folders", codec::Json::True)
+  codec::Json::Object(o)
+}
+
+///|
+test "a chat's head tells its folder, its pin state, not only as its other fields change" {
+  kept_reset()
+  let _tester = ui::Tester::new(fn(_) { }, loc="src/sfbase/chat_head_same_wbtest_test.pion@stillfail")
+  let r = ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" }
+  let topic = signals::ref_new(head_chat(Some("monoid"), true, []))
+  let changes = signals::signal(0)
+  let src = head_source(topic, changes)
+  let head = signals::computed(fn(_) { chat_head(src, r) }, loc="src/sfbase/chat_head_same_wbtest_test.pion@stillfail")
+  let folder = signals::ref_new("--")
+  let ran = signals::ref_new(0)
+  let stop = signals::effect(fn() {
+    match head.get().0 {
+      Some(v) => {
+        folder.v = match v.pin_folder {
+          Some(p) => p
+          Option::None => ""
+        }
+      }
+      Option::None => folder.v = "--"
+    }
+    ran.v += 1
+  }, loc="src/sfbase/chat_head_same_wbtest_test.pion@stillfail")
+  if !(folder.v == "monoid" && ran.v == 1) {
+    panic("the station's own: " + folder.v + " in " + ran.v.to_string())
+  }
+  // a folder chosen from here: the head says it at once, nothing else of it changed
+  topic.v = head_chat(Some("board"), true, [])
+  changes.set(1)
+  if !(folder.v == "board") {
+    panic("the head kept its folder while another was chosen: " + folder.v)
+  }
+  if !(ran.v == 2) {
+    panic("nothing that reads the head was told a folder was chosen: " + ran.v.to_string())
+  }
+  // move to top level
+  topic.v = head_chat(Option::None, true, [])
+  changes.set(2)
+  if !(ran.v == 3) {
+    panic("nothing that reads the head was told the pin moved to the top: " + ran.v.to_string())
+  }
+  // unpin
+  topic.v = head_chat(Option::None, false, [])
+  changes.set(3)
+  if !(ran.v == 4) {
+    panic("nothing that reads the head was told it was unpinned: " + ran.v.to_string())
+  }
+  // a word comes into it: its head says nothing of its messages, so nothing that reads it runs
+  topic.v = head_chat(Option::None, false, [
+    codec::Json::Object(collections::ordered_map_from_array([("seq", codec::Json::Number(3.0, Option::None)), ("text", codec::Json::String("好"))])),
+  ])
+  changes.set(4)
+  if !(ran.v == 4) {
+    panic("the head was made again as a word came into it: " + ran.v.to_string())
+  }
+  guard topic.v is codec::Json::Object(old) else { panic("topic") }
+  let tagged = old.copy()
+  tagged.set("tags", codec::Json::Array([codec::Json::String("ios")]))
+  topic.v = codec::Json::Object(tagged)
+  changes.set(5)
+  if ran.v != 5 { panic("tag-only update missed") }
+  stop()
+}

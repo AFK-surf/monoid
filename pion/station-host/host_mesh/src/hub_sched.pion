@@ -117,7 +117,7 @@ fn Plane::hub_sched_welcome(self : Plane, ws : String, secs : Int64) -> Unit {
 fn Plane::hub_publish_sched(self : Plane, ws : String, secs : Int64) -> Unit {
   let kept = match self.hub.sched.kept.get(ws) { Some(k) => k; None => return }
   if kept.refused || kept.put == kept.mark() || !self.hub.machine.welcomed || !self.hub.announced.contains(ws) { return }
-  match self.client.store.membership(ws,secs.to_double()) { Some(m) if m.rig.is_none() => (); _ => return }
+  match self.client.store.membership(ws,secs.to_double()) { Some(m) if !m.is_restricted() => (); _ => return }
   let deadline = clock_monotonic_us() / 1000L + HUB_REQUEST_MS
   match self.hub_state_put_tracked(ws,HUB_SCHED_KIND,self.client.key.id,decoded(kept.value),deadline,0L,HubPutConfirm::NoConfirm) {
     Some(_) => kept.put = kept.mark()
@@ -189,7 +189,7 @@ fn Plane::hub_sched_hand(self : Plane, now : Int64) -> Unit {
     self.serial -= 1L
     let ask = PeerRequest::{
       workspace:ws,peer:from,request:base_codec::json_stringify(request),raw:None,spool:None,
-      allow_rig:false,bootstrap_peer:false,outside:false,token:self.serial,inbox:self.inbox,cancelled:AtomicInt::new(0),
+      allow_rig:false,bootstrap_peer:false,outside:false,hub_inbox_scope:None,hub_inbox_required:false,token:self.serial,inbox:self.inbox,cancelled:AtomicInt::new(0),
     }
     match dispatch_peer_request(self.net.sinks,"sched.policy",move ask) {
       Queued | Closed => { let _ = s.heard.remove(key) }

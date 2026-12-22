@@ -12,6 +12,7 @@ import { pionBinary } from "../src/read/mb-reader.ts";
 import { Readers } from "../src/read/pool.ts";
 import { Store } from "../src/store/store.ts";
 import { REFERENCE, readersOf } from "./reference.ts";
+import { readerSkip } from "./prereq.ts";
 
 const binary = pionBinary();
 const put = (path: string, text: string | Buffer, at?: number) => {
@@ -99,7 +100,7 @@ function machineFiles(home: string) {
   return { codex };
 }
 
-test("the reader reads the agents' memory and the machine's sessions as the worker does", { skip: binary === null ? "the reader is not built here" : false }, async () => {
+test("the reader reads the agents' memory and the machine's sessions as the worker does", { skip: readerSkip(binary, "the reader is not built here") }, async () => {
   const data = mkdtempSync(join(tmpdir(), "mb-reader-machine-"));
   const home = join(data, "home");
   const store = Store.open(join(data, "stillfail.db"), join(data, "archive"));

@@ -1,0 +1,303 @@
+// A job event's edit of a session's jobs (`session_detail_job_in_burst`, `session_detail_job_out_in_burst`), held
+// byte for byte to what it always did (the array parsed, edited and written whole, `jte_reference`) on real SQLite:
+// over legacy arrays, normalized rows and details without an overlay.
+
+import "base_codec"
+import "effect"
+import "sql"
+import "store"
+
+let JTE_ST : String = "ws/a"
+
+fn jte_ok[T](r : sql::SqlResult[T]) -> T {
+  match r {
+    sql::SqlResult::Ok(v) => v
+    sql::SqlResult::Err(e) => panic("jobs text edit: " + e.message)
+  }
+}
+
+fn jte_must(c : Bool, what : String) -> Unit {
+  if !c { panic("jobs text edit: " + what) }
+}
+
+fn jte_json(t : String) -> base_codec::Json {
+  match base_codec::json_parse(t) {
+    base_codec::JsonParseResult::Ok(j) => j
+    _ => panic("jobs text edit: unreadable " + t)
+  }
+}
+
+fn jte_rep(c : String, n : Int) -> String {
+  let sb = StringBuilder::new()
+  for _ in 0..<n { sb.write_string(c) }
+  sb.to_string()
+}
+
+fn jte_p(key : String) -> Array[sql::SqlParam] {
+  [sql::SqlParam::Text(JTE_ST), sql::SqlParam::Text(key)]
+}
+
+/// What an edit is: `("in", job)` or `("out", id)`.
+fn jte_apply(db : sql::Sql, key : String, edit : (String, String)) -> Bool {
+  jte_ok(sql::Burst::new(db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Bool] {
+    if edit.0 == "out" { return store::session_detail_job_out_in_burst(b, JTE_ST, key, edit.1) }
+    store::session_detail_job_in_burst(b, JTE_ST, key, jte_json(edit.1))
+  }))
+}
+
+fn jte_id(j : base_codec::Json) -> Option[String] {
+  match base_codec::json_get(j, "id") {
+    Some(v) => Some(base_codec::json_stringify(v))
+    None => None
+  }
+}
+
+/// The edit as it was always made: the jobs parsed, changed and written whole.
+fn jte_change(jobs : Array[base_codec::Json], edit : (String, String)) -> Array[base_codec::Json] {
+  let next : Array[base_codec::Json] = []
+  if edit.0 == "out" {
+    let want = Some(base_codec::json_stringify(base_codec::json_str(edit.1)))
+    for j in jobs {
+      if jte_id(j) != want { next.push(j) }
+    }
+    return next
+  }
+  let job = jte_json(edit.1)
+  let id = match base_codec::json_get(job, "id") {
+    Some(base_codec::Json::Str(s)) => Some(base_codec::json_stringify(base_codec::json_str(s)))
+    Some(base_codec::Json::Num(n, r)) => Some(base_codec::json_stringify(base_codec::Json::Num(n, r)))
+    _ => None
+  }
+  let mut found = false
+  for j in jobs {
+    if !found && id.is_some() && jte_id(j) == id {
+      found = true
+      next.push(job)
+    } else {
+      next.push(j)
+    }
+  }
+  if found { return next }
+  let all = [job]
+  for j in next { all.push(j) }
+  all
+}
+
+/// What the edit writes of `raw` (the split row's text where `hit`, else the detail's jobs): None where nothing.
+fn jte_reference(raw : String, hit : Bool, edit : (String, String)) -> Option[String] {
+  let jobs = match base_codec::json_parse(raw) {
+    base_codec::JsonParseResult::Ok(base_codec::Json::Arr(xs)) => xs
+    _ => return None
+  }
+  let current = if hit { raw } else { base_codec::json_stringify(base_codec::json_arr(jobs)) }
+  let next = base_codec::json_stringify(base_codec::json_arr(jte_change(jobs, edit)))
+  if current == next { None } else { Some(next) }
+}
+
+fn jte_split(db : sql::Sql, key : String) -> Option[String] {
+  let rs = jte_ok(db.all("SELECT jobs FROM session_detail_jobs WHERE station = ? AND key = ?", params=[base_codec::json_str(JTE_ST), base_codec::json_str(key)]))
+  if rs.is_empty() { return None }
+  let raw = sql::col_text(rs[0], 0)
+  if raw != "s" { return Some(raw) }
+  let parts : Array[String] = []
+  for r in jte_ok(db.all("SELECT json FROM session_job WHERE station=? AND key=? ORDER BY ord", params=[base_codec::json_str(JTE_ST), base_codec::json_str(key)])) {
+    parts.push(sql::col_text(r, 0))
+  }
+  Some("[" + parts.join(",") + "]")
+}
+
+/// A session held with `raw` as its split row (`hit`) or as its detail's jobs alone.
+fn jte_seed(db : sql::Sql, key : String, raw : String, hit : Bool) -> Unit {
+  let _ = jte_ok(db.run_typed("DELETE FROM session WHERE station = ? AND key = ?", params=jte_p(key)))
+  let _ = jte_ok(db.run_typed("INSERT INTO session (station, key, listed, ord) VALUES (?, ?, 1, 0)", params=jte_p(key)))
+  let detail = "{\"turns\":[\"" + jte_rep("x", 300) + "\"],\"jobs\":" + (if hit { "[]" } else { raw }) + ",\"title\":\"t\"}"
+  let _ = jte_ok(db.run_typed("INSERT OR REPLACE INTO session_detail (station, key, detail) VALUES (?, ?, ?)", params=[
+    sql::SqlParam::Text(JTE_ST), sql::SqlParam::Text(key), sql::SqlParam::Text(detail),
+  ]))
+  if hit {
+    let _ = jte_ok(db.run_typed("INSERT OR REPLACE INTO session_detail_jobs (station, key, jobs) VALUES (?, ?, ?)", params=[
+      sql::SqlParam::Text(JTE_ST), sql::SqlParam::Text(key), sql::SqlParam::Text(raw),
+    ]))
+  }
+}
+
+// Canonical text and text `json_stringify` writes otherwise (whitespace, escapes it would not write, a key twice,
+// numbers of every kind, ids of strings with escapes, numbers, objects, twice, elements that are not objects).
+let JTE_TEXTS : Array[String] = [
+  "[]",
+  "[ ]",
+  "[{\"id\":\"a\",\"n\":1},{\"id\":\"b\",\"n\":2},{\"id\":\"a\",\"n\":3}]",
+  "[{\"id\":\"a\", \"n\":1},{\"id\":\"b\",\"n\":2}]",
+  "[{\"id\":\"\\u0061\",\"n\":1},{\"id\":\"b\",\"n\":2}]",
+  "[{\"i\\u0064\":\"a\",\"n\":1}]",
+  "[{\"id\":\"a\\/b\",\"n\":1},{\"id\":\"q\\\"t\\\\\",\"n\":2}]",
+  "[{\"id\":\"q\\\"t\\\\\",\"n\":2,\"s\":\"\\n\\t\\u0001\\u001f\"}]",
+  "[{\"id\":\"a\",\"id\":\"b\"},{\"id\":\"b\"}]",
+  "[{\"id\":7,\"n\":-0},{\"id\":7.5,\"n\":1e5},{\"id\":12345678901234567890,\"n\":1.0},{\"id\":-0.0,\"n\":9007199254740993}]",
+  "[{\"id\":{\"x\":1},\"n\":[1,{\"y\":[true,false,null]}]},{\"id\":[\"a\"]},{\"n\":1}]",
+  "[1,\"a\",null,[{\"id\":\"a\"}],{\"id\":\"a\",\"deep\":{\"id\":\"b\",\"k\":{\"id\":\"c\"}}}]",
+  "[{\"id\":\"é漢\",\"t\":\"é漢\"},{\"id\":\"b\",\"o\":{\"k\":1,\"k2\":{\"k\":2}}}]",
+  "[{\"id\":\"a\",\"o\":{\"k\":1,\"k\":2}}]",
+  "[{\"id\":\"a\"}]x",
+  "{\"id\":\"a\"}",
+  "[{\"id\":\"a\"},]",
+]
+
+let JTE_EDITS : Array[(String, String)] = [
+  ("in", "{\"id\":\"a\",\"n\":9}"),
+  ("in", "{\"id\":\"a\",\"n\":1}"),
+  ("in", "{\"id\":\"b\",\"n\":2}"),
+  ("in", "{\"id\":\"new\",\"n\":1}"),
+  ("in", "{\"id\":7,\"n\":-0}"),
+  ("in", "{\"id\":12345678901234567890,\"n\":2}"),
+  ("in", "{\"id\":\"q\\\"t\\\\\",\"n\":2}"),
+  ("in", "{\"id\":\"é漢\",\"t\":\"é漢\"}"),
+  ("in", "{\"id\":{\"x\":1},\"n\":0}"),
+  ("in", "{\"n\":5}"),
+  ("out", "a"),
+  ("out", "b"),
+  ("out", "q\"t\\"),
+  ("out", "é漢"),
+  ("out", "7"),
+  ("out", "nope"),
+]
+
+/// One edit of `key` as held, against the reference of what was held before it.
+fn jte_check(db : sql::Sql, key : String, edit : (String, String), what : String) -> Unit {
+  let before = jte_split(db, key)
+  let hit = before.is_some()
+  // (a detail's jobs as `json_parse_fields` read them, written as `json_stringify` writes them)
+  let source = match before {
+    Some(t) => t
+    None => {
+      let rs = jte_ok(db.all("SELECT detail FROM session_detail WHERE station = ? AND key = ?", params=[base_codec::json_str(JTE_ST), base_codec::json_str(key)]))
+      let d = if rs.length() == 1 { sql::col_text(rs[0], 0) } else { "" }
+      match base_codec::json_parse_fields(d, ["jobs"]) {
+        Some(o) => match base_codec::json_get(o, "jobs") {
+          Some(base_codec::Json::Arr(xs)) => base_codec::json_stringify(base_codec::json_arr(xs))
+          _ => "x"
+        }
+        None => "x"
+      }
+    }
+  }
+  let want = jte_reference(source, hit, edit)
+  let changed = jte_apply(db, key, edit)
+  jte_must(changed == want.is_some(), what + ": changed " + changed.to_string() + " of " + source)
+  match want {
+    Some(next) => jte_must(jte_split(db, key) == Some(next), what + ": wrote " + jte_split(db, key).unwrap_or("none") + " for " + next)
+    None => jte_must(jte_split(db, key) == before, what + ": wrote nothing")
+  }
+}
+
+test "each edit of each text writes what the whole parse wrote, cold, warm and over the detail" {
+  let sh = SqliteShell::new(effect::Runtime::new())
+  sh.seed_empty_account("jobs-text")
+  let db = jte_ok(store::open_account_db(sh.sh, "jobs-text")).db
+  for hit in [true, false] {
+    for ti in 0..<JTE_TEXTS.length() {
+      let raw = JTE_TEXTS[ti]
+      if !hit && !raw.starts_with("[") { continue }
+      // (one edit at a time from the text itself, cold and warm)
+      for ei in 0..<JTE_EDITS.length() {
+        for warm in [false, true] {
+          let key = "k" + ti.to_string()
+          jte_seed(db, key, raw, hit)
+          if warm {
+            let _ = jte_apply(db, key, ("out", "never-there"))
+          } else {
+            db.invalidate_caches()
+          }
+          jte_check(db, key, JTE_EDITS[ei], "text " + ti.to_string() + " edit " + ei.to_string() + " hit " + hit.to_string() + " warm " + warm.to_string())
+        }
+      }
+      // (every edit one after another on what the last left, kept text read again)
+      let key = "seq" + ti.to_string()
+      jte_seed(db, key, raw, hit)
+      for ei in 0..<JTE_EDITS.length() {
+        jte_check(db, key, JTE_EDITS[ei], "sequence text " + ti.to_string() + " edit " + ei.to_string() + " hit " + hit.to_string())
+      }
+    }
+  }
+  sh.dispose()
+}
+
+test "a detail without a split row keeps it so through edits that change nothing, escaped key and all" {
+  let sh = SqliteShell::new(effect::Runtime::new())
+  sh.seed_empty_account("jobs-text-nohit")
+  let db = jte_ok(store::open_account_db(sh.sh, "jobs-text-nohit")).db
+  let put = fn(detail : String) -> Unit {
+    let _ = jte_ok(db.run("DELETE FROM session"))
+    let _ = jte_ok(db.run_typed("INSERT INTO session (station, key, listed, ord) VALUES (?, ?, 1, 0)", params=jte_p("k")))
+    let _ = jte_ok(db.run_typed("INSERT INTO session_detail (station, key, detail) VALUES (?, ?, ?)", params=[
+      sql::SqlParam::Text(JTE_ST), sql::SqlParam::Text("k"), sql::SqlParam::Text(detail),
+    ]))
+  }
+  put("{\"turns\":[\"x\"],\"jo\\u0062s\":[ ]}")
+  let dg = db.table_generation("session_detail")
+  for _ in 0..<3 { jte_must(!jte_apply(db, "k", ("out", "nope")) && jte_split(db, "k").is_none(), "escaped key: no-op leaves no split row") }
+  jte_must(jte_apply(db, "k", ("in", "{\"id\":\"z\"}")) && jte_split(db, "k") == Some("[{\"id\":\"z\"}]"), "escaped key: first change")
+  jte_must(!jte_apply(db, "k", ("in", "{\"id\":\"z\"}")), "escaped key: then the same")
+  jte_must(db.table_generation("session_detail") == dg, "escaped key: detail untouched")
+  put("{\"jobs\":[{\"id\":\"a\"}],\"t\":1}")
+  for _ in 0..<3 {
+    jte_must(!jte_apply(db, "k", ("out", "nope")) && !jte_apply(db, "k", ("in", "{\"id\":\"a\"}")), "no-op")
+    jte_must(jte_split(db, "k").is_none(), "no split row of a no-op")
+  }
+  // (no jobs array: nothing, as ever)
+  for detail in ["{\"jobs\":4}", "{\"jobs\":", "[1]", "{\"jobs\":\"[1]\"}"] {
+    put(detail)
+    jte_must(!jte_apply(db, "k", ("in", "{\"id\":\"a\"}")) && jte_split(db, "k").is_none(), "no jobs " + detail)
+  }
+  sh.dispose()
+}
+
+test "jobs survive a rollback, a savepoint rolled back, a raw write, a detail put and a read-only handle" {
+  let sh = SqliteShell::new(effect::Runtime::new())
+  sh.seed_empty_account("jobs-text-kept")
+  let db = jte_ok(store::open_account_db(sh.sh, "jobs-text-kept")).db
+  let start = "[{\"id\":\"a\",\"n\":1}]"
+  jte_seed(db, "k", start, true)
+  jte_seed(db, "other", start, true)
+  // The fallback would take a different branch on malformed JSON.
+  let probe = fn() -> Int64 {
+    let at = sh.ran.length()
+    jte_must(!jte_apply(db, "other", ("out", "nope")), "other no-op")
+    jte_must(sh.ran.length() == at + 1 && sh.ran[at].contains("SELECT jobs FROM session_detail_jobs"), "one probe")
+    return sh.ran_steps[at]
+  }
+  let steps = probe()
+  let _ = jte_ok(db.run("UPDATE session_detail SET detail='{' WHERE key='other'"))
+  let _ = jte_ok(db.run_typed("INSERT INTO session_detail_jobs VALUES (?,?,?)", [sql::SqlParam::Text(JTE_ST), sql::SqlParam::Text("other"), sql::SqlParam::Text(start)]))
+  jte_must(steps > 0L && probe() == steps, "skip malformed detail")
+  jte_must(jte_apply(db, "k", ("in", "{\"id\":\"a\",\"n\":2}")), "edit")
+  jte_must(probe() == steps, "other write leaves the probe unchanged")
+  // rollback
+  let b = sql::Burst::new(db)
+  jte_must(jte_ok(store::session_detail_job_in_burst(b, JTE_ST, "k", jte_json("{\"id\":\"a\",\"n\":3}"))), "in burst")
+  b.rollback()
+  jte_must(jte_split(db, "k") == Some("[{\"id\":\"a\",\"n\":2}]"), "rolled back")
+  jte_must(jte_apply(db, "k", ("in", "{\"id\":\"a\",\"n\":3}")), "after rollback, it changes again")
+  // savepoint rolled back
+  let _ = jte_ok(sql::Burst::new(db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+    jte_ok(b.exec("SAVEPOINT jte"))
+    jte_must(jte_ok(store::session_detail_job_in_burst(b, JTE_ST, "k", jte_json("{\"id\":\"a\",\"n\":4}"))), "in savepoint")
+    jte_ok(b.exec("ROLLBACK TO SAVEPOINT jte"))
+    jte_ok(b.exec("RELEASE SAVEPOINT jte"))
+    jte_must(jte_ok(store::session_detail_job_in_burst(b, JTE_ST, "k", jte_json("{\"id\":\"a\",\"n\":4}"))), "after the savepoint, it changes again")
+    sql::SqlResult::Ok(())
+  }))
+  jte_must(jte_split(db, "k") == Some("[{\"id\":\"a\",\"n\":4}]"), "savepoint")
+  // raw write
+  let _ = jte_ok(db.run("UPDATE session_detail_jobs SET jobs = '[{\"id\":\"a\",\"n\":5}]' WHERE key = 'k'"))
+  jte_must(!jte_apply(db, "k", ("in", "{\"id\":\"a\",\"n\":5}")), "raw write read again")
+  // detail put
+  jte_must(store::session_detail_put(db, JTE_ST, "k", jte_json("{\"jobs\":[{\"id\":\"a\",\"n\":6}]}")), "put")
+  jte_must(!jte_apply(db, "k", ("in", "{\"id\":\"a\",\"n\":6}")), "put read again")
+  jte_must(jte_apply(db, "k", ("out", "a")) && jte_split(db, "k") == Some("[]"), "out")
+  jte_must(!db.row_caches.contains("jobs_edit"), "no array cache")
+  db.set_read_only(true)
+  jte_must(sar_jobs(store::session_jobs(db, JTE_ST, "k")) == "[]", "read only marker")
+  jte_must(!db.row_caches.contains("jobs_edit"), "read only")
+  sh.dispose()
+}

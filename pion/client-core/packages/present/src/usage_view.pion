@@ -20,12 +20,14 @@ struct UsageDayEntry {
   models_keys : Array[String]
 }
 
+/// `cost` (in dollars) added to a day's part `k`, kept in nano-dollars (`usage_nano`) as `usage.ts`' `dayParts` keeps it.
 fn uv_add_day_part(m : Map[String, Double], ks : Array[String], k : String, cost : Double) -> Unit {
+  let n = usage_nano(cost)
   match m.get(k) {
-    Some(v) => m.set(k, v + cost)
+    Some(v) => m.set(k, v + n)
     None => {
       ks.push(k)
-      m.set(k, cost)
+      m.set(k, 0.0 + n)
     }
   }
 }
@@ -100,6 +102,7 @@ pub fn usage_view_core(
   }
   let several = counted_n > 1
   let mut reading = false
+  let mut partial = false
   let mut details_preparing = false
   let mut has_auto_owner = false
   let waiting : Array[String] = []
@@ -272,6 +275,7 @@ pub fn usage_view_core(
         i18n::tr(lang, "core-views.usage.note.offline", [("name", s.name)])
       })
       if !held {
+        partial = true
         continue
       }
     }
@@ -281,6 +285,7 @@ pub fn usage_view_core(
         continue
       }
       UsageRead::Refused(status, msg) => {
+        partial = true
         if status != 404 {
           failing.push((s.address, s.name, msg))
         }
@@ -299,7 +304,11 @@ pub fn usage_view_core(
       continue
     }
     if cj_true(v_doc, "reading") {
-      reading = true
+      if s.online {
+        reading = true
+      } else {
+        partial = true
+      }
     }
     match cj_num(v_doc, "from") {
       Some(from_n) => {
@@ -336,6 +345,7 @@ pub fn usage_view_core(
     match first_detail_day {
       Some(fdd) => {
         if protocol::compare_utf16(fdd, first) > 0 {
+          partial = true
           let (mm, dd) = usage_day_month_day(fdd)
           notes.push(i18n::tr(lang, "core-views.usage.note.partial", [("name", s.name), ("month", mm.to_string()), ("day", dd.to_string())]))
         }
@@ -358,14 +368,8 @@ pub fn usage_view_core(
         ])
       }
       let person = uv_person_shown(raw, me, member_index, lang)
-      let key = match cj_text(person, "email") {
-        Some(em) => em
-        None => match reference {
-          Some(r) => usage_person_ref(r)
-          None => cj_text(person, "id").unwrap_or("")
-        }
-      }
-      (known.is_some(), person, mn_lower(key), cj_string(cj_at(person, "shown"), "display").unwrap_or(""))
+      let key = uv_person_key(person, reference, me)
+      (known.is_some(), person, key, cj_string(cj_at(person, "shown"), "display").unwrap_or(""))
     }
     let station_profiles_seen : Map[String, Bool] = Map::new()
     let thread_cache : Map[Int64, (base_codec::Json, String, Bool)] = Map::new()
@@ -542,8 +546,7 @@ pub fn usage_view_core(
           } else if chat_key == USAGE_CMFT_MANAGED {
             UsageItem::{ key: chat_key, title: i18n::tr(lang, "core-views.usage.cmft_managed"), sub: None, plan: None, deleted: false, extra: [("chat", base_codec::Json::Null)], sum: uv_new_sum() }
           } else {
-            let kt = cj_string(known, "title").unwrap_or("")
-            let ctitle = if kt != "" { kt } else { i18n::tr(lang, "core-views.new_chat") }
+            let ctitle = views::chat_title_or_new(cj_string(known, "title"), lang)
             let arch = cj_true(known, "archived")
             let sub_parts : Array[String] = []
             match place { Some(pl) => sub_parts.push(pl); None => () }
@@ -801,10 +804,10 @@ pub fn usage_view_core(
         _ => ()
       }
       let mut emitted_chats = 0
-      let ordered_chats : Array[(Int, String, base_codec::Json)] = []
+      let ordered_chats : Array[(Int, Option[String], base_codec::Json)] = []
       for rc in cj_arr(v_doc, "chats") {
         let mut win_ord = 2147483647
-        let mut first_session = ""
+        let mut first_session : Option[String] = None
         match cj_get(rc, "days") {
           Some(base_codec::Json::Obj(days_fs)) => {
             for dkv in days_fs {
@@ -812,7 +815,7 @@ pub fn usage_view_core(
               let o = match cj_num(dkv.1, "ord") { Some(n) => n.to_int(); None => 0 }
               if o < win_ord {
                 win_ord = o
-                first_session = cj_string(dkv.1, "firstSession").unwrap_or("")
+                first_session = cj_string(dkv.1, "firstSession")
               }
             }
           }
@@ -850,17 +853,16 @@ pub fn usage_view_core(
               let c_item = match c_item_opt {
                 Some(ci) => ci
                 None => {
-                  let kt = cj_string(rc, "title").unwrap_or("")
-                  let c_title = if kt == "" { i18n::tr(lang, "core-views.new_chat") } else { kt }
+                  let c_title = views::chat_title_or_new(cj_string(rc, "title"), lang)
                   let sub_parts : Array[String] = []
                   match place { Some(pl) => sub_parts.push(pl); None => () }
-                  let win_managed = if first_session != "" { first_session.starts_with(USAGE_CMFT_SESSION) } else { cj_true(rc, "managed") }
+                  let win_managed = match first_session { Some(s) => s.starts_with(USAGE_CMFT_SESSION); None => cj_true(rc, "managed") }
                   if win_managed { sub_parts.push("Comma for Teams") } else {
                     match cj_string(rc, "surface") { Some(sv) => match usage_surface_name(sv, lang) { Some(sn) => sub_parts.push(sn); None => () }; None => () }
                   }
                   if cj_true(rc, "archived") { sub_parts.push(i18n::tr(lang, "core-views.usage.archived")) }
                   let rc_home = cj_string(rc, "home").unwrap_or("")
-                  let home = if rc_home != "" { rc_home } else { first_session }
+                  let home = if rc_home != "" { rc_home } else { first_session.unwrap_or("") }
                   let page = if home != "" { base_codec::json_obj([("station", base_codec::json_str(s.address)), ("session", base_codec::json_str(home))]) } else { base_codec::Json::Null }
                   let fresh = UsageItem::{ key: chat_key, title: c_title, sub: if sub_parts.length() > 0 { Some(sub_parts.join(" · ")) } else { None }, plan: None, deleted: false, extra: [("chat", page)], sum: uv_new_sum() }
                   chats_map.set(chat_key, fresh); chats_order.push(chat_key)
@@ -1200,7 +1202,9 @@ pub fn usage_view_core(
       (de.models, de.models_keys)
     }
   }
-  let part_cost = fn(want_key : Option[String]) -> Double {
+  // (each part's cost in whole nano-dollars, as `UsageSum` adds them: the same days added in any order or grouping say
+  // the same)
+  let part_nanos = fn(want_key : Option[String]) -> Double {
     let mut n = 0.0
     for d in day_list {
       let mut skip_d = false
@@ -1240,22 +1244,22 @@ pub fn usage_view_core(
     series.push(base_codec::json_obj([
       ("key", base_codec::json_str(tk)),
       ("name", base_codec::json_str(tname)),
-      ("costText", base_codec::json_str(usage_money(part_cost(Some(tk))))),
+      ("costText", base_codec::json_str(usage_money(part_nanos(Some(tk)) / 1.0e9))),
     ]))
   }
   if has_rest {
-    let rest_cost = if split == "chats" && extra_chat_count > 0 {
+    let rest_nanos = if split == "chats" && extra_chat_count > 0 {
       let mut ts = 0.0
-      for tk in top_keys { ts += part_cost(Some(tk)) }
-      let d = total.cost - ts
+      for tk in top_keys { ts += part_nanos(Some(tk)) }
+      let d = total.cost_nanos - ts
       if d > 0.0 { d } else { 0.0 }
     } else {
-      part_cost(None)
+      part_nanos(None)
     }
     series.push(base_codec::json_obj([
       ("key", base_codec::json_str("")),
       ("name", base_codec::json_str(i18n::tr(lang, "core-views.usage.others"))),
-      ("costText", base_codec::json_str(usage_money(rest_cost))),
+      ("costText", base_codec::json_str(usage_money(rest_nanos / 1.0e9))),
     ]))
   }
 
@@ -1269,20 +1273,21 @@ pub fn usage_view_core(
       Some(d0) => d0
       None => continue
     }
-    if de.sum.cost > max_cost {
-      max_cost = de.sum.cost
+    if de.sum.cost() > max_cost {
+      max_cost = de.sum.cost()
     }
     let (sm, sks) = day_split_of(de)
+    // (the day's parts kept in nano-dollars, said in dollars)
     let parts_v : Array[Double] = []
     for tk in top_keys {
-      parts_v.push(sm.get(tk).unwrap_or(0.0))
+      parts_v.push(sm.get(tk).unwrap_or(0.0) / 1.0e9)
     }
     if has_rest {
       let mut other_v = 0.0
       if split == "chats" && extra_chat_count > 0 {
         let mut td = 0.0
-        for pv in parts_v { td += pv }
-        let d = de.sum.cost - td
+        for tk in top_keys { td += sm.get(tk).unwrap_or(0.0) }
+        let d = de.sum.cost_nanos - td
         other_v = if d > 0.0 { d } else { 0.0 }
       } else {
         for k in sks {
@@ -1291,7 +1296,7 @@ pub fn usage_view_core(
           }
         }
       }
-      parts_v.push(other_v)
+      parts_v.push(other_v / 1.0e9)
     }
     let is_today = day == today
     let name = if is_today { i18n::tr(lang, "core-views.usage.today") } else { uv_day_label(day) }
@@ -1301,8 +1306,8 @@ pub fn usage_view_core(
     let shares_text_j : Array[base_codec::Json] = []
     let parts_j : Array[base_codec::Json] = []
     for pv in parts_v {
-      let sh = if de.sum.cost > 0.0 {
-        let raw = pv / de.sum.cost
+      let sh = if de.sum.cost() > 0.0 {
+        let raw = pv / de.sum.cost()
         let floored = if pv > 0.0 && raw < 0.01 { 0.01 } else if raw < 0.0 { 0.0 } else { raw }
         if floored > 1.0 { 1.0 } else { floored }
       } else {
@@ -1310,7 +1315,7 @@ pub fn usage_view_core(
       }
       shares_j.push(pt_num(sh))
       parts_text_j.push(base_codec::json_str(usage_money(pv)))
-      shares_text_j.push(base_codec::json_str(uv_percent(pv, de.sum.cost)))
+      shares_text_j.push(base_codec::json_str(uv_percent(pv, de.sum.cost())))
       parts_j.push(pt_num(pv))
     }
     daily.push(base_codec::json_obj([
@@ -1320,7 +1325,7 @@ pub fn usage_view_core(
       ("name", base_codec::json_str(name)),
       ("tick", base_codec::json_str(tick)),
       ("shares", base_codec::json_arr(shares_j)),
-      ("cost", pt_num(de.sum.cost)),
+      ("cost", pt_num(de.sum.cost())),
       ("costText", base_codec::json_str(uv_sum_cost_text(de.sum, lang))),
       ("calls", pt_num(de.sum.calls)),
       ("callsText", base_codec::json_str(i18n::tr(lang, "core-views.usage.calls", [("n", usage_count_in(lang, de.sum.calls))]))),
@@ -1334,7 +1339,7 @@ pub fn usage_view_core(
   let vs = fn(now_v : Double, bef_v : Double) -> (base_codec::Json, String) {
     if compared { uv_change(now_v, bef_v, lang) } else { (base_codec::Json::Null, "") }
   }
-  let (cost_chg, cost_tr) = if total.unpriced > 0.0 || earlier.unpriced > 0.0 { (base_codec::Json::Null, "") } else { vs(total.cost, earlier.cost) }
+  let (cost_chg, cost_tr) = if total.unpriced > 0.0 || earlier.unpriced > 0.0 { (base_codec::Json::Null, "") } else { vs(total.cost(), earlier.cost()) }
   let (calls_chg, calls_tr) = vs(total.calls, earlier.calls)
   let (in_chg, in_tr) = vs(input_tok, earlier.input + earlier.cache_read + earlier.cache_write)
   let (out_chg, out_tr) = vs(total.output, earlier.output)
@@ -1425,6 +1430,7 @@ pub fn usage_view_core(
     Some(sn) => {
       let sday = usage_local_day(sn, offset_min)
       if protocol::compare_utf16(sday, first) > 0 {
+        partial = true
         let (mm, dd) = usage_day_month_day(sday)
         final_notes.push(base_codec::json_str(i18n::tr(lang, "core-views.usage.note.since", [("month", mm.to_string()), ("day", dd.to_string())])))
       }
@@ -1471,6 +1477,8 @@ pub fn usage_view_core(
   if details_preparing {
     out.push(("detailsPreparing", base_codec::json_bool(true)))
   }
+  if reading { out.push(("historyReading", base_codec::json_bool(true))) }
+  if partial { out.push(("partial", base_codec::json_bool(true))) }
   if has_auto_owner { out.push(("hasAutoOwner", base_codec::json_bool(true))) }
   match cost_split_opt { Some(cs) => out.push(("costSplit", cs)); None => () }
   out.push(("tiles", base_codec::json_arr(tiles)))

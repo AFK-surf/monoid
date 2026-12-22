@@ -1,3 +1,4 @@
+import "host_native"
 import "base_codec"
 import "crypto"
 import "drive_transfer_proto"
@@ -75,22 +76,22 @@ fn DriveHttpState::attach_roots_refresher(self : DriveHttpState, tx : host_runti
 
 fn DriveHttpState::request_roots_refresh(self : DriveHttpState, roots : Array[String]) -> Unit {
   if roots.length() == 0 { return }
-  let q = self.pending_roots.lock()
-  for r in roots {
-    if !q.contains(r) { q.push(r) }
-  }
-  self.pending_roots.unlock()
+  self.pending_roots.with_lock(fn(q) {
+    for r in roots {
+      if !q.contains(r) { q.push(r) }
+    }
+  })
   let tx = self.roots_refresh_tx.lock()
   self.roots_refresh_tx.unlock()
   if let Some(m) = tx { let _ = m.try_send(()) }
 }
 
 fn DriveHttpState::take_pending_roots(self : DriveHttpState) -> Array[String] {
-  let q = self.pending_roots.lock()
   let out : Array[String] = []
-  for r in q { out.push(r) }
-  while q.length() > 0 { let _ = q.pop() }
-  self.pending_roots.unlock()
+  self.pending_roots.with_lock(fn(q) {
+    for r in q { out.push(r) }
+    while q.length() > 0 { let _ = q.pop() }
+  })
   out
 }
 
@@ -104,9 +105,9 @@ fn DriveHttpState::attach_helper_with_home(self : DriveHttpState, home : String,
   let _ = self.helper_slot.lock()
   self.helper_slot.set(Some(helper))
   self.helper_slot.unlock()
-  let hs = self.helper_home.lock()
-  hs[0] = home
-  self.helper_home.unlock()
+  self.helper_home.with_lock(fn(hs) {
+    hs[0] = home
+  })
   let _ = self.helper_dirty.lock()
   self.helper_dirty.set(Some(dirty))
   self.helper_dirty.unlock()
@@ -139,9 +140,10 @@ fn DriveHttpState::get_helper_files(self : DriveHttpState) -> Option[HelperFiles
   let helper = self.helper_slot.lock()
   self.helper_slot.unlock()
   let helper = match helper { Some(h) => h; None => return None }
-  let hs = self.helper_home.lock()
-  let home = hs[0]
-  self.helper_home.unlock()
+  let home = self.helper_home.with_lock(fn(hs) {
+    let home = hs[0]
+    home
+  })
   let dirty = self.helper_dirty.lock()
   self.helper_dirty.unlock()
   Some(HelperFiles::{
@@ -164,17 +166,16 @@ fn DriveHttpState::get_helper_files(self : DriveHttpState) -> Option[HelperFiles
 }
 
 pub fn DriveHttpState::grant_key(self : DriveHttpState) -> Result[Bytes, String] {
-  let m = self.key.lock()
-  let kept = m.get("key")
-  self.key.unlock()
+  let kept = self.key.with_lock(fn(m) {
+    let kept = m.get("key")
+    kept
+  })
   match kept {
     Some(hex) => match base_codec::hex_decode(hex) { Some(k) => return Ok(k); None => () }
     None => ()
   }
   let key = drive_grant_key(self.data)?
-  let m2 = self.key.lock()
-  m2.set("key", base_codec::hex_encode(key))
-  self.key.unlock()
+  self.key.with_lock(fn(m2) { m2.set("key", base_codec::hex_encode(key)) })
   Ok(key)
 }
 
@@ -188,8 +189,8 @@ pub fn DriveHttpState::list_transfers_json_of(self : DriveHttpState, who : Strin
 // This station's id and what the stations of its workspaces are called (`<data>/mesh/cloud.json`, peer-http.ts
 // `nameOf`: a station not named there is called by its id).
 fn cloud_of(data : String) -> base_codec::Json {
-  match read_file_bytes(data + "/mesh/cloud.json") {
-    Ok(b) => match base_codec::json_parse(b.to_string()) { Ok(v) => v; Err(_) => base_codec::json_null() }
+  match host_native::cloud_snapshot(data) {
+    Ok(b) => match base_codec::json_parse(b.raw) { Ok(v) => v; Err(_) => base_codec::json_null() }
     Err(_) => base_codec::json_null()
   }
 }
@@ -277,21 +278,20 @@ fn obj_or_empty(v : Option[base_codec::Json]) -> base_codec::Json {
 // POST /drive/grant: names of a folder here another station may read for the asker (a read-only member: of a folder
 // pinned, and only to copy), each looked at as this member reads it, so what they may not read is refused now.
 fn drive_route_grant(w : World, data : String, viewer : DriveViewer, state : DriveHttpState, b : base_codec::Json, now : Int64, stop : host_runtime::CancelToken = host_runtime::CancelToken::new()) -> Result[base_codec::Json, DriveErr] {
-  let anywhere = viewer.write
-  let eff_anywhere = viewer.home && viewer.allow_anywhere
+  let eff_anywhere = viewer.allow_anywhere
   let root = text_field(b, "root", "root")?
   let path = station_common::json_str_field(b, "path").unwrap_or("")
   let names = names_of(base_codec::json_get(b, "names"))?
   let allow_move = station_common::json_bool_field(b, "move") == Some(true)
   // Moving lets the originals go: a member who may write.
-  if allow_move && !anywhere { return Err(d_err(403, "permission", "a read-only member copies, and does not move")) }
+  if allow_move && !viewer.write { return Err(d_err(403, "permission", "a read-only member copies, and does not move")) }
   let hf = state.get_helper_files()
   for name in names { let _ = drive_op_stat(w, data, viewer, root, if path == "" { name } else { path + "/" + name }, eff_anywhere, helper_files=hf, stop=stop)? }
   let key = match state.grant_key() { Ok(k) => k; Err(e) => return Err(d_err(500, "io", e)) }
   let expires = now + DRIVE_GRANT_MS
   // (the station's own door names no workspace: its home one, as the mesh admits the station reading with it)
   let ws = if viewer.workspace != "" { viewer.workspace } else { station_common::json_str_field(cloud_of(data), "workspace").unwrap_or("") }
-  let g = DriveGrant::{ workspace: ws, home: viewer.home, by: viewer.who, anywhere: anywhere, root: root, path: path, names: names, allow_move: allow_move, expires: expires }
+  let g = DriveGrant::{ workspace: ws, home: viewer.home, by: viewer.who, anywhere: eff_anywhere, root: root, path: path, names: names, allow_move: allow_move, expires: expires }
   Ok(base_codec::json_obj([("grant", base_codec::json_str(drive_grant_sign(key, g))), ("expires", base_codec::json_int64(expires))]))
 }
 
@@ -311,12 +311,12 @@ fn drive_route_transfer(w : World, data : String, viewer : DriveViewer, state : 
   let into_root = text_field(to, "root", "to.root")?
   let into_path = station_common::json_str_field(to, "path").unwrap_or("")
   // Where they go must be a folder this member may write in.
-  let listed = drive_op_stat(w, data, viewer, into_root, into_path, true, helper_files=state.get_helper_files(), stop=stop)?
+  let listed = drive_op_stat(w, data, viewer, into_root, into_path, viewer.allow_anywhere, helper_files=state.get_helper_files(), stop=stop)?
   if !station_common::json_bool_field(listed, "dir").unwrap_or(false) { return Err(d_err(409, "not_a_directory", "that is not a folder")) }
   let from_root = text_field(from, "root", "from.root")?
   let conflicts = conflicts_of(base_codec::json_get(b, "conflicts"))?
   let spec = TransferSpec::{
-    by: viewer.who, workspace: if viewer.workspace != "" { viewer.workspace } else { station_common::json_str_field(cloud, "workspace").unwrap_or("") }, home: viewer.home, anywhere: true,
+    by: viewer.who, workspace: if viewer.workspace != "" { viewer.workspace } else { station_common::json_str_field(cloud, "workspace").unwrap_or("") }, home: viewer.home, anywhere: viewer.allow_anywhere,
     move_files: station_common::json_bool_field(b, "move") == Some(true),
     from_station: station,
     from_station_name: match station { Some(st) => Some(station_name_in(cloud, st)); None => None },
@@ -353,6 +353,7 @@ pub fn resolve_drive_watch_dir(
   viewer : DriveViewer,
   root : String,
   rel : String,
+  is_sse : Bool,
   drive_state : Option[DriveHttpState] = None,
   stop : host_runtime::CancelToken = host_runtime::CancelToken::new(),
 ) -> Result[String, host_http::Reply] {
@@ -366,10 +367,16 @@ pub fn resolve_drive_watch_dir(
       Err(rep) => return Err(rep)
     }
   }
-  match resolve_drive_target(w, data, viewer, root, rel, viewer.allow_anywhere, true) {
-    Ok((_, _, full)) => Ok(full)
+  match drive_watch_dir_with_prot(data, protected_dirs(w, data), viewer, root, rel, is_sse) {
+    Ok(full) => Ok(full)
     Err(e) => Err(reply_drive_err(e))
   }
+}
+
+// The folder `/drive/watch` follows for `viewer`, as the member reads it (`resolve_drive_target`).
+fn drive_watch_dir_with_prot(data : String, prot : Array[String], viewer : DriveViewer, root : String, rel : String, is_sse : Bool) -> Result[String, DriveErr] {
+  let (_, _, full) = resolve_drive_target_with_prot(data, prot, viewer, root, rel, viewer.allow_anywhere, true)?
+  if is_sse { Ok(full) } else { Err(d_err(400, "invalid_request", "use Accept: text/event-stream")) }
 }
 
 pub fn execute_drive_http(
@@ -385,7 +392,7 @@ pub fn execute_drive_http(
   stage_into : Option[(String) -> Result[(String, String), String]] = None,
   stop : host_runtime::CancelToken = host_runtime::CancelToken::new(),
 ) -> Unit {
-  let eff_anywhere = viewer.home && viewer.allow_anywhere
+  let eff_anywhere = viewer.allow_anywhere
   let hf = state.get_helper_files()
   if action == "read" {
     let root = params.get("root").unwrap_or("")
@@ -466,20 +473,28 @@ pub fn execute_drive_http(
       }
     }
     "zip" => {
-      let j = match base_codec::json_parse(body_raw) { Ok(v) => v; Err(_) => base_codec::json_null() }
-      match drive_op_zip(w, data, viewer, station_common::json_str_field(j, "root").unwrap_or(""), station_common::json_str_field(j, "path").unwrap_or(""), eff_anywhere, helper_files=hf, stop=stop) {
-        Ok(v) => json_ok_reply(v)
-        Err(e) => reply_drive_err(e)
+      if !eff_anywhere {
+        reply_drive_err(d_err(403, "permission", "a read-only member does not download folders"))
+      } else {
+        let j = match base_codec::json_parse(body_raw) { Ok(v) => v; Err(_) => base_codec::json_null() }
+        match drive_op_zip(w, data, viewer, station_common::json_str_field(j, "root").unwrap_or(""), station_common::json_str_field(j, "path").unwrap_or(""), eff_anywhere, helper_files=hf, stop=stop) {
+          Ok(v) => json_ok_reply(v)
+          Err(e) => reply_drive_err(e)
+        }
       }
     }
     "stage" => {
-      let j = match base_codec::json_parse(body_raw) { Ok(v) => v; Err(_) => base_codec::json_null() }
-      let zip = station_common::json_bool_field(j, "zip").unwrap_or(false)
-      match stage_into {
-        None => reply_drive_err(d_err(404, "not_found", "this station does not stage files to send"))
-        Some(into) => match drive_op_stage(w, data, viewer, station_common::json_str_field(j, "root").unwrap_or(""), station_common::json_str_field(j, "path").unwrap_or(""), zip, eff_anywhere, into, helper_files=hf, stop=stop) {
-          Ok(v) => json_ok_reply(v)
-          Err(e) => reply_drive_err(e)
+      if !viewer.write {
+        reply_drive_err(d_err(403, "permission", "a read-only member sends nothing"))
+      } else {
+        let j = match base_codec::json_parse(body_raw) { Ok(v) => v; Err(_) => base_codec::json_null() }
+        let zip = station_common::json_bool_field(j, "zip").unwrap_or(false)
+        match stage_into {
+          None => reply_drive_err(d_err(404, "not_found", "this station does not stage files to send"))
+          Some(into) => match drive_op_stage(w, data, viewer, station_common::json_str_field(j, "root").unwrap_or(""), station_common::json_str_field(j, "path").unwrap_or(""), zip, eff_anywhere, into, helper_files=hf, stop=stop) {
+            Ok(v) => json_ok_reply(v)
+            Err(e) => reply_drive_err(e)
+          }
         }
       }
     }

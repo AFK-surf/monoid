@@ -19,7 +19,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { cloneFile } from "../ops/clone.ts";
 import { type CarriedFile, type CarriedHome, safePlaceUnder, safeSingleFileIn, validSingleFilename } from "./carry.ts";
 import { HASH } from "./format.ts";
-import { type KeptRecord, PRESETS_MOST, canonical, goneKept, newerRecord } from "../../../client/core-ts/src/preset-records.ts";
+import { type KeptRecord, PRESETS_MOST, canonical, goneKept, newerRecord } from "../../../shared/preset-records.ts";
 
 /// What an agent home is made with (sessions/agent-home.ts `workspaceAgentHome`): as good as none.
 const MADE_EMPTY = "# still.fail memory";

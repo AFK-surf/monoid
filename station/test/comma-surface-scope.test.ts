@@ -4,7 +4,7 @@ import { CommaSurface } from "../src/comma/surface.ts";
 
 const message = { messages: [{ text: "synthetic private message" }] };
 const request = { type: "request", id: "read", method: "task.read", params: { task: "1" } };
-const socket = (sent: any[]) => ({ send: (data: string) => sent.push(JSON.parse(data)) });
+const socket = (sent: any[]) => ({ readyState: 1, send: (data: string) => sent.push(JSON.parse(data)) });
 const surface = (read: () => Promise<any>, inScope: () => boolean) => new CommaSurface({
   connect: "one", server: "http://127.0.0.1", token: "test", name: "one",
   tasks: {} as never, store: {} as never, models: () => [],

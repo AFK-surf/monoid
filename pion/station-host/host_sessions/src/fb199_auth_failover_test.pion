@@ -1,0 +1,423 @@
+// Regression tests for FB-199:
+// Part A: Claude runner typed result classification, system/api_retry 401/403 fast-fail, and synthetic assistant authentication_failed fallback.
+// Part B: auth_recheck_waiters liveness (on_ask_host_dropped recheck wakeup, profile_missing settlement, 60s watchdog).
+// Part C: Auth failover subscription-first cross-station handoff with local OpenRouter fallback and -stop cancellation.
+
+import "base_codec"
+import "host_mesh"
+import "host_runtime"
+import "host_shim"
+import "sql_db"
+import "station_jobs"
+import "station_store"
+import "station_sys"
+
+fn fb199_dir(tag : String) -> String {
+  let dir = station_sys::tmpdir() + "/fb199-" + tag + "-" + host_shim::pid().to_string() + "-" + station_sys::random_hex(6).unwrap_or("0")
+  debug_assert(station_sys::mkdir_p(dir + "/mesh"), "mkdir " + dir)
+  debug_assert(station_sys::write_file_mode(dir + "/mesh/cloud.json", "{\"workspace\":\"ws1\",\"station\":\"st1\",\"name\":\"Station 1\"}".to_bytes(), 384, false), "write cloud.json")
+  dir
+}
+
+fn fb199_run_stream(
+  dir : String,
+  frames : Array[String],
+  cred : ActiveCredential,
+  profile_home~ : String = "",
+  oauth~ : Option[(String, Bool, String) -> Option[String]] = None,
+) -> (Result[Unit, String], TurnFailKind, Array[String]) {
+  let stop = host_runtime::CancelToken::new()
+  let (base, _, _) = rdl_make_input(dir, "k-fb199", "t-fb199", "", "", "", "", false, stop)
+  let input = RunnerInput::{ ..base, profile_home: profile_home }
+  let written : Array[String] = []
+  let idx : Array[Int] = [0]
+  let fk : Array[TurnFailKind] = [TurnFailKind::Other]
+  let write_fn = fn(line : String) -> Result[Unit, String] {
+    written.push(line)
+    Ok(())
+  }
+  let read_fn = fn() -> Result[AgentOutput, String] {
+    if idx[0] < frames.length() {
+      let line = frames[idx[0]] + "\n"
+      idx[0] = idx[0] + 1
+      Ok(AgentOutput::Out(line.to_bytes()))
+    } else {
+      Ok(AgentOutput::Closed)
+    }
+  }
+  let res = stream_turn_with(
+    None,
+    rdl_prompt_json("hi"),
+    input,
+    cred,
+    "11111111-1111-4111-8111-111111111111",
+    write_fn,
+    read_fn,
+    BoundedLineScanner::new(AGENT_FRAME_MAX_BYTES),
+    fn(_ : Int64) -> Unit { () },
+    fail_kind=fk,
+    oauth=oauth,
+  )
+  (res, fk[0], written)
+}
+
+test "fb199(runner): result_failure_typed maps auth, rate_limit, overloaded, model_unsupported, model and preserves result_failure strings" {
+  let mk = fn(text : String) -> base_codec::Json {
+    base_codec::json_obj([("type", base_codec::json_str("result")), ("is_error", base_codec::json_bool(true)), ("result", base_codec::json_str(text))])
+  }
+  let (k_auth, m_auth) = result_failure_typed(mk("Failed to authenticate: OAuth token revoked. Please log in again."))
+  debug_assert(k_auth is TurnFailKind::Auth, "auth mapped to TurnFailKind::Auth")
+  debug_assert(m_auth.contains("OAuth token revoked") && result_failure(mk("Failed to authenticate: OAuth token revoked. Please log in again.")) == m_auth, "auth string preserved")
+
+  let (k_rl, m_rl) = result_failure_typed(mk("You've hit your limit · resets 5pm"))
+  debug_assert(k_rl is TurnFailKind::RateLimit && m_rl == "rate_limit", "rate_limit mapped")
+  debug_assert(result_failure(mk("You've hit your limit · resets 5pm")) == "rate_limit", "rate_limit string preserved")
+
+  let (k_ov, m_ov) = result_failure_typed(mk("API Error: 529 overloaded_error"))
+  debug_assert(k_ov is TurnFailKind::Overloaded && m_ov.contains("overloaded"), "overloaded mapped")
+
+  let (k_m, _) = result_failure_typed(mk("API Error: 400 invalid_request_error"))
+  debug_assert(k_m is TurnFailKind::Model, "model mapped")
+
+  let (k_ctx, _) = result_failure_typed(mk("Prompt is too long"))
+  debug_assert(k_ctx is TurnFailKind::Context, "context mapped to Context")
+}
+
+test "fb199(runner): system/api_retry 401/403 fast-fails non-renewable, grants renewal grace, and keeps refused as Other" (w : World) {
+  station_sys::set_world(w)
+  let dir = fb199_dir("retry")
+
+  // 1. Non-renewable (SetupToken without token) + 401 attempt=1 -> immediate interrupt + TurnFailKind::Auth.
+  let (res1, fk1, wr1) = fb199_run_stream(
+    dir,
+    [
+      "{\"type\":\"system\",\"subtype\":\"api_retry\",\"error_status\":401,\"attempt\":1,\"error\":\"OAuth token revoked\"}",
+      "{\"type\":\"result\",\"subtype\":\"error_during_execution\",\"is_error\":true,\"result\":\"interrupted\"}",
+    ],
+    ActiveCredential::{ token: None, known: true },
+  )
+  debug_assert(fk1 is TurnFailKind::Auth, "non-renewable 401 sets Auth")
+  debug_assert(match res1 { Err(e) => e == "401 OAuth token revoked"; Ok(_) => false }, "401 error message preserved")
+  let mut sent_interrupt1 = false
+  for l in wr1 { if l.contains("\"subtype\":\"interrupt\"") { sent_interrupt1 = true } }
+  debug_assert(sent_interrupt1, "non-renewable 401 sends interrupt immediately")
+
+  // 2. Renewable (SetupToken with token) + 401 attempt=1 -> grace (no interrupt), succeeds on result.
+  let (res2, _, wr2) = fb199_run_stream(
+    dir,
+    [
+      "{\"type\":\"system\",\"subtype\":\"api_retry\",\"error_status\":401,\"attempt\":1,\"error\":\"token expired\"}",
+      "{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"result\":\"ok\"}",
+    ],
+    ActiveCredential::{ token: Some("sk-ant-oat01-held"), known: true },
+  )
+  debug_assert(res2.is_ok(), "renewable 401 attempt 1 gets renewal grace")
+  let mut sent_interrupt2 = false
+  for l in wr2 { if l.contains("\"subtype\":\"interrupt\"") { sent_interrupt2 = true } }
+  debug_assert(!sent_interrupt2, "renewable 401 attempt 1 does not interrupt")
+
+  // 3. Renewable + 401 attempt=3 (past grace) -> interrupts and fails with Auth.
+  let (res3, fk3, wr3) = fb199_run_stream(
+    dir,
+    [
+      "{\"type\":\"system\",\"subtype\":\"api_retry\",\"error_status\":401,\"attempt\":3,\"error\":\"OAuth token revoked\"}",
+      "{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"result\":\"\"}",
+    ],
+    ActiveCredential::{ token: Some("sk-ant-oat01-held"), known: true },
+  )
+  debug_assert(fk3 is TurnFailKind::Auth && match res3 { Err(e) => e.contains("401"); Ok(_) => false }, "attempt 3 past grace fails with Auth")
+  let mut sent_interrupt3 = false
+  for l in wr3 { if l.contains("\"subtype\":\"interrupt\"") { sent_interrupt3 = true } }
+  debug_assert(sent_interrupt3, "attempt 3 sends interrupt")
+
+  // 4. 403 forbidden (`parse_claude::refused` == true) -> interrupts, maps to TurnFailKind::Refused (does not revoke account).
+  let (res4, fk4, wr4) = fb199_run_stream(
+    dir,
+    [
+      "{\"type\":\"system\",\"subtype\":\"api_retry\",\"error_status\":403,\"attempt\":1,\"error\":\"forbidden: request not allowed\"}",
+      "{\"type\":\"result\",\"subtype\":\"error_during_execution\",\"is_error\":true,\"result\":\"interrupted\"}",
+    ],
+    ActiveCredential::{ token: Some("sk-ant-oat01-held"), known: true },
+  )
+  debug_assert(fk4 is TurnFailKind::Refused, "403 refused maps to TurnFailKind::Refused")
+  debug_assert(match res4 { Err(e) => e.contains("403") && e.contains("forbidden"); Ok(_) => false }, "403 refused preserves message")
+  let mut sent_interrupt4 = false
+  for l in wr4 { if l.contains("\"subtype\":\"interrupt\"") { sent_interrupt4 = true } }
+  debug_assert(sent_interrupt4, "403 refused sends interrupt")
+
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
+
+test "fb199(runner): synthetic assistant authentication_failed fails with Auth even when result lacks is_error, and clears on recovery" (w : World) {
+  station_sys::set_world(w)
+  let dir = fb199_dir("asst")
+
+  // 1. Synthetic assistant error: authentication_failed followed by result without is_error: true.
+  let (res1, fk1, _) = fb199_run_stream(
+    dir,
+    [
+      "{\"type\":\"assistant\",\"error\":\"authentication_failed\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"Failed to authenticate: OAuth token revoked. Please log in again.\"}]}}",
+      "{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"result\":\"\"}",
+    ],
+    ActiveCredential::{ token: Some("sk-ant-oat01-held"), known: true },
+  )
+  debug_assert(fk1 is TurnFailKind::Auth, "synthetic assistant auth error sets TurnFailKind::Auth")
+  debug_assert(match res1 { Err(e) => e.contains("OAuth token revoked"); Ok(_) => false }, "synthetic assistant auth error returns Err")
+
+  // 2. Synthetic assistant error followed by EOF (Closed) without result frame.
+  let (res2, fk2, _) = fb199_run_stream(
+    dir,
+    [
+      "{\"type\":\"assistant\",\"error\":\"authentication_failed\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"Failed to authenticate: OAuth token revoked.\"}]}}",
+    ],
+    ActiveCredential::{ token: Some("sk-ant-oat01-held"), known: true },
+  )
+  debug_assert(fk2 is TurnFailKind::Auth && match res2 { Err(e) => e.contains("OAuth token revoked"); Ok(_) => false }, "synthetic assistant auth error on Closed returns Auth")
+
+  // 3. Synthetic assistant error followed by normal assistant text (recovery after renewal) -> Ok(()).
+  let (res3, _, _) = fb199_run_stream(
+    dir,
+    [
+      "{\"type\":\"assistant\",\"error\":\"authentication_failed\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"Failed to authenticate\"}]}}",
+      "{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"Recovered answer!\"}]}}",
+      "{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"result\":\"Recovered answer!\"}",
+    ],
+    ActiveCredential::{ token: Some("sk-ant-oat01-held"), known: true },
+  )
+  debug_assert(res3.is_ok(), "normal assistant content clears synthetic auth error")
+
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
+
+test "fb199(liveness): on_ask_host_dropped wakes recheck waiters, profile_missing settles all waiters, and 60s watchdog fails open" (w : World) {
+  station_sys::set_world(w)
+  let dir = fb199_dir("live")
+  hs_config(dir, true, false)
+  let store = hs_store(dir)
+  let db = store.db
+  let owner = wt_test_owner(dir)
+  let eng = r2_test_engine(dir, owner.events)
+  let pool = WaitPool::new(1, 16)
+  let req_box_res : Result[host_runtime::Mailbox[Request], String] = host_runtime::Mailbox::new(32)
+  let req_box = match req_box_res { Ok(m) => m; Err(e) => panic(e) }
+  let door = ProfileDoor::{
+    data: dir, stop: host_runtime::CancelToken::new(), box: req_box, pool: pool, share: None,
+    logins: open_profile_logins(dir), machine: open_logins(dir),
+    tokens: TokenQuotas::new(), login_cooldown: ProfileLoginCooldown::new(),
+    asks: Map::new(), pending_overviews: PendingOverviews::new(),
+    next: 0L, next_round: 0L, next_kimi_renew: 0L, kimi_scan_in_flight: false, kimi_backoff: Map::new(),
+  }
+
+  // 1. on_ask_host_dropped with recheck=true sends Request::Profiled(HostSaid(..., is_recheck=true)); recheck=false sends nothing.
+  //    And even when DB still holds check.state=="ok", auth_recheck_decision treats HostSaid(why!="", recheck=true) as should_retry=false.
+  fo_set_status(db, "bor-1", "{\"state\":\"ok\",\"checkedAt\":100}", "{\"state\":\"ok\",\"windows\":[],\"checkedAt\":100}")
+  door.on_ask_host_dropped(PendingHostAsk::{ req_id: 11L, id: "bor-1", host: "peer-1", as_check: true, ticket: 1L, login_gen: 1L, recheck: false, restricted: "", ask: None })
+  debug_assert(req_box.receive().is_none(), "non-recheck dropped ask emits no HostSaid")
+  door.on_ask_host_dropped(PendingHostAsk::{ req_id: 12L, id: "bor-1", host: "peer-1", as_check: true, ticket: 2L, login_gen: 1L, recheck: true, restricted: "", ask: None })
+  match req_box.receive() {
+    Some(Request::Profiled(ProfileDone::HostSaid(rid, pid, as_chk, text, why, is_recheck))) => {
+      debug_assert(rid == 12L && pid == "bor-1" && as_chk && text == "" && why != "" && is_recheck, "dropped recheck emits HostSaid(recheck=true)")
+      debug_assert(
+        auth_recheck_decision(db, ProfileDone::HostSaid(rid, pid, as_chk, text, why, is_recheck), true) == Some(("bor-1", false, false)),
+        "HostSaid with non-empty why must not retry stale ok profile",
+      )
+    }
+    _ => panic("expected HostSaid for dropped recheck ask")
+  }
+
+  // 2. auth_recheck_decision with !accepted and profile_missing=true returns stale_only=false so same-gen waiter is settled.
+  let done_missing = ProfileDone::Checked(1L, "gone-prof", "{}", false, 1L, "gen:1", "")
+  debug_assert(auth_recheck_decision(db, done_missing, false, profile_missing=false) == Some(("gone-prof", false, true)), "existing profile !accepted stays stale_only")
+  debug_assert(auth_recheck_decision(db, done_missing, false, profile_missing=true) == Some(("gone-prof", false, false)), "missing profile !accepted settles all waiters")
+
+  // 3. 60s watchdog: delay calculation and switch to healthy backup profile.
+  let started : Array[String] = []
+  let open_cb = fn(row : Map[String, base_codec::Json], _turn : String, _prompt : String, _tried : Array[String]) -> Result[Unit, String] {
+    started.push(text_column(row, "profile"))
+    Ok(())
+  }
+  fo_seed_session(db, "s-wd-sw", "claude", "a", 0, "NULL", "opus")
+  r2_seed_turn(db, "s-wd-sw", "t-wd-sw", "a", "message", 1000L)
+  owner.failover.auth_recheck_waiters.set("a", [SuspendedAuthTurn::{
+    key: "s-wd-sw", run: r2_make_run("a", "t-wd-sw", ["a"]), error_msg: "401 revoked", fail_kind: TurnFailKind::Auth, login_gen: 1L, suspended_at_mono_ms: 1000L,
+  }])
+  debug_assert(auth_recheck_delay(owner, 25000L) == 36000L, "delay before 60s deadline")
+  debug_assert(auth_recheck_delay(owner, 61000L) == 0L, "delay reaches 0 at 60s deadline")
+  let settled1 = fire_due_auth_recheck_timeouts_with(Some(w), None, eng, db, owner, 1700000000000L, 61000L, on_start=Some(open_cb))
+  debug_assert(settled1 == 1 && !has_auth_recheck_waiter(owner, "s-wd-sw"), "watchdog popped waiter")
+  debug_assert(started == ["b"] && fo_session_profile(db, "s-wd-sw") == "b", "watchdog switched to healthy backup b")
+
+  // 4. 60s watchdog with no backup profile: finishes turn (ended_at != NULL, running = 0) so pending messages are unblocked.
+  hs_config(dir, false, false)
+  fo_seed_session(db, "s-wd-end", "claude", "a", 0, "NULL", "opus")
+  hs_turn(eng, db, "s-wd-end", "t-wd-end", "a")
+  owner.failover.auth_recheck_waiters.set("a", [SuspendedAuthTurn::{
+    key: "s-wd-end", run: r2_make_run("a", "t-wd-end", ["a"]), error_msg: "401 revoked", fail_kind: TurnFailKind::Auth, login_gen: 1L, suspended_at_mono_ms: 2000L,
+  }])
+  let settled2 = fire_due_auth_recheck_timeouts_with(Some(w), None, eng, db, owner, 1700000000000L, 62000L, on_start=Some(open_cb))
+  debug_assert(settled2 == 1 && !has_auth_recheck_waiter(owner, "s-wd-end"), "watchdog popped solo waiter")
+  debug_assert(hs_turn_end(db, "t-wd-end").0 == "failed", "watchdog ended turn as failed")
+  let run_flag = match db.first("SELECT running FROM sessions WHERE key='s-wd-end'", []) {
+    Ok(Some(r)) => int_column(r, "running")
+    _ => -1L
+  }
+  debug_assert(run_flag == 0L, "watchdog cleared sessions.running=0")
+
+  eng.close()
+  store.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
+
+test "fb199(handoff): auth failure respects 1st-refusal AuthAwaitCheck, then prefers cross-station subscription before OpenRouter fallback and supports -stop" (w : World) {
+  station_sys::set_world(w)
+  let dir = fb199_dir("ho")
+  hs_config(dir, false, true)
+  let store = hs_store(dir)
+  let db = store.db
+  let ev_big_res : Result[host_runtime::Mailbox[host_http::Publication], String] = host_runtime::Mailbox::new(64)
+  let ev_big = match ev_big_res { Ok(m) => m; Err(e) => panic(e) }
+  let owner = TurnOwner::{ ..hs_owner(dir), events: ev_big }
+  let drain_ev = fn() -> Unit { while owner.events.receive().is_some() {} }
+  let eng = r2_test_engine(dir, owner.events)
+  let now = 1700000000000L
+  let started : Array[String] = []
+  let open_cb = fn(row : Map[String, base_codec::Json], _turn : String, _prompt : String, _tried : Array[String]) -> Result[Unit, String] {
+    started.push(text_column(row, "profile"))
+    Ok(())
+  }
+
+  // 1. 1st refusal with recheck_state=="checking" still suspends in AuthAwaitCheck (preserves fb44 contract).
+  owner.failover.on_recheck_profile = Some(fn(_id : String, _force : Bool, _reason : String) -> String { "checking" })
+  fo_seed_session(db, "s-chk", "claude", "a", 0, "NULL", "opus")
+  ss_keep_auto(db, "s-chk")
+  hs_turn(eng, db, "s-chk", "t-chk", "a")
+  debug_assert(
+    handle_turn_ended_failover_with(Some(w), None, eng, db, owner, "s-chk", r2_make_run("a", "t-chk", ["a"]), "Failed to authenticate: OAuth token revoked", now, 1000L, on_start=Some(open_cb), fail_kind=TurnFailKind::Auth),
+    "1st refusal suspends in AuthAwaitCheck",
+  )
+  debug_assert(has_auth_recheck_waiter(owner, "s-chk"), "waiter recorded")
+  debug_assert(hs_take_job(owner).is_none() && started.length() == 0 && fo_session_profile(db, "s-chk") == "a", "no handoff or OpenRouter before recheck completes")
+
+  // 2. Recheck fails -> settle_auth_recheck_failed_switch submits cross-station subscription_only=true handoff instead of OpenRouter!
+  let wt = match take_auth_recheck_waiter(owner, "s-chk") { Some(v) => v; None => panic("expected waiter") }
+  debug_assert(settle_auth_recheck_failed_switch(Some(w), None, eng, db, owner, wt, now + 10L, Some(open_cb)), "recheck failure submits subscription-only handoff")
+  debug_assert(hs_take_job(owner) == Some(("auth", true, true)), "native chat auth handoff asks subscriptions alone")
+  debug_assert(started.length() == 0 && fo_session_profile(db, "s-chk") == "a", "OpenRouter not taken while handoff is in flight")
+  let tok_chk = owner.failover.handoff_in_flight.get("s-chk").unwrap_or(-1L)
+  debug_assert(tok_chk > 0L && owner.failover.handoff_rate_limit_runs.contains("s-chk"), "auth run parked for fallback")
+
+  // 3. Cross-station subscription handoff fails -> falls back to local OpenRouter and resumes turn!
+  scope(w, fn(s : Scope) -> Unit {
+    handle_native_chat_handoff_prepared(w, s, eng, db, owner, dir, None, NativeChatHandoffOutcome::{
+      deferred:false, resolved_runtime:"", choice: None, token: tok_chk, key: "s-chk", ws: "ws1", home_ws: "ws1", reason: "auth", ok: false, retain_in_flight: false,
+      to: "", to_name: "", thread_a: 0L, thread_b: 0L, target_link: "", handoff_id: "", exported_max_n: 0L, exported_max_letter_n: 0L,
+      error: "no usable subscription account on target station", turn: "t-chk", error_msg: "Failed to authenticate: OAuth token revoked",
+      fail_kind: TurnFailKind::Auth, pending_reply: None, subscription_only: true,
+    })
+  })
+  debug_assert(started == ["or"] && fo_session_profile(db, "s-chk") == "or", "native chat falls back to OpenRouter after subscription handoff fails")
+  debug_assert(!owner.failover.handoff_rate_limit_runs.contains("s-chk") && !owner.failover.handoff_in_flight.contains("s-chk"), "parked run and flight cleared")
+  drain_ev()
+
+  // 4. Connect chat: direct auth failure (recheck returns login) -> subscription_only=true handoff -> fail -> local OpenRouter fallback.
+  owner.failover.on_recheck_profile = Some(fn(_id : String, _force : Bool, _reason : String) -> String { "login" })
+  hs_seed_connect(db, "s-con", "a", "om_auth_con")
+  r2_seed_turn(db, "s-con", "t-con", "a", "message", 1000L)
+  debug_assert(
+    handle_turn_ended_failover_with(Some(w), None, eng, db, owner, "s-con", r2_make_run("a", "t-con", ["a"]), "401 OAuth token revoked", now + 20L, 2000L, on_start=Some(open_cb), fail_kind=TurnFailKind::Auth),
+    "connect auth failure hands off subscription-only first",
+  )
+  debug_assert(hs_take_job(owner) == Some(("auth", true, false)), "connect auth handoff asks subscriptions alone")
+  let tok_con = owner.failover.handoff_in_flight.get("s-con").unwrap_or(-1L)
+  scope(w, fn(s : Scope) -> Unit {
+    handle_cross_station_handoff_done(w, s, eng, db, owner, dir, None, CrossStationHandoffOutcome::{
+      deferred:false, resolved_runtime:"", choice: None, token: tok_con, key: "s-con", ws: "ws1", reason: "auth", ok: false, retain_in_flight: false,
+      to: "", to_name: "", target_session: "", target_link: "", handoff_id: "", error: "no eligible peer station available for handoff",
+      threads: ImmArray::from_array([]), triggers: ImmArray::from_array([]),
+      turn: "t-con", error_msg: "401 OAuth token revoked", fail_kind: TurnFailKind::Auth, pending_reply: None, subscription_only: true,
+    })
+  })
+  debug_assert(started == ["or", "or"] && fo_session_profile(db, "s-con") == "or", "connect chat falls back to OpenRouter")
+  drain_ev()
+
+  // 5. User -stop while auth subscription_only handoff is in flight -> settled as aborted/stopped, never resumes on OpenRouter.
+  fo_seed_session(db, "s-stop", "claude", "a", 0, "NULL", "opus")
+  ss_keep_auto(db, "s-stop")
+  hs_turn(eng, db, "s-stop", "t-stop", "a")
+  debug_assert(
+    handle_turn_ended_failover_with(Some(w), None, eng, db, owner, "s-stop", r2_make_run("a", "t-stop", ["a"]), "401 OAuth token revoked", now + 30L, 3000L, on_start=Some(open_cb), fail_kind=TurnFailKind::Auth),
+    "stop case hands off first",
+  )
+  let _ = hs_take_job(owner)
+  let tok_stop = owner.failover.handoff_in_flight.get("s-stop").unwrap_or(-1L)
+  let jobs = waiting_jobs(dir)
+  debug_assert(stop_session_at(db, owner, "s-stop", jobs, now + 31L, fn() -> Result[Unit, (Int, String)] { Ok(()) }).is_ok(), "user stop succeeds")
+  debug_assert(!owner.failover.handoff_rate_limit_runs.contains("s-stop") && owner.failover.handoff_stopped_tokens.get("s-stop") == Some(tok_stop), "parked auth run marked stopped")
+  scope(w, fn(s : Scope) -> Unit {
+    handle_native_chat_handoff_prepared(w, s, eng, db, owner, dir, None, NativeChatHandoffOutcome::{
+      deferred:false, resolved_runtime:"", choice: None, token: tok_stop, key: "s-stop", ws: "ws1", home_ws: "ws1", reason: "auth", ok: false, retain_in_flight: false,
+      to: "", to_name: "", thread_a: 0L, thread_b: 0L, target_link: "", handoff_id: "", exported_max_n: 0L, exported_max_letter_n: 0L,
+      error: "no eligible peer station available for handoff", turn: "t-stop", error_msg: "401 OAuth token revoked",
+      fail_kind: TurnFailKind::Auth, pending_reply: None, subscription_only: true,
+    })
+  })
+  debug_assert(started.length() == 2 && fo_session_profile(db, "s-stop") == "a", "stopped auth turn never resumes on OpenRouter")
+  debug_assert(hs_turn_end(db, "t-stop") == ("aborted", "other: stopped"), "stopped auth turn ends as aborted")
+  drain_ev()
+
+  // 6. Local has NO usable accounts at all -> submits subscription_only=false handoff; on failure, sets cooldown & failed_input and finishes turn.
+  hs_config(dir, false, false)
+  fo_seed_session(db, "s-any", "claude", "a", 0, "NULL", "opus")
+  ss_keep_auto(db, "s-any")
+  hs_turn(eng, db, "s-any", "t-any", "a")
+  let run_any = Running::{
+    ..r2_make_run("a", "t-any", ["a"]),
+    pending: Some(PendingInput::{ deliveries: [], notices_upto: 0L, choices: [], widgets: [], moved: false, newest: "m-any-1" }),
+  }
+  debug_assert(
+    handle_turn_ended_failover_with(Some(w), None, eng, db, owner, "s-any", run_any, "401 OAuth token revoked", now + 40L, 4000L, on_start=Some(open_cb), fail_kind=TurnFailKind::Auth),
+    "no local account submits subscription_only=false handoff",
+  )
+  debug_assert(hs_take_job(owner) == Some(("auth", false, true)), "any-account handoff has subscription_only=false")
+  debug_assert(owner.failover.handoff_rate_limit_runs.contains("s-any"), "AuthHandoffAny also parks run for -stop and failed_input")
+  let tok_any = owner.failover.handoff_in_flight.get("s-any").unwrap_or(-1L)
+  scope(w, fn(s : Scope) -> Unit {
+    handle_native_chat_handoff_prepared(w, s, eng, db, owner, dir, None, NativeChatHandoffOutcome::{
+      deferred:false, resolved_runtime:"", choice: None, token: tok_any, key: "s-any", ws: "ws1", home_ws: "ws1", reason: "auth", ok: false, retain_in_flight: false,
+      to: "", to_name: "", thread_a: 0L, thread_b: 0L, target_link: "", handoff_id: "", exported_max_n: 0L, exported_max_letter_n: 0L,
+      error: "no eligible peer station available for handoff", turn: "t-any", error_msg: "401 OAuth token revoked",
+      fail_kind: TurnFailKind::Auth, pending_reply: None, subscription_only: false,
+    })
+  })
+  debug_assert(hs_turn_end(db, "t-any").0 == "failed", "failed subscription_only=false auth handoff ends turn as failed")
+  debug_assert(owner.failover.handoff_failed_at.contains("s-any"), "failed AuthHandoffAny records handoff cooldown")
+  debug_assert(owner.failed_input.get("s-any") == Some("m-any-1"), "failed AuthHandoffAny records failed_input to prevent redelivery loop")
+  drain_ev()
+
+  // 7. User -stop while AuthHandoffAny (subscription_only=false) is in flight -> settled as aborted/stopped with cooldown.
+  fo_seed_session(db, "s-any-stop", "claude", "a", 0, "NULL", "opus")
+  ss_keep_auto(db, "s-any-stop")
+  hs_turn(eng, db, "s-any-stop", "t-any-stop", "a")
+  debug_assert(
+    handle_turn_ended_failover_with(Some(w), None, eng, db, owner, "s-any-stop", r2_make_run("a", "t-any-stop", ["a"]), "401 OAuth token revoked", now + 50L, 5000L, on_start=Some(open_cb), fail_kind=TurnFailKind::Auth),
+    "any-account stop case submits handoff",
+  )
+  let _ = hs_take_job(owner)
+  let tok_any_stop = owner.failover.handoff_in_flight.get("s-any-stop").unwrap_or(-1L)
+  debug_assert(stop_session_at(db, owner, "s-any-stop", jobs, now + 51L, fn() -> Result[Unit, (Int, String)] { Ok(()) }).is_ok(), "user stop on AuthHandoffAny succeeds")
+  debug_assert(owner.failover.handoff_stopped_tokens.get("s-any-stop") == Some(tok_any_stop), "AuthHandoffAny marked stopped")
+  scope(w, fn(s : Scope) -> Unit {
+    handle_native_chat_handoff_prepared(w, s, eng, db, owner, dir, None, NativeChatHandoffOutcome::{
+      deferred:false, resolved_runtime:"", choice: None, token: tok_any_stop, key: "s-any-stop", ws: "ws1", home_ws: "ws1", reason: "auth", ok: false, retain_in_flight: false,
+      to: "", to_name: "", thread_a: 0L, thread_b: 0L, target_link: "", handoff_id: "", exported_max_n: 0L, exported_max_letter_n: 0L,
+      error: "no eligible peer station available for handoff", turn: "t-any-stop", error_msg: "401 OAuth token revoked",
+      fail_kind: TurnFailKind::Auth, pending_reply: None, subscription_only: false,
+    })
+  })
+  debug_assert(hs_turn_end(db, "t-any-stop") == ("aborted", "other: stopped"), "stopped AuthHandoffAny ends as aborted/stopped")
+  debug_assert(owner.failover.handoff_failed_at.contains("s-any-stop"), "stopped AuthHandoffAny sets cooldown")
+
+  eng.close()
+  store.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}

@@ -1,3 +1,4 @@
+import "station_sys"
 import "base_codec"
 import "station_connects"
 
@@ -43,7 +44,7 @@ fn test_weixin_cfg(id : String, user_id : String, binding_id : String) -> LiveCo
     weixin_cdn_base_url: station_connects::WEIXIN_DEFAULT_CDN_BASE_URL,
     weixin_user_id: user_id,
     weixin_bot_name: "MyBot",
-    weixin_route_tag: "",
+    weixin_route_tag: "", telegram_bot_token: "", telegram_bot_id: "", telegram_username: "", telegram_bot_name: "", telegram_users: [],
     weixin_binding_id: binding_id,
     owner_email: "owner@example.com",
     starts_on: None,
@@ -52,7 +53,8 @@ fn test_weixin_cfg(id : String, user_id : String, binding_id : String) -> LiveCo
   }
 }
 
-test "weixin_process_poll_batch enforces bound-user admission and fail-closed empty userId" {
+test "weixin_process_poll_batch enforces bound-user admission and fail-closed empty userId" (w : World) {
+  station_sys::set_world(w)
   let data = make_temp_dir("weixin_admit")
   let body = "{\"ret\":0,\"get_updates_buf\":\"cur-1\",\"msgs\":[{\"message_id\":101,\"from_user_id\":\"stranger@im.wechat\",\"message_type\":1,\"context_token\":\"ctx-s\",\"item_list\":[{\"type\":1,\"text_item\":{\"text\":\"intruder\"}}]},{\"message_id\":102,\"from_user_id\":\"owner@im.wechat\",\"message_type\":1,\"context_token\":\"ctx-o\",\"item_list\":[{\"type\":1,\"text_item\":{\"text\":\"hello\"}}]}]}"
 
@@ -89,7 +91,8 @@ test "weixin_process_poll_batch enforces bound-user admission and fail-closed em
   }
 }
 
-test "weixin_process_poll_batch fault injection: failed delivery does not advance cursor, retry delivers once, replay dedupes" {
+test "weixin_process_poll_batch fault injection: failed delivery does not advance cursor, retry delivers once, replay dedupes" (w : World) {
+  station_sys::set_world(w)
   let data = make_temp_dir("weixin_fault")
   let cfg = test_weixin_cfg("wx-fault", "owner@im.wechat", "bind-fault")
   let body = "{\"ret\":0,\"get_updates_buf\":\"cur-after-fail\",\"msgs\":[{\"message_id\":201,\"from_user_id\":\"owner@im.wechat\",\"message_type\":1,\"context_token\":\"ctx-1\",\"item_list\":[{\"type\":1,\"text_item\":{\"text\":\"important\"}}]}]}"
@@ -131,7 +134,8 @@ test "weixin_process_poll_batch fault injection: failed delivery does not advanc
   let _ = st2
 }
 
-test "weixin state isolates across reused connect ids and cleans up on delete" {
+test "weixin state isolates across reused connect ids and cleans up on delete" (w : World) {
+  station_sys::set_world(w)
   let data = make_temp_dir("weixin_iso")
   let cfg_old = test_weixin_cfg("wx-reuse", "owner@im.wechat", "binding-A")
   let cfg_new = test_weixin_cfg("wx-reuse", "owner@im.wechat", "binding-B")
@@ -139,6 +143,7 @@ test "weixin state isolates across reused connect ids and cleans up on delete" {
     cursor: "cur-old",
     seen_ids: ["999"],
     context_tokens: [("owner@im.wechat", "ctx-old")],
+    threads: [],
   }
   debug_assert(save_weixin_state(data, cfg_old, st_old), "save old binding state")
 
@@ -152,7 +157,8 @@ test "weixin state isolates across reused connect ids and cleans up on delete" {
   debug_assert(loaded_old_after.cursor == "", "cleanup removes persisted state")
 }
 
-test "apply_connect_config_patch pins weixin origins and requires fresh botToken on origin change" {
+test "apply_connect_config_patch pins weixin origins and requires fresh botToken on origin change" (w : World) {
+  station_sys::set_world(w)
   let initial = "{\"connects\":[{\"id\":\"wx-1\",\"kind\":\"weixin\",\"workspace\":\"ws-1\",\"weixin\":{\"botToken\":\"tok-old\",\"botId\":\"bot@im.bot\",\"userId\":\"u@im.wechat\",\"baseUrl\":\"https://ilinkai.weixin.qq.com\",\"cdnBaseUrl\":\"https://novac2c.cdn.weixin.qq.com/c2c\"}}]}"
   let cfg_fields = match base_codec::json_parse(initial) {
     Ok(Obj(fs)) => fs
@@ -245,7 +251,8 @@ test "weixin_download_media rejects untrusted non-CDN media URLs and pins stand-
   debug_assert(weixin_resolve_media_download_url(cfg, prefix_spoof, standin) is Err(_), "stand-in rejects prefix-spoofed host")
 }
 
-test "weixin_process_poll_batch defers media descriptors without blocking text or cursor" {
+test "weixin_process_poll_batch defers media descriptors without blocking text or cursor" (w : World) {
+  station_sys::set_world(w)
   let dir = make_temp_dir("weixin_defer")
   let cfg = test_weixin_cfg("wx-defer", "alice@im.wechat", "bind-defer-1")
   let batch = "{\"ret\":0,\"get_updates_buf\":\"cur-after-media\",\"msgs\":[" +
@@ -280,7 +287,8 @@ test "weixin_process_poll_batch defers media descriptors without blocking text o
   }
 }
 
-test "weixin_process_poll_batch_checked aborts in-flight delivery when binding replaced" {
+test "weixin_process_poll_batch_checked aborts in-flight delivery when binding replaced" (w : World) {
+  station_sys::set_world(w)
   let dir = make_temp_dir("weixin_inflight")
   let cfg = test_weixin_cfg("wx-inf", "alice@im.wechat", "bind-old")
   let batch = "{\"ret\":0,\"get_updates_buf\":\"cur-stale\",\"msgs\":[" +
@@ -305,7 +313,8 @@ test "weixin_process_poll_batch_checked aborts in-flight delivery when binding r
   debug_assert(load_weixin_state(dir, cfg).cursor == "", "cursor not persisted for replaced binding")
 }
 
-test "weixin_assert_thread_binding and outbound preflight path validation" {
+test "weixin_assert_thread_binding and outbound preflight path validation" (w : World) {
+  station_sys::set_world(w)
   let dir = make_temp_dir("weixin_preflight")
   let cfg = test_weixin_cfg("wx-out", "alice@im.wechat", "bind-2")
   debug_assert(weixin_assert_thread_binding(cfg, "alice@im.wechat", "alice@im.wechat.bind-2") is Ok(_), "current binding allowed")
@@ -356,7 +365,8 @@ test "weixin_assert_thread_binding and outbound preflight path validation" {
   debug_assert(!over_out.ok && over_out.error.contains("at most 10 files") && !over_out.delivered_text, "11 files rejected before any send")
 }
 
-test "weixin_recheck_live_binding detects config.json rebind or removal mid-flight" {
+test "weixin_recheck_live_binding detects config.json rebind or removal mid-flight" (w : World) {
+  station_sys::set_world(w)
   let dir = make_temp_dir("weixin_recheck")
   let cfg = test_weixin_cfg("wx-live", "alice@im.wechat", "bind-1")
   let cfg_v1 = "{\"connects\":[{\"id\":\"wx-live\",\"kind\":\"weixin\",\"enabled\":true,\"weixin\":{\"token\":\"tok-1\",\"botId\":\"bot@im.bot\",\"userId\":\"alice@im.wechat\",\"bindingId\":\"bind-1\"}}]}"

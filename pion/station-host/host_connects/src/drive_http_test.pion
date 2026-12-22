@@ -1,3 +1,4 @@
+import "station_sys"
 import "base_codec"
 
 test "Drive upload validates byte counts before it can publish" {
@@ -35,7 +36,8 @@ test "P1-1: plaintext ws:// to non-loopback host is refused" {
   debug_assert(h == 0L, "plaintext ws:// to remote host must be refused")
 }
 
-test "P1-2: find_connect_cfg enforces workspace isolation and refuses disabled connects" {
+test "P1-2: find_connect_cfg enforces workspace isolation and refuses disabled connects" (w : World) {
+  station_sys::set_world(w)
   let dir = make_temp_dir("hc-cfg")
   let cfg = "{\"connects\":[{\"id\":\"sl-a\",\"kind\":\"slack\",\"workspace\":\"ws_a\",\"enabled\":true,\"slack\":{\"botToken\":\"xoxb-a\"}},{\"id\":\"sl-dis\",\"kind\":\"slack\",\"workspace\":\"ws_a\",\"enabled\":false,\"slack\":{\"botToken\":\"xoxb-dis\"}},{\"id\":\"sl-b\",\"kind\":\"slack\",\"workspace\":\"ws_b\",\"enabled\":true,\"slack\":{\"botToken\":\"xoxb-b\"}}]}"
   debug_assert(write_atomic_bytes(dir + "/config.json", cfg.to_bytes()), "write config")
@@ -45,7 +47,8 @@ test "P1-2: find_connect_cfg enforces workspace isolation and refuses disabled c
   let _ = remove_path_tree_strict(dir, [])
 }
 
-test "P1-4: Drive ZIP refuses escaping symlinks, same-path replace preserves source, workspace isolation and grants enforced" {
+test "P1-4: Drive ZIP refuses escaping symlinks, same-path replace preserves source, workspace isolation and grants enforced" (w : World) {
+  station_sys::set_world(w)
   let base = make_temp_dir("drv-sec")
   let data = base + "/data"
   let root = base + "/root"
@@ -134,7 +137,8 @@ test "a folder's zip never goes through a link in the temporary files, nor empti
   let _ = remove_path_tree_strict(base, [])
 }
 
-test "a folder's zip: names in UTF-8, empty folders kept, too much refused and never cut short" {
+test "a folder's zip: names in UTF-8, empty folders kept, too much refused and never cut short" (w : World) {
+  station_sys::set_world(w)
   let base = make_temp_dir("drv-zip-shape")
   let data = base + "/data"
   let root = base + "/root"
@@ -234,7 +238,8 @@ test "a transfer cancelled is never taken up to run, and one cancelled as it run
   let _ = remove_path_tree_strict(dir, [])
 }
 
-test "Drive rename and non-replacing publish refuse existing targets without clobbering" {
+test "Drive rename and non-replacing publish refuse existing targets without clobbering" (w : World) {
+  station_sys::set_world(w)
   let base = make_temp_dir("drv-noreplace")
   let data = base + "/data"
   let root = base + "/root"
@@ -276,5 +281,389 @@ test "Drive rename and non-replacing publish refuse existing targets without clo
   let moved_body = match read_file_bytes(root + "/moved.txt") { Ok(b) => b.to_string(); Err(_) => "" }
   debug_assert(moved_body == "from-src", "moved file keeps source content")
 
+  let _ = remove_path_tree_strict(base, [])
+}
+
+// A home holding a station's data directory with a chat's working folder in it (`<data>/sessions/chat/c-1/workspace`)
+// beside what is the station's own around it, and links out of the working folder into the rest of the data.
+fn ws_station(tag : String) -> (String, String, String, String) {
+  let raw_base = make_temp_dir(tag)
+  // (canonicalized so symlinks under macOS `/tmp -> /private/tmp` resolve to the same prefix as `target`)
+  let base = path_realpath_opt(raw_base).unwrap_or(raw_base)
+  let home = base + "/home"
+  let data = home + "/.stillfail"
+  let session = data + "/sessions/chat/c-1"
+  let ws = session + "/workspace"
+  for d in [ws + "/sub", session + "/tmp", data + "/homes/p1", data + "/agent/skills"] {
+    debug_assert(hc_mkdir_p(d.as_cstr()) == 0, "mkdir " + d)
+  }
+  let cfg = "{\"drive\":{\"roots\":[\"" + home + "\"],\"workspaces\":{\"ws_b\":[\"" + home + "\"]}}}"
+  for item in [(data + "/config.json", cfg), (data + "/homes/p1/.credentials.json", "secret"), (data + "/agent/skills/SKILL.md", "skill"), (session + "/archive.lock", "lock"), (session + "/workspace.tar.zst", "tar"), (session + "/workspace-locks.json", "{}"), (ws + "/a.txt", "hi"), (ws + "/sub/b.txt", "bee")] {
+    let (p, body) = item
+    debug_assert(write_atomic_bytes(p, body.to_bytes()), "write " + p)
+  }
+  // (each path its own binding: two C strings made in one call's arguments may share a buffer)
+  for item in [(data + "/config.json", ws + "/cfg-link"), (session + "/archive.lock", ws + "/lock-link"), (data + "/agent", ws + "/agent-link")] {
+    let (target, link) = item
+    let t = target.as_cstr()
+    let l = link.as_cstr()
+    debug_assert(hc_symlink(t, l) == 0, "link " + link)
+    debug_assert(path_realpath_opt(link) == Some(target), "link resolves " + link)
+  }
+  (base, home, data, ws)
+}
+
+let WS_REL : String = ".stillfail/sessions/chat/c-1/workspace"
+
+fn drive_code[T](r : Result[T, DriveErr]) -> String {
+  match r {
+    Ok(_) => "ok"
+    Err(e) => e.code
+  }
+}
+
+fn listed_names(r : Result[base_codec::Json, DriveErr]) -> Array[String] {
+  let out : Array[String] = []
+  match r {
+    Ok(j) => match base_codec::json_get(j, "entries") {
+      Some(Arr(items)) => { for it in items { out.push(station_common::json_str_field(it, "name").unwrap_or("")) } }
+      _ => ()
+    }
+    Err(e) => panic("list failed: " + e.code + " " + e.message)
+  }
+  out
+}
+
+test "drive: session_workspace_depth: only <data>/sessions/<connect>/<session>/workspace and what is in it" {
+  debug_assert(session_workspace_depth("/d/sessions/chat/c-1/workspace", "/d") == 4, "the working folder")
+  debug_assert(session_workspace_depth("/d/sessions/chat/c-1/workspace/a", "/d") == 5, "in it")
+  debug_assert(session_workspace_depth("/d/sessions/chat/c-1/workspace/a/b", "/d") == 6, "deeper")
+  for p in ["/d", "/d/sessions", "/d/sessions/chat", "/d/sessions/chat/c-1", "/d/sessions/chat/c-1/tmp", "/d/sessions/chat/c-1/archive.lock", "/d/sessions/chat/c-1/workspace.tar.zst", "/d/sessions/chat/c-1/workspace-locks.json", "/d/Sessions/chat/c-1/workspace", "/d/sessions/chat/c-1/Workspace", "/d/sessions/chat/c-1/workspace/../../x", "/d/sessions/chat/./workspace", "/d/sessions/./chat/c-1/workspace", "/e/sessions/chat/c-1/workspace", "/dd/sessions/chat/c-1/workspace", "/d/homes/chat/c-1/workspace"] {
+    debug_assert(session_workspace_depth(p, "/d") == -1, "not a working folder: " + p)
+  }
+  debug_assert(session_workspace_depth("/d/sessions/chat/c-1/workspace", "") == -1, "no data directory named")
+  // Compared part by part: a separator at the end of the data directory's name, or doubled, changes nothing.
+  debug_assert(session_workspace_depth("/d/sessions/chat/c-1/workspace", "/d/") == 4, "data named with a separator at its end")
+  debug_assert(session_workspace_depth("/d/sessions/chat/c-1/workspace/x", "/d//") == 5, "data named with two")
+  debug_assert(session_workspace_depth("/d//sessions/chat//c-1/workspace", "/d") == 4, "doubled separators")
+  debug_assert(session_workspace_depth("/d/sessions/chat/c-1", "/d/") == -1, "the session's folder with a separator at its end")
+  debug_assert(session_workspace_depth("/dd/sessions/chat/c-1/workspace", "/d/") == -1, "not under it")
+  debug_assert(session_workspace_depth("/sessions/chat/c-1/workspace", "/") == 4, "the data directory at the top")
+  // On Unix a `\` is part of a name: `chat\c-1` is one part, not two.
+  if hc_is_windows() == 0 {
+    debug_assert(session_workspace_depth("/d/sessions/chat\\c-1/workspace", "/d") == -1, "a backslash in a name")
+    debug_assert(session_workspace_depth("/d/sessions/chat/c-1/workspace/a\\b", "/d") == 5, "a backslash in a name in it")
+  }
+  // The data directory as found is looked for once by who walks many entries, and given back as it was given.
+  debug_assert(drive_data_real("/d", data_real="/real/d") == "/real/d" && drive_data_real("", data_real="") == "", "found once")
+  debug_assert(!is_protected_for("/real/d/sessions/chat/c-1/workspace/a", "/d", ["/real/d"], true, data_real="/real/d"), "the data directory as found")
+  debug_assert(is_session_workspace_root("/real/d/sessions/chat/c-1/workspace", "/d", data_real="/real/d"), "its working folder as found")
+  // What else is protected never lets a working folder in it through, whatever its shape.
+  debug_assert(is_protected_for("/fake/sessions/chat/c-1/workspace/a", "/d", ["/d", "/fake"], true), "another protected folder is never reached")
+  debug_assert(!is_protected_for("/d/sessions/chat/c-1/workspace/a", "/d", ["/d"], true), "the data directory's working folder is")
+  debug_assert(is_protected_for("/d/sessions/chat/c-1/workspace/a", "/d", ["/d"], false), "not by who does not reach every folder")
+  debug_assert(is_session_workspace_root("/d/sessions/chat/c-1/workspace", "/d") && !is_session_workspace_root("/d/sessions/chat/c-1/workspace/a", "/d"), "the working folder itself")
+}
+
+test "drive: a chat's working folder in the data directory: reached by who reaches every folder, from it or from above" (w : World) {
+  station_sys::set_world(w)
+  let (base, home, data, ws) = ws_station("drv-ws")
+  let prot = protected_dirs_in_data(data, "")
+  prot.push(data + "/homes/p1")
+  let v = DriveViewer::local_home()
+  let staged = base + "/staged"
+  debug_assert(hc_mkdir_p(staged.as_cstr()) == 0 && hc_mkdir_p((base + "/tmp").as_cstr()) == 0, "mkdir staged")
+  let into = fn(name : String) -> Result[(String, String), String] { Ok((name, staged + "/" + name)) }
+  for place in [(ws, ""), (home, WS_REL)] {
+    let (root, at) = place
+    let p = fn(rel : String) -> String { if at == "" { rel } else if rel == "" { at } else { at + "/" + rel } }
+    // The links out of it into the rest of the data are left out.
+    let names = listed_names(drive_op_list_with_prot(data, prot, v, root, p(""), true))
+    debug_assert(names == ["sub", "a.txt"], "listed: " + names.join(","))
+    debug_assert(drive_code(drive_op_stat_with_prot(data, prot, v, root, p("a.txt"), true)) == "ok", "stat")
+    match drive_op_read_with_prot(data, prot, v, root, p("a.txt"), 0L, 10L, true) {
+      Ok((b, _, _, _)) => debug_assert(b.to_string() == "hi", "read")
+      Err(e) => panic("read: " + e.code)
+    }
+    debug_assert(drive_code(drive_op_upload_with_prot(data, prot, v, root, p("up.txt"), "u1", 0L, 3L, "new".to_bytes(), false, true, 1700000000000L)) == "ok", "upload")
+    debug_assert(drive_code(drive_op_mkdir_with_prot(data, prot, v, root, p("made"), true, 1700000000000L)) == "ok", "mkdir")
+    debug_assert(drive_code(drive_op_rename_with_prot(data, prot, v, root, p("up.txt"), p("made/moved.txt"), true)) == "ok", "rename within")
+    debug_assert(read_file_bytes(ws + "/made/moved.txt").unwrap_or(Bytes::new(0)).to_string() == "new", "moved")
+    let for_good = DriveRemoval::{ permanent: true, trash: None, home: TrashHome::{ home: base, data_home: base }, now: 0L }
+    debug_assert(drive_code(drive_op_remove_with_prot(data, prot, v, root, p("made"), true, for_good)) == "ok", "remove within")
+    debug_assert(stat_nofollow(ws + "/made").is_err(), "removed")
+    debug_assert(drive_code(drive_op_zip_with_prot(data, prot, v, root, p("sub"), true, base + "/tmp", 1700000000000L)) == "ok", "zip")
+    debug_assert(drive_code(drive_op_stage_with_prot(data, prot, v, root, p("a.txt"), false, true, into)) == "ok", "stage")
+    debug_assert(drive_code(drive_op_stage_with_prot(data, prot, v, root, p("sub"), true, true, into)) == "ok", "stage a zip")
+    // What `/drive/watch` and a transfer's every step resolve through.
+    debug_assert(drive_code(resolve_drive_target_with_prot(data, prot, v, root, p("sub"), true, true)) == "ok", "watch")
+    // Links out of it into the station's own data: refused every way.
+    for link in ["cfg-link", "lock-link"] {
+      let rc = drive_code(drive_op_read_with_prot(data, prot, v, root, p(link), 0L, 10L, true))
+      debug_assert(rc == "protected", "read " + link + ": " + rc)
+      debug_assert(drive_code(drive_op_stat_with_prot(data, prot, v, root, p(link), true)) == "protected", "stat " + link)
+      debug_assert(drive_code(drive_op_upload_with_prot(data, prot, v, root, p(link), "u2", 0L, 1L, "x".to_bytes(), true, true, 1700000000000L)) == "protected", "upload " + link)
+      debug_assert(drive_code(drive_op_mkdir_with_prot(data, prot, v, root, p(link), true, 1700000000000L)) == "protected", "mkdir " + link)
+    }
+    debug_assert(drive_code(drive_op_list_with_prot(data, prot, v, root, p("agent-link"), true)) == "protected", "list through a link")
+    debug_assert(drive_code(drive_op_mkdir_with_prot(data, prot, v, root, p("agent-link/new"), true, 1700000000000L)) == "protected", "mkdir through a link")
+    debug_assert(drive_code(drive_op_rename_with_prot(data, prot, v, root, p("a.txt"), p("agent-link/a.txt"), true)) == "protected", "rename into the data")
+    // A zip of a folder holding a link into the data is refused (links are never zipped).
+    debug_assert(drive_code(drive_op_zip_with_prot(data, prot, v, root, p(""), true, base + "/tmp", 1700000000000L)) != "ok", "zip with links")
+    debug_assert(read_file_bytes(data + "/config.json").is_ok() && read_file_bytes(ws + "/a.txt").is_ok(), "nothing lost")
+  }
+  let _ = remove_path_tree_strict(base, [])
+}
+
+test "drive: around a chat's working folder the station's data stays its own, the working folder is never removed or renamed" {
+  let (base, home, data, ws) = ws_station("drv-ws-around")
+  let prot = protected_dirs_in_data(data, "")
+  prot.push(data + "/homes/p1")
+  let v = DriveViewer::local_home()
+  for rel in [".stillfail", ".stillfail/config.json", ".stillfail/sessions", ".stillfail/sessions/chat", ".stillfail/sessions/chat/c-1", ".stillfail/sessions/chat/c-1/archive.lock", ".stillfail/sessions/chat/c-1/workspace.tar.zst", ".stillfail/sessions/chat/c-1/workspace-locks.json", ".stillfail/sessions/chat/c-1/tmp", ".stillfail/homes/p1", ".stillfail/agent/skills"] {
+    debug_assert(drive_code(drive_op_stat_with_prot(data, prot, v, home, rel, true)) == "protected", "protected: " + rel)
+  }
+  debug_assert(drive_code(drive_op_list_with_prot(data, prot, v, data, "", true)) == "protected", "the data directory as a root")
+  debug_assert(drive_code(drive_op_mkdir_with_prot(data, prot, v, home, ".stillfail/sessions/chat/c-2", true, 0L)) == "protected", "no new session folder")
+  debug_assert(!listed_names(drive_op_list_with_prot(data, prot, v, home, "", true)).contains(".stillfail"), "the data directory left out")
+  let for_good = DriveRemoval::{ permanent: true, trash: None, home: TrashHome::{ home: base, data_home: base }, now: 0L }
+  debug_assert(drive_code(drive_op_remove_with_prot(data, prot, v, home, WS_REL, true, for_good)) == "protected", "the working folder is not removed")
+  debug_assert(drive_code(drive_op_rename_with_prot(data, prot, v, home, WS_REL, WS_REL + "2", true)) == "protected", "nor renamed")
+  debug_assert(drive_code(drive_op_rename_with_prot(data, prot, v, home, WS_REL + "/sub", WS_REL, true)) == "protected", "nor replaced")
+  debug_assert(drive_code(drive_op_remove_with_prot(data, prot, v, ws, "", true, for_good)) == "invalid_request", "nor as a root")
+  debug_assert(drive_code(drive_op_remove_with_prot(data, prot, v, base, "home", true, for_good)) == "protected", "nor what holds it")
+  // What is in it goes, a folder of folders for good too.
+  debug_assert(hc_mkdir_p((ws + "/deep/er").as_cstr()) == 0 && write_atomic_bytes(ws + "/deep/er/c.txt", "c".to_bytes()), "deep")
+  debug_assert(drive_code(drive_op_remove_with_prot(data, prot, v, ws, "deep", true, for_good)) == "ok", "removed for good")
+  debug_assert(read_file_bytes(ws + "/a.txt").is_ok() && read_file_bytes(data + "/config.json").is_ok(), "nothing else lost")
+  // Never pinned, never offered by the folder picker.
+  debug_assert(is_protected_or_ancestor(ws, prot) && is_protected_or_ancestor(data, prot), "PUT /drive/roots refuses both")
+  let words = host_upkeep::Words::{ lang: station_ops::lang_of(Some("en")), product: station_ops::stillfail_product() }
+  match drive_folders_with_backend(prot, home, words, v, data + "/sessions/chat/c-1", None, None) {
+    Ok(j) => match base_codec::json_get(j, "entries") { Some(Arr(items)) => debug_assert(items.length() == 0, "the picker shows no working folder"); _ => panic("entries") }
+    Err(e) => panic("folders: " + e.code)
+  }
+  let _ = remove_path_tree_strict(base, [])
+}
+
+test "drive: a chat's working folder is not reached by a read-only member, one of a joined workspace, or past the agents' home" (w : World) {
+  station_sys::set_world(w)
+  let (base, home, data, ws) = ws_station("drv-ws-who")
+  let prot = protected_dirs_in_data(data, "")
+  let ro = DriveViewer::member("", true, false, false, "r@x", "en")
+  let joined = DriveViewer::member("ws_b", false, true, false, "j@x", "en")
+  for viewer in [ro, joined] {
+    debug_assert(drive_code(drive_op_stat_with_prot(data, prot, viewer, home, WS_REL, true)) == "protected", "stat refused")
+    debug_assert(drive_code(drive_op_read_with_prot(data, prot, viewer, home, WS_REL + "/a.txt", 0L, 10L, true)) == "protected", "read refused")
+    debug_assert(!listed_names(drive_op_list_with_prot(data, prot, viewer, home, "", true)).contains(".stillfail"), "left out")
+  }
+  debug_assert(drive_code(drive_op_list_with_prot(data, prot, ro, ws, "", true)) == "not_a_root", "read-only has no root of its own")
+  debug_assert(drive_code(drive_op_list_with_prot(data, prot, joined, home, "", true)) == "ok", "joined lists home")
+  debug_assert(drive_code(drive_op_list_with_prot(data, prot, joined, ws, "", true)) == "protected", "joined cannot list chat workspace")
+  debug_assert(drive_code(drive_op_read_with_prot(data, prot, joined, ws, "a.txt", 0L, 10L, true)) == "protected", "joined cannot read chat workspace")
+  // The agents' home (STILLFAIL_AGENT_HOME) is never reached, even in a working folder.
+  debug_assert(hc_mkdir_p((ws + "/agent-home").as_cstr()) == 0 && write_atomic_bytes(ws + "/agent-home/x.txt", "x".to_bytes()), "agent home")
+  let prot_ah = protected_dirs_in_data(data, ws + "/agent-home")
+  let v = DriveViewer::local_home()
+  debug_assert(drive_code(drive_op_stat_with_prot(data, prot_ah, v, ws, "agent-home/x.txt", true)) == "protected", "agent home refused")
+  debug_assert(drive_code(drive_op_stat_with_prot(data, prot_ah, v, ws, "a.txt", true)) == "ok", "beside it reached")
+  debug_assert(!listed_names(drive_op_list_with_prot(data, prot_ah, v, ws, "", true)).contains("agent-home"), "agent home left out")
+  let for_good = DriveRemoval::{ permanent: true, trash: None, home: TrashHome::{ home: base, data_home: base }, now: 0L }
+  debug_assert(drive_code(drive_op_remove_with_prot(data, prot_ah, v, ws, "agent-home", true, for_good)) == "protected", "agent home not removed")
+  let _ = remove_path_tree_strict(base, [])
+}
+
+test "drive: a chat's working folder reached the same with the data directory named through a link" {
+  let (base, home, data, ws) = ws_station("drv-ws-link")
+  let link = base + "/data-link"
+  debug_assert(hc_symlink(data.as_cstr(), link.as_cstr()) == 0, "data link")
+  let prot = protected_dirs_in_data(link, "")
+  let v = DriveViewer::local_home()
+  debug_assert(drive_code(drive_op_stat_with_prot(link, prot, v, link + "/sessions/chat/c-1/workspace", "a.txt", true)) == "ok", "through the link")
+  debug_assert(drive_code(drive_op_stat_with_prot(link, prot, v, home, WS_REL + "/a.txt", true)) == "ok", "as it is")
+  debug_assert(drive_code(drive_op_stat_with_prot(link, prot, v, link, "config.json", true)) == "protected", "config through the link")
+  debug_assert(drive_code(drive_op_stat_with_prot(link, prot, v, home, ".stillfail/sessions/chat/c-1", true)) == "protected", "session folder")
+  let for_good = DriveRemoval::{ permanent: true, trash: None, home: TrashHome::{ home: base, data_home: base }, now: 0L }
+  debug_assert(drive_code(drive_op_remove_with_prot(link, prot, v, home, WS_REL, true, for_good)) == "protected", "not removed")
+  debug_assert(drive_code(drive_op_rename_with_prot(link, prot, v, link + "/sessions/chat/c-1", "workspace", "w2", true)) == "protected", "not renamed")
+  debug_assert(read_file_bytes(ws + "/a.txt").is_ok(), "kept")
+  let _ = remove_path_tree_strict(base, [])
+}
+
+test "drive: what the data directory holds is never removed or renamed through a link to it from outside" {
+  let (base, home, data, ws) = ws_station("drv-ws-jump")
+  let outside = base + "/outside"
+  let ext = base + "/ext"
+  debug_assert(hc_mkdir_p(outside.as_cstr()) == 0 && hc_mkdir_p(ext.as_cstr()) == 0, "mkdir")
+  debug_assert(write_atomic_bytes(ext + "/e.txt", "ext".to_bytes()) && write_atomic_bytes(outside + "/f.txt", "f".to_bytes()), "write")
+  // (each path its own binding: two C strings made in one call's arguments may share a buffer)
+  for item in [(data, outside + "/jump"), (data + "/sessions/chat/c-1", outside + "/jump-session"), (ext, data + "/some-link"), (ext, data + "/sessions/chat/c-1/lnk")] {
+    let (target, link) = item
+    let t = target.as_cstr()
+    let l = link.as_cstr()
+    debug_assert(hc_symlink(t, l) == 0, "link " + link)
+  }
+  let prot = protected_dirs_in_data(data, "")
+  let v = DriveViewer::local_home()
+  let th = TrashHome::{ home: base, data_home: base }
+  for rel in ["jump/some-link", "jump-session/lnk", "jump/sessions/chat/c-1/lnk", "jump-session/workspace"] {
+    for permanent in [true, false] {
+      let how = DriveRemoval::{ permanent: permanent, trash: if permanent { None } else { machine_trash() }, home: th, now: 0L }
+      let rc = drive_code(drive_op_remove_with_prot(data, prot, v, outside, rel, true, how))
+      debug_assert(rc == "protected", "remove " + rel + ": " + rc)
+    }
+    let rc = drive_code(drive_op_rename_with_prot(data, prot, v, outside, rel, "moved", true))
+    debug_assert(rc == "protected", "rename from " + rel + ": " + rc)
+  }
+  for rel in ["jump/new-link", "jump-session/new", "jump-session/lnk"] {
+    let rc = drive_code(drive_op_rename_with_prot(data, prot, v, outside, "f.txt", rel, true))
+    debug_assert(rc == "protected", "rename onto " + rel + ": " + rc)
+  }
+  debug_assert(stat_nofollow(data + "/some-link").is_ok() && stat_nofollow(data + "/sessions/chat/c-1/lnk").is_ok(), "the links kept")
+  debug_assert(read_file_bytes(ext + "/e.txt").is_ok() && read_file_bytes(outside + "/f.txt").is_ok() && read_file_bytes(ws + "/a.txt").is_ok(), "nothing lost")
+  // Into the working folder through such a link, what is in it goes as from anywhere else.
+  let for_good = DriveRemoval::{ permanent: true, trash: None, home: th, now: 0L }
+  debug_assert(write_atomic_bytes(ws + "/gone.txt", "g".to_bytes()), "write gone")
+  debug_assert(drive_code(drive_op_remove_with_prot(data, prot, v, outside, "jump-session/workspace/gone.txt", true, for_good)) == "ok", "removed in it")
+  debug_assert(drive_code(drive_op_rename_with_prot(data, prot, v, outside, "jump-session/workspace/sub", "jump-session/workspace/sub2", true)) == "ok", "renamed in it")
+  let _ = home
+  let _ = remove_path_tree_strict(base, [])
+}
+
+test "drive: /drive/watch follows a chat's working folder for who reaches every folder, never for others" (w : World) {
+  station_sys::set_world(w)
+  let (base, home, data, ws) = ws_station("drv-ws-watch")
+  let prot = protected_dirs_in_data(data, "")
+  debug_assert(drive_watch_dir_with_prot(data, prot, DriveViewer::local_home(), home, WS_REL + "/sub", true).unwrap_or("") == ws + "/sub", "followed from above")
+  debug_assert(drive_watch_dir_with_prot(data, prot, DriveViewer::local_home(), ws, "", true).unwrap_or("") == ws, "followed as a root")
+  let ro = DriveViewer::member("", true, false, false, "r@x", "en")
+  let joined = DriveViewer::for_workspace("ws_b", false, true)
+  for viewer in [ro, joined] {
+    debug_assert(drive_code(drive_watch_dir_with_prot(data, prot, viewer, home, WS_REL, true)) == "protected", "refused")
+  }
+  debug_assert(drive_code(drive_watch_dir_with_prot(data, prot, DriveViewer::local_home(), home, ".stillfail/sessions/chat/c-1", true)) == "protected", "the session's folder refused")
+  let _ = remove_path_tree_strict(base, [])
+}
+
+test "drive: joined workspace members reach the machine and pin their own roots, while read-only members stay within pinned roots" (w : World) {
+  station_sys::set_world(w)
+  let (base, home, data, ws) = ws_station("drv-joined-anywhere")
+  let home_root = base + "/home-root"
+  let ws_b_root = base + "/ws-b-root"
+  let ws_b_new = base + "/ws-b-new"
+  let ws_c_root = base + "/ws-c-root"
+  for d in [home_root, ws_b_root, ws_b_new, ws_c_root] {
+    debug_assert(hc_mkdir_p(d.as_cstr()) == 0, "mkdir " + d)
+  }
+  debug_assert(write_atomic_bytes(home_root + "/h.txt", "home".to_bytes()), "home file")
+  debug_assert(write_atomic_bytes(ws_b_root + "/b.txt", "b".to_bytes()), "ws b file")
+  let cfg = base_codec::json_obj([
+    ("drive", base_codec::json_obj([
+      ("roots", base_codec::json_arr([base_codec::json_str(home_root)])),
+      ("workspaces", base_codec::json_obj([
+        ("ws_b", base_codec::json_arr([base_codec::json_str(ws_b_root)])),
+        ("ws_c", base_codec::json_arr([base_codec::json_str(ws_c_root)])),
+      ])),
+    ])),
+  ])
+  debug_assert(write_atomic_bytes(data + "/config.json", base_codec::json_stringify(cfg).to_bytes()), "write config")
+  let prot = protected_dirs_in_data(data, "")
+  let joined = DriveViewer::member("ws_b", false, true, false, "lin@example.com", "en")
+  let joined_ro = DriveViewer::member("ws_b", false, false, false, "lin@example.com", "en")
+  let root_paths = fn(j : base_codec::Json) -> Array[String] {
+    let out : Array[String] = []
+    match base_codec::json_get(j, "roots") {
+      Some(base_codec::Json::Arr(xs)) => {
+        for x in xs {
+          match base_codec::json_get(x, "path") {
+            Some(base_codec::Json::Str(s)) => out.push(s)
+            _ => ()
+          }
+        }
+      }
+      _ => ()
+    }
+    out
+  }
+  let jv = drive_view_json(w, data, joined)
+  debug_assert(root_paths(jv).join(",") == ws_b_root, "joined view roots")
+  match base_codec::json_get(jv, "anywhere") {
+    Some(base_codec::Json::Bool(true)) => ()
+    _ => panic("joined view anywhere")
+  }
+  match base_codec::json_get(jv, "zip") {
+    Some(base_codec::Json::Bool(true)) => ()
+    _ => panic("joined view zip")
+  }
+  match base_codec::json_get(jv, "home") {
+    Some(base_codec::Json::Str(h)) => debug_assert(h != "", "joined view home")
+    _ => panic("joined view missing home")
+  }
+  let jov = drive_overview_json(w, data, joined)
+  debug_assert(root_paths(jov).join(",") == ws_b_root, "joined overview roots")
+  match base_codec::json_get(jov, "anywhere") {
+    Some(base_codec::Json::Bool(true)) => ()
+    _ => panic("joined overview anywhere")
+  }
+  match base_codec::json_get(jov, "home") {
+    Some(base_codec::Json::Str(h)) => debug_assert(h != "", "joined overview home")
+    _ => panic("joined overview missing home")
+  }
+  let rov = drive_view_json(w, data, joined_ro)
+  debug_assert(root_paths(rov).join(",") == ws_b_root, "joined ro view roots")
+  debug_assert(base_codec::json_get(rov, "anywhere").is_none(), "joined ro no anywhere")
+  debug_assert(base_codec::json_get(rov, "home").is_none(), "joined ro no home")
+  debug_assert(base_codec::json_get(rov, "zip").is_none(), "joined ro no zip")
+  let roov = drive_overview_json(w, data, joined_ro)
+  debug_assert(root_paths(roov).join(",") == ws_b_root, "joined ro overview roots")
+  debug_assert(base_codec::json_get(roov, "anywhere").is_none(), "joined ro overview no anywhere")
+  debug_assert(base_codec::json_get(roov, "home").is_none(), "joined ro overview no home")
+  debug_assert(drive_code(drive_op_list_with_prot(data, prot, joined, home_root, "", true)) == "ok", "joined lists home_root")
+  debug_assert(drive_code(drive_op_list_with_prot(data, prot, joined, data, "", true)) == "protected", "joined cannot list data")
+  debug_assert(drive_code(drive_op_list_with_prot(data, prot, joined, ws, "", true)) == "protected", "joined cannot list chat ws")
+  debug_assert(drive_code(drive_op_list_with_prot(data, prot, joined_ro, home_root, "", true)) == "not_a_root", "joined ro cannot list home_root")
+  debug_assert(drive_code(drive_op_list_with_prot(data, prot, joined_ro, ws_b_root, "", true)) == "ok", "joined ro lists ws_b_root")
+  let words = host_upkeep::Words::{ lang: station_ops::lang_of(Some("en")), product: station_ops::stillfail_product() }
+  debug_assert(drive_folders_with_backend(prot, home, words, joined, "", None, None).is_ok(), "joined folders ok")
+  match drive_folders_with_backend(prot, home, words, joined_ro, "", None, None) {
+    Err(e) => debug_assert(e.status == 403 && e.code == "permission", "joined ro folders 403")
+    Ok(_) => panic("joined ro folders allowed")
+  }
+  let pin_body = base_codec::json_stringify(base_codec::json_obj([("roots", base_codec::json_arr([base_codec::json_str(ws_b_root), base_codec::json_str(ws_b_new)]))]))
+  debug_assert(drive_put_roots(w, data, joined, pin_body).is_ok(), "joined pins own workspace roots")
+  let after = match read_file_bytes(data + "/config.json") {
+    Ok(bs) => match base_codec::json_parse(bs.to_string()) { Ok(j) => j; Err(e) => panic("parse cfg: " + e) }
+    Err(_) => panic("read cfg")
+  }
+  let after_drv = match base_codec::json_get(after, "drive") { Some(j) => j; None => panic("drive") }
+  let arr_strs = fn(j : Option[base_codec::Json]) -> Array[String] {
+    let out : Array[String] = []
+    match j {
+      Some(base_codec::Json::Arr(xs)) => {
+        for x in xs {
+          match x { base_codec::Json::Str(s) => out.push(s); _ => () }
+        }
+      }
+      _ => ()
+    }
+    out
+  }
+  debug_assert(arr_strs(base_codec::json_get(after_drv, "roots")).join(",") == home_root, "home roots preserved")
+  let after_wss = match base_codec::json_get(after_drv, "workspaces") { Some(j) => j; None => panic("workspaces") }
+  debug_assert(arr_strs(base_codec::json_get(after_wss, "ws_b")).join(",") == ws_b_root + "," + ws_b_new, "ws_b roots updated")
+  debug_assert(arr_strs(base_codec::json_get(after_wss, "ws_c")).join(",") == ws_c_root, "ws_c roots preserved")
+  for bad in [data, ws] {
+    let bad_body = base_codec::json_stringify(base_codec::json_obj([("roots", base_codec::json_arr([base_codec::json_str(bad)]))]))
+    match drive_put_roots(w, data, joined, bad_body) {
+      Err(e) => debug_assert(e.status == 403 && e.code == "protected", "joined cannot pin " + bad)
+      Ok(_) => panic("joined pinned protected " + bad)
+    }
+  }
+  match drive_put_roots(w, data, joined_ro, pin_body) {
+    Err(e) => debug_assert(e.status == 403 && e.code == "permission", "joined ro put_roots 403")
+    Ok(_) => panic("joined ro put_roots allowed")
+  }
+  let gv = drive_grant_viewer(DriveGrant::{ workspace: "ws_b", home: false, by: "lin@example.com", anywhere: true, root: home_root, path: "", names: ["f"], allow_move: false, expires: 0L })
+  debug_assert(gv.allow_anywhere && !gv.home, "grant viewer preserves anywhere for joined")
   let _ = remove_path_tree_strict(base, [])
 }

@@ -150,24 +150,25 @@ fn test_slack_check_file_info_hydration_e2e(w : World, base : String) -> Result[
               spawn(s, fn() -> Unit {
                 let (path, head, body_b) = slack_e2e_read_http_req(w, fd)
                 let body = body_b.to_string()
-                let st = st_mu.lock()
-                let resp_body = if path == "/auth.test" {
-                  "{\"ok\":true,\"team\":\"Acme\",\"team_id\":\"T1\",\"user_id\":\"UBOT\",\"bot_id\":\"B1\"}"
-                } else if path == "/apps.connections.open" {
-                  "{\"ok\":true,\"url\":\"ws://127.0.0.1:" + st.ws_port.to_string() + "/socket\"}"
-                } else if path == "/files.info" {
-                  let fid = w7_form_param(body, "file")
-                  st.file_info_params.push(fid)
-                  st.file_info_auths.push(slack_e2e_header_val(head, "authorization"))
-                  if fid == "F9" {
-                    "{\"ok\":true,\"file\":{\"id\":\"F9\",\"name\":\"image.png\",\"size\":108054,\"mode\":\"hosted\",\"url_private_download\":\"https://files.slack.com/files-pri/T-F9/download/image.png\"}}"
+                let resp_body = st_mu.with_lock(fn(st) {
+                  let resp_body = if path == "/auth.test" {
+                    "{\"ok\":true,\"team\":\"Acme\",\"team_id\":\"T1\",\"user_id\":\"UBOT\",\"bot_id\":\"B1\"}"
+                  } else if path == "/apps.connections.open" {
+                    "{\"ok\":true,\"url\":\"ws://127.0.0.1:" + st.ws_port.to_string() + "/socket\"}"
+                  } else if path == "/files.info" {
+                    let fid = w7_form_param(body, "file")
+                    st.file_info_params.push(fid)
+                    st.file_info_auths.push(slack_e2e_header_val(head, "authorization"))
+                    if fid == "F9" {
+                      "{\"ok\":true,\"file\":{\"id\":\"F9\",\"name\":\"image.png\",\"size\":108054,\"mode\":\"hosted\",\"url_private_download\":\"https://files.slack.com/files-pri/T-F9/download/image.png\"}}"
+                    } else {
+                      "{\"ok\":false,\"error\":\"file_not_found\"}"
+                    }
                   } else {
-                    "{\"ok\":false,\"error\":\"file_not_found\"}"
+                    "{\"ok\":true}"
                   }
-                } else {
-                  "{\"ok\":true}"
-                }
-                st_mu.unlock()
+                  resp_body
+                })
                 let resp = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: " + resp_body.to_bytes().length().to_string() + "\r\nConnection: close\r\n\r\n" + resp_body
                 let _ = tcp_write(w, fd, resp)
                 tcp_close(w, fd)
@@ -268,8 +269,8 @@ fn test_slack_check_file_info_hydration_e2e(w : World, base : String) -> Result[
     let _ = host_connects::with_connects(w, dir, "", fn(h : host_connects::ConnectsHandle) -> Unit {
       let inbound : Channel[host_connects::ConnectInboundEvent] = Channel::new(16)
       let on_change : Channel[Bool] = Channel::new(16)
-      let ctl : Channel[host_connects::ConnectsCtl] = Channel::new(8)
-      host_connects::start_live_connects(w, s, dir, h, inbound, on_change, stop, ctl)
+      let ctl = host_connects::ConnectsCtlQueue::new()
+      host_connects::start_live_connects(w, s, dir, h, taken_by_actor(s, inbound, stop), on_change, stop, ctl)
       let fail_fi = fn(msg : String) -> Unit { err_opt = Some(msg); host_runtime::cancel(stop); ctl.close() }
 
       if ack_ev.recv_timeout(5000L) != Ok(Some("e1")) { fail_fi("expected e1 ACK"); return }
@@ -278,10 +279,11 @@ fn test_slack_check_file_info_hydration_e2e(w : World, base : String) -> Result[
       let ev1 = match inbound.recv_timeout(5000L) { Ok(Some(e)) => e; _ => { fail_fi("missing ev1"); return } }
       let ev2 = match inbound.recv_timeout(5000L) { Ok(Some(e)) => e; _ => { fail_fi("missing ev2"); return } }
 
-      let st = st_mu.lock()
-      let params_ok = st.file_info_params.length() == 2 && st.file_info_params[0] == "F9" && st.file_info_params[1] == "F10"
-      let auth_ok = st.file_info_auths.length() == 2 && st.file_info_auths[0] == "Bearer xoxb-fi"
-      st_mu.unlock()
+      let (params_ok, auth_ok) = st_mu.with_lock(fn(st) {
+        let params_ok = st.file_info_params.length() == 2 && st.file_info_params[0] == "F9" && st.file_info_params[1] == "F10"
+        let auth_ok = st.file_info_auths.length() == 2 && st.file_info_auths[0] == "Bearer xoxb-fi"
+        (params_ok, auth_ok)
+      })
       if !params_ok || !auth_ok { fail_fi("files.info params/auth mismatch"); return }
 
       match base_codec::json_parse(ev1.files_json) {
@@ -364,27 +366,28 @@ fn test_slack_connect_auto_zip_e2e(w : World, base : String) -> Result[Unit, Str
               spawn(s, fn() -> Unit {
                 let (path, _, body_b) = slack_e2e_read_http_req(w, fd)
                 let body = body_b.to_string()
-                let st = st_mu.lock()
-                let resp_body = if path == "/conversations.info" {
-                  let ch = w7_form_param(body, "channel")
-                  st.conv_info_channels.push(ch)
-                  let ext = if ch == "CX" { "true" } else { "false" }
-                  "{\"ok\":true,\"channel\":{\"id\":\"" + ch + "\",\"name\":\"x\",\"is_ext_shared\":" + ext + "}}"
-                } else if path == "/files.getUploadURLExternal" {
-                  st.next_id += 1
-                  let fid = "F" + st.next_id.to_string()
-                  st.get_upload_params.push((w7_form_param(body, "filename"), w7_form_param(body, "length")))
-                  "{\"ok\":true,\"upload_url\":\"" + base_url + "/upload-here\",\"file_id\":\"" + fid + "\"}"
-                } else if path == "/upload-here" {
-                  st.uploads_b64.push(base_codec::base64_encode(body_b))
-                  "{\"ok\":true}"
-                } else if path == "/files.completeUploadExternal" {
-                  st.complete_files.push(w7_form_param(body, "files"))
-                  "{\"ok\":true,\"ts\":\"9.9\",\"files\":[{\"id\":\"F1\",\"shares\":{\"public\":{\"C1\":[{\"ts\":\"9.9\"}],\"CX\":[{\"ts\":\"9.9\"}]}}}]}"
-                } else {
-                  "{\"ok\":true}"
-                }
-                st_mu.unlock()
+                let resp_body = st_mu.with_lock(fn(st) {
+                  let resp_body = if path == "/conversations.info" {
+                    let ch = w7_form_param(body, "channel")
+                    st.conv_info_channels.push(ch)
+                    let ext = if ch == "CX" { "true" } else { "false" }
+                    "{\"ok\":true,\"channel\":{\"id\":\"" + ch + "\",\"name\":\"x\",\"is_ext_shared\":" + ext + "}}"
+                  } else if path == "/files.getUploadURLExternal" {
+                    st.next_id += 1
+                    let fid = "F" + st.next_id.to_string()
+                    st.get_upload_params.push((w7_form_param(body, "filename"), w7_form_param(body, "length")))
+                    "{\"ok\":true,\"upload_url\":\"" + base_url + "/upload-here\",\"file_id\":\"" + fid + "\"}"
+                  } else if path == "/upload-here" {
+                    st.uploads_b64.push(base_codec::base64_encode(body_b))
+                    "{\"ok\":true}"
+                  } else if path == "/files.completeUploadExternal" {
+                    st.complete_files.push(w7_form_param(body, "files"))
+                    "{\"ok\":true,\"ts\":\"9.9\",\"files\":[{\"id\":\"F1\",\"shares\":{\"public\":{\"C1\":[{\"ts\":\"9.9\"}],\"CX\":[{\"ts\":\"9.9\"}]}}}]}"
+                  } else {
+                    "{\"ok\":true}"
+                  }
+                  resp_body
+                })
                 let resp = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: " + resp_body.to_bytes().length().to_string() + "\r\nConnection: close\r\n\r\n" + resp_body
                 let _ = tcp_write(w, fd, resp)
                 tcp_close(w, fd)
@@ -421,59 +424,59 @@ fn test_slack_connect_auto_zip_e2e(w : World, base : String) -> Result[Unit, Str
       Err(e) => { err_opt = Some("upload CX failed: " + e); host_runtime::cancel(stop); let _ = unsetenv("STILLFAIL_SLACK_API".as_cstr()); return }
     }
 
-    let st = st_mu.lock()
-    let ok_counts = st.get_upload_params.length() == 4 && st.uploads_b64.length() == 4 && st.complete_files.length() == 2
-    if !ok_counts {
-      err_opt = Some("zip counts mismatch: get=" + st.get_upload_params.length().to_string() + " up=" + st.uploads_b64.length().to_string() + " comp=" + st.complete_files.length().to_string())
-    } else {
-      // Verify C1 raw upload
-      let p0 = st.get_upload_params[0]
-      let p1 = st.get_upload_params[1]
-      let up0 = base_codec::base64_decode(st.uploads_b64[0]).unwrap_or(Bytes::new(0))
-      let mut eq_raw = up0.length() == apk.length()
-      if eq_raw { for i in 0..<apk.length() { if up0[i] != apk[i] { eq_raw = false; break } } }
-      if p0.0 != "app-debug.APK" || p0.1 != "70000" || p1.0 != "shot.png" || p1.1 != "7" || !eq_raw {
-        err_opt = Some("C1 raw upload mismatch")
-      } else if !st.complete_files[0].contains("\"title\":\"app-debug.APK\"") || !st.complete_files[0].contains("\"title\":\"shot.png\"") {
-        err_opt = Some("C1 completeUploadExternal mismatch: " + st.complete_files[0])
+    st_mu.with_lock(fn(st) {
+      let ok_counts = st.get_upload_params.length() == 4 && st.uploads_b64.length() == 4 && st.complete_files.length() == 2
+      if !ok_counts {
+        err_opt = Some("zip counts mismatch: get=" + st.get_upload_params.length().to_string() + " up=" + st.uploads_b64.length().to_string() + " comp=" + st.complete_files.length().to_string())
       } else {
-        // Verify CX auto-zipped APK + raw PNG
-        let p2 = st.get_upload_params[2]
-        let p3 = st.get_upload_params[3]
-        let zip = base_codec::base64_decode(st.uploads_b64[2]).unwrap_or(Bytes::new(0))
-        let png_up = base_codec::base64_decode(st.uploads_b64[3]).unwrap_or(Bytes::new(0))
-        if p2.0 != "app-debug.APK.zip" || p2.1 != zip.length().to_string() || p3.0 != "shot.png" || p3.1 != "7" || png_up.to_string() != "PNGDATA" {
-          err_opt = Some("CX params/png mismatch: p2=" + p2.0 + "/" + p2.1 + " zip_len=" + zip.length().to_string())
-        } else if !st.complete_files[1].contains("\"title\":\"app-debug.APK.zip\"") || !st.complete_files[1].contains("\"title\":\"shot.png\"") {
-          err_opt = Some("CX completeUploadExternal mismatch: " + st.complete_files[1])
+        // Verify C1 raw upload
+        let p0 = st.get_upload_params[0]
+        let p1 = st.get_upload_params[1]
+        let up0 = base_codec::base64_decode(st.uploads_b64[0]).unwrap_or(Bytes::new(0))
+        let mut eq_raw = up0.length() == apk.length()
+        if eq_raw { for i in 0..<apk.length() { if up0[i] != apk[i] { eq_raw = false; break } } }
+        if p0.0 != "app-debug.APK" || p0.1 != "70000" || p1.0 != "shot.png" || p1.1 != "7" || !eq_raw {
+          err_opt = Some("C1 raw upload mismatch")
+        } else if !st.complete_files[0].contains("\"title\":\"app-debug.APK\"") || !st.complete_files[0].contains("\"title\":\"shot.png\"") {
+          err_opt = Some("C1 completeUploadExternal mismatch: " + st.complete_files[0])
         } else {
-          // Parse PKZIP EOCD -> CD -> Local Header -> Stored bytes (matching slack.test.ts:421-435)
-          let end = zip.length() - 22
-          let eocd_sig = slack_zip_u32_le(zip, end)
-          let entries = slack_zip_u16_le(zip, end + 10)
-          let cd_sz = slack_zip_u32_le(zip, end + 12)
-          let cd = slack_zip_u32_le(zip, end + 16).to_int()
-          let cd_sig = slack_zip_u32_le(zip, cd)
-          let crc = slack_zip_u32_le(zip, cd + 16)
-          let expected_crc = slack_zip_crc32(apk)
-          let cd_nlen = slack_zip_u16_le(zip, cd + 28)
-          let cd_name = zip.slice(cd + 46, cd + 46 + cd_nlen).to_string()
-          let at = slack_zip_u32_le(zip, cd + 42).to_int()
-          let loc_sig = slack_zip_u32_le(zip, at)
-          let method = slack_zip_u16_le(zip, at + 8)
-          let loc_crc = slack_zip_u32_le(zip, at + 14)
-          let loc_csz = slack_zip_u32_le(zip, at + 18).to_int()
-          let loc_usz = slack_zip_u32_le(zip, at + 22).to_int()
-          let start = at + 30 + slack_zip_u16_le(zip, at + 26) + slack_zip_u16_le(zip, at + 28)
-          let mut eq_entry = start + apk.length() == cd
-          if eq_entry { for i in 0..<apk.length() { if zip[start + i] != apk[i] { eq_entry = false; break } } }
-          if eocd_sig != 0x06054B50U || entries != 1 || cd_sig != 0x02014B50U || crc != expected_crc || cd_name != "app-debug.APK" || loc_sig != 0x04034B50U || method != 0 || loc_crc != expected_crc || loc_csz != 70000 || loc_usz != 70000 || !eq_entry || cd_sz.to_int() != end - cd {
-            err_opt = Some("PKZIP structure/CRC/payload verification failed")
+          // Verify CX auto-zipped APK + raw PNG
+          let p2 = st.get_upload_params[2]
+          let p3 = st.get_upload_params[3]
+          let zip = base_codec::base64_decode(st.uploads_b64[2]).unwrap_or(Bytes::new(0))
+          let png_up = base_codec::base64_decode(st.uploads_b64[3]).unwrap_or(Bytes::new(0))
+          if p2.0 != "app-debug.APK.zip" || p2.1 != zip.length().to_string() || p3.0 != "shot.png" || p3.1 != "7" || png_up.to_string() != "PNGDATA" {
+            err_opt = Some("CX params/png mismatch: p2=" + p2.0 + "/" + p2.1 + " zip_len=" + zip.length().to_string())
+          } else if !st.complete_files[1].contains("\"title\":\"app-debug.APK.zip\"") || !st.complete_files[1].contains("\"title\":\"shot.png\"") {
+            err_opt = Some("CX completeUploadExternal mismatch: " + st.complete_files[1])
+          } else {
+            // Parse PKZIP EOCD -> CD -> Local Header -> Stored bytes (matching slack.test.ts:421-435)
+            let end = zip.length() - 22
+            let eocd_sig = slack_zip_u32_le(zip, end)
+            let entries = slack_zip_u16_le(zip, end + 10)
+            let cd_sz = slack_zip_u32_le(zip, end + 12)
+            let cd = slack_zip_u32_le(zip, end + 16).to_int()
+            let cd_sig = slack_zip_u32_le(zip, cd)
+            let crc = slack_zip_u32_le(zip, cd + 16)
+            let expected_crc = slack_zip_crc32(apk)
+            let cd_nlen = slack_zip_u16_le(zip, cd + 28)
+            let cd_name = zip.slice(cd + 46, cd + 46 + cd_nlen).to_string()
+            let at = slack_zip_u32_le(zip, cd + 42).to_int()
+            let loc_sig = slack_zip_u32_le(zip, at)
+            let method = slack_zip_u16_le(zip, at + 8)
+            let loc_crc = slack_zip_u32_le(zip, at + 14)
+            let loc_csz = slack_zip_u32_le(zip, at + 18).to_int()
+            let loc_usz = slack_zip_u32_le(zip, at + 22).to_int()
+            let start = at + 30 + slack_zip_u16_le(zip, at + 26) + slack_zip_u16_le(zip, at + 28)
+            let mut eq_entry = start + apk.length() == cd
+            if eq_entry { for i in 0..<apk.length() { if zip[start + i] != apk[i] { eq_entry = false; break } } }
+            if eocd_sig != 0x06054B50U || entries != 1 || cd_sig != 0x02014B50U || crc != expected_crc || cd_name != "app-debug.APK" || loc_sig != 0x04034B50U || method != 0 || loc_crc != expected_crc || loc_csz != 70000 || loc_usz != 70000 || !eq_entry || cd_sz.to_int() != end - cd {
+              err_opt = Some("PKZIP structure/CRC/payload verification failed")
+            }
           }
         }
       }
-    }
-    st_mu.unlock()
+    })
     host_runtime::cancel(stop)
     let _ = unsetenv("STILLFAIL_SLACK_API".as_cstr())
   })
@@ -501,13 +504,9 @@ fn test_slack_sf_modal_typeahead_e2e(w : World, base : String) -> Result[Unit, S
   let _ = station_sys::write_file_atomic(dir + "/config.json", cfg.to_bytes())
 
   // Register models hook matching slack.test.ts:780-785 (modelsFirst for U1 returns first 2).
-  host_connects::register_slack_models_hook(fn(_w : World, _data : String, _cid : String, user : String, first_only : Bool) -> Array[(String, Option[String])] {
-    if first_only && user == "U1" {
-      [("claude", Some("claude-opus-5-5")), ("claude", Some("claude-sonnet-5-5"))]
-    } else {
-      [("claude", Some("claude-opus-5-5")), ("claude", Some("claude-sonnet-5-5")), ("codex", None)]
-    }
-  })
+  // (answered on a thread of the test's own, as host_sessions answers on a pool's)
+  let hooks = host_connects::SlackHooksTo::{ models: host_runtime::BoundedChan::new(16), upgrades: host_runtime::BoundedChan::new(4), wake: 0L }
+  host_connects::register_slack_hooks(Some(hooks))
 
   let ws_listener = tcp_listen(w, "127.0.0.1", 0)
   if ws_listener < 0 { return Err("sf ws listen failed") }
@@ -530,6 +529,21 @@ fn test_slack_sf_modal_typeahead_e2e(w : World, base : String) -> Result[Unit, S
 
   scope(w, fn(s : Scope) -> Unit {
     spawn(s, fn() -> Unit {
+      while !host_runtime::cancelled(stop) {
+        match hooks.models.recv_timeout(50L) {
+          Ok(Some(ask)) => {
+            let _ = ask.reply.send(if ask.first_only && ask.user == "U1" {
+              [("claude", Some("claude-opus-5-5")), ("claude", Some("claude-sonnet-5-5"))]
+            } else {
+              [("claude", Some("claude-opus-5-5")), ("claude", Some("claude-sonnet-5-5")), ("codex", None)]
+            })
+          }
+          Ok(None) => break
+          Err(_) => ()
+        }
+      }
+    })
+    spawn(s, fn() -> Unit {
       let opened : Result[host_runtime::Reactor[Int], String] = host_runtime::Reactor::open(w, stop)
       let r = match opened { Ok(x) => x; Err(_) => { tcp_close(w, http_listener); return } }
       if !r.add(w, http_listener, 1, net::EV_READ) { r.close(w); tcp_close(w, http_listener); return }
@@ -544,31 +558,32 @@ fn test_slack_sf_modal_typeahead_e2e(w : World, base : String) -> Result[Unit, S
               spawn(s, fn() -> Unit {
                 let (path, _, body_b) = slack_e2e_read_http_req(w, fd)
                 let body = body_b.to_string()
-                let st = st_mu.lock()
-                let mut sig_v = -1
-                let mut sig_p = -1
-                let resp_body = if path == "/auth.test" {
-                  "{\"ok\":true,\"team\":\"Acme\",\"team_id\":\"T1\",\"user_id\":\"UBOT\",\"bot_id\":\"B1\"}"
-                } else if path == "/apps.connections.open" {
-                  "{\"ok\":true,\"url\":\"ws://127.0.0.1:" + st.ws_port.to_string() + "/socket\"}"
-                } else if path == "/views.open" {
-                  st.views_open.push((w7_form_param(body, "trigger_id"), w7_form_param(body, "view")))
-                  sig_v = st.views_open.length()
-                  "{\"ok\":true}"
-                } else if path == "/chat.postMessage" {
-                  if st.fail_post {
-                    "{\"ok\":false,\"error\":\"not_in_channel\"}"
+                let (sig_v, sig_p, resp_body, vev, pev) = st_mu.with_lock(fn(st) {
+                  let mut sig_v = -1
+                  let mut sig_p = -1
+                  let resp_body = if path == "/auth.test" {
+                    "{\"ok\":true,\"team\":\"Acme\",\"team_id\":\"T1\",\"user_id\":\"UBOT\",\"bot_id\":\"B1\"}"
+                  } else if path == "/apps.connections.open" {
+                    "{\"ok\":true,\"url\":\"ws://127.0.0.1:" + st.ws_port.to_string() + "/socket\"}"
+                  } else if path == "/views.open" {
+                    st.views_open.push((w7_form_param(body, "trigger_id"), w7_form_param(body, "view")))
+                    sig_v = st.views_open.length()
+                    "{\"ok\":true}"
+                  } else if path == "/chat.postMessage" {
+                    if st.fail_post {
+                      "{\"ok\":false,\"error\":\"not_in_channel\"}"
+                    } else {
+                      st.posts.push((w7_form_param(body, "channel"), w7_form_param(body, "thread_ts"), w7_form_param(body, "text")))
+                      sig_p = st.posts.length()
+                      "{\"ok\":true,\"ts\":\"777.000100\"}"
+                    }
                   } else {
-                    st.posts.push((w7_form_param(body, "channel"), w7_form_param(body, "thread_ts"), w7_form_param(body, "text")))
-                    sig_p = st.posts.length()
-                    "{\"ok\":true,\"ts\":\"777.000100\"}"
+                    "{\"ok\":true}"
                   }
-                } else {
-                  "{\"ok\":true}"
-                }
-                let vev = st.views_ev
-                let pev = st.post_ev
-                st_mu.unlock()
+                  let vev = st.views_ev
+                  let pev = st.post_ev
+                  (sig_v, sig_p, resp_body, vev, pev)
+                })
                 let resp = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: " + resp_body.to_bytes().length().to_string() + "\r\nConnection: close\r\n\r\n" + resp_body
                 let _ = tcp_write(w, fd, resp)
                 tcp_close(w, fd)
@@ -670,8 +685,8 @@ fn test_slack_sf_modal_typeahead_e2e(w : World, base : String) -> Result[Unit, S
     let _ = host_connects::with_connects(w, dir, "", fn(h : host_connects::ConnectsHandle) -> Unit {
       let inbound : Channel[host_connects::ConnectInboundEvent] = Channel::new(16)
       let on_change : Channel[Bool] = Channel::new(16)
-      let ctl : Channel[host_connects::ConnectsCtl] = Channel::new(8)
-      host_connects::start_live_connects(w, s, dir, h, inbound, on_change, stop, ctl)
+      let ctl = host_connects::ConnectsCtlQueue::new()
+      host_connects::start_live_connects(w, s, dir, h, taken_by_actor(s, inbound, stop), on_change, stop, ctl)
       let fail_sf = fn(msg : String) -> Unit { err_opt = Some(msg); host_runtime::cancel(stop); ctl.close() }
 
       if sock_ev.recv_timeout(5000L) != Ok(Some(true)) { fail_sf("sf ws did not connect"); return }
@@ -683,10 +698,11 @@ fn test_slack_sf_modal_typeahead_e2e(w : World, base : String) -> Result[Unit, S
       let _ = ack_ev.recv_timeout(5000L)
       let _ = ack_ev.recv_timeout(5000L)
 
-      let st1 = st_mu.lock()
-      let v_len = st1.views_open.length()
-      let (trig, view_str) = if v_len > 0 { st1.views_open[0] } else { ("", "") }
-      st_mu.unlock()
+      let (v_len, trig, view_str) = st_mu.with_lock(fn(st1) {
+        let v_len = st1.views_open.length()
+        let (trig, view_str) = if v_len > 0 { st1.views_open[0] } else { ("", "") }
+        (v_len, trig, view_str)
+      })
       if v_len != 1 || trig != "t1" || !view_str.contains("\"callback_id\":\"stillfail-new-chat\"") || !view_str.contains("external_select") || !view_str.contains("Claude Code · claude-opus-5-5") || !view_str.contains("\"initial_value\":\"fix the build\"") {
         fail_sf("views.open mismatch: trig=" + trig + " view=" + view_str)
         return
@@ -737,9 +753,7 @@ fn test_slack_sf_modal_typeahead_e2e(w : World, base : String) -> Result[Unit, S
       }
       let _ = send_q.send(make_sub("v1", "[\"claude\",\"gone\"]", "hi"))
       let a_v1 = match ack_ev.recv_timeout(5000L) { Ok(Some(x)) => x; _ => { fail_sf("missing v1 ack"); return } }
-      let st_v1 = st_mu.lock()
-      let p_v1 = st_v1.posts.length()
-      st_mu.unlock()
+      let p_v1 = st_mu.with_lock(fn(st_v1) { st_v1.posts.length() })
       if !a_v1.contains("\"response_action\":\"errors\"") || p_v1 != 0 { fail_sf("v1 expected error & 0 posts: " + a_v1); return }
 
       // 4) view_submission v2 with valid sonnet -> posts new thread, closes modal (no payload), delivers inbound event
@@ -747,10 +761,11 @@ fn test_slack_sf_modal_typeahead_e2e(w : World, base : String) -> Result[Unit, S
       if post_ev.recv_timeout(5000L) != Ok(Some(1)) { fail_sf("expected v2 chat.postMessage"); return }
       let a_v2 = match ack_ev.recv_timeout(5000L) { Ok(Some(x)) => x; _ => { fail_sf("missing v2 ack"); return } }
       let ev_v2 = match inbound.recv_timeout(5000L) { Ok(Some(e)) => e; _ => { fail_sf("missing v2 inbound"); return } }
-      let st_v2 = st_mu.lock()
-      let (pch, ptts, ptxt) = st_v2.posts[0]
-      st_v2.fail_post = true
-      st_mu.unlock()
+      let (pch, ptts, ptxt) = st_mu.with_lock(fn(st_v2) {
+        let (pch, ptts, ptxt) = st_v2.posts[0]
+        st_v2.fail_post = true
+        (pch, ptts, ptxt)
+      })
       if pch != "C1" || ptts != "" || !ptxt.contains("<@U1> 用 Claude Code · claude-sonnet-5-5 开的对话\nfix the build") {
         fail_sf("v2 post mismatch: ch=" + pch + " tts=" + ptts + " txt=" + ptxt)
         return
@@ -778,5 +793,49 @@ fn test_slack_sf_modal_typeahead_e2e(w : World, base : String) -> Result[Unit, S
     host_runtime::cancel(stop)
     let _ = unsetenv("STILLFAIL_SLACK_API".as_cstr())
   })
+  // (let go as the station's are: none left asking a thread that ended)
+  host_connects::register_slack_hooks(None)
+  hooks.models.close()
+  hooks.upgrades.close()
   match err_opt { Some(e) => Err(e); None => Ok(()) }
+}
+
+// Four connects' manifests upgraded at once from threads of one pool (a working status refused on each): each upgrade
+// runs on its asking thread, so none waits on work queued behind it in that pool. Nothing takes the hooks' asks here,
+// as a saturated pool would not: an upgrade asked of them would never come back.
+fn test_slack_upgrade_saturated_pool_e2e(w : World, base : String) -> Result[Unit, String] {
+  let dir = base + "/slack-upgrade-inline"
+  if !station_sys::mkdir_p(dir) { return Err("mkdir " + dir) }
+  // (four Slack connects, each with its owner's configuration token: each has a manifest to upgrade)
+  let connects : Array[String] = []
+  for i in 0..<4 {
+    connects.push("{\"id\":\"sl-up-" + i.to_string() + "\",\"kind\":\"slack\",\"createdBy\":{\"id\":\"U-own\"},\"slack\":{\"botToken\":\"xoxb-" + i.to_string() + "\",\"appId\":\"A" + i.to_string() + "\",\"team\":{\"id\":\"T1\"}}}")
+  }
+  let cfg = "{\"connects\":[" + connects.join(",") + "],\"slackConfigTokens\":[{\"by\":\"U-own\",\"expiresAt\":4102444800000}]}"
+  if !station_sys::write_file_atomic(dir + "/config.json", cfg.to_bytes()) { return Err("config") }
+  let hooks = host_connects::SlackHooksTo::{ models: host_runtime::BoundedChan::new(1), upgrades: host_runtime::BoundedChan::new(1), wake: 0L }
+  host_connects::register_slack_hooks(Some(hooks))
+  let ran = AtomicInt::new(0)
+  let done : Channel[Bool] = Channel::new(4)
+  scope(w, fn(s : Scope) -> Unit {
+    for i in 0..<4 {
+      spawn(s, fn() -> Unit {
+        let ok = host_connects::slack_status_upgrade_inline(w, dir, "sl-up-" + i.to_string(), fn(_w : World, _d : String, _c : String, _stop : host_runtime::CancelToken) -> Result[Bool, String] {
+          let _ = ran.fetch_add(1)
+          Ok(true)
+        })
+        let _ = done.send(ok)
+      })
+    }
+  })
+  let mut all_ok = true
+  for _ in 0..<4 {
+    match done.recv_timeout(5000L) { Ok(Some(true)) => (); _ => all_ok = false }
+  }
+  let asked = match hooks.upgrades.try_recv() { Ok(Some(_)) => true; _ => false }
+  host_connects::register_slack_hooks(None)
+  hooks.models.close()
+  hooks.upgrades.close()
+  if !all_ok || ran.load() != 4 || asked { return Err("upgrades waited on the pool: ran " + ran.load().to_string() + ", asked " + asked.to_string()) }
+  Ok(())
 }

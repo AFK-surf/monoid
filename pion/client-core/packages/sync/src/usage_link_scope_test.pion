@@ -105,6 +105,7 @@ test "usage resume covers yesterday even when today's event followed the old inc
     let now = 1796990400000L
     let rt = effect::Runtime::new_at(None, now)
     let sh = sqlite_shell::SqliteShell::new(rt)
+    seed_empty_account(sh, "usage-resume")
     let h = match store::open_account_db(sh.sh, "usage-resume") {
       sql::SqlResult::Ok(h) => h
       sql::SqlResult::Err(e) => panic(e.message)
@@ -120,15 +121,16 @@ test "usage resume covers yesterday even when today's event followed the old inc
     let (_, today) = usage_day_of(now, core.utc_offset_min)
     let (day, yesterday) = usage_day_of(now - USAGE_DAY_MS, core.utc_offset_min)
     let from_ms = today - 59L * USAGE_DAY_MS
-    let doc = fn(cost : Double) -> String {
-      let whole = present::cj_with(umc_usage_doc(day, cost, 1), "from", base_codec::json_int64(from_ms))
+    // (a part says the `from` it was asked: one that says another is not stitched)
+    let doc = fn(cost : Double, at : Int64) -> String {
+      let whole = present::cj_with(umc_usage_doc(day, cost, 1), "from", base_codec::json_int64(at))
       base_codec::json_stringify(present::cj_with(whole, "history", base_codec::json_obj([("days", base_codec::json_arr([]))])))
     }
     let _ = core.handle_wire("{\"id\":1,\"subscribe\":{\"topic\":\"usage\",\"scope\":\"" + OPS_WS + "\",\"days\":7}}")
     let _ = rt.run_ready()
     let (full, _) = fc_held(old, "GET", "/usage?")
     bp_must(full.starts_with("/usage?from=" + from_ms.to_string() + "&") && full.contains("&history=1"), "60-day baseline")
-    sa_answer(old, "GET", full, 200, [("etag", "\"baseline\"")], doc(1.0).to_bytes())
+    sa_answer(old, "GET", full, 200, [("etag", "\"baseline\"")], doc(1.0, from_ms).to_bytes())
     let _ = rt.run_ready()
     core.usage_event_told(st, base_codec::json_obj([("from", base_codec::json_int64(yesterday))]))
     let _ = rt.run_ready()
@@ -139,13 +141,10 @@ test "usage resume covers yesterday even when today's event followed the old inc
     core.register_station_transport(st, fresh.transport(), workspace=OPS_WS)
     core.station_stream_opened(st, resumed=true)
     let _ = rt.run_ready()
-    bp_must(fc_count(fresh, "GET", "/usage?") == 1 && fresh.count("GET", full) == 1, "replacement covers the whole window")
-    for i in 0..<fresh.asked.length() {
-      if fresh.asked[i].1 == full {
-        bp_must(header_said(fresh.heads[i], "if-none-match") == Some("\"baseline\""), "replacement can use a 304")
-      }
-    }
-    fresh.answer("GET", full, 200, doc(3.0))
+    // (the event's day its lost part was asked for is still pending: the replacement reads from it, never from today)
+    let (again, _) = fc_held(fresh, "GET", "/usage?")
+    bp_must(fc_count(fresh, "GET", "/usage?") == 1 && again.starts_with("/usage?from=" + yesterday.to_string() + "&"), "replacement covers yesterday: " + again)
+    fresh.answer("GET", again, 200, doc(3.0, yesterday))
     let _ = rt.run_ready()
     let saved = usage_link_body(core, st)
     let rows = match base_codec::json_parse(saved) {
@@ -154,7 +153,7 @@ test "usage resume covers yesterday even when today's event followed the old inc
     }
     bp_must(rows.length() == 1 && present::cj_string(rows[0], "day") == Some(day) && present::cj_num(rows[0], "cost") == Some(3.0), "yesterday's new cost persisted")
     if late {
-      old.answer("GET", part, 200, doc(1.0))
+      old.answer("GET", part, 200, doc(1.0, yesterday))
       let _ = rt.run_ready()
     }
     core.station_stream_opened(st, resumed=true)
@@ -188,6 +187,9 @@ test "usage before stream open keeps a saved workload waiting for the replacemen
     let _ = rt.run_ready()
     bp_must(fc_count(fresh, "GET", "/usage?") == 1 && fc_count(fresh, "GET", "/usage/workload?") == 0, "only replacement usage before its reply")
     fc_answer(fresh, "GET", "/usage?", 200, "{\"rows\":[]}")
+    let _ = rt.run_ready()
+    // (its windows go in the turn after the answer's: a follow-up it asks keeps them waiting)
+    rt.advance(1)
     let _ = rt.run_ready()
     bp_must(fc_count(fresh, "GET", "/usage/workload?") == 1, "replacement releases the curve once")
     sim.dispose()

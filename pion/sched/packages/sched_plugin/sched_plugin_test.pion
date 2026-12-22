@@ -501,7 +501,7 @@ test "the request a plugin reads carries its count, the request and each target 
   )
   let text = plugin_request(b, vn_plugin())
   plugin_must(text.starts_with("{\"count\":3,"), "the count first: " + text)
-  plugin_must(text.ends_with(",\"hostApi\":\"v2.0\",\"capabilities\":[]}"), "the handshake last: " + text)
+  plugin_must(text.ends_with(",\"hostApi\":\"v2.1\",\"capabilities\":[]}"), "the handshake last: " + text)
   let j = match proto::parse_json(text) {
     Ok(j) => j
     Err(e) => panic(e)
@@ -718,7 +718,7 @@ test "a schedule plugin reads the schedule API this host speaks and no capabilit
   }
   want.sort()
   plugin_must(keys == want, "the table's keys, none more: " + line)
-  plugin_must(proto::jstr(req, "hostApi") == Some("v2.0"), "hostApi v2.0: " + line)
+  plugin_must(proto::jstr(req, "hostApi") == Some("v2.1"), "hostApi v2.1: " + line)
   match proto::jget(req, "capabilities") {
     Some(proto::Json::Arr(xs)) => plugin_must(xs.length() == 0, "no capability: " + line)
     _ => panic("capabilities is a list: " + line)
@@ -769,5 +769,35 @@ test "each plugin's outcome is said apart from the faults told: called or not, i
   rt.begin()
   for x in rt.outcomes() {
     plugin_must(!x.1 && x.2 == "", "a new decision: none called yet")
+  }
+}
+
+test "matched rule limits both hooks on each decision" {
+  let rt = runtime([test_plugin("deny_all"), test_plugin("flat_bonus")])
+  let text = "{\"policy\":{\"version\":1,\"rules\":[{\"id\":\"none\",\"match\":{\"connectId\":\"none\"},\"plugins\":[]},{\"id\":\"score\",\"match\":{\"connectId\":\"score\"},\"plugins\":[\"test.sched.flat-bonus\"]},{\"id\":\"all\"}]},\"request\":{\"kind\":\"chat_placement\",\"connectId\":\"channel\"},\"world\":{\"targets\":[{\"id\":\"s\"}],\"accounts\":[{\"id\":\"a\",\"hostStationId\":\"s\"}]}}"
+  for pair in [("score", "admit_now"), ("none", "admit_now"), ("all", "reject"), ("none", "admit_now")] {
+    let out = decide_json_with_plugins(parse(text.replace("channel", pair.0)), rt)
+    plugin_must(sched_core::jstr(sched_core::jfield(out, "decision"), "action", "") == pair.1, form::json_stringify(out))
+    let seen = rt.outcomes()
+    plugin_must(seen[0].1 == (pair.0 == "all") && seen[1].1 == (pair.0 == "score"), pair.0)
+  }
+}
+
+test "a scheduler receives the handshake and only accepts well formed decisions" {
+  let a = sched_core::DecideAsk::{ plugin_id: "test.sched.decide-invalid", workload: "chat_placement", event: "opening", now_ms: 42.0, request: parse("{}"), session: parse("{\"id\":\"s\"}"), targets: [], accounts: [], account_allowed: fn(_, _) { false } }
+  let p = test_plugin("decide_invalid")
+  let text = decide_text(a, p).unwrap_or("")
+  plugin_must(text.contains("\"hostApi\":\"v2.1\"") && text.contains("\"capabilities\":[]") && text.contains("\"session\":{\"id\":\"s\"}"), text)
+  let rt = runtime([p, test_plugin("decide_trap")])
+  rt.begin()
+  let _ = rt.decide(a)
+  let seen = rt.outcomes()
+  plugin_must(seen[0].1 && seen[0].2.starts_with("bad_answer:") && !seen[1].1, "only the named scheduler ran")
+  let limit = "0123456789abcdef"
+  let block = limit + limit + limit + limit
+  let reason = block + block
+  plugin_must(parse_decision(a, proto::obj([("action", proto::js("reject")), ("reason", proto::js(reason))])).is_some(), "128 printable bytes")
+  for item in [("reason", proto::js(reason+"x")), ("reason", proto::js("a\nb")), ("reason", proto::Json::Bool(true)), ("extra", proto::js("x")), ("targetId", proto::js("x")), ("accountId", proto::js(""))] {
+    plugin_must(parse_decision(a, proto::obj([("action", proto::js("reject")), item])).is_none(), item.0)
   }
 }

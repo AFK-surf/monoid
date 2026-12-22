@@ -1,5 +1,6 @@
+import { CAP_ORG_ONEWAY, hasCap, requiresOneway } from "../station-caps";
 import type { Env } from "../env";
-import { denied, nowSeconds } from "../auth";
+import { clock, denied, nowSeconds } from "../auth";
 import { header } from "../compat";
 import { grantKeys, relayTokenFrame, verifyKeySignature } from "../grants";
 import { giveMembership, membershipDue } from "../membership";
@@ -7,8 +8,9 @@ import { watchMessage, watchRequest, type MeshRelayEvents } from "../mesh-relay-
 import { personalHead, type PersonalEntry } from "../personal-lock";
 import { MAX_RELAYS, parseRelays, relays, relayUrls, sameUrl, WAY_KINDS, waysOf } from "../relays";
 import type { AccountEvent, Role, StationEvent } from "../types";
+import { DirectoryOutbox, type Target } from "./outbox";
 import type { DirectoryDb, DirectoryHost } from "./db";
-import { CLOSE, EVENTS_PROTOCOLS, LIST, MANAGERS, OUTBOX_MAX_DELAY, REVOCATION_DAYS, SILENT_MS, sockets, type Attachment, type Delivery, type PersonLockAsk } from "./types";
+import { CLOSE, EVENTS_PROTOCOLS, LIST, MANAGERS, OUTBOX_MAX_DELAY, REVOCATION_DAYS, SILENT_MS, sockets, type Attachment, type Delivery, type OutboxKind, type PersonLockAsk } from "./types";
 
 // ── notifications, deliveries, sockets, and presence ────────────────────
 
@@ -28,12 +30,12 @@ function eventMentionsKey(ev: Record<string, unknown>, key: string): boolean {
  * dispatch, including legacy queued rows): any `workspace` frame mentioning it is downgraded to a plain refresh hint.
  */
 function sanitizeAccountFrame(raw: string): string {
-  if (!raw.includes("station_memberships")) return raw;
+  if (!raw.includes("station_memberships") && !raw.includes("multi_workspace_warnings")) return raw;
   try {
     const parsed = JSON.parse(raw);
     if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return raw;
     const ev = parsed as Record<string, unknown>;
-    if (ev.type === "workspace" && typeof ev.id === "string" && eventMentionsKey(ev, "station_memberships")) {
+    if (ev.type === "workspace" && typeof ev.id === "string" && (eventMentionsKey(ev, "station_memberships") || eventMentionsKey(ev, "multi_workspace_warnings"))) {
       return JSON.stringify({ type: "workspace", id: ev.id });
     }
   } catch {
@@ -99,6 +101,7 @@ export class DirectorySockets {
   #db: DirectoryDb;
   #host: DirectoryHost;
   #meshEvents: MeshRelayEvents;
+  readonly #outbox: DirectoryOutbox;
 
   /** Each object's sending now (`kind key`): what is written for it meanwhile goes next, in the same run. */
   readonly #sending = new Map<string, Promise<void>>();
@@ -112,6 +115,7 @@ export class DirectorySockets {
 
   constructor(db: DirectoryDb, host: DirectoryHost, meshEvents: MeshRelayEvents) {
     this.#db = db;
+    this.#outbox = new DirectoryOutbox(db);
     this.#host = host;
     this.#meshEvents = meshEvents;
   }
@@ -209,7 +213,7 @@ export class DirectorySockets {
   }
 
   /** `always`: whether or not it holds a socket (what its object keeps: an account's test channel, a station let go). */
-  deliver(kind: "account" | "station", key: string, body: Delivery, how: { urgent?: boolean; always?: boolean } = {}): void {
+  deliver(kind: OutboxKind, key: string, body: Delivery, how: { urgent?: boolean; always?: boolean } = {}): void {
     if (!how.always && !this.#db.one("SELECT 1 AS x FROM live WHERE kind = ? AND key = ?", kind, key)) return;
     this.#db.run("INSERT INTO outbox (kind, key, body) VALUES (?, ?, ?)", kind, key, JSON.stringify(body));
     this.#soon ??= Promise.resolve().then(() => {
@@ -231,54 +235,78 @@ export class DirectorySockets {
 
   /** Sends what is due, to each object not being sent to already. */
   flush(): void {
-    for (const r of this.#db.rows("SELECT DISTINCT kind, key FROM outbox WHERE next_at <= ?", nowSeconds())) {
-      const kind = r.kind as "account" | "station", key = r.key as string, k = `${kind} ${key}`;
+    for (const target of this.#outbox.due(nowSeconds())) {
+      const k = `${target.kind} ${target.key}`;
       if (this.#sending.has(k)) continue;
-      this.#sending.set(k, this.#sendAll(kind, key).finally(() => {
-        this.#sending.delete(k);
-        // Written between its last read and now.
-        if (this.#db.one("SELECT 1 AS x FROM outbox WHERE kind = ? AND key = ? AND next_at <= ?", kind, key, nowSeconds())) this.flush();
-      }));
+      const sending = Promise.resolve().then(() => this.#sendAll(k, target));
+      this.#sending.set(k, sending);
+      // A background delivery may have no waiter. Keep the rejection visible to delivered() and alarm().
+      void sending.catch((error) => console.error("directory: outbox delivery failed", error));
     }
   }
 
-  async #sendAll(kind: "account" | "station", key: string): Promise<void> {
-    for (;;) {
-      // All that waits for it, what failed before with what is new, so it never hears a later change before an earlier one.
-      const group = this.#db.rows("SELECT id, body, tries FROM outbox WHERE kind = ? AND key = ? ORDER BY id", kind, key);
-      if (group.length === 0) return;
-      const bodies = group.map((r) => JSON.parse(r.body as string) as Delivery);
-      const tried = group.some((r) => (r.tries as number) > 0);
-      const beta = [...bodies].reverse().find((b) => b.beta !== undefined)?.beta;
-      const rawFrames = bodies.flatMap((b) => b.frames ?? []);
-      const body: Delivery = {
-        frames: kind === "account" ? this.#authorizeAccountFrames(key, rawFrames) : rawFrames,
-        ...(beta === undefined ? {} : { beta }),
-        // Tried again, a station is told its state too: what was told late is then followed by all of it as it is.
-        // Made as it is sent, so the station need not ask for it.
-        ...(bodies.some((b) => b.state) || (kind === "station" && tried) ? { state: true as const, frame: this.frame(key) } : {}),
-      };
-      const maxId = group.at(-1)!.id as number;
-      const gen = this.#db.one("SELECT gen FROM live WHERE kind = ? AND key = ?", kind, key)?.gen as number | undefined;
-      try {
-        const said = await this.#host.send(kind, key, body);
-        this.#db.run("DELETE FROM outbox WHERE kind = ? AND key = ? AND id <= ?", kind, key, maxId);
-        // It holds no socket: out of `live`, unless one opened since (a newer gen).
-        if (!said.live && gen !== undefined) this.#db.run("DELETE FROM live WHERE kind = ? AND key = ? AND gen <= ?", kind, key, gen);
-      } catch (error) {
-        const tries = group.reduce((max, r) => Math.max(max, r.tries as number), 0) + 1;
-        if (tries % 8 === 0) console.warn(`directory: ${kind} ${key} not told after ${tries} tries: ${(error as Error).message}`);
-        this.#db.run(
-          "UPDATE outbox SET tries = ?, next_at = ? WHERE kind = ? AND key = ? AND id <= ?",
-          tries,
-          nowSeconds() + Math.min(2 ** tries, OUTBOX_MAX_DELAY),
-          kind,
-          key,
-          maxId,
-        );
-        await this.arm();
-        return;
+  async #sendAll(k: string, target: Target): Promise<void> {
+    const { kind, key } = target;
+    let alarmError: unknown;
+    try {
+      while (target.ids.length) {
+        // Even a retry not due yet goes before anything new for the same object.
+        const ids = target.ids.slice();
+        let previous: number | undefined;
+        let gen: number | undefined;
+        let said: { live: boolean };
+        try {
+          const group = this.#outbox.read(ids);
+          previous = group.reduce((max, r) => Math.max(max, r.tries as number), 0);
+          const bodies = group.map((r) => JSON.parse(r.body as string) as Delivery);
+          const beta = [...bodies].reverse().find((b) => b.beta !== undefined)?.beta;
+          const rawFrames = bodies.flatMap((b) => b.frames ?? []);
+          const body: Delivery = this.#db.enterprise.mergeOutboxBodies?.(kind, bodies) ?? {
+            frames: kind === "account" ? this.#authorizeAccountFrames(key, rawFrames) : rawFrames,
+            ...(beta === undefined ? {} : { beta }),
+            // Tried again, a station is told its state too: what was told late is then followed by all of it as it is.
+            // Made as it is sent, so the station need not ask for it.
+            ...(bodies.some((b) => b.capsChanged) ? { capsChanged: true as const } : {}),
+            ...(bodies.some((b) => b.state) || (kind === "station" && previous > 0) ? { state: true as const, frame: this.frame(key) } : {}),
+          };
+          gen = this.#db.one("SELECT gen FROM live WHERE kind = ? AND key = ?", kind, key)?.gen as number | undefined;
+          said = await this.#host.send(kind, key, body);
+          this.#outbox.sent(target, ids);
+        } catch (error) {
+          let next = nowSeconds() + 2;
+          let recorded = false;
+          try {
+            const tries = (previous ?? this.#outbox.maxTries(ids)) + 1;
+            if (tries % 8 === 0) console.warn(`directory: ${kind} ${key} not told after ${tries} tries: ${String(error)}`);
+            next = nowSeconds() + Math.min(2 ** tries, OUTBOX_MAX_DELAY);
+            this.#outbox.retry(ids, tries, next);
+            recorded = true;
+          } catch (writeError) {
+            console.error("directory: could not record retry", writeError);
+          }
+          try {
+            await this.#earlier(next * 1000);
+          } catch (error) {
+            // Report the alarm failure after draining any ids appended while the alarm was being set.
+            alarmError = error ?? new Error("outbox alarm failed");
+          }
+          if (target.ids.length !== ids.length) continue;
+          if (!recorded) this.#outbox.restore(target);
+          break;
+        }
+        // Already deleted. A stale live hint must neither retry these ids nor strand a later batch.
+        if (!said.live && gen !== undefined) {
+          try {
+            this.#db.run("DELETE FROM live WHERE kind = ? AND key = ? AND gen <= ?", kind, key, gen);
+          } catch (error) {
+            console.error("directory: could not remove stale live row", error);
+          }
+        }
       }
+      if (alarmError !== undefined) throw alarmError;
+    } finally {
+      // No await between the last check for appends and releasing the key. A later flush starts a new run.
+      this.#sending.delete(k);
     }
   }
 
@@ -323,18 +351,57 @@ export class DirectorySockets {
     });
   }
 
+  /** Expire a short-lived ActivityKit credential even if the phone never reconnects. */
+  activityExpiry(at: number): Promise<void> {
+    return this.#earlier(at);
+  }
+
+  /** Ensures the DO alarm fires no later than `atMs` (used by Hub kick backoff retries). */
+  scheduleAlarm(atMs: number): Promise<void> {
+    return this.#earlier(atMs);
+  }
+
   /** The alarm at the next delivery due again, unless it is set sooner. */
   async arm(): Promise<void> {
-    const next = this.#db.one("SELECT MIN(next_at) AS at FROM outbox")?.at as number | null | undefined;
-    if (next === null || next === undefined) return;
-    const at = Math.max(next * 1000, Date.now());
-    const set = await this.#db.ctx.storage.getAlarm();
-    if (set === null || at < set) await this.#db.ctx.storage.setAlarm(at); // timer: a retry after a failure, with a backoff
+    const next = this.#outbox.next();
+    const nextKick = this.#host.nextHubKickAt();
+    let dueMs: number | null = next !== null ? Math.max(next * 1000, Date.now()) : null;
+    if (nextKick !== null) {
+      const kickMs = Math.max(nextKick * 1000, Date.now());
+      dueMs = dueMs === null ? kickMs : Math.min(dueMs, kickMs);
+    }
+    if (dueMs !== null) await this.#earlier(dueMs);
+    else if (this.#requested !== Infinity) await this.#earlier(this.#requested);
+  }
+
+  // Concurrent failures and heartbeat checks share one alarm. Never let a later write delay an earlier one.
+  #requested = Infinity;
+  #arming: Promise<void> | null = null;
+
+  #earlier(at: number): Promise<void> {
+    this.#requested = Math.min(this.#requested, at);
+    return this.#arming ??= Promise.resolve().then(() => this.#setAlarm());
+  }
+
+  async #setAlarm(): Promise<void> {
+    const storage = this.#db.ctx.storage;
+    try {
+      while (this.#requested !== Infinity) {
+        const set = await storage.getAlarm();
+        const at = this.#requested;
+        if (set === null || at < set) await storage.setAlarm(at); // timer: retry or check the station's heartbeat
+        // Retain the deadline on I/O failure or if an earlier request arrived during the write.
+        if (this.#requested === at) this.#requested = Infinity;
+      }
+    } finally {
+      this.#arming = null;
+    }
   }
 
   /** Every delivery under way has got there or failed (the tests' barrier, instead of waiting a while). */
   async settled(): Promise<void> {
     while (this.#soon !== null || this.#sending.size > 0 || this.#ephemeral.size > 0) await Promise.all([this.#soon, ...this.#sending.values(), ...this.#ephemeral]);
+    await this.#host.hubKicksSettled();
   }
 
   /**
@@ -527,18 +594,21 @@ export class DirectorySockets {
       return new Response(null, { status: 101, webSocket: pair[0], headers: { "sec-websocket-protocol": header(request, "protocol") ?? EVENTS_PROTOCOLS[0] } });
     }
     const station = header(request, "station")!;
-    if (!this.#host.isStation(station)) return Response.json({ error: "station_removed" }, { status: 404 });
+    if (!this.#host.isStation(station) && !this.#db.managedStation(station)) return Response.json({ error: "station_removed" }, { status: 404 });
     // One socket per station: a reconnect replaces the one it gave up on.
     for (const old of this.presence(station)) this.drop(old, CLOSE.replaced, "replaced");
     this.#db.run("UPDATE stations SET last_seen = ?, version = COALESCE(?, version) WHERE id = ?", nowSeconds(), header(request, "version"), station);
+    this.#db.recordStationCaps(station, header(request, "caps") ?? "", this.#host);
+    const frame = this.frame(station);
+    if (frame === null) return Response.json({ error: "station_removed" }, { status: 404 });
     this.#db.ctx.acceptWebSocket(pair[1], [`station:${station}`]);
-    pair[1].serializeAttachment({ station, at: Date.now() } satisfies Attachment);
-    this.sendState(station);
+    pair[1].serializeAttachment({ station, caps: header(request, "caps") ?? "", at: Date.now() } satisfies Attachment);
+    pair[1].send(frame);
     // Its relay token (grants.ts), given again as it connects again.
     const relayToken = await relayTokenFrame(this.#db.env, station);
     if (pair[1].readyState === WebSocket.OPEN) pair[1].send(relayToken);
     await this.#member(pair[1], station, this.frame(station));
-    if ((await this.#db.ctx.storage.getAlarm()) === null) await this.#db.ctx.storage.setAlarm(Date.now() + SILENT_MS);
+    await this.#earlier(Date.now() + SILENT_MS);
     return new Response(null, { status: 101, webSocket: pair[0] });
   }
 
@@ -569,12 +639,19 @@ export class DirectorySockets {
    * says at the top is of the station's home, as it was when a station was in one workspace (all a station from before
    * several knows); `workspaces`, each other one it is in, with its own peers, revocations and lock head.
    */
-  sendState(station: string, urgent = false): void {
-    this.deliver("station", station, { state: true }, { urgent });
+  sendState(station: string, urgent = false, capsChanged = false): void {
+    this.deliver("station", station, { state: true, ...(capsChanged ? { capsChanged: true } : {}) }, { urgent });
     const open = this.presence(station);
     if (!open.length) return;
     const frame = this.frame(station);
-    if (frame !== null) for (const ws of open) ws.send(frame);
+    if (frame === null) {
+      for (const ws of open) this.drop(ws, CLOSE.removed, "station_removed");
+      return;
+    }
+    for (const ws of open) {
+      if (requiresOneway(frame) && !hasCap((ws.deserializeAttachment() as { caps?: string }).caps, CAP_ORG_ONEWAY)) this.drop(ws, CLOSE.replaced, "station capabilities changed");
+      else ws.send(frame);
+    }
     for (const ws of open) void this.#member(ws, station, frame);
   }
 
@@ -588,9 +665,13 @@ export class DirectorySockets {
 
   /** A station's state frame (#sendState); null for one in no workspace. */
   frame(station: string): string | null {
-    const found = this.#db.rows(`SELECT m.workspace, w.name AS workspace_name, w.emoji AS workspace_emoji, w.icon AS workspace_icon, m.name, w.relays, w.ways_off, w.hub_enabled, m.rig, m.enrolled_by FROM station_members m JOIN workspaces w ON w.id = m.workspace
-      WHERE m.station = ? ORDER BY (m.rig IS NOT NULL), m.enrolled_at, m.rowid`, station);
-    if (!found.length) return null;
+    const { found, capable, org } = this.#db.enterprise.stationFrameData(station, this.#db);
+    if (!found.length) {
+      // An organization still owns a suspended or unbound station. Withdraw the last binding without marking it removed.
+      if (!capable) return null;
+      return JSON.stringify({ type: "state", org, workspace: "", workspace_name: "", peers: [], workspaces: [], revocations: [],
+        origin: this.#db.env.PUBLIC_ORIGIN, ...relays(this.#db.relays(this.#host.meshRelays()), true), grant_keys: grantKeys(this.#db.env) });
+    }
     const since = nowSeconds() - REVOCATION_DAYS * 86400;
     // The rigs apart from the stations (`rigs`): a station from before them reads no such field and so takes no rig
     // for a station (which it would let ask anything of it). A rig is told the stations (they alone ask of it), not
@@ -601,20 +682,24 @@ export class DirectorySockets {
     const told = relays(this.#db.relays(this.#host.meshRelays()), true);
     const ours = told.relay_urls.map(sameUrl);
     const theirs = (raw: unknown) => parseRelays(raw).filter((u) => !ours.includes(sameUrl(u)));
-    const hub = this.#host.stationHubFor(found as Array<{ workspace: unknown; rig: unknown; hub_enabled: unknown }>);
-    const [home, ...joined] = found.map(({ relays: wsRelays, ways_off, hub_enabled: _hubEnabled, rig, enrolled_by, workspace_emoji, workspace_icon, ...row }) => ({
-      ...(row as { workspace: string; workspace_name: string; name: string }),
-      ...(typeof workspace_emoji === "string" && workspace_emoji !== "" ? { workspace_emoji } : {}),
-      ...(typeof workspace_icon === "string" && workspace_icon !== "" ? { workspace_icon } : {}),
-      ways: { relays: theirs(wsRelays), off: parseRelays(ways_off) },
-      peers: this.#db.rows("SELECT m.station AS id, m.name, s.version FROM station_members m LEFT JOIN stations s ON s.id = m.station WHERE m.workspace = ? AND m.rig IS NULL ORDER BY m.enrolled_at, m.rowid", row.workspace),
-      ...(rig === 1 ? { rig: { owner: enrolled_by as string } } : this.#db.rigsTold(row.workspace as string)),
-      revocations: this.#db.rows("SELECT kind, id, at FROM revocations WHERE workspace = ? AND at >= ?", row.workspace, since),
-      lock: this.#host.lockHead(row.workspace as string),
-      ...(this.#host.locked(row.workspace as string) ? { locked: true } : {}),
-      // (a workspace whose lock does not let this station in: named in none of its membership tokens, grants.ts)
-      ...(rig !== 1 && !this.#host.lockAllowsStation(row.workspace as string, station) ? { membership_excluded: true } : {}),
-    }));
+    const hub = this.#host.stationHubFor(found as Array<{ workspace: unknown; rig: unknown; access?: unknown; hub_enabled: unknown }>);
+    const [home, ...joined] = found.map(({ access, vault, relays: wsRelays, ways_off, hub_enabled: _hubEnabled, rig, enrolled_by, workspace_emoji, workspace_icon, ...row }) => {
+      const garden = rig !== 1 && access !== "oneway" && this.#host.lockAllowsStation(row.workspace as string, station) ? this.#host.stationGardenFor(row.workspace as string) : null;
+      return {
+        ...(row as { workspace: string; workspace_name: string; name: string }),
+        ...(typeof workspace_emoji === "string" && workspace_emoji !== "" ? { workspace_emoji } : {}),
+        ...(typeof workspace_icon === "string" && workspace_icon !== "" ? { workspace_icon } : {}),
+        ways: { relays: theirs(wsRelays), off: parseRelays(ways_off) },
+        peers: this.#db.rows(`SELECT m.station AS id, m.name, s.version FROM station_members m LEFT JOIN stations s ON s.id = m.station WHERE m.workspace = ? AND m.rig IS NULL${this.#db.enterprise.hasOrgSchema ? " AND m.access IS NOT 'oneway'" : ""} ORDER BY m.enrolled_at, m.rowid`, row.workspace),
+        ...(access === "oneway" ? { access, vault_allow: vault === 1, membership_excluded: true } : rig === 1 ? { rig: { owner: enrolled_by as string } } : this.#db.rigsTold(row.workspace as string)),
+        revocations: this.#db.rows("SELECT kind, id, at FROM revocations WHERE workspace = ? AND at >= ?", row.workspace, since),
+        lock: this.#host.lockHead(row.workspace as string),
+        ...(this.#host.locked(row.workspace as string) ? { locked: true } : {}),
+        ...(garden ? { garden } : {}),
+        // (a workspace whose lock does not let this station in: named in none of its membership tokens, grants.ts)
+        ...(rig !== 1 && !this.#host.lockAllowsStation(row.workspace as string, station) ? { membership_excluded: true } : {}),
+      };
+    });
     const { peers, revocations, lock, locked: __, ...row } = home! as typeof home & { locked?: true };
     // Every workspace's own relays after still.fail's (one endpoint, homed on any of them): a station from before them
     // keeps one more relay as it keeps the rest.
@@ -630,7 +715,7 @@ export class DirectorySockets {
         relay_urls.push(url);
       }
     }
-    return JSON.stringify({ type: "state", peers, ...row, origin: this.#db.env.PUBLIC_ORIGIN, ...told, relay_urls, stillfail_relays, grant_keys: grantKeys(this.#db.env), revocations, lock, workspaces: joined, ...(hub ? { hub } : {}) });
+    return JSON.stringify({ type: "state", ...(org ? { org } : {}), peers, ...row, origin: this.#db.env.PUBLIC_ORIGIN, ...told, relay_urls, stillfail_relays, grant_keys: grantKeys(this.#db.env), revocations, lock, workspaces: joined, ...(hub ? { hub } : {}) });
   }
 
   #offline(station: string): void {
@@ -657,7 +742,6 @@ export class DirectorySockets {
       workspace?: unknown;
       genesis?: unknown;
       root?: unknown;
-      keep?: unknown;
       sub?: unknown;
       asks?: unknown;
       hashes?: unknown;
@@ -676,15 +760,17 @@ export class DirectorySockets {
       // A station that holds a chain turned off since (it was offline then, and the lock was turned on again after):
       // the rest of that chain, its `disable` with it, so it lets that chain go by itself (it checks each entry).
       const off = typeof body.genesis === "string" ? this.#host.lockTurnedOff(workspace, body.genesis, after) : [];
-      send(JSON.stringify({ type: "lock", entries: off.length > 0 ? off : this.#host.lockAfter(workspace, after), ...(named === null ? {} : { workspace }) }));
+      // The kept chain followed a moved one: the return said with it (`movedReturn`), for a station still pinned to the
+      // moved chain to check against the owner's own log (it trusts nothing of it here).
+      const head = off.length > 0 ? null : this.#host.lockHead(workspace);
+      const movedReturn = head === null ? null : this.#host.movedReturn(workspace, head.genesis);
+      send(JSON.stringify({ type: "lock", entries: off.length > 0 ? off : this.#host.lockAfter(workspace, after), ...(movedReturn ? { movedReturn } : {}), ...(named === null ? {} : { workspace }) }));
     } else if (body.type === "lock.put") {
-      // Refused when it does not follow: the station hears the cloud's head in the state frame and asks again. `keep`:
-      // what the station keeps of the lock that the cloud's chain parted from (its head an entry that lost), kept by
-      // the fork choice (a station from before says none, and is answered as before).
+      // On conflict the station gets the current head in a state frame.
       // (a `moved` it will not take, `handover_disabled`: answered with nothing, since its head said again would only have
       // the station put the same entries once more, for ever)
-      await this.#host.appendLockInternal(workspace, body.entries, body.keep === true).catch((error) => {
-        if (!(error instanceof Error && error.message === "handover_disabled")) this.sendState(station);
+      await this.#host.appendLockInternal(workspace, body.entries).catch((error) => {
+        if (!(error instanceof Error && (error.message === "handover_disabled" || error.message === "org_managed_no_lock"))) this.sendState(station);
       });
     } else if (body.type === "person_lock.get") {
       const valid = this.authorizePersonLockAsks(station, message);
@@ -769,9 +855,18 @@ export class DirectorySockets {
   }
 
   async alarm(sweepFn: (now: number) => boolean): Promise<void> {
-    if (sweepFn(Date.now())) await this.#db.ctx.storage.setAlarm(Date.now() + SILENT_MS); // timer: a heartbeat's check, the stations' pings
-    this.flush();
-    await Promise.all(this.#sending.values());
+    try {
+      this.#db.run("DELETE FROM activity_push WHERE expires <= ?", clock.now());
+      const next = this.#db.rows("SELECT MIN(expires) AS at FROM activity_push")[0]?.at;
+      if (typeof next === "number") await this.activityExpiry(next);
+      if (sweepFn(Date.now())) await this.#earlier(Date.now() + SILENT_MS);
+      this.flush();
+      void this.#host.flushHubKicks().catch((err) => console.error("hub kick flush failed", err));
+      await Promise.all(this.#sending.values());
+    } finally {
+      // Preserve later retries and any deadline an interrupted alarm write still owes.
+      await this.arm();
+    }
   }
 
   /** Drops station sockets silent at `now`; says whether any station is still connected. */

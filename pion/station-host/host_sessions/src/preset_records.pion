@@ -125,6 +125,13 @@ fn gone_kept(gone : Array[base_codec::Json]) -> Array[base_codec::Json] {
 
 fn trimmed_text(v : base_codec::Json) -> String { match v { Str(s) => s.trim(); _ => "" } }
 
+fn preset_context(model : base_codec::Json) -> base_codec::Json {
+  match context_default_of(prop(model,"context"),least=context_min_for(field(model,"runtime").trim(),None)) {
+    Some(n) => base_codec::json_int(n)
+    None => base_codec::json_null()
+  }
+}
+
 // A model configuration as a preset is given one (`modelOf`): each field trimmed, what is empty left out; none
 // without a model.
 fn preset_model_of(v : base_codec::Json) -> Option[base_codec::Json] {
@@ -136,7 +143,7 @@ fn preset_model_of(v : base_codec::Json) -> Option[base_codec::Json] {
   match prop(v,"fast") { Bool(b) => out.push(("fast",base_codec::json_bool(b))); _ => () }
   if prop(v,"tui") is Bool(true) { out.push(("tui",base_codec::json_bool(true))) }
   match prop(v,"speed") { Str(s) if s == "standard" || s == "fast" || s == "ultrafast" => out.push(("speed",base_codec::json_str(s))); _ => () }
-  match prop(v,"context") { Num(n,_) if js_json::is_safe_integer(n) && n > 0.0 => out.push(("context",base_codec::json_num(n))); _ => () }
+  match preset_context(v) { Null => (); cap => out.push(("context",cap)) }
   let p = trimmed_text(prop(v,"profile"))
   if p != "" { out.push(("profile",base_codec::json_str(p))) }
   match prop(v,"profiles") {

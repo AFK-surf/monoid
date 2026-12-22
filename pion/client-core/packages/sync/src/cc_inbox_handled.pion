@@ -1,0 +1,573 @@
+// The system items of 待处理 handled (a device's pairing, an approval waiting, a vault key asked: `inbox_system_items`),
+// kept listed read as a chat read is (`experimental.inbox` on) until taken out (×, 清除已读, 忽略): each one gone from
+// what the overlay last listed (`apply_inbox_phase2_marks`, or as a call that answers one begins: `inbox_sys_prime`)
+// without being let go of here or running out of its time is listed handled in the same view, held in memory
+// (`handled_pending`) until it is written, in a turn of its own after the view, in this device's record of its
+// workspace (`workspace_pref` `inboxHandledSystem`: `{ sub, items: [{ key, source, title, what, target, at,
+// resolvedAt }] }`, the latest `INBOX_HANDLED_MOST` by when they were handled). Never carried to a station: a
+// station's `/inbox-state` keeps chats alone. Listed as `done` and `read` at the time it was listed at while waiting,
+// counted nowhere, never beside the same item still waiting; one taken out is held in memory for its 撤销 alone.
+
+import "base_codec"
+import "effect"
+import "present"
+import "sql"
+import "store"
+
+/// The most system items kept handled a workspace.
+let INBOX_HANDLED_MOST : Int = 50
+
+let INBOX_HANDLED_PREF : String = "inboxHandledSystem"
+
+/// What is kept of a workspace's handled system items, held as it was read (`inbox_handled_entries`).
+struct InboxHandledHeld {
+  db_id : Int
+  sub : String
+  wp_gen : Int64
+  staged : Option[String]
+  entries : Array[base_codec::Json]
+}
+
+/// Whether `key` names a system item of 待处理 (`inbox_system_items`), never a chat.
+fn inbox_handled_key(key : String) -> Bool {
+  key.starts_with("lock_pair:") || key.starts_with("lock_pending:") || key.starts_with("vault_ask:")
+}
+
+/// The same item wherever it is listed (its workspace may differ as the primary one moves): its source and target.
+fn inbox_sys_identity(item : base_codec::Json) -> String {
+  let target = match base_codec::json_get(item, "target") {
+    Some(t) => im_str(t, "id")
+    None => ""
+  }
+  im_str(item, "source") + "\u{1}" + target
+}
+
+/// What is held in memory of handled system items let go of where it is another account's database's: what is not
+/// written yet, taken out, seen, answering or running out (`handled_db`), so none of it reaches another account.
+fn ClientCore::inbox_handled_bind(self : ClientCore) -> Unit {
+  if self.inbox_memo.handled_db != self.db.id {
+    self.inbox_memo_reset_account()
+    self.inbox_memo.handled_db = self.db.id
+  }
+}
+
+/// Everything held in memory of system items handled let go of (the account let go of or another mounted).
+pub fn ClientCore::inbox_memo_reset_account(self : ClientCore) -> Unit {
+  let m = self.inbox_memo
+  m.records.clear()
+  m.handled.clear()
+  m.handled_gone.clear()
+  m.handled_pending.clear()
+  m.sys_seen.clear()
+  m.sys_until.clear()
+  m.sys_settling.clear()
+  m.sys_joined = []
+  m.sys_primary = ""
+  m.handled_db = -1
+}
+
+/// The entries kept handled in `ws` for the person: those written, then those handled not written yet (`handled_pending`),
+/// the latest `INBOX_HANDLED_MOST`.
+fn ClientCore::inbox_handled_entries(self : ClientCore, ws : String) -> Array[base_codec::Json] {
+  self.inbox_handled_bind()
+  let kept = self.inbox_handled_kept(ws)
+  let pending = match self.inbox_memo.handled_pending.get(ws) {
+    Some(p) if p.length() > 0 => p
+    _ => return kept
+  }
+  let keys : Map[String, Bool] = Map::new()
+  for e in pending {
+    keys.set(im_str(e, "key"), true)
+  }
+  let out : Array[base_codec::Json] = []
+  for e in kept {
+    if !keys.contains(im_str(e, "key")) { out.push(e) }
+  }
+  for e in pending {
+    out.push(e)
+  }
+  if out.length() <= INBOX_HANDLED_MOST {
+    return out
+  }
+  let last : Array[base_codec::Json] = []
+  for i in (out.length() - INBOX_HANDLED_MOST)..<out.length() {
+    last.push(out[i])
+  }
+  last
+}
+
+/// The entries written of `ws` for the person (none where none is kept, it is another person's or unreadable).
+fn ClientCore::inbox_handled_kept(self : ClientCore, ws : String) -> Array[base_codec::Json] {
+  let db = self.db
+  let sub = match self.progress_who(ws) {
+    Some(s) => s
+    None => return INBOX_NO_ITEMS
+  }
+  let wp_gen = db.table_generation("workspace_pref")
+  let staged = store::pref_pending_get(db, ws, INBOX_HANDLED_PREF)
+  let keep = !db.is_read_only() && store::heard_pending_get(db, ws, INBOX_HANDLED_PREF) is None
+  if keep {
+    match self.inbox_memo.handled.get(ws) {
+      Some(h) if h.db_id == db.id && h.sub == sub && (match staged {
+        Some(_) => h.staged == staged
+        None => h.staged.is_none() && h.wp_gen == wp_gen
+      }) => return h.entries
+      _ => ()
+    }
+  }
+  let entries = match store::get_workspace_pref(db, ws, INBOX_HANDLED_PREF) {
+    sql::SqlResult::Ok(raw) => inbox_handled_of(raw, sub)
+    sql::SqlResult::Err(_) => {
+      self.inbox_memo.handled.remove(ws)
+      return INBOX_NO_ITEMS
+    }
+  }
+  if keep {
+    self.inbox_memo.handled.set(ws, InboxHandledHeld::{ db_id: db.id, sub, wp_gen, staged, entries })
+  }
+  entries
+}
+
+/// The entries a kept record `raw` holds for `sub`.
+fn inbox_handled_of(raw : Option[String], sub : String) -> Array[base_codec::Json] {
+  let text = match raw {
+    Some(t) => t
+    None => return INBOX_NO_ITEMS
+  }
+  let j = match base_codec::json_parse(text) {
+    base_codec::JsonParseResult::Ok(j) => j
+    base_codec::JsonParseResult::Err(_) => return INBOX_NO_ITEMS
+  }
+  if present::cj_string(j, "sub") != Some(sub) {
+    return INBOX_NO_ITEMS
+  }
+  let out : Array[base_codec::Json] = []
+  for e in present::cj_arr(j, "items") {
+    let key = im_str(e, "key")
+    if key.length() > 0 && key.length() <= INBOX_KEY_MOST && inbox_handled_key(key) {
+      out.push(e)
+    }
+  }
+  out
+}
+
+/// The handled system items of `ws` as 待处理 lists them (`done`, `read`, the newest first), but those waiting again
+/// (`sys`) and those let go of (`state`'s dismissed).
+fn ClientCore::inbox_handled_items(self : ClientCore, ws : String, sys : Array[base_codec::Json], state : InboxState) -> Array[base_codec::Json] {
+  let entries = self.inbox_handled_entries(ws)
+  if entries.length() == 0 {
+    return INBOX_NO_ITEMS
+  }
+  let live : Map[String, Bool] = Map::new()
+  for s in sys {
+    live.set(im_str(s, "dismissKey"), true)
+    live.set(inbox_sys_identity(s), true)
+  }
+  let out : Array[base_codec::Json] = []
+  let mut i = entries.length() - 1
+  while i >= 0 {
+    let e = entries[i]
+    i -= 1
+    let key = im_str(e, "key")
+    if live.contains(key) || live.contains(inbox_sys_identity(e)) || inbox_is_dismissed(state, key, "") {
+      continue
+    }
+    // (where it was listed while it waited: it keeps its place)
+    let at = match base_codec::json_get(e, "at") {
+      Some(base_codec::Json::Num(v, _)) if v > 0.0 => v.to_int64()
+      _ => inbox_handled_resolved(e)
+    }
+    let fields : Array[(String, base_codec::Json)] = [
+      ("kind", base_codec::json_str("done")),
+      ("source", base_codec::json_str(im_str(e, "source"))),
+      ("workspace", base_codec::json_str(ws)),
+      ("station", base_codec::json_str("")),
+      ("stationName", base_codec::json_str("")),
+      ("title", base_codec::json_str(im_str(e, "title"))),
+      ("what", base_codec::json_str(im_str(e, "what"))),
+      ("dismissKey", base_codec::json_str(key)),
+    ]
+    match base_codec::json_get(e, "target") {
+      Some(base_codec::Json::Obj(t)) => fields.push(("target", base_codec::json_obj(t)))
+      _ => ()
+    }
+    fields.push(("at", base_codec::json_int64(at)))
+    fields.push(("read", base_codec::json_bool(true)))
+    out.push(base_codec::json_obj(fields))
+  }
+  out
+}
+
+/// When entry `e` was handled.
+fn inbox_handled_resolved(e : base_codec::Json) -> Int64 {
+  match base_codec::json_get(e, "resolvedAt") {
+    Some(base_codec::Json::Num(v, _)) => v.to_int64()
+    _ => 0L
+  }
+}
+
+/// System item `it` as kept handled at `now`: when it was listed at kept (`now` where it says none).
+fn inbox_handled_entry_of(it : base_codec::Json, now : Int64) -> base_codec::Json {
+  let fields : Array[(String, base_codec::Json)] = [
+    ("key", base_codec::json_str(im_str(it, "dismissKey"))),
+    ("source", base_codec::json_str(im_str(it, "source"))),
+    ("title", base_codec::json_str(im_str(it, "title"))),
+    ("what", base_codec::json_str(im_str(it, "what"))),
+  ]
+  match base_codec::json_get(it, "target") {
+    Some(t) => fields.push(("target", t))
+    None => ()
+  }
+  let at = match base_codec::json_get(it, "at") {
+    Some(base_codec::Json::Num(v, _)) if v > 0.0 => v.to_int64()
+    _ => now
+  }
+  fields.push(("at", base_codec::json_int64(at)))
+  fields.push(("resolvedAt", base_codec::json_int64(now)))
+  base_codec::json_obj(fields)
+}
+
+/// What the overlay lists of system items now (`lists`: each workspace's), against what it listed last: each gone
+/// (from every workspace), not let go of here and not past its time kept handled at once (`handled_pending`, so this
+/// view lists it), written in a turn of its own after this view.
+fn ClientCore::inbox_sys_note(self : ClientCore, lists : Array[(String, Array[base_codec::Json], InboxState)]) -> Unit {
+  self.inbox_handled_bind()
+  let db_id = self.db.id
+  let now = self.choose_now()
+  let now_ids : Map[String, Bool] = Map::new()
+  for l in lists {
+    for s in l.1 {
+      now_ids.set(inbox_sys_identity(s), true)
+    }
+  }
+  let gone : Array[(String, Array[base_codec::Json])] = []
+  for l in lists {
+    let (ws, sys, state) = l
+    let was = self.inbox_memo.sys_seen.get(ws)
+    self.inbox_memo.sys_seen.set(ws, (db_id, sys))
+    match was {
+      Some((d, w)) if d == db_id && !physical_equal(w, sys) => {
+        let left : Array[base_codec::Json] = []
+        for it in w {
+          let dk = im_str(it, "dismissKey")
+          if dk.length() == 0 || now_ids.contains(inbox_sys_identity(it)) || inbox_is_dismissed(state, dk, "") {
+            continue
+          }
+          // (one that ran out of its time was handled by no one)
+          match self.inbox_memo.sys_until.get(dk) {
+            Some(until) if until > 0L && now >= until => continue
+            _ => ()
+          }
+          left.push(it)
+        }
+        if left.length() > 0 {
+          gone.push((ws, left))
+        }
+      }
+      _ => ()
+    }
+  }
+  // (a person signed out, or whose session ended, has nothing handled: their prompts are gone for that alone)
+  if gone.length() == 0 || self.membership.is_unauthenticated() || self.membership.is_session_invalidated() {
+    return
+  }
+  for g in gone {
+    self.inbox_sys_record_handled(g.0, g.1)
+  }
+}
+
+/// System items `items` of `ws` handled now: listed so at once (`handled_pending`, at the time each waited at) and
+/// written in a turn of its own after (`inbox_handled_flush`).
+fn ClientCore::inbox_sys_record_handled(self : ClientCore, ws : String, items : Array[base_codec::Json]) -> Unit {
+  if items.length() == 0 {
+    return
+  }
+  self.inbox_handled_bind()
+  let db_id = self.db.id
+  let now = self.choose_now()
+  let keys : Map[String, Bool] = Map::new()
+  for it in items {
+    keys.set(im_str(it, "dismissKey"), true)
+  }
+  let next : Array[base_codec::Json] = []
+  match self.inbox_memo.handled_pending.get(ws) {
+    Some(p) => {
+      for e in p {
+        if !keys.contains(im_str(e, "key")) { next.push(e) }
+      }
+    }
+    None => ()
+  }
+  for it in items {
+    next.push(inbox_handled_entry_of(it, now))
+  }
+  self.inbox_memo.handled_pending.set(ws, next)
+  // (never written while a view is made)
+  let _ = self.rt.fork_quiet_named("inbox handled system", fn(k : (effect::Exit[Unit]) -> Unit) -> Unit {
+    if self.db.id == db_id && !self.db.is_closed() {
+      self.inbox_handled_flush()
+    }
+    k(effect::Exit::Succeeded(()))
+  })
+}
+
+/// The system items listed now, each with its workspace, as the overlay last chose them (or every workspace known).
+fn ClientCore::inbox_sys_live(self : ClientCore) -> Array[(String, base_codec::Json)] {
+  let wss = if self.inbox_memo.sys_joined.length() > 0 { self.inbox_memo.sys_joined } else { self.membership.known_workspaces() }
+  let primary = if self.inbox_memo.sys_primary.length() > 0 { self.inbox_memo.sys_primary } else { self.workspace }
+  let joined : Map[String, Bool] = Map::new()
+  for ws in wss {
+    joined.set(ws, true)
+  }
+  let now = self.choose_now()
+  let out : Array[(String, base_codec::Json)] = []
+  for ws in wss {
+    for it in self.inbox_system_items(ws, now, joined, ws == primary) {
+      out.push((ws, it))
+    }
+  }
+  out
+}
+
+/// Whether system item `it` is what call `name` (`params`) answers: an approval waiting by its id, a pairing by its
+/// device (denied, closed, or approved on this device: `pair_serve_approve`), a key asked by its vault and device.
+fn inbox_sys_answers(name : String, params : base_codec::Json, it : base_codec::Json) -> Bool {
+  let source = im_str(it, "source")
+  let target = match base_codec::json_get(it, "target") {
+    Some(t) => im_str(t, "id")
+    None => ""
+  }
+  let p = fn(k : String) -> String { im_str(params, k) }
+  match name {
+    "lockPrompt.approvePending" | "lockPrompt.dismissPending" => source == "lock_pending" && p("id").length() > 0 && target == p("id")
+    "lockPrompt.deny" | "lockPrompt.hide" => source == "lock_pair" && p("device").length() > 0 && target == p("device")
+    "vault.addDevice" | "vault.hidePrompt" =>
+    source == "vault_ask" && p("device").length() > 0 && target.ends_with(":" + p("device")) &&
+    (p("vault").length() == 0 || target.starts_with(p("vault") + ":"))
+    _ => false
+  }
+}
+
+/// The system items call `name` answers held as it begins (`sys_settling`), so each is kept handled as its prompt goes
+/// (`inbox_sys_settle`) though no view of 待处理 is made meanwhile; what is listed held as seen too (`sys_seen`).
+fn ClientCore::inbox_sys_prime(self : ClientCore, name : String, params : base_codec::Json) -> Unit {
+  if !self.inbox_feature_enabled() || self.db.is_closed() {
+    return
+  }
+  self.inbox_handled_bind()
+  for l in self.inbox_sys_live() {
+    let (ws, it) = l
+    if inbox_sys_answers(name, params, it) {
+      if self.inbox_memo.sys_settling.length() >= 16 {
+        let first = self.inbox_memo.sys_settling.keys()
+        self.inbox_memo.sys_settling.remove(first[0])
+      }
+      self.inbox_memo.sys_settling.set(inbox_sys_identity(it), (ws, it))
+    }
+  }
+}
+
+/// The system items a call answered (`sys_settling`) whose prompt is gone now kept handled (`inbox_sys_record_handled`),
+/// but one that ran out of its time; those still waiting held till they go.
+fn ClientCore::inbox_sys_settle(self : ClientCore) -> Unit {
+  if self.inbox_memo.sys_settling.length() == 0 || self.db.is_closed() {
+    return
+  }
+  self.inbox_handled_bind()
+  if self.inbox_memo.sys_settling.length() == 0 {
+    return
+  }
+  let live : Map[String, Bool] = Map::new()
+  for l in self.inbox_sys_live() {
+    live.set(inbox_sys_identity(l.1), true)
+  }
+  let now = self.choose_now()
+  let done : Array[String] = []
+  let by_ws : Map[String, Array[base_codec::Json]] = Map::new()
+  for id in self.inbox_memo.sys_settling.keys() {
+    if live.contains(id) {
+      continue
+    }
+    done.push(id)
+    match self.inbox_memo.sys_settling.get(id) {
+      Some((ws, it)) => {
+        match self.inbox_memo.sys_until.get(im_str(it, "dismissKey")) {
+          Some(until) if until > 0L && now >= until => continue
+          _ => ()
+        }
+        match by_ws.get(ws) {
+          Some(xs) => xs.push(it)
+          None => by_ws.set(ws, [it])
+        }
+      }
+      None => ()
+    }
+  }
+  for id in done {
+    self.inbox_memo.sys_settling.remove(id)
+  }
+  for ws in by_ws.keys() {
+    self.inbox_sys_record_handled(ws, by_ws.get(ws).unwrap_or([]))
+  }
+}
+
+/// Nothing listed of system items is held any more (the inbox turned off, the account let go of).
+fn ClientCore::inbox_sys_forget(self : ClientCore) -> Unit {
+  if self.inbox_memo.sys_seen.length() > 0 {
+    self.inbox_memo.sys_seen.clear()
+  }
+}
+
+/// What is held handled and not written yet (`handled_pending`) written, a workspace's in one read and one write; each
+/// let go of from memory once written (one that could not be stays listed, and is tried again the next time).
+fn ClientCore::inbox_handled_flush(self : ClientCore) -> Unit {
+  self.inbox_handled_bind()
+  let wss = self.inbox_memo.handled_pending.keys()
+  for ws in wss {
+    let items = match self.inbox_memo.handled_pending.get(ws) {
+      Some(p) if p.length() > 0 => p
+      _ => {
+        self.inbox_memo.handled_pending.remove(ws)
+        continue
+      }
+    }
+    let done = self.inbox_handled_change(ws, fn(cur : Array[base_codec::Json]) -> Array[base_codec::Json] {
+      let keys : Map[String, Bool] = Map::new()
+      for e in items {
+        keys.set(im_str(e, "key"), true)
+      }
+      let next : Array[base_codec::Json] = []
+      for e in cur {
+        if !keys.contains(im_str(e, "key")) { next.push(e) }
+      }
+      for e in items {
+        next.push(e)
+      }
+      next
+    }, staged=true)
+    match done {
+      Ok(_) => {
+        // (what was held since this write began stays held)
+        match self.inbox_memo.handled_pending.get(ws) {
+          Some(p) if physical_equal(p, items) => self.inbox_memo.handled_pending.remove(ws)
+          _ => ()
+        }
+      }
+      Err(_) => ()
+    }
+  }
+}
+
+/// The handled system items of `ws` written as `f` makes them of what is kept (read again first), the latest
+/// `INBOX_HANDLED_MOST`: nothing written where nothing moved or the record cannot be read; `workspaceMarks` told.
+fn ClientCore::inbox_handled_change(self : ClientCore, ws : String, f : (Array[base_codec::Json]) -> Array[base_codec::Json], defer_marks_push : Bool = false, staged : Bool = false) -> Result[Unit, String] {
+  if self.db.is_read_only() || self.db.is_closed() {
+    return Ok(())
+  }
+  let sub = match self.progress_who(ws) {
+    Some(s) => s
+    None => return Ok(())
+  }
+  let raw = match store::get_workspace_pref(self.db, ws, INBOX_HANDLED_PREF) {
+    sql::SqlResult::Ok(r) => r
+    sql::SqlResult::Err(e) => return Err(e.to_string())
+  }
+  let cur = inbox_handled_of(raw, sub)
+  let made = f(cur)
+  let next : Array[base_codec::Json] = []
+  let from = if made.length() > INBOX_HANDLED_MOST { made.length() - INBOX_HANDLED_MOST } else { 0 }
+  for i in from..<made.length() {
+    next.push(made[i])
+  }
+  if inbox_jsons_eq(cur, next) {
+    return Ok(())
+  }
+  let rec = base_codec::json_obj([("sub", base_codec::json_str(sub)), ("items", base_codec::json_arr(next))])
+  let raw = base_codec::json_stringify(rec)
+  match if staged { self.put_workspace_pref_soon_staged(ws, INBOX_HANDLED_PREF, raw) } else { self.put_workspace_pref_soon(ws, INBOX_HANDLED_PREF, raw) } {
+    sql::SqlResult::Ok(_) => {
+      self.inbox_memo.handled.remove(ws)
+      self.device_touch("workspaceMarks")
+      if !defer_marks_push { self.push_topic_changes("workspaceMarks") }
+      Ok(())
+    }
+    sql::SqlResult::Err(e) => Err(e.to_string())
+  }
+}
+
+/// `keys` (system items' alone) taken out of what `ws` keeps handled (held not written too), each held in memory for
+/// its 撤销 once that is written.
+fn ClientCore::inbox_handled_remove(self : ClientCore, ws : String, keys : Array[String], defer_marks_push : Bool = false) -> Result[Unit, String] {
+  if keys.length() == 0 {
+    return Ok(())
+  }
+  self.inbox_handled_bind()
+  let taken : Array[base_codec::Json] = []
+  let done = self.inbox_handled_change(ws, fn(cur : Array[base_codec::Json]) -> Array[base_codec::Json] {
+    let next : Array[base_codec::Json] = []
+    for e in cur {
+      if keys.contains(im_str(e, "key")) { taken.push(e) } else { next.push(e) }
+    }
+    next
+  }, defer_marks_push=defer_marks_push)
+  match done {
+    Ok(_) => {
+      // (what was held not written yet let go of once the rest is written: kept as it was where that failed)
+      match self.inbox_memo.handled_pending.get(ws) {
+        Some(p) => {
+          let left : Array[base_codec::Json] = []
+          for e in p {
+            if keys.contains(im_str(e, "key")) { taken.push(e) } else { left.push(e) }
+          }
+          if left.length() != p.length() { self.inbox_memo.handled_pending.set(ws, left) }
+        }
+        None => ()
+      }
+      for e in taken {
+        self.inbox_memo.handled_gone.set(ws + "\u{1}" + im_str(e, "key"), e)
+      }
+      if taken.length() > 0 {
+        self.device_touch("workspaceMarks")
+        if !defer_marks_push { self.push_topic_changes("workspaceMarks") }
+      }
+      Ok(())
+    }
+    Err(e) => Err(e)
+  }
+}
+
+/// System item `key` of `ws` kept handled again as it was before it was taken out here (撤销), in its place by when it
+/// was handled; nothing where it was not. Let go of from memory once written.
+fn ClientCore::inbox_handled_restore(self : ClientCore, ws : String, key : String, defer_marks_push : Bool = false) -> Result[Unit, String] {
+  self.inbox_handled_bind()
+  let held = match self.inbox_memo.handled_gone.get(ws + "\u{1}" + key) {
+    Some(e) => e
+    None => return Ok(())
+  }
+  let done = self.inbox_handled_change(ws, fn(cur : Array[base_codec::Json]) -> Array[base_codec::Json] {
+    let next : Array[base_codec::Json] = []
+    let at = inbox_handled_resolved(held)
+    let mut put = false
+    for e in cur {
+      if im_str(e, "key") == key {
+        continue
+      }
+      if !put && inbox_handled_resolved(e) > at {
+        next.push(held)
+        put = true
+      }
+      next.push(e)
+    }
+    if !put {
+      next.push(held)
+    }
+    next
+  }, defer_marks_push=defer_marks_push)
+  match done {
+    Ok(_) => {
+      self.inbox_memo.handled_gone.remove(ws + "\u{1}" + key)
+      Ok(())
+    }
+    Err(e) => Err(e)
+  }
+}

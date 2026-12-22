@@ -1,0 +1,56 @@
+import "host_connects"
+import "host_mesh"
+import "host_runtime"
+import "host_upkeep"
+import "station_sys"
+
+fn fb197_readonly_viewer() -> host_mesh::Viewer {
+  host_mesh::Viewer::{
+    managed_by_org: false, org_mode: "",
+    sub: "sub-ro",
+    email: "viewer@example.com",
+    name: "Viewer",
+    role: "viewer",
+    workspace: "ws1",
+    device: "dev-ro",
+    home: true,
+    lock_base: None,
+    lock_proof: None,
+  }
+}
+
+test "fb197: BrowserScreenAsked refuses read-only members with 403 across all browser tab routes" (w : World) {
+  station_sys::set_world(w)
+  let dir = station_sys::tmpdir() + "/sf-fb197-rbac-" + clock_monotonic_us().to_string()
+  let _ = fs_mkdir_p(w, dir)
+  let cases = [
+    ("/screens/browser", "{\"url\":\"https://example.com\"}"),
+    ("/screens/browser", "{\"from\":\"browser:11111111111111111111111111111111\",\"url\":\"https://example.com\"}"),
+    ("/screens/browser:u_0123456789ab/close", "{}"),
+    ("/screens/browser:u_0123456789ab/sleep", "{}"),
+    ("/screens/browser:u_0123456789ab/open-url", "{\"url\":\"https://example.com\"}"),
+    ("/screens/browser:u_0123456789ab/reload", "{}"),
+    ("/screens/browser:u_0123456789ab/back", "{}"),
+    ("/screens/browser:u_0123456789ab/forward", "{}"),
+  ]
+  let ran = host_connects::with_connects(w, dir, "", fn(connects : host_connects::ConnectsHandle) -> Unit {
+    let viewer = fb197_readonly_viewer()
+    debug_assert(viewer.read_only(), "viewer role must be read_only")
+    let mut tok = 100L
+    for pair in cases {
+      tok += 1L
+      let inbox = host_mesh::PlaneInbox::new()
+      let ask = host_mesh::MemberAsk::new(viewer, "POST", pair.0, "{}", pair.1, tok, inbox)
+      BrowserScreenAsked::{ connects, ask, path: pair.0 }.run()
+      match inbox.input.try_recv() {
+        Ok(Some(Told(id, status, _, body))) => {
+          debug_assert(id == tok && status == 403, "read-only member must get 403 on " + pair.0)
+          debug_assert(body.contains("read-only"), "403 body should say read-only on " + pair.0)
+        }
+        _ => panic("expected single 403 answer on " + pair.0)
+      }
+    }
+  })
+  let _ = host_upkeep::command(w, host_runtime::CancelToken::new(), ["rm", "-rf", "--", dir], 5000)
+  debug_assert(ran.is_ok(), "with_connects should run cleanly")
+}

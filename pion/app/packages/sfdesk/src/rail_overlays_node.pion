@@ -177,7 +177,7 @@ fn rail_menu_items(src : sfbase::Source, w : sfbase::Workspace, place : String, 
   }
   let kept = rail_items(src, w.id)
   let extra = rail_in_view(src, w)
-  let away = collections::arr_filter(rail_places(src), fn(i) { !kept.contains(i) && i != "attention" && i != extra })
+  let away = collections::arr_filter(rail_places(src), fn(i) { !kept.contains(i) && i != "attention" && i != extra && rail_place_allowed(w.id, i) })
   let items : Array[(Option[sf::MenuItem], Option[sf::MenuEnd])] = []
   let item = fn(m : sf::MenuItem) { items.push((Some(m), Option::None)) }
   if away.length() > 0 {
@@ -195,7 +195,7 @@ fn rail_menu_items(src : sfbase::Source, w : sfbase::Workspace, place : String, 
           wide.editing.set(true)
         },
       }
-      items.push((Some(sf::menu_item_of(label, fn() { rail_go_told(src, w, i, fn(_, f) { f() }) }, icon=rail_icon(i))), Some(end)))
+      items.push((Some(sf::menu_item_of(label, fn() { rail_go_told(src, w, i, fn(_, f) { f() }) }, icon=rail_icon(src, i))), Some(end)))
     }
     items.push((Option::None, Option::None))
   }
@@ -264,7 +264,7 @@ fn rail_adder_node(v : view::View, src : sfbase::Source) -> Unit {
                 Some(w) => rail_keep(src, w.id, collections::arr_concat(rail_items(src, w.id), [place]))
                 Option::None => ()
               }
-            }, icon=fn() { rail_icon(place) }, end="plus", loc="src/sfdesk/rail_overlays_node.pion@stillfail")
+            }, icon=fn() { rail_icon(src, place) }, end="plus", loc="src/sfdesk/rail_overlays_node.pion@stillfail")
           }, loc="src/sfdesk/rail_overlays_node.pion@stillfail")
         }, loc="src/sfdesk/rail_overlays_node.pion@stillfail")
       }, loc="src/sfdesk/rail_overlays_node.pion@stillfail")
@@ -291,7 +291,8 @@ fn rail_adder_kinds(src : sfbase::Source, w : sfbase::Workspace) -> Array[(Strin
         None => collections::arr_insert(places, 0, "board")
       }
     }
-    let hidden = collections::arr_filter(places, fn(i) { !kept.contains(i) })
+    // (待处理 is every workspace's while 收件箱 is on, its bell over the places: never one to add)
+    let hidden = collections::arr_filter(places, fn(i) { !kept.contains(i) && !(i == "attention" && sfbase::inbox_on(src)) && rail_place_allowed(w.id, i) })
     if !hidden.is_empty() {
       out.push((settings::text(Some(g), "label"), hidden))
     }
@@ -316,7 +317,7 @@ fn rail_workspace_of(place : String) -> Option[String] {
 /// Workspace `ws` kept on the rail on this device or taken off it (sfbase's pin_workspace_told), as it is now.
 fn rail_pin_item(src : sfbase::Source, ws : String) -> sf::MenuItem {
   let on = signals::untracked(fn() { sfbase::workspace_pinned(src, ws) })
-  sf::menu_item_of(sf::t(if on { "web-main.rail.unpinWorkspace" } else { "web-main.rail.pinWorkspace" }), fn() { sfbase::pin_workspace_told(src, ws, !on, fn(_) { }) }, icon="pin")
+  sf::menu_item_of(sf::t(if on { "web-main.rail.unpinWorkspace" } else { "web-main.rail.pinWorkspace" }), fn() { sfbase::pin_workspace_told(src, ws, !on, fn(_) { }) }, icon=if on { "pin-off" } else { "pin" })
 }
 
 ///|

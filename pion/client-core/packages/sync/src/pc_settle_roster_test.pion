@@ -1,0 +1,318 @@
+// A roster made again (`cc_pc_settle.pion` `pc_settle`, `whole_again`) on real SQLite (`sqlite_shell`), twenty
+// stations of ten profiles each (three of them copies of shares whose lists of whom they allow are kept whole): a
+// station come, gone or joined otherwise, or the roster's making moved, lets go of what is kept of the roster alone
+// (`store::pc_forget_ws_roster`), so what each station keeps of its own overview and says as before is neither let go
+// of nor written again; a station of the roster no more lets go of all it keeps (its rows of whom a share allows that
+// no profile names too); and what is kept after is, row for row, what letting go of everything and making it whole
+// keeps of the same overviews.
+
+import "base_codec"
+import "effect"
+import "present"
+import "protocol"
+import "sql"
+import "sqlite_shell"
+import "store"
+
+let PSR_STATIONS : Int = 20
+
+fn psr_station_row(i : Int, joined : Bool) -> base_codec::Json {
+  base_codec::json_obj([
+    ("id", base_codec::json_str("st" + i.to_string())), ("name", base_codec::json_str("Station " + i.to_string())),
+    ("online", base_codec::json_bool(true)), ("joined", base_codec::json_bool(joined)),
+  ])
+}
+
+/// The workspace's record listing stations `ids`, those of `unjoined` not joined.
+fn psr_put_roster(core : ClientCore, ids : Array[Int], unjoined : Array[Int], rev : Int) -> Unit {
+  let rows : Array[base_codec::Json] = []
+  for i in ids {
+    rows.push(psr_station_row(i, !unjoined.contains(i)))
+  }
+  let ws = base_codec::json_obj([
+    ("id", base_codec::json_str(OPS_WS)), ("name", base_codec::json_str("W")), ("rev", base_codec::json_int(rev)), ("role", base_codec::json_str("owner")),
+    ("members", base_codec::json_arr([])), ("stations", base_codec::json_arr(rows)),
+  ])
+  match store::upsert_workspace(core.db, OPS_WS, base_codec::json_stringify(ws), confirmed=Some(1000L + rev.to_int64())) {
+    sql::SqlResult::Err(e) => panic("pc settle roster: workspace: " + e.message)
+    _ => ()
+  }
+}
+
+/// A copy of share `k` (hosted by station 1), allowing six stations by name.
+fn psr_shared(i : Int, k : Int) -> base_codec::Json {
+  let allow : Array[base_codec::Json] = []
+  for j in 1..<7 {
+    allow.push(base_codec::json_str("st" + j.to_string()))
+  }
+  base_codec::json_obj([
+    ("id", base_codec::json_str("lend-" + k.to_string())), ("name", base_codec::json_str("Lent " + k.to_string())), ("runtime", base_codec::json_str("claude")),
+    ("email", base_codec::json_str("lend" + k.to_string() + "@example.com")), ("enabled", base_codec::json_bool(true)), ("serves", base_codec::json_bool(true)),
+    ("access", base_codec::json_obj([("kind", base_codec::json_str("subscription"))])),
+    ("share", base_codec::json_obj([
+      ("id", base_codec::json_str("s" + k.to_string())), ("role", base_codec::json_str(if i == 1 { "host" } else { "user" })),
+      ("host", base_codec::json_str("st1")), ("allow", base_codec::json_arr(allow)),
+    ])),
+  ])
+}
+
+/// Station `i`'s overview: three profiles of accounts every station has, four of its own, three copies of shares, two
+/// connects and a login of its machine.
+fn psr_overview(i : Int) -> String {
+  let ps : Array[base_codec::Json] = []
+  for k in 0..<10 {
+    if k < 3 {
+      ps.push(pcs_sub("team-" + k.to_string(), "Team " + k.to_string(), "team" + k.to_string() + "@example.com", true))
+    } else if k < 7 {
+      let id = "p-" + i.to_string() + "-" + k.to_string()
+      ps.push(pcs_sub(id, "Own " + id, id + "@example.com", true))
+    } else {
+      ps.push(psr_shared(i, k))
+    }
+  }
+  let cs : Array[base_codec::Json] = []
+  for c in 0..<2 {
+    cs.push(base_codec::json_obj([("id", base_codec::json_str("c" + c.to_string())), ("kind", base_codec::json_str("slack")), ("name", base_codec::json_str("Connect " + c.to_string()))]))
+  }
+  base_codec::json_stringify(base_codec::json_obj([
+    ("profiles", base_codec::json_arr(ps)),
+    ("connects", base_codec::json_arr(cs)),
+    ("machineLogins", base_codec::json_arr([base_codec::json_obj([("runtime", base_codec::json_str("codex")), ("offered", base_codec::json_bool(true))])])),
+    ("counts", base_codec::json_obj([("running", base_codec::json_int(0))])),
+  ]))
+}
+
+/// Station `i` linked, its overview written.
+fn psr_add_station(core : ClientCore, st : FileStation, i : Int) -> Unit {
+  let a = pcs_address(i)
+  if a != DL_ST {
+    core.attach_station_transport(a, st.transport(), workspace=OPS_WS)
+  }
+  core.note_station_link(a, ConnectionState::Connected)
+  match core.db.run("INSERT INTO station (address, kind, json, confirmed) VALUES (?, 'overview', ?, 1)", params=[base_codec::json_str(a), base_codec::json_str(psr_overview(i))]) {
+    sql::SqlResult::Err(e) => panic("pc settle roster: overview: " + e.message)
+    _ => ()
+  }
+}
+
+/// A core on real SQLite over `n` stations up, each its overview written, its accounts made whole.
+fn psr_open(rt : effect::Runtime, n : Int) -> (ClientCore, sqlite_shell::SqliteShell, FileStation) {
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let st = FileStation::new()
+  let core = dk_open(rt, s, st)
+  let ids : Array[Int] = []
+  for i in 1..<(n + 1) {
+    ids.push(i)
+  }
+  psr_put_roster(core, ids, [], 1)
+  for i in ids {
+    psr_add_station(core, st, i)
+  }
+  let _ = core.evaluate_view_topic(0L, protocol::Topic::{ name: "profiles", params: [("scope", base_codec::json_str(OPS_WS))] })
+  psr_turns(rt)
+  pcs_must(pcs_int(core, "SELECT count(*) FROM pc_dirty") == 0 && pcs_int(core, "SELECT count(*) FROM pc_view_gen") == 1, "made whole as the workspace begins")
+  pcs_must(pcs_int(core, "SELECT count(*) FROM pc_profile") == n * 10, "every profile kept")
+  pcs_must(pcs_int(core, "SELECT count(*) FROM pc_share_allow") == n * 3 * 6, "whom every share allows kept")
+  let _ = core.db.flush_soon()
+  (core, s, st)
+}
+
+/// Turns enough for every station marked to be read and every account counted (one station a turn).
+fn psr_turns(rt : effect::Runtime) -> Unit {
+  for _ in 0..<(3 * (PSR_STATIONS + 4)) {
+    rt.advance(10)
+    let _ = rt.run_ready()
+  }
+}
+
+/// What letting go of all of the workspace's kept accounts (as a roster made again let go of all before) and making
+/// them whole keeps of the same overviews and links.
+fn psr_cleared_whole(core : ClientCore, rt : effect::Runtime) -> String {
+  for t in ["pc_view_gen", "pc_profile", "pc_share_allow", "pc_station_head", "pc_account_member", "pc_account", "pc_machine_login", "pc_unread", "pc_connect"] {
+    match core.db.run("DELETE FROM " + t, params=[]) {
+      sql::SqlResult::Err(e) => panic("pc settle roster: " + e.message)
+      _ => ()
+    }
+  }
+  match core.db.run("INSERT OR IGNORE INTO pc_dirty (address) SELECT address FROM station WHERE kind = 'overview'", params=[]) {
+    sql::SqlResult::Err(e) => panic("pc settle roster: " + e.message)
+    _ => ()
+  }
+  core.pc.forget_parsed_all()
+  core.pc_settle_soon(OPS_WS)
+  psr_turns(rt)
+  pcs_must(pcs_int(core, "SELECT count(*) FROM pc_dirty") == 0 && pcs_int(core, "SELECT count(*) FROM pc_view_gen") == 1, "cleared: made whole")
+  pcs_kept(core)
+}
+
+/// Statements asked from `from` to `to` that begin with `head` (exactly where `exact`, else as a prefix).
+fn psr_asked(s : sqlite_shell::SqliteShell, from : Int, to : Int, head : String, exact : Bool) -> Int {
+  let mut n = 0
+  for i in from..<to {
+    if (exact && s.ran[i] == head) || (!exact && s.ran[i].starts_with(head)) {
+      n += 1
+    }
+  }
+  n
+}
+
+fn psr_rows_of(core : ClientCore, address : String) -> Int {
+  let mut n = 0
+  for t in ["pc_station_head", "pc_profile", "pc_share_allow", "pc_connect", "pc_account_member", "pc_machine_login", "pc_unread"] {
+    n += pcs_int(core, "SELECT count(*) FROM " + t + " WHERE address = '" + address + "'")
+  }
+  n
+}
+
+/// What a roster made again wrote of the profiles, whom their shares allow, heads and connects, and what it let go of.
+struct PsrWritten {
+  profile_put : Int
+  profile_drop : Int
+  profile_drop_station : Int
+  allow_put : Int
+  allow_drop : Int
+  allow_drop_station : Int
+  ranges : Int
+  heads : Int
+  connects : Int
+}
+
+fn psr_written(s : sqlite_shell::SqliteShell, from : Int, to : Int) -> PsrWritten {
+  PsrWritten::{
+    profile_put: psr_asked(s, from, to, "INSERT INTO pc_profile", false),
+    profile_drop: psr_asked(s, from, to, "DELETE FROM pc_profile WHERE address = ? AND pid ", false),
+    profile_drop_station: psr_asked(s, from, to, "DELETE FROM pc_profile WHERE address = ?", true),
+    allow_put: psr_asked(s, from, to, "INSERT OR IGNORE INTO pc_share_allow", false),
+    allow_drop: psr_asked(s, from, to, "DELETE FROM pc_share_allow WHERE address = ? AND pid ", false),
+    allow_drop_station: psr_asked(s, from, to, "DELETE FROM pc_share_allow WHERE address = ?", true),
+    ranges: psr_asked(s, from, to, "DELETE FROM pc_profile WHERE address > ?", false) + psr_asked(s, from, to, "DELETE FROM pc_share_allow WHERE address > ?", false) +
+    psr_asked(s, from, to, "DELETE FROM pc_station_head WHERE address > ?", false) + psr_asked(s, from, to, "DELETE FROM pc_connect WHERE address > ?", false),
+    heads: psr_asked(s, from, to, "INSERT INTO pc_station_head", false),
+    connects: psr_asked(s, from, to, "INSERT INTO pc_connect", false),
+  }
+}
+
+fn psr_said(w : PsrWritten) -> String {
+  "profiles put " + w.profile_put.to_string() + " dropped " + w.profile_drop.to_string() + "+" + w.profile_drop_station.to_string() +
+  ", allows put " + w.allow_put.to_string() + " dropped " + w.allow_drop.to_string() + "+" + w.allow_drop_station.to_string() +
+  ", ranges " + w.ranges.to_string() + ", heads " + w.heads.to_string() + ", connects " + w.connects.to_string()
+}
+
+/// The roster made again after `change`, then held to what letting go of everything keeps.
+fn psr_case(what : String, change : (ClientCore, sqlite_shell::SqliteShell, FileStation) -> Unit, check : (ClientCore, PsrWritten) -> Unit) -> Unit {
+  let rt = effect::Runtime::new()
+  let (core, s, st) = psr_open(rt, PSR_STATIONS)
+  let gen = pcs_int(core, "SELECT gen FROM pc_view_gen")
+  change(core, s, st)
+  let from = s.ran.length()
+  core.pc_settle_soon(OPS_WS)
+  psr_turns(rt)
+  let to = s.ran.length()
+  pcs_must(pcs_int(core, "SELECT count(*) FROM pc_dirty") == 0, what + ": settled")
+  pcs_must(pcs_int(core, "SELECT gen FROM pc_view_gen") > gen, what + ": made whole again")
+  let w = psr_written(s, from, to)
+  pcs_must(w.ranges == 0, what + ": no station's own table let go of whole: " + psr_said(w))
+  check(core, w)
+  pcs_must(pcs_int(core, "SELECT accounts FROM pc_view_gen") == pcs_int(core, "SELECT count(*) FROM pc_account"), what + ": its view counts the accounts kept")
+  let kept = pcs_kept(core)
+  let whole = psr_cleared_whole(core, rt)
+  pcs_must(kept == whole, what + ": kept as letting go of all and making it whole keeps it\nkept:\n" + kept + "whole:\n" + whole)
+  core.stop()
+}
+
+test "pc roster: a station come writes its own profiles alone, every other station's kept as it is" {
+  psr_case("come", fn(core : ClientCore, _s : sqlite_shell::SqliteShell, st : FileStation) -> Unit {
+    let ids : Array[Int] = []
+    for i in 1..<(PSR_STATIONS + 2) {
+      ids.push(i)
+    }
+    psr_put_roster(core, ids, [], 2)
+    psr_add_station(core, st, PSR_STATIONS + 1)
+  }, fn(core : ClientCore, w : PsrWritten) -> Unit {
+    // (its ten profiles one batch; its three copies' lists of whom they allow written in one batch with 0 deletes)
+    pcs_must(w.profile_put == 1 && w.profile_drop == 0 && w.profile_drop_station == 0, "come: " + psr_said(w))
+    pcs_must(w.allow_put == 1 && w.allow_drop == 0 && w.allow_drop_station == 0, "come: " + psr_said(w))
+    pcs_must(w.heads == 1 && w.connects == 2, "come: its head and connects alone: " + psr_said(w))
+    pcs_must(pcs_int(core, "SELECT count(*) FROM pc_profile") == (PSR_STATIONS + 1) * 10, "come: its profiles kept")
+  })
+}
+
+test "pc roster: a station gone lets go of all it keeps, its rows of whom a share allows that no profile names too" {
+  let gone = pcs_address(PSR_STATIONS)
+  psr_case("gone", fn(core : ClientCore, _s : sqlite_shell::SqliteShell, _st : FileStation) -> Unit {
+    // (a row of whom a share allows that no profile kept names, of the station going and of one never listed)
+    for a in [gone, OPS_WS + "/st99"] {
+      match core.db.run("INSERT INTO pc_share_allow (address, pid, station) VALUES (?, 'ghost', 'st1')", params=[base_codec::json_str(a)]) {
+        sql::SqlResult::Err(e) => panic("pc settle roster: " + e.message)
+        _ => ()
+      }
+    }
+    let ids : Array[Int] = []
+    for i in 1..<PSR_STATIONS {
+      ids.push(i)
+    }
+    psr_put_roster(core, ids, [], 2)
+  }, fn(core : ClientCore, w : PsrWritten) -> Unit {
+    // (each of the two let go of whole in two statements, none of its profiles one at a time)
+    pcs_must(w.profile_put == 0 && w.profile_drop == 0 && w.profile_drop_station == 2, "gone: " + psr_said(w))
+    pcs_must(w.allow_put == 0 && w.allow_drop == 0 && w.allow_drop_station == 2, "gone: " + psr_said(w))
+    pcs_must(w.heads == 0 && w.connects == 0, "gone: " + psr_said(w))
+    pcs_must(psr_rows_of(core, gone) == 0, "gone: nothing kept of it")
+    pcs_must(psr_rows_of(core, OPS_WS + "/st99") == 0, "gone: nothing kept of one never listed")
+    pcs_must(pcs_int(core, "SELECT count(*) FROM pc_profile") == (PSR_STATIONS - 1) * 10, "gone: the others' profiles kept")
+  })
+}
+
+test "pc roster: a station joined otherwise, or the roster's making moved, writes no profile, list of whom it allows, head or connect" {
+  psr_case("joined otherwise", fn(core : ClientCore, _s : sqlite_shell::SqliteShell, _st : FileStation) -> Unit {
+    let ids : Array[Int] = []
+    for i in 1..<(PSR_STATIONS + 1) {
+      ids.push(i)
+    }
+    psr_put_roster(core, ids, [5], 2)
+  }, fn(_core : ClientCore, w : PsrWritten) -> Unit {
+    pcs_must(w.profile_put + w.profile_drop + w.profile_drop_station + w.allow_put + w.allow_drop + w.allow_drop_station + w.heads + w.connects == 0, "joined otherwise: " + psr_said(w))
+  })
+  psr_case("making moved", fn(core : ClientCore, _s : sqlite_shell::SqliteShell, _st : FileStation) -> Unit {
+    match core.db.run("UPDATE pc_view_gen SET roster = 'of a making before'", params=[]) {
+      sql::SqlResult::Err(e) => panic("pc settle roster: " + e.message)
+      _ => ()
+    }
+  }, fn(_core : ClientCore, w : PsrWritten) -> Unit {
+    pcs_must(w.profile_put + w.profile_drop + w.profile_drop_station + w.allow_put + w.allow_drop + w.allow_drop_station + w.heads + w.connects == 0, "making moved: " + psr_said(w))
+  })
+}
+
+test "pc roster: a station's profiles moved while its roster is made again are written as they are now" {
+  psr_case("moved meanwhile", fn(core : ClientCore, _s : sqlite_shell::SqliteShell, _st : FileStation) -> Unit {
+    let ids : Array[Int] = []
+    for i in 1..<PSR_STATIONS {
+      ids.push(i)
+    }
+    psr_put_roster(core, ids, [], 2)
+    // (station 3: a profile gone, one renamed, a copy allowing one station fewer)
+    let ps : Array[base_codec::Json] = []
+    for k in 0..<10 {
+      if k == 4 {
+        continue
+      }
+      if k == 3 {
+        ps.push(pcs_sub("p-3-3", "Renamed", "p-3-3@example.com", true))
+      } else if k < 7 {
+        let id = if k < 3 { "team-" + k.to_string() } else { "p-3-" + k.to_string() }
+        ps.push(pcs_sub(id, if k < 3 { "Team " + k.to_string() } else { "Own " + id }, (if k < 3 { "team" + k.to_string() } else { id }) + "@example.com", true))
+      } else if k == 9 {
+        ps.push(present::cj_with(psr_shared(3, k), "share", present::cj_with(present::cj_at(psr_shared(3, k), "share"), "allow", base_codec::json_arr([base_codec::json_str("st1")]))))
+      } else {
+        ps.push(psr_shared(3, k))
+      }
+    }
+    match core.db.run("UPDATE station SET json = json_set(?, '$.profiles', json(?)) WHERE address = ? AND kind = 'overview'", params=[outside_overview(core.db, pcs_address(3)), base_codec::json_str(base_codec::json_stringify(base_codec::json_arr(ps))), base_codec::json_str(pcs_address(3))]) {
+      sql::SqlResult::Err(e) => panic("pc settle roster: " + e.message)
+      _ => ()
+    }
+  }, fn(core : ClientCore, w : PsrWritten) -> Unit {
+    pcs_must(w.profile_drop == 1 && w.allow_drop_station == 1 && w.profile_drop_station == 1, "moved meanwhile: " + psr_said(w))
+    pcs_must(pcs_int(core, "SELECT count(*) FROM pc_share_allow WHERE address = '" + pcs_address(3) + "' AND pid = 'lend-9'") == 1, "moved meanwhile: whom its copy allows as it is now")
+  })
+}
