@@ -6,7 +6,6 @@ import "base_codec"
 import "i18n"
 import "protocol"
 import "sql"
-import "store"
 import "present"
 
 /// `#choice`: what station `id` of `scope` runs a new chat on, as kept (the preset picked's model where it names one),
@@ -953,15 +952,11 @@ fn ClientCore::evaluate_new_chat_topic(self : ClientCore, id : Int64, topic : pr
   }
   // (its own view not read yet, as `/v1/me` lands before `/v1/workspaces/<ws>`: told once it is; the summary
   // `/v1/me` keeps only counts its stations)
-  let view_held = match store::get_workspace(self.db, scope_ws) {
-    sql::SqlResult::Ok(Some(row)) =>
-    match base_codec::json_parse(row.json) {
-      base_codec::JsonParseResult::Ok(j) =>
-      match present::cj_get(j, "stations") {
-        Some(base_codec::Json::Arr(_)) => true
-        _ => false
-      }
-      base_codec::JsonParseResult::Err(_) => false
+  let view_held = match self.workspace_doc(scope_ws) {
+    sql::SqlResult::Ok(Some(j)) =>
+    match present::cj_get(j, "stations") {
+      Some(base_codec::Json::Arr(_)) => true
+      _ => false
     }
     _ => false
   }

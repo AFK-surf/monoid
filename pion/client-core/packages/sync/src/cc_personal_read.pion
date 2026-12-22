@@ -258,12 +258,8 @@ fn codec_strings(v : Option[base_codec::Json]) -> Array[String] {
 /// and their display label (name or 8-char id prefix).
 fn ClientCore::personal_listed_named(self : ClientCore, ws : String) -> Array[(String, Option[Double], String)] {
   let out : Array[(String, Option[Double], String)] = []
-  let raw = match store::get_workspace(self.db, ws) {
-    sql::SqlResult::Ok(Some(row)) =>
-    match base_codec::json_parse(row.json) {
-      base_codec::JsonParseResult::Ok(j) => j
-      base_codec::JsonParseResult::Err(_) => return out
-    }
+  let raw = match self.workspace_doc(ws) {
+    sql::SqlResult::Ok(Some(j)) => j
     _ => return out
   }
   match base_codec::json_get(raw, "stations") {
@@ -357,15 +353,11 @@ fn ClientCore::personal_unasked(self : ClientCore) -> Array[String] {
 
 /// A workspace's name as its view says it, else its id.
 fn ClientCore::personal_workspace_name(self : ClientCore, ws : String) -> String {
-  match store::get_workspace(self.db, ws) {
-    sql::SqlResult::Ok(Some(row)) =>
-    match base_codec::json_parse(row.json) {
-      base_codec::JsonParseResult::Ok(j) =>
-      match base_codec::json_get(j, "name") {
-        Some(base_codec::Json::Str(n)) => if n.length() > 0 { n } else { ws }
-        _ => ws
-      }
-      base_codec::JsonParseResult::Err(_) => ws
+  match self.workspace_doc(ws) {
+    sql::SqlResult::Ok(Some(j)) =>
+    match base_codec::json_get(j, "name") {
+      Some(base_codec::Json::Str(n)) => if n.length() > 0 { n } else { ws }
+      _ => ws
     }
     _ => ws
   }

@@ -13,7 +13,6 @@ import "base_codec"
 import "present"
 import "protocol"
 import "sql"
-import "store"
 
 /// What one station said of one list, and the `authGen` of its workspace it was said in.
 struct RdHeld {
@@ -293,12 +292,8 @@ fn ClientCore::rigs_viewer(self : ClientCore, ws : String) -> present::RigsViewe
 
 /// The workspace's view as the cloud lists it, as kept here (none: an empty one).
 fn ClientCore::rigs_view_of(self : ClientCore, ws : String) -> base_codec::Json {
-  match store::get_workspace(self.db, ws) {
-    sql::SqlResult::Ok(Some(row)) =>
-    match base_codec::json_parse(row.json) {
-      base_codec::JsonParseResult::Ok(v) => v
-      base_codec::JsonParseResult::Err(_) => base_codec::json_obj([])
-    }
+  match self.workspace_doc(ws) {
+    sql::SqlResult::Ok(Some(v)) => v
     _ => base_codec::json_obj([])
   }
 }

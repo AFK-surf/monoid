@@ -632,15 +632,11 @@ struct XshareTarget {
 }
 
 fn ClientCore::xshare_workspace_has_stations(self : ClientCore, ws : String) -> Bool {
-  match store::get_workspace(self.core_of_workspace(ws).db, ws) {
-    sql::SqlResult::Ok(Some(row)) =>
-    match base_codec::json_parse(row.json) {
-      base_codec::JsonParseResult::Ok(j) =>
-      match base_codec::json_get(j, "stations") {
-        Some(base_codec::Json::Arr(_)) => true
-        _ => false
-      }
-      base_codec::JsonParseResult::Err(_) => false
+  match self.core_of_workspace(ws).workspace_doc(ws) {
+    sql::SqlResult::Ok(Some(j)) =>
+    match base_codec::json_get(j, "stations") {
+      Some(base_codec::Json::Arr(_)) => true
+      _ => false
     }
     _ => false
   }
@@ -765,14 +761,8 @@ fn ClientCore::xshare_share_ready(self : ClientCore, a : XshareAskingOf, k : (Re
       }
       Some(place) => {
         let not_read = protocol::CoreError::{ code: "not_ready", message: i18n::tr(lang, "core-misc.xshare.notRead", [("name", place.name)]) }
-        let doc = match store::get_workspace(self.core_of_workspace(id).db, id) {
-          sql::SqlResult::Ok(Some(row)) => match base_codec::json_parse(row.json) {
-            base_codec::JsonParseResult::Ok(j) => j
-            base_codec::JsonParseResult::Err(_) => {
-              k(Err(not_read))
-              return
-            }
-          }
+        let doc = match self.core_of_workspace(id).workspace_doc(id) {
+          sql::SqlResult::Ok(Some(j)) => j
           _ => {
             k(Err(not_read))
             return
