@@ -244,29 +244,57 @@ fn slots_written(db : sql::Sql, before : Int64) -> Unit {
   }
 }
 
-/// `station_chat_gpus_source`'s statement: a station's `profiles` part cut by SQLite's JSON1 to what `chatGpus` reads of
-/// it, its keys in their order and each kept (a key said twice is parsed as the last of them, whatever it holds): of a
-/// profile naming pool machines its `id`, `email`, `name` and `quota`'s `checkedAt` and `machines`, of any other `{}`.
-/// A part naming no `"machines"` reads `{}`, parsed by none; one not a JSON object, or with a `\u` escape anywhere (SQLite
-/// and a parse may tell keys apart differently: a `\u0000` cut short, an escaped key), is read whole, as is a profile
-/// naming one of those fields twice (`->` takes the first of them, a parse the last). Its `CASE`s are nested: SQLite's `AND`
-/// may ask `json_type` of what is not JSON, an error.
-pub let STATION_CHAT_GPUS_SQL : String = chat_gpus_sql("NULL")
+/// `station_chat_gpus_source`'s statement: a station's `profiles` part read raw when it names `"machines"` (or `'{}'`
+/// when it names none), projected in Pion (`project_chat_gpus_whole_fast`) without SQLite `json_each` reassembly.
+pub let STATION_CHAT_GPUS_SQL : String = "SELECT " + chat_gpus_whole_expr("station_part_profiles") + ", NULL FROM station_part_profiles WHERE address = ?1"
 
-/// `STATION_CHAT_GPUS_SQL`, `slim` what it reads of a part kept slim (none, `NULL`, where `station_profile` is not known made).
-fn chat_gpus_sql(slim : String) -> String {
-  "SELECT " + chat_gpus_expr("station_part_profiles", slim) + " FROM station_part_profiles WHERE address = ?1"
-}
-
-fn chat_gpus_expr(t : String, slim : String) -> String {
+fn chat_gpus_whole_expr(t : String) -> String {
   let v = t + ".profiles"
-  "CASE WHEN " + v + " IS NULL THEN " + slim + " WHEN instr(" + v + ", '\"machines\"') = 0 THEN '{}' " +
-  "WHEN instr(" + v + ", '\\u') > 0 THEN " + v + " WHEN NOT json_valid(" + v + ") THEN " + v + " WHEN json_type(" + v + ") <> 'object' THEN " + v +
-  " ELSE coalesce((SELECT json_group_object(x.key, CASE WHEN x.type <> 'object' THEN json('{}') ELSE " + chat_gpus_profile_sql("x.value") + " END) FROM json_each(" + v + ") AS x), '{}') END"
+  "CASE WHEN " + v + " IS NOT NULL THEN CASE WHEN instr(" + v + ", '\"machines\"') = 0 THEN '{}' ELSE " + v + " END END"
 }
 
-/// One profile's value as `chatGpus` reads it (`STATION_CHAT_GPUS_SQL`), of `v` its JSON.
-fn chat_gpus_profile_sql(v : String) -> String {
+fn chat_gpus_slim_count_expr(t : String) -> String {
+  "CASE WHEN " + t + ".profiles IS NULL AND " + t + ".profiles_rev IS NOT NULL THEN " +
+  "CASE WHEN instr(" + t + ".profiled,'\"profiles\":')>0 THEN CASE WHEN json_valid(" + t + ".profiled) THEN " +
+  "CASE WHEN json_type(" + t + ".profiled,'$.profiles')='integer' THEN json_extract(" + t + ".profiled,'$.profiles') END END END END"
+}
+
+/// Check all slots in one pass against hoisted `t.n`. If none name machines, return `'{}'`. Otherwise run `machines`.
+/// Slots not as many as `profiled` names, or one not JSON, return `NULL` so the caller reads the overview whole.
+fn chat_gpus_slim_checked(t : String, addr : String, machines : String) -> String {
+  "CASE WHEN " + t + ".profiles IS NULL AND " + t + ".profiles_rev IS NOT NULL AND " + t + ".n IS NOT NULL AND " +
+  "EXISTS (SELECT 1 FROM station s9 WHERE s9.address=" + addr + " AND s9.kind='overview' AND s9.made IN (2,-2)) THEN " +
+  "(SELECT CASE WHEN cnt = " + t + ".n AND ok = cnt THEN CASE WHEN has_m = 0 THEN '{}' ELSE " + machines + " END END " +
+  "FROM (SELECT count(*) AS cnt, coalesce(sum(json_valid(c.json)),0) AS ok, coalesce(sum(c.pid IS NOT NULL AND instr(c.json, '\"machines\"') > 0),0) AS has_m " +
+  "FROM station_profile c WHERE c.address = " + addr + ")) END"
+}
+
+/// Project one profile object to the five fields `chatGpus` reads (`id`, `email`, `name`, `quota.checkedAt`,
+/// `quota.machines`); non-objects or profiles without non-empty `quota.machines` project to `{}`.
+fn project_chat_gpus_profile_value(v : base_codec::Json) -> base_codec::Json {
+  match v {
+    base_codec::Json::Obj(fields) => match base_codec::json_obj_get(fields, "quota") {
+      Some(base_codec::Json::Obj(qfields)) => match base_codec::json_obj_get(qfields, "machines") {
+        Some(base_codec::Json::Arr(ms)) if ms.length() > 0 =>
+        base_codec::json_obj([
+          ("id", base_codec::json_obj_get(fields, "id").unwrap_or(base_codec::Json::Null)),
+          ("email", base_codec::json_obj_get(fields, "email").unwrap_or(base_codec::Json::Null)),
+          ("name", base_codec::json_obj_get(fields, "name").unwrap_or(base_codec::Json::Null)),
+          ("quota", base_codec::json_obj([
+            ("checkedAt", base_codec::json_obj_get(qfields, "checkedAt").unwrap_or(base_codec::Json::Null)),
+            ("machines", base_codec::Json::Arr(ms)),
+          ])),
+        ])
+        _ => base_codec::json_obj([])
+      }
+      _ => base_codec::json_obj([])
+    }
+    _ => base_codec::json_obj([])
+  }
+}
+
+/// Private SQLite 5-field JSON1 projection used only on slow-path `base_codec::json_parse` failures (e.g. 513..1000-deep JSON).
+fn chat_gpus_profile_fallback_sql(v : String) -> String {
   "CASE WHEN instr(" + v + ", '\"machines\"') = 0 THEN json('{}') " +
   "WHEN NOT ((SELECT coalesce(sum(k.key = 'id'), 0) <= 1 AND coalesce(sum(k.key = 'email'), 0) <= 1 AND coalesce(sum(k.key = 'name'), 0) <= 1 AND coalesce(sum(k.key = 'quota'), 0) <= 1 FROM json_each(" + v + ") AS k) " +
   "AND (SELECT coalesce(sum(q.key = 'checkedAt'), 0) <= 1 AND coalesce(sum(q.key = 'machines'), 0) <= 1 FROM json_each(" + v + ", '$.quota') AS q)) THEN json(" + v + ") " +
@@ -276,21 +304,109 @@ fn chat_gpus_profile_sql(v : String) -> String {
   "ELSE json('{}') END"
 }
 
-/// Check all slots in one pass. If none name machines, skip the second read. Otherwise bind the station
-/// directly in the list so SQLite builds it once. Read all slots of each matching id in order, including
-/// those without machines: a later slot with the same id can replace an earlier one.
-/// Slots not as many as its `profiled` names, or one not JSON, read none (`NULL`): `station_chat_gpus_source` then reads
-/// the overview whole, never part of the slots.
-fn chat_gpus_slim(t : String, machines : String) -> String {
-  "CASE WHEN " + t + ".profiles_rev IS NOT NULL THEN CASE WHEN " + cold_slim(t) +
-  " THEN (SELECT CASE WHEN cnt = json_extract(" + t + ".profiled,'$.profiles') AND ok = cnt THEN CASE WHEN has_m = 0 THEN '{}' ELSE " + machines + " END END " +
-  "FROM (SELECT count(*) AS cnt, coalesce(sum(json_valid(c.json)),0) AS ok, coalesce(sum(c.pid IS NOT NULL AND instr(c.json, '\"machines\"') > 0),0) AS has_m " +
-  "FROM station_profile c WHERE c.address = " + t + ".address)) END END"
+// Nested CASEs guarantee SQLite never calls json_type on invalid JSON.
+let CHAT_GPUS_WHOLE_FALLBACK_SQL : String =
+"SELECT CASE WHEN instr(?1, '\\u') > 0 THEN ?1 WHEN NOT json_valid(?1) THEN ?1 WHEN json_type(?1) <> 'object' THEN ?1 " +
+"ELSE coalesce((SELECT json_group_object(x.key, CASE WHEN x.type <> 'object' THEN json('{}') ELSE " +
+chat_gpus_profile_fallback_sql("x.value") + " END) FROM json_each(?1) AS x), '{}') END"
+
+let CHAT_GPUS_SLOT_FALLBACK_SQL : String =
+"SELECT CASE WHEN json_valid(?1) THEN " + chat_gpus_profile_fallback_sql("?1") + " END"
+
+fn fallback_project_whole_sql(db : sql::Sql, raw : String) -> sql::SqlResult[String] {
+  match row_typed(db, CHAT_GPUS_WHOLE_FALLBACK_SQL, [sql::SqlParam::Text(raw)], fn(r : sql::SqlRow) -> Option[String] { r.col_opt_text(0) }) {
+    sql::SqlResult::Ok(Some(Some(text))) => sql::SqlResult::Ok(text)
+    sql::SqlResult::Ok(_) => sql::SqlResult::Ok(raw)
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+  }
 }
 
-let STATION_CHAT_GPUS_SLIM_SQL : String = chat_gpus_sql(chat_gpus_slim("station_part_profiles",
-  "(SELECT json_group_object(g.pid, CASE WHEN json_valid(g.json) THEN " + chat_gpus_profile_sql("g.json") + " ELSE json('{}') END) FROM (SELECT pid, json FROM station_profile " +
-  "WHERE address = ?1 AND pid IN (SELECT pid FROM station_profile WHERE address = ?1 AND pid IS NOT NULL AND instr(json, '\"machines\"') > 0) ORDER BY ord) AS g)"))
+fn fallback_project_slot_sql(db : sql::Sql, raw : String) -> sql::SqlResult[Option[base_codec::Json]] {
+  match row_typed(db, CHAT_GPUS_SLOT_FALLBACK_SQL, [sql::SqlParam::Text(raw)], fn(r : sql::SqlRow) -> Option[String] { r.col_opt_text(0) }) {
+    sql::SqlResult::Ok(Some(Some(text))) => match base_codec::json_parse(text) {
+      base_codec::JsonParseResult::Ok(v) => sql::SqlResult::Ok(Some(project_chat_gpus_profile_value(v)))
+      base_codec::JsonParseResult::Err(_) => sql::SqlResult::Ok(None)
+    }
+    sql::SqlResult::Ok(_) => sql::SqlResult::Ok(None)
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+  }
+}
+
+/// Fast-path Pion projection of a whole `profiles` JSON map. Returns `None` only when `base_codec::json_parse`
+/// fails (for example, 513..1000-deep valid JSON or malformed JSON), so the caller runs `fallback_project_whole_sql`
+/// outside any `query_each` callback.
+fn project_chat_gpus_whole_fast(raw : String) -> Option[String] {
+  if raw == "{}" { return Some("{}") }
+  match base_codec::json_parse(raw) {
+    base_codec::JsonParseResult::Ok(base_codec::Json::Obj(fields)) => {
+      if fields.length() == 0 { return Some("{}") }
+      let out : Array[(String, base_codec::Json)] = Array::with_capacity(fields.length())
+      for f in fields {
+        out.push((f.0, project_chat_gpus_profile_value(f.1)))
+      }
+      Some(base_codec::json_stringify(base_codec::Json::Obj(out)))
+    }
+    base_codec::JsonParseResult::Ok(_) => Some(raw)
+    base_codec::JsonParseResult::Err(_) => None
+  }
+}
+
+/// Project `ord`-ordered slim `(pid, json)` slots into the same compact object format as `project_chat_gpus_whole_fast`:
+/// duplicate `pid`s keep their first position with the last slot's projection. On `base_codec::json_parse` failure
+/// (e.g. valid 513..1000-deep JSON), falls back to `fallback_project_slot_sql` for that slot alone; returns `Ok(None)`
+/// if the slot cannot be projected safely so the caller falls back to the overview.
+fn project_chat_gpus_slim_slots(db : sql::Sql, slots : Array[(String, String)]) -> sql::SqlResult[Option[String]] {
+  let keys : Array[String] = []
+  let vals : Array[base_codec::Json] = []
+  let idx : Map[String, Int] = Map::new()
+  for slot in slots {
+    let proj = match base_codec::json_parse(slot.1) {
+      base_codec::JsonParseResult::Ok(v) => project_chat_gpus_profile_value(v)
+      base_codec::JsonParseResult::Err(_) => match fallback_project_slot_sql(db, slot.1) {
+        sql::SqlResult::Ok(Some(v)) => v
+        sql::SqlResult::Ok(None) => return sql::SqlResult::Ok(None)
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      }
+    }
+    match idx.get(slot.0) {
+      Some(i) => vals[i] = proj
+      None => {
+        idx.set(slot.0, keys.length())
+        keys.push(slot.0)
+        vals.push(proj)
+      }
+    }
+  }
+  let fields : Array[(String, base_codec::Json)] = Array::with_capacity(keys.length())
+  for i in 0..<keys.length() {
+    fields.push((keys[i], vals[i]))
+  }
+  sql::SqlResult::Ok(Some(base_codec::json_stringify(base_codec::Json::Obj(fields))))
+}
+
+fn project_chat_gpus_slim_array_json(db : sql::Sql, slim_json : String) -> sql::SqlResult[Option[String]] {
+  guard base_codec::json_parse(slim_json) is base_codec::JsonParseResult::Ok(base_codec::Json::Arr(items)) else { return sql::SqlResult::Ok(None) }
+  if items.length() == 0 { return sql::SqlResult::Ok(None) }
+  let slots : Array[(String, String)] = Array::with_capacity(items.length())
+  for item in items {
+    match item {
+      base_codec::Json::Arr(pair) if pair.length() == 2 => match (pair[0], pair[1]) {
+        (base_codec::Json::Str(pid), base_codec::Json::Str(text)) => slots.push((pid, text))
+        _ => return sql::SqlResult::Ok(None)
+      }
+      _ => return sql::SqlResult::Ok(None)
+    }
+  }
+  project_chat_gpus_slim_slots(db, slots)
+}
+
+let STATION_CHAT_GPUS_SLIM_SQL : String =
+"SELECT " + chat_gpus_whole_expr("p") + ", " +
+chat_gpus_slim_checked("p", "?1",
+  "(SELECT json_group_array(json_array(g.pid, g.json)) FROM (SELECT pid, json FROM station_profile " +
+  "WHERE address = ?1 AND pid IN (SELECT pid FROM station_profile WHERE address = ?1 AND pid IS NOT NULL AND instr(json, '\"machines\"') > 0) ORDER BY ord) AS g)") +
+" FROM (SELECT profiles, profiles_rev, " + chat_gpus_slim_count_expr("station_part_profiles") +
+" AS n FROM station_part_profiles WHERE address = ?1 LIMIT 1 OFFSET 0) AS p"
 
 /// A station's `profiles` part as `chatGpus` reads it (`STATION_CHAT_GPUS_SQL`), and whether it came of the kept part,
 /// as `station_part_source` answers: where the part is not made (no row, or one not filled yet) or the database is not
@@ -299,35 +415,117 @@ let STATION_CHAT_GPUS_SLIM_SQL : String = chat_gpus_sql(chat_gpus_slim("station_
 pub fn station_chat_gpus_source(db : sql::Sql, address : String) -> sql::SqlResult[(Option[String], Bool)] {
   if !db.verified_tables.contains("station_part") { return station_part_source(db, address, "profiles") }
   let stmt = if db.verified_tables.contains("station_profile") { STATION_CHAT_GPUS_SLIM_SQL } else { STATION_CHAT_GPUS_SQL }
-  // (kept, and read: a part kept slim whose slots could not all be read reads none, the overview read whole instead)
-  match row_typed(db, stmt, [sql::SqlParam::Text(address)], fn(r : sql::SqlRow) -> Option[String] { r.col_opt_text(0) }) {
-    sql::SqlResult::Ok(Some(Some(text))) => sql::SqlResult::Ok((Some(text), true))
+  // (two columns eliminate any in-band sentinel collision; failed slim checks or parses fall back to the overview)
+  match row_typed(db, stmt, [sql::SqlParam::Text(address)], fn(r : sql::SqlRow) -> (Option[String], Option[String]) { (r.col_opt_text(0), r.col_opt_text(1)) }) {
+    sql::SqlResult::Ok(Some((Some(raw), _))) => match project_chat_gpus_whole_fast(raw) {
+      Some(text) => sql::SqlResult::Ok((Some(text), true))
+      None => match fallback_project_whole_sql(db, raw) {
+        sql::SqlResult::Ok(text) => sql::SqlResult::Ok((Some(text), true))
+        sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+      }
+    }
+    sql::SqlResult::Ok(Some((None, Some("{}")))) => sql::SqlResult::Ok((Some("{}"), true))
+    sql::SqlResult::Ok(Some((None, Some(slim_json)))) => match project_chat_gpus_slim_array_json(db, slim_json) {
+      sql::SqlResult::Ok(Some(text)) => sql::SqlResult::Ok((Some(text), true))
+      sql::SqlResult::Ok(None) => station_part_source(db, address, "profiles")
+      sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    }
     sql::SqlResult::Ok(_) => station_part_source(db, address, "profiles")
     sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
   }
 }
 
-// Only objects or text containing "machines" can come back whole. M asks for a bound, single-station list.
+// Separate whole/slim columns avoid sentinel collisions. `'M'` marks slim stations for the single follow-up slot batch.
 let GPU_FROM : String = " FROM json_each(?1) AS j CROSS JOIN station_part_profiles p ON p.address = j.value"
-let STATION_CHAT_GPUS_BATCH_SQL : String = "SELECT p.address, " + chat_gpus_expr("p", "NULL") + GPU_FROM
-let STATION_CHAT_GPUS_SLIM_BATCH_SQL : String = "SELECT p.address, " + chat_gpus_expr("p", chat_gpus_slim("p", "'M'")) + GPU_FROM
+let STATION_CHAT_GPUS_BATCH_SQL : String = "SELECT p.address, " + chat_gpus_whole_expr("p") + ", NULL" + GPU_FROM
+let STATION_CHAT_GPUS_SLIM_BATCH_SQL : String =
+"SELECT q.address, " + chat_gpus_whole_expr("q") + ", " + chat_gpus_slim_checked("q", "q.address", "'M'") +
+" FROM (SELECT p.address, p.profiles, p.profiles_rev, " + chat_gpus_slim_count_expr("p") +
+" AS n FROM json_each(?1) AS j CROSS JOIN station_part_profiles p ON p.address = j.value) AS q"
+// Flat PK + station_profile_pid join avoids TEMP B-TREE and CORRELATED LIST SUBQUERY; first-slot guard prevents N^2 fanout on duplicate machine pids.
+let STATION_CHAT_GPUS_SLIM_SLOTS_SQL : String =
+"SELECT c.address, c.ord, c.pid, c.json FROM json_each(?1) AS a " +
+"CROSS JOIN station_profile h ON h.address = a.value " +
+"CROSS JOIN station_profile c INDEXED BY station_profile_pid ON c.address = h.address AND c.pid = h.pid " +
+"WHERE h.pid IS NOT NULL AND instr(h.json, '\"machines\"') > 0 " +
+"AND NOT EXISTS (SELECT 1 FROM station_profile prev INDEXED BY station_profile_pid " +
+"WHERE prev.address = h.address AND prev.pid = h.pid AND prev.ord < h.ord AND instr(prev.json, '\"machines\"') > 0)"
 
 pub fn station_chat_gpus_batch(db : sql::Sql, addresses : Array[String]) -> sql::SqlResult[Map[String, (Option[String], Bool)]] {
   let out : Map[String, (Option[String], Bool)] = Map::new()
-  let machines : Map[String, Bool] = Map::new()
-  for st in addresses { machines.set(st, false) }
-  let uniq = machines.keys()
+  let seen : Map[String, Bool] = Map::new()
+  for st in addresses { seen.set(st, true) }
+  let uniq = seen.keys()
+  let has_slim = db.verified_tables.contains("station_profile")
   let batch = db.verified_tables.contains("station_part") && uniq.length() > 1
+  let m_addrs : Array[String] = []
+  let whole_err : Array[(String, String)] = []
+  // Guard the entire batch (Q1 + any fallback projections + Q2) with db.write_generation() across station/part/slot writes and rollbacks.
+  let gen_before = if batch { db.write_generation() } else { 0L }
   if batch {
-    let stmt = if db.verified_tables.contains("station_profile") { STATION_CHAT_GPUS_SLIM_BATCH_SQL } else { STATION_CHAT_GPUS_BATCH_SQL }
+    let stmt = if has_slim { STATION_CHAT_GPUS_SLIM_BATCH_SQL } else { STATION_CHAT_GPUS_BATCH_SQL }
     match db.query_each(stmt, [sql::SqlParam::Text(json_str_array(uniq))], fn(r : sql::SqlRow) -> Bool {
-      match r.col_opt_text(1) { Some("M") => machines.set(r.col_text(0), true); Some(t) => out.set(r.col_text(0), (Some(t), true)); None => () }
+      match (r.col_opt_text(1), r.col_opt_text(2)) {
+        (Some(raw), _) => match project_chat_gpus_whole_fast(raw) {
+          Some(text) => out.set(r.col_text(0), (Some(text), true))
+          None => whole_err.push((r.col_text(0), raw))
+        }
+        (None, Some("M")) => m_addrs.push(r.col_text(0))
+        (None, Some(t)) => out.set(r.col_text(0), (Some(t), true))
+        (None, None) => ()
+      }
       true
     }) { sql::SqlResult::Err(e) => return sql::SqlResult::Err(e); _ => () }
   }
+  // Never re-enter SQL inside query_each: resolve parse failures (e.g. 513..1000-deep JSON) after Q1 finishes.
+  for item in whole_err {
+    match fallback_project_whole_sql(db, item.1) {
+      sql::SqlResult::Ok(text) => out.set(item.0, (Some(text), true))
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    }
+  }
+  let m_fallback : Map[String, Bool] = Map::new()
+  if batch && has_slim && m_addrs.length() > 0 {
+    let m_rows : Map[String, Map[Int64, (String, String)]] = Map::new()
+    match db.query_each(STATION_CHAT_GPUS_SLIM_SLOTS_SQL, [sql::SqlParam::Text(json_str_array(m_addrs))], fn(r : sql::SqlRow) -> Bool {
+      let addr = r.col_text(0)
+      let ord = r.col_int64(1)
+      let pair = (r.col_text(2), r.col_text(3))
+      match m_rows.get(addr) {
+        Some(by_ord) => by_ord.set(ord, pair)
+        None => {
+          let by_ord : Map[Int64, (String, String)] = Map::new()
+          by_ord.set(ord, pair)
+          m_rows.set(addr, by_ord)
+        }
+      }
+      true
+    }) { sql::SqlResult::Err(e) => return sql::SqlResult::Err(e); _ => () }
+    for st in m_addrs {
+      if db.write_generation() != gen_before { break }
+      match m_rows.get(st) {
+        Some(by_ord) if by_ord.length() > 0 => {
+          let ords = by_ord.keys()
+          ords.sort()
+          let slots : Array[(String, String)] = Array::with_capacity(ords.length())
+          for ord in ords {
+            match by_ord.get(ord) { Some(pair) => slots.push(pair); None => () }
+          }
+          match project_chat_gpus_slim_slots(db, slots) {
+            sql::SqlResult::Ok(Some(text)) => out.set(st, (Some(text), true))
+            sql::SqlResult::Ok(None) => m_fallback.set(st, true)
+            sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+          }
+        }
+        _ => m_fallback.set(st, true)
+      }
+    }
+  }
+  let fallback_all = batch && db.write_generation() != gen_before
+  if fallback_all { out.clear() }
   for st in uniq {
-    if out.contains(st) { continue }
-    let got = if !batch || machines.get(st).unwrap_or(false) { station_chat_gpus_source(db, st) } else { station_part_source(db, st, "profiles") }
+    if !fallback_all && out.contains(st) { continue }
+    let got = if !batch || fallback_all || m_fallback.get(st).unwrap_or(false) { station_chat_gpus_source(db, st) } else { station_part_source(db, st, "profiles") }
     match got { sql::SqlResult::Ok(v) => out.set(st, v); sql::SqlResult::Err(e) => return sql::SqlResult::Err(e) }
   }
   sql::SqlResult::Ok(out)

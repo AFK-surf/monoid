@@ -628,7 +628,7 @@ test "chat_gpus kept: a station whose stream holds its row parsed is made of it,
     match r.core.extra_events.get(r.addrs[i]) { Some(ev) => ev.rd.kept = None; None => panic("missing stream") }
   }
   let mixed = cgk_eval(r, topics[0], "read only with two cold streams")
-  cgk_must(r.core.events.rd.kept.is_some() && mixed.asked == 12 && mixed.reads == 9 && mixed.said == warm[0], "mixed read only: " + cgk_cost(mixed))
+  cgk_must(r.core.events.rd.kept.is_some() && mixed.asked == 12 && mixed.reads == 1 && mixed.said == warm[0], "mixed read only: " + cgk_cost(mixed))
   let partial = store::station_chat_gpus_batch(r.core.db, [r.addrs[1], r.addrs[2]])
   cgk_must(r.core.chat_gpus_station(r.addrs[0], preloaded=Some(partial)).unwrap_or([]).length() > 0, "station outside batch read alone")
   r.core.db.set_read_only(false)
@@ -643,7 +643,7 @@ test "chat_gpus kept: a station whose stream holds its row parsed is made of it,
   for k in 0..<topics.length() {
     let c = cgk_eval(r, topics[k], "cold " + k.to_string())
     cgk_must(c.said == warm[k], "cold says what warm said: " + k.to_string())
-    if k == 0 { cgk_must(c.asked == 12 && c.reads == 9 && c.parsed == 8, "cold: one batch plus eight reads, the eight naming machines parsed (st2 and st4 an id twice), got " + cgk_cost(c)) }
+    if k == 0 { cgk_must(c.asked == 12 && c.reads == 1 && c.parsed == 7, "cold: one profiles batch plus one slots batch, st2 projected to {} skips parse leaving 7 parsed, got " + cgk_cost(c)) }
   }
   r.core.stop()
 }
@@ -840,7 +840,7 @@ test "chat_gpus kept: a cold workspace reads one batch and only its two machine 
   cgk_must(pcs_int(r.core, "SELECT count(*) FROM station_part_profiles WHERE profiles IS NULL AND json_extract(profiled,'$.profiles') = 30") == 17, "17 slim stations")
   let at = r.sh.ran.length()
   let c = cgk_eval(r, cgk_topic(r.addrs[0], "s-2"), "cold slim")
-  cgk_must(c.reads == 3 && c.asked == 17 && c.parsed == 2 && c.said.contains("vm-8-1-2") && c.said.contains("vm-3-0-2"), cgk_cost(c))
+  cgk_must(c.reads == 1 && c.asked == 17 && c.parsed == 2 && c.said.contains("vm-8-1-2") && c.said.contains("vm-3-0-2"), cgk_cost(c))
   let mut plan = ""
   for i in at..<r.sh.ran.length() {
     let stmt = r.sh.ran[i]
