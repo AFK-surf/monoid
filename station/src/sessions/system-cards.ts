@@ -12,8 +12,8 @@
 import { log } from "../ops/log.ts";
 import type { Store } from "../store/store.ts";
 
-export type SystemCardKind = "login" | "vault" | "password" | "rig" | "signin" | "adb" | "plugin";
-export const SYSTEM_CARD_KINDS: readonly SystemCardKind[] = ["login", "vault", "password", "rig", "signin", "adb", "plugin"];
+export type SystemCardKind = "login" | "vault" | "password" | "rig" | "enroll" | "folderOrganize" | "signin" | "adb" | "plugin";
+export const SYSTEM_CARD_KINDS: readonly SystemCardKind[] = ["login", "vault", "password", "rig", "enroll", "folderOrganize", "signin", "adb", "plugin"];
 
 /// What a system card names: its kind, the request (the login's id, a request's id), and for a login the station it runs
 /// on when that is another one (`station`, its id). Null: no system card.
@@ -27,7 +27,7 @@ export function cardRequest(card: unknown): CardRequest | null {
     if (typeof card.login !== "string") return null;
     return { kind: "login", id: card.login, ...(typeof card.station === "string" && card.station !== "" ? { station: card.station } : {}) };
   }
-  for (const kind of ["vault", "password", "rig", "adb", "plugin"] as const) {
+  for (const kind of ["vault", "password", "rig", "enroll", "folderOrganize", "adb", "plugin"] as const) {
     const of = card[kind];
     if (isObject(of)) return typeof of.request === "string" ? { kind, id: of.request } : { kind, id: "" };
   }

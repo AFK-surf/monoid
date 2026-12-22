@@ -227,7 +227,7 @@ fn skeleton_page_head(parent : view::View, look : Look, title : () -> String, on
           .lies_along(.Is(view::Lies::Start), loc="src/controls/page_skeleton_node.pion@ui")
           .lines_up(.Is(Some(.Middle)), loc="src/controls/page_skeleton_node.pion@ui")
           .shrink(.Is(pg_balance_yields), loc="src/controls/page_skeleton_node.pion@ui")
-          .min_width(.Is(Some(pg_back_pill_h)), loc="src/controls/page_skeleton_node.pion@ui")
+          .min_width(.Is(Some(nav_pill_h())), loc="src/controls/page_skeleton_node.pion@ui")
           |> ignore
           nav_back_circle_node(left, fn() { frame().back.unwrap_or("") }, on_back, loc="src/controls/page_skeleton_node.pion@ui")
           left.box(fn(bal) {
@@ -254,7 +254,7 @@ fn skeleton_page_head(parent : view::View, look : Look, title : () -> String, on
           right
           .row(.Is(true), loc="src/controls/page_skeleton_node.pion@ui")
           .shrink(.Is(1.0), loc="src/controls/page_skeleton_node.pion@ui")
-          .min_width(.Is(Some(pg_back_pill_h)), loc="src/controls/page_skeleton_node.pion@ui")
+          .min_width(.Is(Some(nav_pill_h())), loc="src/controls/page_skeleton_node.pion@ui")
           .lies_along(.Is(view::Lies::End), loc="src/controls/page_skeleton_node.pion@ui")
           .lines_up(.Is(Some(.Middle)), loc="src/controls/page_skeleton_node.pion@ui")
           |> ignore
@@ -291,7 +291,7 @@ fn skeleton_page_head(parent : view::View, look : Look, title : () -> String, on
           |> ignore
           l.box(fn(w) {
             w.grow(.Is(1.0), loc="src/controls/page_skeleton_node.pion@ui").shrink(.Is(1.0), loc="src/controls/page_skeleton_node.pion@ui").min_width(.Is(Some(pg_title_least)), loc="src/controls/page_skeleton_node.pion@ui") |> ignore
-            w.box(fn(t) { styled_words(t, title, fn() { pg_title }) |> ignore }, loc="src/controls/page_skeleton_node.pion@ui") |> ignore
+            w.box(fn(t) { styled_words(t, title, fn() { if touch_input() { pg_title } else { desk_title } }) |> ignore }, loc="src/controls/page_skeleton_node.pion@ui") |> ignore
           }, loc="src/controls/page_skeleton_node.pion@ui")
           |> ignore
           match actions {

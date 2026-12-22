@@ -338,7 +338,7 @@ test("the station keeps its shared grant when the chats that used it are archive
     const source = await approved(w, s);
     s.chats.get("s1")!.archived = true;
     s.secrets.keeper.end("s1");
-    assert.match(s.secrets.keeper.usable("s1", source.id) as string, /no such grant/, "the approving chat's own grant ends with it");
+    assert.match(s.secrets.keeper.usable("s1", source.id) as string, /ended with its chat/, "the approving chat's own grant ends with it");
     s.open("s2", { starter: "alice@x.com", people: ["alice@x.com"] });
     const second = /grant (r_[0-9A-Z]+)/.exec(await s.secrets.ask("s2", { item: "GitHub", reason: "x" }))![1]!;
     assert.equal(s.kept(second).reused, source.id, "taken from the station's shared grant");
@@ -347,8 +347,8 @@ test("the station keeps its shared grant when the chats that used it are archive
     // Unarchived: nothing of its own comes back.
     s.chats.get("s1")!.archived = false;
     s.chats.get("s2")!.archived = false;
-    assert.match(s.secrets.keeper.usable("s1", source.id) as string, /no such grant/);
-    assert.match(s.secrets.keeper.usable("s2", second) as string, /no such grant/);
+    assert.match(s.secrets.keeper.usable("s1", source.id) as string, /ended with its chat/);
+    assert.match(s.secrets.keeper.usable("s2", second) as string, /ended with its chat/);
     s.open("s3", { starter: "alice@x.com", people: ["alice@x.com"] });
     const third = /grant (r_[0-9A-Z]+)/.exec(await s.secrets.ask("s3", { item: "GitHub", reason: "x" }))![1]!;
     assert.equal(s.kept(third).reused, source.id);
@@ -418,8 +418,8 @@ test("the item no longer shared: reused grants end, none is reused, the approved
     s.vaults.putItem(w.itemOf(VAULT, ITEM, { ...w.listing, mine: undefined }, 1));
     await told();
     assert.deepEqual(s.secrets.keeper.recheck(WS), [], "already ended");
-    assert.match(s.secrets.keeper.usable("s2", second) as string, /no such grant/);
-    assert.match(s.secrets.keeper.usable("s3", third) as string, /no such grant/);
+    assert.match(s.secrets.keeper.usable("s2", second) as string, /ran out or ended/);
+    assert.match(s.secrets.keeper.usable("s3", third) as string, /ran out or ended/);
     const kept = s.secrets.keeper.usable("s1", source.id);
     assert.ok(typeof kept !== "string" && kept.grant.mine === undefined, "the approved one goes on for its own chat alone");
     s.open("s4", { starter: "alice@x.com", people: ["alice@x.com"] });
@@ -449,7 +449,7 @@ test("a vault that became a shared one ends the reused grants at once", async ()
     s.vaults.putVault({ ...w.vault, seq: 1, scope: "workspace" });
     await told();
     assert.deepEqual(s.secrets.keeper.recheck(WS), [], "already ended");
-    assert.match(s.secrets.keeper.usable("s2", second) as string, /no such grant/);
+    assert.match(s.secrets.keeper.usable("s2", second) as string, /ran out or ended/);
     const kept = s.secrets.keeper.usable("s1", source.id);
     assert.ok(typeof kept !== "string" && kept.grant.mine === undefined);
   } finally { s.close(); }
@@ -467,7 +467,7 @@ test("the item's lasts, modes or hosts tightened: reused grants end and the appr
       const second = /grant (r_[0-9A-Z]+)/.exec(await s.secrets.ask("s2", { item: "GitHub", reason: "x" }))![1]!;
       s.vaults.putItem(w.itemOf(VAULT, ITEM, { ...w.listing, ...tightened }, 1));
       await told();
-      assert.match(s.secrets.keeper.usable("s2", second) as string, /no such grant/, why);
+      assert.match(s.secrets.keeper.usable("s2", second) as string, /ran out or ended/, why);
       s.open("s3", { starter: "alice@x.com", people: ["alice@x.com"] });
       const mode = tightened.modes?.[0];
       assert.match(await s.secrets.ask("s3", { item: "GitHub", reason: "x", ...(mode ? { mode } : {}) }), /^Asked for/, why);
@@ -486,7 +486,7 @@ test("another person writes in a chat after it reused: its next use is refused a
     assert.equal(typeof s.secrets.keeper.usable("s2", second), "object");
     s.chats.get("s2")!.people.push("bob@x.com");
     assert.match(s.secrets.keeper.usable("s2", second) as string, /ended or changed: ask again/);
-    assert.match(s.secrets.keeper.usable("s2", second) as string, /no such grant/, "ended, not kept for later");
+    assert.match(s.secrets.keeper.usable("s2", second) as string, /ran out or ended/, "ended, not kept for later");
     // So too a letter from a chat bob wrote in.
     s.open("group", { starter: "alice@x.com", people: ["alice@x.com", "bob@x.com"] });
     s.open("s3", { starter: "alice@x.com", people: ["alice@x.com"] });
@@ -531,7 +531,7 @@ test("a handover carries a reused grant as it carries every grant", async () => 
     const second = /grant (r_[0-9A-Z]+)/.exec(await s.secrets.ask("s2", { item: "GitHub", reason: "x" }))![1]!;
     const carried = JSON.parse(JSON.stringify(s.secrets.carried()));
     const next = s.make();
-    assert.match(next.keeper.usable("s2", second) as string, /no such grant/);
+    assert.match(next.keeper.usable("s2", second) as string, /ran out or ended/);
     next.carry(carried);
     const held = next.keeper.usable("s2", second);
     assert.ok(typeof held !== "string" && held.secret.fields.value === TOKEN && held.grant.mine === true, String(held));
@@ -614,7 +614,7 @@ test("sharing off and on again with no use between, however written: the approva
         writeMine(s.db, false);
         writeMine(s.db, true);
       }
-      assert.match(s.secrets.keeper.usable("s2", second) as string, /ended or changed|no such grant/, how);
+      assert.match(s.secrets.keeper.usable("s2", second) as string, /ended or changed|ran out or ended/, how);
       s.open("s3", { starter: "alice@x.com", people: ["alice@x.com"] });
       assert.match(await s.secrets.ask("s3", { item: "GitHub", reason: "x" }), /^Asked for/, how);
       assert.equal(s.pendingOf("s3").mine, true, `${how}: offered again, for a fresh approval`);
@@ -636,7 +636,7 @@ test("sharing off and on between a handover's export and its import: the next pr
     writeMine(s.db, true);
     const next = s.make();
     next.carry(carried);
-    assert.match(next.keeper.usable("s2", second) as string, /ended or changed|no such grant/);
+    assert.match(next.keeper.usable("s2", second) as string, /ended or changed|ran out or ended/);
     s.open("s3", { starter: "alice@x.com", people: ["alice@x.com"] });
     assert.match(await next.ask("s3", { item: "GitHub", reason: "x" }), /^Asked for/);
   } finally { s.close(); }

@@ -1,0 +1,56 @@
+import "base_codec"
+import "host_mesh"
+
+// These messages release remote resources. Keep one per target until the plane accepts it.
+// Use the same FIFO as opens so an earlier open cannot pass its close.
+enum MeshCleanup {
+  SessionForwards(String)
+  JobForwards(String)
+  RevokeRun(String, String, String)
+}
+
+fn MeshCleanup::key(self : MeshCleanup) -> String {
+  match self {
+    SessionForwards(session) => "session:" + session
+    JobForwards(job) => "job:" + job
+    RevokeRun(ws, station, id) => "run:" + ws + "\u{0}" + station + "\u{0}" + id
+  }
+}
+
+fn Remoting::reset_close_retry(self : Remoting) -> Unit {
+  self.close_retry_at = -1L
+  self.close_retry_wait = 0L
+}
+
+fn Remoting::queue_cleanup(self : Remoting, work : MeshCleanup) -> Unit {
+  if !self.pending_cleanup.contains(work.key()) { self.send_cleanup(work, (self.now_fn)()) }
+}
+
+fn Remoting::send_cleanup(self : Remoting, work : MeshCleanup, now : Int64) -> Unit {
+  let plane = match self.plane { Some(p) => p; None => return }
+  let reply = self.pending(fn(result : Result[host_mesh::PeerAnswer, String]) -> Unit {
+    if result is Err("station mesh stopped") {
+      self.pending_cleanup.clear()
+      self.reset_close_retry()
+    }
+  })
+  let sent = match work {
+    SessionForwards(session) => plane.try_forward_to(base_codec::json_obj([("session", base_codec::json_str(session)), ("archived", base_codec::json_bool(true))]), reply)
+    JobForwards(job) => plane.try_forward_to(base_codec::json_obj([("job_ended", base_codec::json_str(job))]), reply)
+    RevokeRun(ws, station, id) => {
+      let request = base_codec::json_obj([("method", base_codec::json_str("vault.revoke")), ("workspace", base_codec::json_str(ws)), ("id", base_codec::json_str(id))])
+      plane.try_enqueue_ask_to(Some(ws), station, request, None, reply, allow_rig=true)
+    }
+  }
+  if sent {
+    let _ = self.pending_cleanup.remove(work.key())
+    if self.pending_cleanup.length() == 0 { self.reset_close_retry() }
+    return
+  }
+  self.pending_cleanup.set(work.key(), work)
+  if self.close_retry_at < 0L {
+    let twice = self.close_retry_wait * 2L
+    self.close_retry_wait = if twice == 0L { SCHED_RETRY_MS } else if twice > SCHED_RETRY_MOST_MS { SCHED_RETRY_MOST_MS } else { twice }
+    self.close_retry_at = now + self.close_retry_wait
+  }
+}

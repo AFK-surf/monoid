@@ -44,24 +44,31 @@ fn compat_text(c : ApiCompat) -> String {
   }
 }
 
-test "surface api: the nine points and what this build speaks, frozen" {
+test "surface api: the eleven points and what this build speaks, frozen" {
   let golden = [
-    ("sched", "v2.0", "v1.0"), ("tools", "v1.0", "v1.0"), ("hooks", "v1.0", "v1.0"), ("views.sidebar_applet", "v1alpha1", "v1alpha1"),
+    ("sched", "v2.0..v2.1", "v1.0"), ("tools", "v1.0", "v1.0"), ("hooks", "v1.0", "v1.0"), ("views.sidebar_applet", "v1alpha1", "v1alpha1"),
+    ("views.main_page", "v1alpha1", "v1alpha1"),
     ("views.message_card", "", "v1alpha1"), ("views.settings_panel", "", "v1alpha1"), ("connect", "v1alpha1", "v1alpha1"),
     ("provider.credentials", "v1alpha1", "v1alpha1"), ("provider.signal", "v1alpha1", "v1alpha1"),
+    ("provider.stt", "v1alpha1", "v1alpha1"),
   ]
-  ck(api_points().length() == golden.length(), "nine points")
+  ck(api_points().length() == golden.length(), "eleven points")
   for i, g in golden {
     ck(api_points()[i] == g.0, "point " + g.0)
     ck(is_api_point_name(g.0), g.0 + " is a name")
     ck(api_supports_text(api_supports_of(g.0)) == g.1, g.0 + " speaks " + api_supports_text(api_supports_of(g.0)))
     ck(api_version_text(api_default_of(g.0)) == g.2, g.0 + " named none is " + api_version_text(api_default_of(g.0)))
   }
-  ck(api_supports_text(api_supports_of("sched")) == "v" + SCHED_PROTOCOL.to_string() + ".0", "sched is SCHED_PROTOCOL")
+  ck(api_supports_text(api_supports_of("sched")) == "v" + SCHED_PROTOCOL.to_string() + ".0..v2.1", "sched is SCHED_PROTOCOL")
   ck(api_supports_of("views.board").length() == 0 && api_supports_of("nope").length() == 0, "unknown points speak nothing")
   for p in station_api_points() {
     ck(api_points().contains(p), p + " is a point")
   }
+  for p in app_api_points() {
+    ck(api_points().contains(p), p + " is a point")
+  }
+  // (a speech-to-text provider runs on a station and on a person's own device alike)
+  ck(station_api_points().contains("provider.stt") && app_api_points().contains("provider.stt"), "stt runs on both hosts")
 }
 
 test "surface api: versions are spelled and ordered one way" {
@@ -149,6 +156,15 @@ test "surface api: apiVersions is read for its shape alone" {
   ck(codes(with_api(base, "{\"tools\":\"v99.0\",\"hooks\":\"v1beta9\"}")) == [], "newer read")
 }
 
+test "decide requires an explicit sched minor" {
+  let d = sched_manifest("").replace("\"score\"", "\"decide\"")
+  refused(d, "apiVersions.sched#invalid")
+  refused(with_api(d, "{\"sched\":\"v2.0\"}"), "apiVersions.sched#invalid")
+  let m = sa_m(with_api(d, "{\"sched\":\"v2.1\"}"))
+  ck(sched_protocol_refusal(m).is_none(), "decide alone")
+  ck(codes(with_api(d.replace("\"decide\"", "\"filter\",\"score\",\"decide\""), "{\"sched\":\"v2.1\"}")) == [], "all hooks")
+}
+
 test "surface api: apiVersions.sched and contributes.sched.protocol are one value" {
   let plain = sched_manifest("")
   ck(codes(sched_manifest(",\"apiVersions\":{\"sched\":\"v2.0\"}")) == [], "both 2")
@@ -159,14 +175,14 @@ test "surface api: apiVersions.sched and contributes.sched.protocol are one valu
     None => panic("no sched")
   }
   ck(sched_protocol_refusal(alone).is_none(), "and runs")
-  let minor = sa_m(sched_manifest(",\"apiVersions\":{\"sched\":\"v2.1\"}"))
-  ck(compat_text(check_point_api(minor, "sched", true)) == "host_too_old sched v2.1 [v2.0]", "a newer minor")
+  let minor = sa_m(sched_manifest(",\"apiVersions\":{\"sched\":\"v2.2\"}"))
+  ck(compat_text(check_point_api(minor, "sched", true)) == "host_too_old sched v2.2 [v2.0..v2.1]", "a newer minor")
   match sched_protocol_refusal(minor) {
     Some(i) => ck(i.path == "contributes.sched.protocol" && i.code == "unsupported", "refused as always")
-    None => panic("v2.1 runs on v2.0")
+    None => panic("v2.2 runs on v2.1")
   }
   let old = sa_m(plain.replace(",\"protocol\":2", ""))
-  ck(compat_text(check_point_api(old, "sched", true)) == "plugin_too_old sched v1.0 [v2.0]", "none said is v1.0")
+  ck(compat_text(check_point_api(old, "sched", true)) == "plugin_too_old sched v1.0 [v2.0..v2.1]", "none said is v1.0")
 }
 
 test "surface api: a manifest that names none keeps its first version when a host moves on" {
@@ -206,9 +222,9 @@ test "surface api: a unit is never read by its low byte" {
 }
 
 test "surface api: a schedule API the host does not speak is said as the version it is" {
-  match sched_protocol_refusal(sa_m(sched_manifest(",\"apiVersions\":{\"sched\":\"v2.1\"}"))) {
-    Some(i) => ck(i.message.starts_with("schedule API v2.1 is not this host's (v2.0:"), i.message)
-    None => panic("v2.1 runs")
+  match sched_protocol_refusal(sa_m(sched_manifest(",\"apiVersions\":{\"sched\":\"v2.2\"}"))) {
+    Some(i) => ck(i.message.starts_with("schedule API v2.2 is not this host's (v2.0..v2.1:"), i.message)
+    None => panic("v2.2 runs")
   }
   match sched_protocol_refusal(sa_m(sched_manifest(",\"apiVersions\":{\"sched\":\"v2alpha1\"}"))) {
     Some(i) => ck(i.message.starts_with("schedule API v2alpha1 is not"), i.message)

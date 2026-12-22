@@ -150,8 +150,8 @@ export const thrownRefusal = (e: unknown, status: number): Refused =>
   e instanceof Refused ? e : new Refused(status, (e as Error)?.message, { errorCode: errorCodeOf(e) });
 
 /// A request's JSON object (`read_json`): nothing is `{}`, as is anything not an object; more than a megabyte refused.
-export function input(r: Request): Record<string, any> {
-  if (r.body.length > 1_000_000) throw genericRefusal(413, "request too large");
+export function input(r: Request, limit = 1_000_000): Record<string, any> {
+  if (r.body.length > limit) throw genericRefusal(413, "request too large");
   if (r.body.length === 0) return {};
   let value: unknown;
   try {

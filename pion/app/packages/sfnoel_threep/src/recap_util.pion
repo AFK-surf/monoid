@@ -1,0 +1,355 @@
+// Small helpers of the 2026 Christmas recap scene, ported one to one from the page's
+// bundle (the retired WebGL page of the site's share looks, as of d96c6ff609): the page's short names
+// are kept in each head comment so the two can be read side by side.
+
+import "threep"
+
+///| `mt` (`Math.PI`).
+let mt : Double = 3.141592653589793
+
+///| `Je` (`2 * Math.PI`).
+let je : Double = 6.283185307179586
+
+///| `nn(i, e = 0, t = 1)`: `Math.min(t, Math.max(e, i))`.
+fn nn(i : Double, lo~ : Double = 0.0, hi~ : Double = 1.0) -> Double {
+  let a = if i > lo { i } else { lo }
+  if hi < a { hi } else { a }
+}
+
+///| `ct(i, e, t)`: linear blend.
+fn ct(i : Double, e : Double, t : Double) -> Double {
+  i + (e - i) * t
+}
+
+///| `K(i, e, t)`: smoothstep.
+fn kk(i : Double, e : Double, t : Double) -> Double {
+  let x = nn((t - i) / (e - i))
+  x * x * (3.0 - 2.0 * x)
+}
+
+///| `Math.round` (half up, unlike C `round`).
+fn js_round(x : Double) -> Double {
+  (x + 0.5).floor()
+}
+
+///| `Math.sign`.
+fn js_sign(x : Double) -> Double {
+  if x > 0.0 {
+    1.0
+  } else if x < 0.0 {
+    -1.0
+  } else {
+    x
+  }
+}
+
+///| `Math.tanh`.
+fn js_tanh(x : Double) -> Double {
+  if x > 20.0 {
+    return 1.0
+  }
+  if x < -20.0 {
+    return -1.0
+  }
+  let e2 = (2.0 * x).exp()
+  (e2 - 1.0) / (e2 + 1.0)
+}
+
+///| `Math.hypot(a, b)`.
+fn hypot2(a : Double, b : Double) -> Double {
+  (a * a + b * b).sqrt()
+}
+
+///| JS `%` on numbers (C `fmod`: the sign follows the dividend).
+fn js_mod(a : Double, b : Double) -> Double {
+  let q = (a / b).trunc()
+  a - q * b
+}
+
+///| `>>>` on a 32-bit value.
+fn ushr(x : Int, n : Int) -> Int {
+  (x.reinterpret_as_uint() >> n).reinterpret_as_int()
+}
+
+///| `Ft(seed)`: the page's seeded generator (mulberry32 variant), `next(lo, hi)`.
+struct Rng {
+  mut s : Int
+}
+
+fn ft(seed : Int) -> Rng {
+  Rng::{ s: seed }
+}
+
+fn Rng::next(self : Rng, lo~ : Double = 0.0, hi~ : Double = 1.0) -> Double {
+  self.s = self.s + 1831565813
+  let i = self.s
+  let mut n = (i ^ ushr(i, 15)) * (1 | i)
+  n = (n + (n ^ ushr(n, 7)) * (61 | n)) ^ n
+  let u = (n ^ ushr(n, 14)).reinterpret_as_uint().to_double()
+  ct(lo, hi, u / 4294967296.0)
+}
+
+///| `Ge(x, y, z)`.
+fn ge(x : Double, y : Double, z : Double) -> threep::Vector3 {
+  threep::Vector3::new(x, y, z)
+}
+
+///| `Fc(hex)` / `Hd(hex)`: the 8-bit channels as raw 0..1 floats (no color management).
+fn fc(hex : Int) -> Array[Double] {
+  [(ushr(hex, 16) & 255).to_double() / 255.0, (ushr(hex, 8) & 255).to_double() / 255.0, (hex & 255).to_double() / 255.0]
+}
+
+///| `Ue(v)`.
+fn ue_f(v : Double) -> threep::Uniform {
+  threep::Uniform::new(threep::UniformValue::Float(v))
+}
+
+fn ue_v2(x : Double, y : Double) -> threep::Uniform {
+  threep::Uniform::new(threep::UniformValue::Vec2(threep::Vector2::new(x, y)))
+}
+
+fn ue_v3(v : threep::Vector3) -> threep::Uniform {
+  threep::Uniform::new(threep::UniformValue::Vec3(v))
+}
+
+fn ue_tex(t : threep::Texture) -> threep::Uniform {
+  threep::Uniform::new(threep::UniformValue::Texture(Some(t)))
+}
+
+fn uf(u : threep::Uniform) -> Double {
+  match u.value {
+    Float(x) => x
+    _ => 0.0
+  }
+}
+
+fn uv3(u : threep::Uniform) -> threep::Vector3 {
+  match u.value {
+    Vec3(v) => v
+    _ => threep::Vector3::zero()
+  }
+}
+
+fn uv2(u : threep::Uniform) -> threep::Vector2 {
+  match u.value {
+    Vec2(v) => v
+    _ => threep::Vector2::zero()
+  }
+}
+
+fn set_f(u : threep::Uniform, v : Double) -> Unit {
+  u.value = threep::UniformValue::Float(v)
+}
+
+fn set_v2(u : threep::Uniform, x : Double, y : Double) -> Unit {
+  u.value = threep::UniformValue::Vec2(threep::Vector2::new(x, y))
+}
+
+fn set_v3(u : threep::Uniform, v : threep::Vector3) -> Unit {
+  u.value = threep::UniformValue::Vec3(v)
+}
+
+///| `sn(positions, index, uv, color, normals = true)`.
+fn sn(p : Array[Double], idx : Option[Array[Int]], uv : Option[Array[Double]], normals~ : Bool = true) -> threep::BufferGeometry {
+  let g = threep::BufferGeometry::new()
+  g.set_attribute("position", threep::BufferAttribute::float32(p, 3))
+  match uv {
+    Some(u) => g.set_attribute("uv", threep::BufferAttribute::float32(u, 2))
+    None => ()
+  }
+  match idx {
+    Some(i) => g.set_index(i)
+    None => ()
+  }
+  if normals {
+    g.compute_vertex_normals()
+  }
+  g
+}
+
+///| `dn(cols, rows, f, flip = false)`: a parametric grid, `f(u, v, col, row) -> [x, y, z]`.
+fn dn(cols : Int, rows : Int, f : (Double, Double, Int, Int) -> Array[Double], flip~ : Bool = false) -> threep::BufferGeometry {
+  let s : Array[Double] = []
+  let r : Array[Double] = []
+  let a : Array[Int] = []
+  for l in 0..=rows {
+    for c in 0..=cols {
+      let h = c.to_double() / cols.to_double()
+      let u = l.to_double() / rows.to_double()
+      let d = f(h, u, c, l)
+      s.push(d[0])
+      s.push(d[1])
+      s.push(d[2])
+      r.push(h)
+      r.push(u)
+      if l > 0 && c > 0 {
+        let ff = l * (cols + 1) + c
+        let p = ff - 1
+        let b = ff - cols - 1
+        let g = b - 1
+        if flip {
+          for k in [g, p, b, b, p, ff] {
+            a.push(k)
+          }
+        } else {
+          for k in [g, b, p, p, b, ff] {
+            a.push(k)
+          }
+        }
+      }
+    }
+  }
+  sn(s, Some(a), Some(r))
+}
+
+///| `Gf(values, t)`: Catmull-Rom through evenly spaced values.
+fn gf(i : Array[Double], e : Double) -> Double {
+  let t = nn(e) * (i.length() - 1).to_double()
+  let n = (i.length() - 2).min(t.floor().to_int())
+  let s = t - n.to_double()
+  let r = i[(n - 1).max(0)]
+  let a = i[n]
+  let o = i[n + 1]
+  let l = i[(n + 2).min(i.length() - 1)]
+  a + s * 0.5 * (o - r + s * (2.0 * r - 5.0 * a + 4.0 * o - l + s * (3.0 * (a - o) + l - r)))
+}
+
+///| `Qt(geometry, name, values, size)`.
+fn qt(g : threep::BufferGeometry, name : String, v : Array[Double], size : Int) -> Unit {
+  g.set_attribute(name, threep::BufferAttribute::float32(v, size))
+}
+
+///| `Dn(parent, x, y, z)`: a group added to `parent`.
+fn dn_group(parent : threep::Object3D, x~ : Double = 0.0, y~ : Double = 0.0, z~ : Double = 0.0) -> threep::Object3D {
+  let s = threep::Group::new()
+  parent.add(s)
+  s.set_position(x, y, z)
+  s
+}
+
+///| `gt(parent, geometry, material, x, y, z)`: a mesh added to `parent`.
+fn gt(parent : threep::Object3D, g : threep::BufferGeometry, m : threep::Material, x~ : Double = 0.0, y~ : Double = 0.0, z~ : Double = 0.0) -> threep::Object3D {
+  let a = threep::Mesh::new(g, m)
+  parent.add(a)
+  a.set_position(x, y, z)
+  a
+}
+
+///| `object.rotation.z = v` (and x / y), keeping the order.
+fn set_rot_z(o : threep::Object3D, v : Double) -> Unit {
+  let r = o.rotation()
+  o.set_rotation(threep::Euler::new(r.x, r.y, v, order=r.order))
+}
+
+fn set_rot_y(o : threep::Object3D, v : Double) -> Unit {
+  let r = o.rotation()
+  o.set_rotation(threep::Euler::new(r.x, v, r.z, order=r.order))
+}
+
+fn set_pos_y(o : threep::Object3D, v : Double) -> Unit {
+  o.position = o.position.with_y(v)
+}
+
+fn set_scalar(o : threep::Object3D, s : Double) -> Unit {
+  o.set_scale(s, s, s)
+}
+
+///| `new ShaderMaterial({...})` with the page's options.
+fn shader(
+  vs : String,
+  fs : String,
+  uniforms : Map[String, threep::Uniform],
+  defines~ : Array[String] = [],
+  double_side~ : Bool = false,
+  transparent~ : Bool = false,
+  additive~ : Bool = false,
+  depth_write~ : Bool = true,
+  depth_test~ : Bool = true,
+) -> threep::Material {
+  let d : Map[String, String] = Map::new()
+  for k in defines {
+    d.set(k, "1")
+  }
+  threep::ShaderMaterial::new(
+    vertex_shader=vs,
+    fragment_shader=fs,
+    uniforms~,
+    defines=d,
+    transparent~,
+    side=if double_side { .DoubleSide } else { .FrontSide },
+    blending=if additive { .AdditiveBlending } else { .NormalBlending },
+    depth_test~,
+    depth_write~,
+  )
+}
+
+///| `wn`, `Ic`, `_d`, `jf`, `Zf`, `da`, `Hc`: the light string's turns and timing.
+let wn : Double = 6.0
+
+let ic : Double = 11.14
+
+let d_d : Double = 0.12
+
+let jf : Double = 0.125
+
+let zf : Double = (1.0 - d_d) * (1.0 - jf) / ic
+
+let da : Double = 1.521
+
+let hc : Double = 10.752 - da
+
+///| `Uc(t)`: how far the lights have run along the string at `t` after the bell.
+fn uc(i : Double) -> Double {
+  let e = 1.0 + i / ic
+  if e < -1.0e-12 {
+    return -1.0
+  }
+  if e <= 0.0 {
+    return 0.0
+  }
+  if e > 1.0 {
+    return e
+  }
+  let t = e * (1.0 - d_d + d_d * e)
+  t - jf * (t * wn * je).sin() / (wn * je)
+}
+
+///| `ki(a, r, y)`: a point at angle `a`, radius `r`, height `y`.
+fn ki(i : Double, e : Double, t : Double) -> Array[Double] {
+  [e * i.sin(), t, e * i.cos()]
+}
+
+fn uni(m : Map[String, threep::Uniform], name : String) -> threep::Uniform {
+  match m.get(name) {
+    Some(u) => u
+    None => panic("recap: no uniform \{name}")
+  }
+}
+
+fn attr(g : threep::BufferGeometry, name : String) -> threep::BufferAttribute {
+  match g.get_attribute(name) {
+    Some(a) => a
+    None => panic("recap: no attribute \{name}")
+  }
+}
+
+fn cam_of(o : threep::Object3D) -> threep::Camera {
+  match o.camera() {
+    Some(c) => c
+    None => panic("recap: not a camera")
+  }
+}
+
+fn drawable_of(o : threep::Object3D) -> threep::Drawable {
+  match o.drawable() {
+    Some(d) => d
+    None => panic("recap: not drawable")
+  }
+}
+
+fn instances_of(o : threep::Object3D) -> threep::Instances {
+  match o.instances() {
+    Some(i) => i
+    None => panic("recap: not instanced")
+  }
+}

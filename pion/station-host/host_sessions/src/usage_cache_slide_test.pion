@@ -1,0 +1,257 @@
+// A long session as the window slides past it and as its own calls keep coming while it is made: a step lets the
+// quarters slid out go before it makes any session, so each is made from its note's quarter on, not whole each 15
+// minutes; a write that met the session's own calls twice makes it again under the writer's lock from its note's quarter
+// too; a call grown in place on a store without compact contexts leaves its note as it is. What is kept after is the
+// whole remake's, row for row and column for column, and no quarter before the window is kept.
+
+import "base_codec"
+import "builders_usage"
+import "sql_db"
+import "station_sys"
+
+/// The first moment the window has slid `n` quarters past the quarter `first_q`.
+fn ucs_slid(first_q : Int64, n : Int64) -> Int64 {
+  (first_q + n - 1L) * UCD_Q + builders_usage::USAGE_CACHE_KEEP_MS + UCD_Q / 2L
+}
+
+fn ucs_before_window(db : sql_db::Db, s : String, now : Int64) -> Int {
+  br_count(
+    db,
+    "SELECT COUNT(*) AS n FROM usage_cache_15m WHERE session = ?1 AND quarter < ?2",
+    [base_codec::json_str(s), sql_db::int64_to_json(builders_usage::usage_cache_kept_from(now))],
+  )
+}
+
+fn ucs_quarters(db : sql_db::Db, s : String) -> Int {
+  br_count(db, "SELECT COUNT(*) AS n FROM usage_cache_15m WHERE session = ?1", [base_codec::json_str(s)])
+}
+
+fn ucs_cont(db : sql_db::Db, s : String, q : Int64) -> Int {
+  br_count(db, "SELECT cont AS n FROM usage_cache_15m WHERE session = ?1 AND quarter = ?2", [base_codec::json_str(s), sql_db::int64_to_json(q)])
+}
+
+test "usage-cache slide: the window sliding past a long session's first quarter lets it go first, the session made from its note's quarter on" {
+  let db = w15c_usage_db()
+  let s = "ucs-long"
+  uci_long_session(db, s, 120)
+  let first_q = UCD_NOW / UCD_Q - 120L
+  let later = ucs_slid(first_q, 1L)
+  debug_assert(builders_usage::usage_cache_kept_from(later) == first_q + 1L, "slid one quarter")
+  for j in 0..<5 {
+    ucd_call(db, s + "-n" + j.to_string(), s, later - 60000L * (j + 1).to_int64(), 39500L, 41000L)
+  }
+  let whole = uci_whole_cost(db, s, later)
+  let part = uci_step_cost(db, later)
+  debug_assert(whole.0 == 600, "a whole remake reads the window's calls: " + whole.0.to_string())
+  debug_assert(part.0 == 5, "the new quarter's calls alone: " + part.0.to_string())
+  debug_assert(part.1 * 20 < whole.1, "under 5% of the steps: " + part.1.to_string() + " of " + whole.1.to_string())
+  ucd_whole(db, s, later, "slid one quarter")
+  debug_assert(ucs_before_window(db, s, later) == 0, "no slid quarter kept")
+  debug_assert(ucs_quarters(db, s) == 120, "119 kept and the new one")
+  // The next 15 minutes: one more slid out, one call.
+  let later2 = later + UCD_Q
+  ucd_call(db, s + "-m", s, later2 - 1000L, 39500L, 41000L)
+  let part2 = uci_step_cost(db, later2)
+  debug_assert(part2.0 == 1, "the call alone: " + part2.0.to_string())
+  ucd_whole(db, s, later2, "slid two quarters")
+  debug_assert(ucs_before_window(db, s, later2) == 0, "no slid quarter kept")
+  db.close()
+}
+
+test "usage-cache slide: a session stepped alone with quarters slid out and not let go of is made whole, the slid ones let go of" {
+  let db = w15c_usage_db()
+  let s = "ucs-alone"
+  uci_long_session(db, s, 40)
+  let first_q = UCD_NOW / UCD_Q - 40L
+  let later = ucs_slid(first_q, 3L)
+  ucd_call(db, s + "-n", s, later - 1000L, 39500L, 41000L)
+  let left = br_count(
+    db,
+    "SELECT COUNT(*) AS n FROM usage WHERE session = ?1 AND at >= ?2",
+    [base_codec::json_str(s), sql_db::int64_to_json(builders_usage::usage_cache_kept_from(later) * UCD_Q)],
+  )
+  debug_assert(left == 37 * 5 + 1, "the window's calls: " + left.to_string())
+  let mut got = (0, false)
+  let cost = uci_calls_cost(db, fn() { got = uci_observed(db, s, later, "alone", fn(_a : Int) { () }) })
+  debug_assert(got.0 == 1 && !got.1, "one attempt")
+  debug_assert(cost.0 == left, "whole: " + cost.0.to_string() + " of " + left.to_string())
+  ucd_whole(db, s, later, "stepped alone")
+  debug_assert(ucs_before_window(db, s, later) == 0, "the slid quarters let go of")
+  db.close()
+}
+
+test "usage-cache slide: a session every quarter of which slid out, then a call: the call's quarter alone" {
+  let db = w15c_usage_db()
+  let s = "ucs-gone"
+  uci_long_session(db, s, 4)
+  let later = UCD_NOW + builders_usage::USAGE_CACHE_KEEP_MS + 10L * UCD_Q
+  ucd_call(db, s + "-n", s, later - 1000L, 39500L, 41000L)
+  let cost = uci_step_cost(db, later)
+  debug_assert(cost.0 == 1, "the call alone: " + cost.0.to_string())
+  ucd_whole(db, s, later, "all slid out")
+  debug_assert(ucs_quarters(db, s) == 1, "its one quarter")
+  debug_assert(ucs_before_window(db, s, later) == 0, "none slid kept")
+  db.close()
+}
+
+test "usage-cache slide: a call written late before the window, a gap after it: whole, its first kept quarter paired with that call" {
+  let db = w15c_usage_db()
+  let s = "ucs-gap"
+  let base = UCD_NOW / UCD_Q - 40L
+  // (quarters base..base+9 and base+20..base+39, none between)
+  for k in 0..<40 {
+    if k < 10 || k >= 20 {
+      for j in 0..<5 {
+        ucd_call(db, s + "-" + k.to_string() + "-" + j.to_string(), s, (base + k.to_int64()) * UCD_Q + j.to_int64() * 60000L, 39000L - j.to_int64(), 41000L + j.to_int64())
+      }
+    }
+  }
+  let _ = ucd_step(db, UCD_NOW)
+  ucd_whole(db, s, UCD_NOW, "made")
+  debug_assert(ucs_cont(db, s, base + 20L) == 5, "its first call paired with the last before the gap")
+  // The window from base+15 on: in the gap.
+  let later = ucs_slid(base, 15L)
+  debug_assert(builders_usage::usage_cache_kept_from(later) == base + 15L, "the window from the gap")
+  // A call written late in the slid quarter before the window, its context too large for the next to keep.
+  ucd_call(db, s + "-late", s, (base + 15L) * UCD_Q - 5000L, 39000L, 100000L)
+  debug_assert(uci_since(db, s) == (base + 15L) * UCD_Q - 5000L, "noted from the late call")
+  let cost = uci_step_cost(db, later)
+  debug_assert(cost.0 == 100, "whole: " + cost.0.to_string())
+  debug_assert(ucs_cont(db, s, base + 20L) == 4, "its first kept quarter's first call paired with the late one")
+  ucd_whole(db, s, later, "late before the window")
+  debug_assert(ucs_before_window(db, s, later) == 0, "none slid kept")
+  db.close()
+}
+
+test "usage-cache slide: a step in the caller's transaction lets the slid quarters go first and makes the session from its note's quarter on" {
+  let db = w15c_usage_db()
+  let s = "ucs-nested"
+  uci_long_session(db, s, 120)
+  let first_q = UCD_NOW / UCD_Q - 120L
+  let later = ucs_slid(first_q, 1L)
+  for j in 0..<5 {
+    ucd_call(db, s + "-n" + j.to_string(), s, later - 60000L * (j + 1).to_int64(), 39500L, 41000L)
+  }
+  let cost = uci_calls_cost(db, fn() {
+    match db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+      let _ = builders_usage::usage_cache_step(t, later)?
+      Ok(())
+    }) {
+      Ok(_) => ()
+      Err(e) => panic("nested step: " + e.message)
+    }
+  })
+  debug_assert(cost.0 == 5, "the new quarter's calls alone: " + cost.0.to_string())
+  ucd_whole(db, s, later, "nested")
+  debug_assert(ucs_before_window(db, s, later) == 0, "no slid quarter kept")
+  db.close()
+}
+
+test "usage-cache slide: its own calls added between both snapshots: made under the writer's lock from the note's quarter, a change between whole" (w : World) {
+  station_sys::set_world(w)
+  let (dir, path, db) = uci_file_db("ucs-hot")
+  let s = "ucs-hot"
+  uci_long_session(db, s, 30)
+  let other = match sql_db::Db::attach(path) { Ok(d) => d; Err(e) => panic(e.message) }
+  let mut rows = 0
+  let mut mark = -1
+  db.set_query_observer(Some(fn(sql : String, _p : Array[base_codec::Json], r : Int, _vm : Int) -> Unit {
+    if sql == builders_usage::USAGE_CACHE_CALLS_READ {
+      rows = rows + r
+    }
+  }))
+  // (1) Calls after its note's time added between each snapshot and its write: the note as it is each time.
+  ucd_call(other, s + "-h0", s, UCD_NOW - UCD_Q + 1000L, 39500L, 41000L)
+  let got = uci_observed(db, s, UCD_NOW, "calls twice", fn(attempt : Int) {
+    let rev = uci_rev(other, s)
+    ucd_call(other, s + "-h" + (attempt + 1).to_string(), s, UCD_NOW - UCD_Q + 2000L + 1000L * attempt.to_int64(), 39500L, 41000L)
+    debug_assert(uci_rev(other, s) == rev, "the note left as it is")
+    if attempt == 1 {
+      mark = rows
+    }
+  })
+  debug_assert(got.0 == 2 && got.1, "fell back into the write")
+  debug_assert(mark >= 0 && rows - mark == 8, "under the lock its last quarter's calls alone: " + (rows - mark).to_string())
+  ucd_whole(db, s, UCD_NOW, "its calls twice")
+  // (2) Calls between first, then one of its calls changed: whole under the lock.
+  ucd_call(other, s + "-m0", s, UCD_NOW - UCD_Q + 10000L, 39500L, 41000L)
+  rows = 0
+  mark = -1
+  let got2 = uci_observed(db, s, UCD_NOW, "calls then changed", fn(attempt : Int) {
+    if attempt == 0 {
+      ucd_call(other, s + "-m1", s, UCD_NOW - UCD_Q + 11000L, 39500L, 41000L)
+    } else {
+      br_run(other, "UPDATE usage SET cache_read = 7 WHERE id = ?1", [base_codec::json_str(s + "-3-1")])
+      mark = rows
+    }
+  })
+  debug_assert(got2.0 == 2 && got2.1, "fell back into the write")
+  debug_assert(mark >= 0 && rows - mark >= 150, "under the lock whole: " + (rows - mark).to_string())
+  ucd_whole(db, s, UCD_NOW, "changed between")
+  db.set_query_observer(None)
+  other.close()
+  db.close()
+  uci_drop_file_db(dir, path)
+}
+
+fn ucs_write(session : String, calls : Array[builders_usage::Call]) -> builders_usage::Write {
+  let with_for : Array[(builders_usage::Call, builders_usage::For)] = []
+  for c in calls {
+    with_for.push((c, ucp_for()))
+  }
+  builders_usage::Write::{
+    path: "/" + session,
+    file: builders_usage::File::{ session: Some(session), offset: calls.length().to_double(), model: Some("m"), speed: None },
+    runtime: "claude",
+    calls: with_for,
+    min_new_at: None,
+    changed: builders_usage::DoubleCell::{ value: 1.0 / 0.0 },
+    cutoff: 0.0,
+    anchor: "",
+  }
+}
+
+fn ucs_record(db : sql_db::Db, session : String, calls : Array[builders_usage::Call]) -> Unit {
+  match builders_usage::record_all(db, builders_usage::Schema::new(), [ucs_write(session, calls)]) {
+    Ok(_) => ()
+    Err(e) => panic("record_all: " + e)
+  }
+}
+
+test "usage-cache: a call grown on a store without compact contexts leaves its session's note as it is" {
+  let db = w15c_usage_db()
+  debug_assert(counter_schema(db, 1L).is_ok(), "counter_schema")
+  // (a store from before compact contexts: their marker and triggers let go of)
+  for t in ["usage_context_old_add", "usage_context_meet", "usage_context_drop", "usage_context_change"] {
+    br_run(db, "DROP TRIGGER IF EXISTS " + t, [])
+  }
+  br_run(db, "DROP TABLE IF EXISTS usage_contexts", [])
+  br_run(db, "DROP TABLE IF EXISTS usage_compact_since", [])
+  debug_assert(builders_usage::Schema::new().has_compact(db) is Ok(false), "no compact contexts")
+  let s = "ucs-grow"
+  uci_long_session(db, s, 10)
+  let at = (UCD_NOW - UCD_Q + 100000L).to_double()
+  let first = ucp_call(s + "-c", at, "m", Some(40000.0), output=1.0)
+  ucs_record(db, s, [first])
+  let _ = ucd_step(db, UCD_NOW)
+  ucd_whole(db, s, UCD_NOW, "counted")
+  // Grown with nothing noted: no note.
+  ucs_record(db, s, [builders_usage::Call::{ ..first, output: 3.0, gen_ms: 100.0 }])
+  debug_assert(br_count(db, "SELECT COUNT(*) AS n FROM usage_cache_dirty WHERE session = ?1", [base_codec::json_str(s)]) == 0, "a call grown notes nothing")
+  // A new main call notes its time; the first grown after it leaves the note as it is.
+  ucd_call(db, s + "-n", s, UCD_NOW - UCD_Q + 200000L, 39500L, 41000L)
+  let since = uci_since(db, s)
+  let rev = uci_rev(db, s)
+  debug_assert(since == UCD_NOW - UCD_Q + 200000L, "noted from the new call")
+  ucs_record(db, s, [builders_usage::Call::{ ..first, output: 9.0, gen_ms: 400.0 }])
+  debug_assert(uci_since(db, s) == since && uci_rev(db, s) == rev, "since_at and rev as they were")
+  debug_assert(
+    br_count(db, "SELECT COUNT(*) AS n FROM usage WHERE id = ?1 AND output = 9 AND gen_ms = 400 AND gen_output = 9", [base_codec::json_str(s + "-c")]) ==
+    1,
+    "grown in place",
+  )
+  let cost = uci_step_cost(db, UCD_NOW)
+  debug_assert(cost.0 == 7, "its last quarter's calls alone: " + cost.0.to_string())
+  ucd_whole(db, s, UCD_NOW, "grown")
+  db.close()
+}

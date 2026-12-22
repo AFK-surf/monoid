@@ -26,7 +26,10 @@ test("release-put.sh writes once exactly the names the cloud serves as never cha
     "desktop/stillfail-0.1.13817-arm64-mac.zip.blockmap", "android/stillfail-13817.apk", "android/monoid-beta-13900.apk.from-13899.delta",
     "natives/mesh-linux-x64-7979c3db5ac303694108e8a9.tar.gz", "fonts/inter.woff2",
     "tui/monoid-tui-0.1.5-0123456789abcdef-linux-x64.tar.gz", "node/node-v24.1.0-linux-x64.tar.gz",
+    "web-deltas/stillfail_web-0123456789abcdef-to-fedcba9876543210.delta",
+    "web-deltas/core-0123456789abcdef-to-fedcba9876543210.delta",
     // the feeds, the station's packages named the same each time, signatures: put again each release
+    "web-deltas/bases.json",
     "win/latest.json", "win-arm64/beta/latest.json", "station.json", "desktop/stillfail.yml", "desktop/monoid-0.1.13817-x64-win.exe.sig",
     "station/stillfail-station-linux-x64.tar.gz", "modules/foo/latest.json", "staged/1796-abc/desktop/monoid-0.1.13817-x64-win.exe",
   ];

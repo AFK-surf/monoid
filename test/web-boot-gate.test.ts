@@ -1,10 +1,10 @@
 import assert from "node:assert/strict";
 import test, { mock } from "node:test";
-import { type IdbFactory, parseStoredAccounts, probeAuth } from "../web/src/mbui/auth-probe.ts";
-import { type BootPorts, decideBootAction, TAB_WORKSPACE_KEY, TAB_WORKSPACE_LINK_KEY, isPageRevisit, isSharePopup, stayedRoute, stayInWeb, webStep } from "../web/src/mbui/boot-gate.ts";
-import { handoffWords, type Lang } from "../web/src/mbui/gpu.ts";
-import { LINK_OPENS_APP, LINK_OPENS_KEY, STAY_IN_WEB_KEY } from "../web/src/mbui/link-handoff.ts";
-import { PENDING } from "../web/src/mbui/referral.ts";
+import { type IdbFactory, parseStoredAccounts, probeAuth } from "../web/src/app/auth-probe.ts";
+import { type BootPorts, decideBootAction, TAB_WORKSPACE_KEY, TAB_WORKSPACE_LINK_KEY, isPageRevisit, isSharePopup, stayedRoute, stayInWeb, webStep } from "../web/src/app/boot-gate.ts";
+import { browserOf, handoffWords, hasWasmJspi, jspiGuideFor, type Lang } from "../web/src/app/gpu.ts";
+import { LINK_OPENS_APP, LINK_OPENS_KEY, STAY_IN_WEB_KEY } from "../web/src/app/link-handoff.ts";
+import { PENDING } from "../web/src/app/referral.ts";
 
 const DESKTOP_UA = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 Chrome/130.0.0.0 Safari/537.36";
 const PHONE_UA = "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 Version/17.0 Mobile/15E148 Safari/604.1";
@@ -194,9 +194,9 @@ class Kept {
   removeItem(k: string) { this.items.delete(k); }
 }
 
-function page(url: string, o: { stayed?: string | null | undefined; ua?: string; auth?: "signed-in" | "signed-out" | "unknown"; gl?: boolean; local?: Kept; session?: Kept; webdriver?: boolean; state?: unknown; nav?: string } = {}) {
+function page(url: string, o: { stayed?: string | null | undefined; ua?: string; auth?: "signed-in" | "signed-out" | "unknown"; gl?: boolean; gpu?: boolean; jspi?: boolean; local?: Kept; session?: Kept; webdriver?: boolean; state?: unknown; nav?: string } = {}) {
   const u = new URL(url);
-  const calls = { probe: 0, gl: 0, replaced: [] as string[] };
+  const calls = { probe: 0, gl: 0, gpu: 0, jspi: 0, replaced: [] as string[] };
   const ports: BootPorts = {
     where: { href: u.href, hostname: u.hostname, pathname: u.pathname, search: u.search, hash: u.hash },
     replace: (to) => { calls.replaced.push(to); },
@@ -210,7 +210,9 @@ function page(url: string, o: { stayed?: string | null | undefined; ua?: string;
     navType: o.nav ?? "navigate",
     now: 1_000,
     probeAuth: async () => { calls.probe++; return o.auth ?? "signed-in"; },
+    hasWasmJspi: () => { calls.jspi++; return o.jspi ?? true; },
     hasWebgl2: () => { calls.gl++; return o.gl ?? true; },
+    hasWebgpu: () => { calls.gpu++; return o.gpu ?? false; },
   };
   return { ports, calls };
 }
@@ -223,6 +225,7 @@ test("a link its person chose to open in the desktop app goes there before sign-
   });
   assert.deepEqual(await decideBootAction(ports), { kind: "handoff", desktopUrl: "stillfail://o/ws1/st1/s-c1?service=j-web#m", routeKey: "/o/ws1/st1/s-c1?service=j-web", where: ports.where });
   assert.equal(calls.probe, 0);
+  assert.equal(calls.jspi, 0);
   assert.equal(calls.gl, 0);
 });
 
@@ -389,4 +392,138 @@ test("signed out, the tab's workspace an earlier session kept is forgotten befor
       assert.equal(signedIn.getItem(TAB_WORKSPACE_KEY), "w-old", `${url} ${auth}`);
     }
   }
+});
+
+test("without WebAssembly JSPI, the boot gate shows the browser upgrade guide instead of booting or signing in", async () => {
+  for (const auth of ["signed-in", "unknown", "signed-out"] as const) {
+    const { ports, calls } = page("https://app.still.fail/", { auth, jspi: false });
+    assert.deepEqual(await decideBootAction(ports), { kind: "jspi-guide" }, auth);
+    assert.equal(calls.jspi, 1);
+    assert.equal(calls.gl, 0);
+  }
+  for (const [url, webdriver] of [["https://app.still.fail/o/ws1/st1/s-c1", true], ["https://app.still.fail/share?popup=1&ext=abc", false]] as const) {
+    const { ports } = page(url, { auth: "signed-out", webdriver, jspi: false });
+    assert.deepEqual(await decideBootAction(ports), { kind: "jspi-guide" }, url);
+  }
+  // Desktop app handoff and signed-out offer still take precedence over browser JSPI checks.
+  const { ports: handoffPorts, calls: handoffCalls } = page("https://app.still.fail/o/ws1/st1/s-c1", {
+    auth: "signed-out",
+    jspi: false,
+    local: new Kept({ [LINK_OPENS_KEY]: LINK_OPENS_APP }),
+  });
+  assert.equal((await decideBootAction(handoffPorts)).kind, "handoff");
+  assert.equal(handoffCalls.jspi, 0);
+  const { ports: offerPorts, calls: offerCalls } = page("https://app.still.fail/invite#token", {
+    auth: "signed-out",
+    jspi: false,
+  });
+  assert.equal((await decideBootAction(offerPorts)).kind, "offer-signed-out");
+  assert.equal(offerCalls.jspi, 0);
+});
+
+test("hasWasmJspi detects Suspending and promising, and jspiGuideFor renders every language", () => {
+  assert.equal(hasWasmJspi({ Suspending() {}, promising() {} }), true);
+  assert.equal(hasWasmJspi({ Suspending() {} }), false);
+  assert.equal(hasWasmJspi({ promising() {} }), false);
+  assert.equal(hasWasmJspi({}), false);
+  assert.equal(hasWasmJspi(null), false);
+  for (const lang of ["zh", "zh-TW", "en", "ja", "ko"] as Lang[]) {
+    const g = jspiGuideFor(browserOf(DESKTOP_UA), lang, "monoid");
+    const serialized = JSON.stringify(g);
+    assert.doesNotMatch(serialized, /web-boot\.|\{\w+\}|\[\[|\]\]/, lang);
+    assert.ok(g.title.trim().length > 0, lang);
+    assert.ok(g.lead.includes("monoid") && g.lead.includes("WebAssembly JSPI"), lang);
+    assert.ok(serialized.includes("Chrome 137+") && serialized.includes("Safari 27+"), lang);
+  }
+});
+
+test("jspiGuideFor uses leadOther for mobile/unknown browsers instead of awkward browser-name phrasing", () => {
+  const androidChromeUa =
+    "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Mobile Safari/537.36";
+  for (const ua of [androidChromeUa, "CustomBrowser/1.0"]) {
+    const b = browserOf(ua);
+    assert.deepEqual(b, { kind: "other" }, ua);
+    for (const lang of ["zh", "zh-TW", "en", "ja", "ko"] as Lang[]) {
+      const g = jspiGuideFor(b, lang, "monoid");
+      const serialized = JSON.stringify(g);
+      assert.doesNotMatch(serialized, /web-boot\.|\{\w+\}|\[\[|\]\]/, `${lang} ${ua}`);
+      assert.ok(g.lead.includes("monoid") && g.lead.includes("WebAssembly JSPI"), `${lang} ${ua}`);
+      assert.doesNotMatch(
+        g.lead,
+        /当前版本的\s*这个浏览器|目前版本的\s*這個瀏覽器|This version of This browser|このバージョンの\s*このブラウザ|현재 버전의\s*이 브라우저/i,
+        `${lang} ${ua}`,
+      );
+    }
+    assert.ok(jspiGuideFor(b, "zh", "monoid").lead.includes("当前浏览器还不支持"), ua);
+    assert.ok(jspiGuideFor(b, "en", "monoid").lead.includes("This browser does not support it yet"), ua);
+  }
+});
+
+test("boot gate allows WebGPU-only browsers only when INVAR_WEB_BACKEND=webgpu, skips WebGPU probe when WebGL 2 is present, and preserves query", async () => {
+  // WebGL 2 available: WebGPU probe is short-circuited
+  const withGl = page("https://app.still.fail/?INVAR_WEB_BACKEND=webgl2", { auth: "signed-in", gl: true, gpu: true });
+  assert.deepEqual(await decideBootAction(withGl.ports), { kind: "boot-app" });
+  assert.equal(withGl.calls.gl, 1);
+  assert.equal(withGl.calls.gpu, 0);
+  assert.deepEqual(withGl.calls.replaced, []);
+
+  // WebGPU-only browser without INVAR_WEB_BACKEND=webgpu (default or webgl2): host.js defaults to WebGL 2, so show gpu-guide
+  const gpuOnlyDefault = page("https://app.still.fail/", { auth: "signed-in", gl: false, gpu: true });
+  assert.deepEqual(await decideBootAction(gpuOnlyDefault.ports), { kind: "gpu-guide" });
+  assert.equal(gpuOnlyDefault.calls.gl, 1);
+  assert.equal(gpuOnlyDefault.calls.gpu, 0);
+
+  const gpuOnlyWebgl2 = page("https://app.still.fail/?INVAR_WEB_BACKEND=webgl2", { auth: "signed-in", gl: false, gpu: true });
+  assert.deepEqual(await decideBootAction(gpuOnlyWebgl2.ports), { kind: "gpu-guide" });
+  assert.equal(gpuOnlyWebgl2.calls.gl, 1);
+  assert.equal(gpuOnlyWebgl2.calls.gpu, 0);
+
+  // WebGPU-only browser with explicit INVAR_WEB_BACKEND=webgpu (case-insensitive): boots app and preserves login return_to
+  const gpuOnlySignedIn = page("https://app.still.fail/?INVAR_WEB_BACKEND=WebGPU", { auth: "signed-in", gl: false, gpu: true });
+  assert.deepEqual(await decideBootAction(gpuOnlySignedIn.ports), { kind: "boot-app" });
+  assert.equal(gpuOnlySignedIn.calls.gl, 1);
+  assert.equal(gpuOnlySignedIn.calls.gpu, 1);
+  assert.deepEqual(gpuOnlySignedIn.calls.replaced, []);
+
+  const gpuOnlySignedOut = page("https://app.still.fail/?INVAR_WEB_BACKEND=webgpu", { auth: "signed-out", gl: false, gpu: true });
+  assert.deepEqual(await decideBootAction(gpuOnlySignedOut.ports), {
+    kind: "login",
+    loginUrl: `/login?return_to=${encodeURIComponent("/?INVAR_WEB_BACKEND=webgpu")}`,
+  });
+
+  // Neither WebGL 2 nor WebGPU: shows gpu-guide even when WebGPU is requested
+  const neither = page("https://app.still.fail/?INVAR_WEB_BACKEND=webgpu", { auth: "signed-in", gl: false, gpu: false });
+  assert.deepEqual(await decideBootAction(neither.ports), { kind: "gpu-guide" });
+  assert.equal(neither.calls.gl, 1);
+  assert.equal(neither.calls.gpu, 1);
+
+  // a link from before the rename (MBUI_WEB_BACKEND) still boots a WebGPU-only browser; given both, the new name decides
+  const oldLink = page("https://app.still.fail/?MBUI_WEB_BACKEND=webgpu", { auth: "signed-in", gl: false, gpu: true });
+  assert.deepEqual(await decideBootAction(oldLink.ports), { kind: "boot-app" });
+  const bothSaid = page("https://app.still.fail/?INVAR_WEB_BACKEND=webgl2&MBUI_WEB_BACKEND=webgpu", {
+    auth: "signed-in",
+    gl: false,
+    gpu: true,
+  });
+  assert.deepEqual(await decideBootAction(bothSaid.ports), { kind: "gpu-guide" });
+});
+
+test("signed-out branch uses hasWebgl2Strict so GPU-disabled visitors see the guide before sign-in, while signed-in hot path skips strict GL context creation", async () => {
+  let strictCalls = 0;
+  const signedOut = page("https://app.still.fail/", { auth: "signed-out", gl: true });
+  const signedOutPorts: BootPorts = {
+    ...signedOut.ports,
+    hasWebgl2Strict: () => { strictCalls++; return false; },
+  };
+  assert.deepEqual(await decideBootAction(signedOutPorts), { kind: "gpu-guide" });
+  assert.equal(strictCalls, 1);
+
+  strictCalls = 0;
+  const signedIn = page("https://app.still.fail/", { auth: "signed-in", gl: true });
+  const signedInPorts: BootPorts = {
+    ...signedIn.ports,
+    hasWebgl2Strict: () => { strictCalls++; return false; },
+  };
+  assert.deepEqual(await decideBootAction(signedInPorts), { kind: "boot-app" });
+  assert.equal(strictCalls, 0, "signed-in app boot must not invoke synchronous WebGL2 context probe");
 });

@@ -1,0 +1,410 @@
+// Round 3 offline tests for D8b minimal intra-room linked git worktrees:
+// 1. `git: false` 2-pass place + prune keeps rebuilt local pointers out of `aside/`
+// 2. `pack-refs --all` restores empty `refs/` and `drop_made_gits` removes empty dir safely
+// 3. Windows `Files::new(shell, "\\")` drive/case/sibling-room/cross-OS checks
+// 4. Worktree deleted between passes unlinks stale pass-1 pointers directly (not `aside/`)
+
+import "base_codec"
+import "builders_core"
+import "builders_replica"
+import "host_shim"
+import "station_sys"
+
+fn iwm3_stage_copy(files : builders_replica::Files, idx_path : String, in_dir : String) -> String {
+  iwm2_must(station_sys::mkdir_p(in_dir), "mkdir in_dir")
+  let raw = match station_sys::read_file_strict(idx_path) {
+    Ok(b) => b.to_string()
+    Err(_) => panic("read idx " + idx_path)
+  }
+  let idx = match base_codec::json_parse(raw) { Ok(j) => j; Err(e) => panic("parse idx: " + e) }
+  match base_codec::json_get(idx, "sessions") {
+    Some(Arr(ss)) => {
+      for s in ss {
+        let at = jstr(s, "at")
+        let list_name = jstr(s, "list")
+        let sraw = match station_sys::read_file_strict(at) { Ok(b) => b.to_string(); Err(_) => panic("read list " + at) }
+        if list_name != "" {
+          iwm2_must(station_sys::write_file_atomic(in_dir + "/" + list_name, sraw.to_bytes()), "stage list " + list_name)
+        }
+        for line in sraw.split("\n") {
+          let t = line.trim()
+          if t == "" { continue }
+          let f = match base_codec::json_parse(t) { Ok(j) => j; Err(_) => continue }
+          let h = jstr(f, "hash")
+          let p = jstr(f, "path")
+          if h != "" && p != "" && !files.exists(in_dir + "/" + h) {
+            match station_sys::read_file_strict(p) {
+              Ok(b) => iwm2_must(station_sys::write_file_atomic(in_dir + "/" + h, b), "stage blob " + h)
+              Err(_) => panic("read blob " + p)
+            }
+          }
+        }
+      }
+    }
+    _ => panic("missing sessions")
+  }
+  let idx_hash = sha256_hex_str(raw)
+  iwm2_must(station_sys::write_file_atomic(in_dir + "/" + idx_hash, raw.to_bytes()), "stage idx")
+  idx_hash
+}
+
+fn sha256_hex_str(s : String) -> String {
+  crypto::sha256_hex(s.to_bytes())
+}
+
+fn iwm3_list_has(path : String, needle : String) -> Bool {
+  match station_sys::read_file_strict(path) {
+    Ok(b) => b.to_string().contains(needle)
+    Err(_) => false
+  }
+}
+
+test "D8b R3: git false 2-pass place and prune keeps rebuilt local pointers out of aside" (w : World) {
+  host_shim::set_world(w)
+  let (parent, base) = rw3_tmp("iwm3-nogit-prune")
+  let src = base + "/src"
+  let dst = base + "/dst"
+  let scratch1 = base + "/s1"
+  let scratch2 = base + "/s2"
+  let src_ws = src + "/sessions/chat/k1/workspace"
+  let dst_room = dst + "/sessions/chat/k1"
+  let dst_ws = dst_room + "/workspace"
+  let repo = src_ws + "/repo"
+  let wt = src_ws + "/wt"
+  iwm2_init_repo(repo, "", "r3nogit")
+  let _ = iwm2_git_ok(repo, ["worktree", "add", "-q", "-b", "feat", wt], "add wt")
+  // Force absolute `commondir` so `admin/commondir` is also rebuilt and tested during prune.
+  let src_admin = repo + "/.git/worktrees/wt"
+  let src_common = repo + "/.git"
+  iwm2_must(station_sys::write_file_atomic(src_admin + "/commondir", (src_common + "\n").to_bytes()), "abs commondir")
+  iwm2_must(station_sys::write_file_atomic(src_ws + "/old.txt", "OLD\n".to_bytes()), "write old.txt")
+
+  iwm2_must(station_sys::mkdir_p(dst), "mkdir dst ng")
+  iwm2_seed_db(src + "/stillfail.db", "chat:k1", src_ws)
+  iwm2_seed_db(dst + "/stillfail.db", "chat:k1", dst_ws)
+  let ho_id = "ho-r3-ng"
+  let in_files_dir = in_files(dst, ho_id)
+
+  let _ = with_files(dst, fn(files : builders_replica::Files) -> Result[Unit, String] {
+    // Pass 1: gather -> stage -> place -> rebuild.
+    let g1 = match builders_replica::carry_gather(files, src, src + "/stillfail.db", "ws-1", false, scratch1, None, Some(["chat:k1"]), []) {
+      Ok(v) => v; Err(e) => panic("g1: " + e)
+    }
+    let ip1 = rw3_jstr(g1, "index")
+    let h1 = iwm3_stage_copy(files, ip1, in_files_dir)
+    let _ = match builders_replica::carry_place(files, dst, ip1, in_files_dir, None, Some(handover_dir(dst) + "/in/" + ho_id + "/aside"), None, false) {
+      Ok(v) => v; Err(e) => panic("p1: " + e)
+    }
+    let idx1 = match base_codec::json_parse(match station_sys::read_file_strict(ip1) { Ok(b) => b.to_string(); Err(_) => "" }) { Ok(j) => j; Err(_) => panic("idx1") }
+    let gits1 = match base_codec::json_get(idx1, "gits") { Some(Arr(gs)) => gs; _ => panic("gits1") }
+    let (m1, f1) = rebuild_gits(files, dst, dst + "/repos", src, gits1, in_files_dir, fn(_r : String, _a : Array[String]) -> Result[String, String] { panic("no git") }, Some([dst_room]), fn(mg : MadeGit) -> Result[Unit, String] { record_made_git(dst, ho_id, mg) })
+    iwm2_must(m1 == 1 && f1 == 0, "pass 1 rebuild 1/0")
+    let _ = h1
+
+    // Pass 2: remove `old.txt` on sender, re-gather -> stage -> place -> rebuild -> prune.
+    iwm2_must(station_sys::unlink(src_ws + "/old.txt"), "remove old.txt")
+    let g2 = match builders_replica::carry_gather(files, src, src + "/stillfail.db", "ws-1", false, scratch2, None, Some(["chat:k1"]), []) {
+      Ok(v) => v; Err(e) => panic("g2: " + e)
+    }
+    let ip2 = rw3_jstr(g2, "index")
+    let h2 = iwm3_stage_copy(files, ip2, in_files_dir)
+    let _ = match builders_replica::carry_place(files, dst, ip2, in_files_dir, None, Some(handover_dir(dst) + "/in/" + ho_id + "/aside"), None, false) {
+      Ok(v) => v; Err(e) => panic("p2: " + e)
+    }
+    let idx2 = match base_codec::json_parse(match station_sys::read_file_strict(ip2) { Ok(b) => b.to_string(); Err(_) => "" }) { Ok(j) => j; Err(_) => panic("idx2") }
+    let gits2 = match base_codec::json_get(idx2, "gits") { Some(Arr(gs)) => gs; _ => panic("gits2") }
+    let (m2, f2) = rebuild_gits(files, dst, dst + "/repos", src, gits2, in_files_dir, fn(_r : String, _a : Array[String]) -> Result[String, String] { panic("no git") }, Some([dst_room]), fn(_mg : MadeGit) -> Result[Unit, String] { panic("pass 2 idempotent") })
+    iwm2_must(m2 == 1 && f2 == 0, "pass 2 rebuild 1/0")
+
+    let dst_wt = dst_ws + "/wt"
+    let dst_admin = dst_ws + "/repo/.git/worktrees/wt"
+    // Simulate a no-git target gather that lists all 3 rebuilt pointers plus removed `old.txt`.
+    let fake_gather = fn(_f : builders_replica::Files, _d : String, scratch : String, _ks : Array[String]) -> Result[base_codec::Json, String] {
+      let at = scratch + "/mine.jsonl"
+      let lines = [
+        dst_wt + "/.git",
+        dst_admin + "/gitdir",
+        dst_admin + "/commondir",
+        dst_ws + "/old.txt",
+      ]
+      let sb = StringBuilder()
+      for lp in lines {
+        sb.write_string(base_codec::json_stringify(base_codec::json_obj([("path", base_codec::json_str(lp))])))
+        sb.write_string("\n")
+      }
+      iwm2_must(station_sys::write_file_atomic(at, sb.to_string().to_bytes()), "write fake mine list")
+      let mine_idx = scratch + "/index.json"
+      let mi = base_codec::json_obj([
+        ("sessions", base_codec::json_arr([base_codec::json_obj([("key", base_codec::json_str("chat:k1")), ("room", base_codec::json_str(dst_room)), ("at", base_codec::json_str(at))])])),
+      ])
+      iwm2_must(station_sys::write_file_atomic(mine_idx, base_codec::json_stringify(mi).to_bytes()), "write fake mine index")
+      Ok(base_codec::json_obj([("index", base_codec::json_str(mine_idx))]))
+    }
+    let pr = match prune_carried_with_gather(w, files, dst, ho_id, h2, ["chat:k1"], base_codec::json_arr([]), fake_gather) {
+      Ok(v) => v; Err(e) => panic("prune failed: " + e)
+    }
+    let pruned_n = match base_codec::json_get(pr, "pruned") { Some(Num(n, _)) => n.to_int(); _ => -1 }
+    iwm2_must(pruned_n == 1, "only old.txt should be pruned, got " + base_codec::json_stringify(pr))
+    iwm2_must(files.exists(dst_wt + "/.git"), "wt/.git preserved")
+    iwm2_must(files.exists(dst_admin + "/gitdir"), "admin/gitdir preserved")
+    iwm2_must(files.exists(dst_admin + "/commondir"), "admin/commondir preserved")
+    iwm2_must(!files.exists(dst_ws + "/old.txt"), "old.txt moved to aside")
+    iwm2_must(iwm3_list_has(handover_dir(dst) + "/in/" + ho_id + "/aside/list.txt", "old.txt"), "old.txt recorded in aside")
+    iwm2_must(!iwm3_list_has(handover_dir(dst) + "/in/" + ho_id + "/aside/list.txt", "gitdir"), "gitdir must not be in aside")
+    iwm2_must(!iwm3_list_has(handover_dir(dst) + "/in/" + ho_id + "/aside/list.txt", "commondir"), "commondir must not be in aside")
+    Ok(())
+  })
+  let _ = remove_tree_under_root(parent, base)
+}
+
+test "D8b R3: pack-refs --all restores empty refs dir and drop_made_gits removes it cleanly" (w : World) {
+  host_shim::set_world(w)
+  let (parent, base) = rw3_tmp("iwm3-packrefs")
+  let src = base + "/src"
+  let dst = base + "/dst"
+  let scratch = base + "/scratch"
+  let from_dir = base + "/from"
+  let src_ws = src + "/sessions/chat/k1/workspace"
+  let dst_room = dst + "/sessions/chat/k1"
+  let dst_ws = dst_room + "/workspace"
+  let repo = src_ws + "/repo"
+  let wt = src_ws + "/wt"
+  iwm2_init_repo(repo, "", "packrefs")
+  let _ = iwm2_git_ok(repo, ["worktree", "add", "-q", "-b", "feat", wt], "add wt")
+  let _ = iwm2_git_ok(repo, ["pack-refs", "--all"], "pack-refs")
+  let _ = remove_tree_under_root(repo + "/.git", repo + "/.git/refs")
+  iwm2_must(station_sys::mkdir_p(repo + "/.git/refs"), "keep empty src refs dir")
+
+  iwm2_seed_db(src + "/stillfail.db", "chat:k1", src_ws)
+  let _ = with_files(dst, fn(files : builders_replica::Files) -> Result[Unit, String] {
+    let g = match builders_replica::carry_gather(files, src, src + "/stillfail.db", "ws-1", false, scratch, None, Some(["chat:k1"]), []) {
+      Ok(v) => v; Err(e) => panic("gather: " + e)
+    }
+    let ip = rw3_jstr(g, "index")
+    iwm2_stage_from(files, ip, from_dir)
+    let _ = match builders_replica::carry_place(files, dst, ip, from_dir, None, None, None, false) {
+      Ok(v) => v; Err(e) => panic("place: " + e)
+    }
+    let dst_refs = dst_ws + "/repo/.git/refs"
+    iwm2_must(!files.exists(dst_refs), "refs dir absent before rebuild")
+    let idx = match base_codec::json_parse(match station_sys::read_file_strict(ip) { Ok(b) => b.to_string(); Err(_) => "" }) { Ok(j) => j; Err(_) => panic("idx") }
+    let gits = match base_codec::json_get(idx, "gits") { Some(Arr(gs)) => gs; _ => panic("gits") }
+    let ho_id = "ho-r3-pack"
+    let rec : Array[MadeGit] = []
+    let (m, f) = rebuild_gits(files, dst, dst + "/repos", src, gits, from_dir, fn(_r : String, _a : Array[String]) -> Result[String, String] { panic("no git") }, Some([dst_room]), fn(mg : MadeGit) -> Result[Unit, String] { rec.push(mg); record_made_git(dst, ho_id, mg) })
+    iwm2_must(m == 1 && f == 0, "rebuild 1/0, got " + m.to_string() + "/" + f.to_string())
+    iwm2_must(files.exists(dst_refs), "empty refs dir restored")
+    iwm2_must(rec.length() == 1, "one record")
+    match rec[0].local_dirs {
+      Some(ds) => iwm2_must(ds.contains(dst_refs), "local_dirs records restored refs/")
+      None => panic("expected local_dirs")
+    }
+    let _ = remove_tree_under_root(base, src)
+    let _ = iwm2_git_ok(dst_ws + "/wt", ["status", "--short"], "git status after pack-refs restore")
+
+    // Rollback deletes pointers and removes empty `refs/` safely.
+    iwm2_must(drop_made_gits(files, dst, ho_id, fn(_r : String, _a : Array[String]) -> Result[String, String] { panic("no git") }).is_ok(), "drop ok")
+    iwm2_must(!files.exists(dst_refs), "empty refs dir removed on rollback")
+    iwm2_must(files.exists(dst_ws + "/repo/.git/HEAD"), "HEAD preserved")
+    Ok(())
+  })
+  let _ = remove_tree_under_root(parent, base)
+}
+
+test "D8b R3: Windows Files cross-platform path guards" (w : World) {
+  host_shim::set_world(w)
+  let files = builders_replica::Files::new(builders_core::ShellClient::new(), "\\")
+  iwm2_must(iw_strict_within(files, "c:\\DATA\\sessions\\chat\\k1\\workspace\\wt", "C:\\data\\sessions\\chat\\k1"), "case-insensitive within")
+  iwm2_must(!iw_strict_within(files, "C:\\data\\sessions\\chat\\k12\\workspace\\wt", "C:\\data\\sessions\\chat\\k1"), "sibling room rejected")
+  iwm2_must(!iw_strict_within(files, "D:\\data\\sessions\\chat\\k1\\workspace\\wt", "C:\\data\\sessions\\chat\\k1"), "cross-drive rejected")
+  iwm2_must(!iw_strict_within(files, "C:\\data", "C:\\"), "drive root not valid room bound")
+  iwm2_must(strict_within_room("c:/DATA/sessions/chat/k1/workspace/wt", "C:\\data\\sessions\\chat\\k1"), "planner strict_within_room win")
+  iwm2_must(!strict_within_room("C:\\data\\sessions\\chat\\k12\\workspace\\wt", "C:\\data\\sessions\\chat\\k1"), "planner sibling prefix rejected")
+  iwm2_must(!strict_within_room("C:\\data\\a", "C:\\"), "planner drive root rejected")
+
+  let ok_entry = base_codec::json_obj([
+    ("dir", base_codec::json_str("C:\\src\\sessions\\chat\\k1\\workspace\\wt")),
+    ("remote", base_codec::json_str("")),
+    ("branch", base_codec::json_null()),
+    ("head", base_codec::json_str("")),
+    ("bundle", base_codec::json_null()),
+    ("localAdmin", base_codec::json_str("c:\\SRC\\sessions\\chat\\k1\\workspace\\repo\\.git\\worktrees\\wt")),
+    ("localCommon", base_codec::json_str("C:\\src\\sessions\\chat\\k1\\workspace\\repo\\.git")),
+  ])
+  let cross_entry = base_codec::json_obj([
+    ("dir", base_codec::json_str("C:\\src\\sessions\\chat\\k1\\workspace\\wt2")),
+    ("remote", base_codec::json_str("")),
+    ("branch", base_codec::json_null()),
+    ("head", base_codec::json_str("")),
+    ("bundle", base_codec::json_null()),
+    ("localAdmin", base_codec::json_str("C:\\src\\sessions\\chat\\k2\\workspace\\repo\\.git\\worktrees\\wt2")),
+  ])
+  let keep = local_git_keep_paths(files, "C:\\dst", "C:\\src", [ok_entry, cross_entry], Some(["c:\\DST\\sessions\\chat\\k1"]))
+  iwm2_must(keep.contains(files.key("C:\\dst\\sessions\\chat\\k1\\workspace\\wt\\.git")), "win keep dotgit")
+  iwm2_must(keep.contains(files.key("C:\\dst\\sessions\\chat\\k1\\workspace\\repo\\.git\\worktrees\\wt\\gitdir")), "win keep gitdir")
+  iwm2_must(keep.contains(files.key("C:\\dst\\sessions\\chat\\k1\\workspace\\repo\\.git\\worktrees\\wt\\commondir")), "win keep commondir")
+  iwm2_must(!keep.contains(files.key("C:\\dst\\sessions\\chat\\k1\\workspace\\wt2\\.git")), "cross-room win entry rejected")
+}
+
+test "D8b R3: worktree deleted between passes unlinks stale pointers directly without aside" (w : World) {
+  host_shim::set_world(w)
+  let (parent, base) = rw3_tmp("iwm3-del-between")
+  let src = base + "/src"
+  let dst = base + "/dst"
+  let scratch1 = base + "/s1"
+  let scratch2 = base + "/s2"
+  let src_ws = src + "/sessions/chat/k1/workspace"
+  let dst_room = dst + "/sessions/chat/k1"
+  let dst_ws = dst_room + "/workspace"
+  let repo = src_ws + "/repo"
+  let wt1 = src_ws + "/wt1"
+  let wt2 = src_ws + "/wt2"
+  iwm2_init_repo(repo, "", "delbetween")
+  let _ = iwm2_git_ok(repo, ["worktree", "add", "-q", "-b", "f1", wt1], "add wt1")
+  let _ = iwm2_git_ok(repo, ["worktree", "add", "-q", "-b", "f2", wt2], "add wt2")
+
+  iwm2_must(station_sys::mkdir_p(dst), "mkdir dst del")
+  iwm2_seed_db(src + "/stillfail.db", "chat:k1", src_ws)
+  iwm2_seed_db(dst + "/stillfail.db", "chat:k1", dst_ws)
+  let ho_id = "ho-r3-del"
+  let in_files_dir = in_files(dst, ho_id)
+
+  let _ = with_files(dst, fn(files : builders_replica::Files) -> Result[Unit, String] {
+    // Pass 1: carry & rebuild both wt1 and wt2.
+    let g1 = match builders_replica::carry_gather(files, src, src + "/stillfail.db", "ws-1", false, scratch1, None, Some(["chat:k1"]), []) {
+      Ok(v) => v; Err(e) => panic("g1: " + e)
+    }
+    let ip1 = rw3_jstr(g1, "index")
+    let _ = iwm3_stage_copy(files, ip1, in_files_dir)
+    let _ = match builders_replica::carry_place(files, dst, ip1, in_files_dir, None, Some(handover_dir(dst) + "/in/" + ho_id + "/aside"), None, false) {
+      Ok(v) => v; Err(e) => panic("p1: " + e)
+    }
+    let idx1 = match base_codec::json_parse(match station_sys::read_file_strict(ip1) { Ok(b) => b.to_string(); Err(_) => "" }) { Ok(j) => j; Err(_) => panic("idx1") }
+    let gits1 = match base_codec::json_get(idx1, "gits") { Some(Arr(gs)) => gs; _ => panic("gits1") }
+    let (m1, f1) = rebuild_gits(files, dst, dst + "/repos", src, gits1, in_files_dir, fn(_r : String, _a : Array[String]) -> Result[String, String] { panic("no git") }, Some([dst_room]), fn(mg : MadeGit) -> Result[Unit, String] { record_made_git(dst, ho_id, mg) })
+    iwm2_must(m1 == 2 && f1 == 0, "pass 1 rebuild 2/0")
+
+    // Legacy record lacking `localPtrs` must NEVER be touched by reconcile.
+    let legacy_wt = dst_ws + "/legacy-wt"
+    iwm2_must(station_sys::mkdir_p(legacy_wt), "mkdir legacy wt")
+    iwm2_must(station_sys::write_file_atomic(legacy_wt + "/.git", ("gitdir: " + dst_ws + "/repo/.git/worktrees/legacy-wt\n").to_bytes()), "write legacy dotgit")
+    iwm2_must(record_made_git(dst, ho_id, MadeGit::{
+      dir: legacy_wt, repo: "", branch: None, ref_name: None, beside: None,
+      local_admin: Some(dst_ws + "/repo/.git/worktrees/legacy-wt"), local_common: None, local_ptrs: None, local_dirs: None,
+    }).is_ok(), "record legacy")
+
+    // Delete `wt1` on sender, add `plain.txt`, and place a pre-existing unrelated file in dst.
+    let _ = iwm2_git_ok(repo, ["worktree", "remove", "-f", wt1], "remove wt1")
+    iwm2_must(station_sys::write_file_atomic(src_ws + "/plain.txt", "PLAIN\n".to_bytes()), "write plain.txt")
+    iwm2_must(station_sys::write_file_atomic(dst_ws + "/keep-orig.txt", "ORIG\n".to_bytes()), "write keep-orig.txt")
+
+    let g2 = match builders_replica::carry_gather(files, src, src + "/stillfail.db", "ws-1", false, scratch2, None, Some(["chat:k1"]), []) {
+      Ok(v) => v; Err(e) => panic("g2: " + e)
+    }
+    let ip2 = rw3_jstr(g2, "index")
+    let h2 = iwm3_stage_copy(files, ip2, in_files_dir)
+    let _ = match builders_replica::carry_place(files, dst, ip2, in_files_dir, None, Some(handover_dir(dst) + "/in/" + ho_id + "/aside"), None, false) {
+      Ok(v) => v; Err(e) => panic("p2: " + e)
+    }
+    let idx2 = match base_codec::json_parse(match station_sys::read_file_strict(ip2) { Ok(b) => b.to_string(); Err(_) => "" }) { Ok(j) => j; Err(_) => panic("idx2") }
+    let gits2 = match base_codec::json_get(idx2, "gits") { Some(Arr(gs)) => gs; _ => panic("gits2") }
+    let (m2, f2) = rebuild_gits(files, dst, dst + "/repos", src, gits2, in_files_dir, fn(_r : String, _a : Array[String]) -> Result[String, String] { panic("no git") }, Some([dst_room]), fn(_mg : MadeGit) -> Result[Unit, String] { panic("wt2 idempotent") })
+    iwm2_must(m2 == 1 && f2 == 0, "pass 2 rebuild 1/0")
+
+    let fake_gather = fn(_f : builders_replica::Files, _d : String, scratch : String, _ks : Array[String]) -> Result[base_codec::Json, String] {
+      let at = scratch + "/mine.jsonl"
+      let sb = StringBuilder()
+      for lp in [dst_ws + "/wt2/.git", dst_ws + "/repo/.git/worktrees/wt2/gitdir", dst_ws + "/plain.txt"] {
+        sb.write_string(base_codec::json_stringify(base_codec::json_obj([("path", base_codec::json_str(lp))])))
+        sb.write_string("\n")
+      }
+      iwm2_must(station_sys::write_file_atomic(at, sb.to_string().to_bytes()), "write mine")
+      let mine_idx = scratch + "/index.json"
+      let mi = base_codec::json_obj([
+        ("sessions", base_codec::json_arr([base_codec::json_obj([("key", base_codec::json_str("chat:k1")), ("room", base_codec::json_str(dst_room)), ("at", base_codec::json_str(at))])])),
+      ])
+      iwm2_must(station_sys::write_file_atomic(mine_idx, base_codec::json_stringify(mi).to_bytes()), "write mine idx")
+      Ok(base_codec::json_obj([("index", base_codec::json_str(mine_idx))]))
+    }
+    let pr = match prune_carried_with_gather(w, files, dst, ho_id, h2, ["chat:k1"], base_codec::json_arr([]), fake_gather) {
+      Ok(v) => v; Err(e) => panic("prune: " + e)
+    }
+    let pruned_n = match base_codec::json_get(pr, "pruned") { Some(Num(n, _)) => n.to_int(); _ => -1 }
+    iwm2_must(pruned_n == 2, "expected 2 unlinked stale pointers, got " + base_codec::json_stringify(pr))
+    iwm2_must(!files.exists(dst_ws + "/wt1/.git"), "stale wt1/.git unlinked directly")
+    iwm2_must(!files.exists(dst_ws + "/repo/.git/worktrees/wt1/gitdir"), "stale wt1 admin/gitdir unlinked directly")
+    iwm2_must(files.exists(dst_ws + "/wt2/.git"), "sibling wt2/.git preserved")
+    iwm2_must(files.exists(dst_ws + "/repo/.git/worktrees/wt2/gitdir"), "sibling wt2 admin/gitdir preserved")
+    iwm2_must(files.exists(dst_ws + "/plain.txt"), "new plain.txt preserved")
+    iwm2_must(files.exists(dst_ws + "/keep-orig.txt"), "target original file preserved")
+    iwm2_must(files.exists(legacy_wt + "/.git"), "legacy record without localPtrs untouched")
+    iwm2_must(!files.exists(handover_dir(dst) + "/in/" + ho_id + "/aside/list.txt"), "stale pointers must not enter aside/")
+    Ok(())
+  })
+  let _ = remove_tree_under_root(parent, base)
+}
+
+test "D8b R4: local to external worktree switch at same path fails closed" (w : World) {
+  host_shim::set_world(w)
+  let (parent, base) = rw3_tmp("iwm4-loc2ext")
+  let dst = base + "/dst"
+  let room = dst + "/sessions/chat/k1"
+  let ws = room + "/workspace"
+  let repo = ws + "/repo"
+  let wt = ws + "/wt"
+  let from_dir = base + "/from"
+  iwm2_init_repo(repo, "", "loc2ext")
+  let _ = iwm2_git_ok(repo, ["worktree", "add", "-q", "-b", "feat", wt], "add wt")
+  let head_sha = iwm2_git_ok(wt, ["rev-parse", "HEAD"], "rev-parse HEAD")
+  iwm2_must(station_sys::mkdir_p(from_dir), "mkdir from_dir")
+  let bundle_hash = sha256_hex_str("dummy-bundle")
+  iwm2_must(station_sys::write_file_atomic(from_dir + "/" + bundle_hash, "dummy-bundle".to_bytes()), "write bundle")
+  let ho_id = "ho-r4-l2e"
+  let _ = with_files(dst, fn(files : builders_replica::Files) -> Result[Unit, String] {
+    // Pass 1 recorded a local worktree at `wt`.
+    iwm2_must(record_made_git(dst, ho_id, MadeGit::{
+      dir: wt, repo: "", branch: None, ref_name: None, beside: None,
+      local_admin: Some(repo + "/.git/worktrees/wt"), local_common: None, local_ptrs: Some([wt + "/.git"]), local_dirs: None,
+    }).is_ok(), "record pass 1 local")
+    let prior_local = match prior_local_git_dirs(files, dst, ho_id) {
+      Ok(m) => m
+      Err(e) => panic("prior_local_git_dirs: " + e)
+    }
+    iwm2_must(prior_local.contains(files.key(files.resolve(wt))), "prior local contains wt")
+    // Pass 2 switches same path `wt` to an external worktree entry -> MUST fail closed without bundle fallback.
+    let ext_entry = base_codec::json_obj([
+      ("dir", base_codec::json_str(wt)),
+      ("remote", base_codec::json_str("https://example.com/repo.git")),
+      ("branch", base_codec::json_null()),
+      ("head", base_codec::json_str(head_sha)),
+      ("bundle", base_codec::json_str(bundle_hash)),
+    ])
+    let (m, f) = rebuild_gits(
+      files, dst, dst + "/repos", dst, [ext_entry], from_dir,
+      fn(_r : String, _a : Array[String]) -> Result[String, String] { panic("must not call git") },
+      Some([room]),
+      fn(_mg : MadeGit) -> Result[Unit, String] { panic("must not record on refused switch") },
+      prior_local_dirs=prior_local,
+    )
+    iwm2_must(m == 0 && f == 1, "expected 0/1 on local->external switch, got " + m.to_string() + "/" + f.to_string())
+    iwm2_must(!files.exists(wt + ".carried.bundle"), "must not copy fallback bundle on refused switch")
+    Ok(())
+  })
+  let _ = remove_tree_under_root(parent, base)
+}
+
+test "D8b R4: move_plan_modules Windows path helpers and drive roots" (_w : World) {
+  iwm2_must(path_base("C:\\data\\sessions\\chat\\k1\\workspace\\") == "workspace", "win base trailing backslash")
+  iwm2_must(path_parent("C:\\data\\sessions\\chat\\k1\\workspace\\") == "C:\\data\\sessions\\chat\\k1", "win parent trailing backslash")
+  iwm2_must(path_parent("C:\\foo") == "C:\\", "win parent drive root")
+  iwm2_must(path_parent("C:\\") == "C:\\", "win drive root parent is itself")
+  iwm2_must(path_base("C:\\") == "", "win drive root base is empty")
+  iwm2_must(path_base("C:/") == "", "win slash drive root base is empty")
+  iwm2_must(path_parent("C:/") == "C:/", "win slash drive root parent is itself")
+  let room = room_of_workspace("C:\\data\\sessions\\chat\\k1\\workspace\\")
+  iwm2_must(room == "C:\\data\\sessions\\chat\\k1", "room_of_workspace win: " + room)
+  iwm2_must(path_join_child("C:\\data\\sessions\\chat\\k1\\workspace\\", "sub") == "C:\\data\\sessions\\chat\\k1\\workspace\\sub", "path_join_child win")
+  iwm2_must(path_join_child("C:\\", "sub") == "C:\\sub", "path_join_child drive root")
+  iwm2_must(strict_within_room("C:\\data\\sessions\\chat\\k1\\repo\\.git", room), "k1 repo within k1 room")
+  iwm2_must(!strict_within_room("C:\\data\\sessions\\chat\\k2\\repo\\.git", room), "k2 repo outside k1 room")
+}

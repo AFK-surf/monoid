@@ -2,7 +2,7 @@
 // (2026-11-05: none in two weeks of telemetry), so the cloud answers only the new names, but for its old hosts (the
 // *_ORIGIN_ALIASES, bound to the same Workers: stations enrolled then may still be told them in their own settings,
 // which they move off themselves).
-import { guestOrigins } from "./guests.ts";
+import { guestOrigins, httpsOrigin } from "./guests.ts";
 
 /** The prefix of the names on the wire. */
 const PREFIX = "stillfail";
@@ -22,6 +22,12 @@ export const adminOrigins = (env: { ADMIN_ORIGIN: string; ADMIN_ORIGIN_ALIASES?:
 
 /** The test channel's origin (BETA_ORIGIN), or null when there is none. Not an alias: what it serves is gated (index.ts). */
 export const betaOrigin = (env: { BETA_ORIGIN?: string }): string | null => env.BETA_ORIGIN?.trim() || null;
+
+/** The optional organization console has its own HTTPS origin, never a path or alias. */
+export function orgOrigin(env: { ORG_ORIGIN?: string | null }): string | null {
+  const origin = env.ORG_ORIGIN?.trim();
+  return httpsOrigin(origin) ? origin : null;
+}
 
 /** Additional HTTPS origins allowed to receive OAuth callbacks at `${origin}/oauth/callback` (comma-separated). */
 export function extraOauthOrigins(env: { OAUTH_EXTRA_ORIGINS?: string }): string[] {

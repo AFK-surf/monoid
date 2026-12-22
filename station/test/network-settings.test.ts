@@ -224,15 +224,15 @@ test("POST /station/cloud-origin switches legacy still.fail origins to monoid, e
   }
 });
 
-test("backupSlowTiming defaults to 5000/15000, validates config.json, and obeys config + rollback flag", () => {
+test("backupSlowTiming defaults to 15000/45000, validates config.json, and obeys config + rollback flag", () => {
   assert.equal(backupSlowTimingOf(undefined), true);
   assert.deepEqual(backupTimingOf(undefined), { backupKeepAliveMs: BACKUP_KEEP_ALIVE_MS, backupIdleMs: BACKUP_IDLE_MS });
-  assert.deepEqual(backupTimingOf({ network: { backupSlowTiming: true } }, true), { backupKeepAliveMs: 5000, backupIdleMs: 15000 });
+  assert.deepEqual(backupTimingOf({ network: { backupSlowTiming: true } }, true), { backupKeepAliveMs: 15000, backupIdleMs: 45000 });
   assert.equal(backupSlowTimingOf({ network: { backupSlowTiming: false } }, true), false);
   assert.deepEqual(backupTimingOf({ network: { backupSlowTiming: false } }, true), {});
   assert.equal(backupSlowTimingOf(undefined, false), false);
   assert.deepEqual(backupTimingOf(undefined, false), {});
-  assert.deepEqual(backupTimingOf(undefined, true), { backupKeepAliveMs: 5000, backupIdleMs: 15000 });
+  assert.deepEqual(backupTimingOf(undefined, true), { backupKeepAliveMs: 15000, backupIdleMs: 45000 });
   assert.doesNotThrow(() => checkNetwork({ congestion: "bbr", backupSlowTiming: false }));
   assert.throws(() => checkNetwork({ backupSlowTiming: "no" }), /expected a boolean/);
 });

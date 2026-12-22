@@ -14,12 +14,13 @@ import "station_sys"
 //    disk-persisted `chat-failures.json` across restarts, and `turns_at_start` single-chat cut recording.
 
 fn move_cards_tmp(tag : String) -> String {
-  let dir = "/tmp/pion-move-cards-" + tag + "-" + host_upkeep::random_hex(4)
+  let dir = station_sys::tmpdir() + "/pion-move-cards-" + tag + "-" + host_upkeep::random_hex(4)
   let _ = station_sys::mkdir_p(dir)
   dir
 }
 
-test "move-tool-bounded parity: multilingual option-id confirmation card survives language switch and restart" {
+test "move-tool-bounded parity: multilingual option-id confirmation card survives language switch and restart" (w : World) {
+  station_sys::set_world(w)
   let dir = move_cards_tmp("card")
   let zh = host_upkeep::Words::{ lang: station_ops::Lang::Zh, product: station_ops::stillfail_product() }
   let en = host_upkeep::Words::{ lang: station_ops::Lang::En, product: station_ops::stillfail_product() }
@@ -101,7 +102,8 @@ test "move-tool-bounded parity: multilingual option-id confirmation card survive
   let _ = station_sys::rmdir(dir)
 }
 
-test "move-scheduler parity: host outcome mapping, disk-persisted chatFailures across restarts, and cut turn recording" {
+test "move-scheduler parity: host outcome mapping, disk-persisted chatFailures across restarts, and cut turn recording" (w : World) {
+  station_sys::set_world(w)
   let dir = move_cards_tmp("sched")
 
   // 1. Verify sched_outcome_to_json_lists preserves done, refused, stopped, resumed, failures, failed.

@@ -1,0 +1,104 @@
+import "codec"
+import "core_bus"
+import "settings"
+
+pub fn chat_thing_empty() -> core_bus::TypedChatThing {
+  core_bus::TypedChatThing::{
+    key: "", seq: 0.0, by: "", url: "", site: "", title: "", peek: "", repository: "", number: 0, count: 0,
+    state: "", checks_failed: 0, created_ago: "", updated_ago: "", file: Option::None,
+  }
+}
+
+/// A thing's file as a message's attachment reads it (an empty one where it has none).
+pub fn chat_thing_file(t : core_bus::TypedChatThing) -> Attachment {
+  match t.file {
+    Some(f) => Attachment::{
+      name: f.name, path: f.path, size: f.size, width: f.width, height: f.height,
+      thumbhash: f.thumbhash, owner: f.owner, upload: f.upload, duration: f.duration, frames: f.frames,
+      held: f.held,
+    }
+    Option::None => attachment_of(codec::Json::Null)
+  }
+}
+
+/// A thing's file as the core reads one from JSON: an object's, else none.
+pub fn chat_thing_file_of(f : Option[codec::Json]) -> Option[core_bus::TypedThingFile] {
+  guard f is Some(codec::Json::Object(_)) else { return Option::None }
+  let a = attachment_of(f.unwrap_or(codec::Json::Null))
+  Some(core_bus::TypedThingFile::{
+    name: a.name, path: a.path, size: a.size, width: a.width, height: a.height, thumbhash: a.thumbhash,
+    owner: a.owner, upload: a.upload, duration: a.duration, frames: a.frames, held: a.held,
+  })
+}
+
+fn things_json(root : Option[codec::Json], key : String) -> ImmArray[core_bus::TypedChatThing] {
+  let rows = settings::items(root, key)
+  let out : Array[core_bus::TypedChatThing] = Array::with_capacity(rows.length())
+  for row in rows {
+    let v = Some(row)
+    let time = settings::field(v, "time")
+    let file = chat_thing_file_of(settings::field(v, "file"))
+    out.push(core_bus::TypedChatThing::{
+      key: settings::text(v, "key"), seq: settings::number(v, "seq"), by: settings::text(v, "by"),
+      url: settings::text(v, "url"), site: settings::text(v, "site"), title: settings::text(v, "title"),
+      peek: settings::text(v, "peek"), repository: settings::text(v, "repository"), number: settings::number(v, "number").to_int(),
+      count: settings::number(v, "count").to_int(), state: settings::text(v, "state"), checks_failed: settings::number(settings::field(v, "checks"), "failed").to_int(),
+      created_ago: settings::text(settings::field(time, "createdAt"), "ago"), updated_ago: settings::text(settings::field(time, "updatedAt"), "ago"), file,
+    })
+  }
+  out.take_imm()
+}
+
+/// Things `from` to `to` (each kept within them) as a row list takes them.
+pub fn chat_things_slice(xs : ImmArray[core_bus::TypedChatThing], from : Int, to : Int) -> Array[core_bus::TypedChatThing] {
+  let out : Array[core_bus::TypedChatThing] = []
+  for i in from.max(0)..<to.min(xs.length()) {
+    out.push(xs[i])
+  }
+  out
+}
+
+fn things_view(v : Option[codec::Json]) -> Option[core_bus::TypedChatThingsView] {
+  if v is Some(head) && (chats_typed_lookup.v)(head) is Some(core_bus::TypedView::ChatThings(x)) {
+    return Some(x)
+  }
+  Option::None
+}
+
+/// One kind's things alone (`media`, `files`, `links` or `pulls`; none for another), the other kinds never read.
+pub fn chat_things_list_of(v : Option[codec::Json], kind : String) -> ImmArray[core_bus::TypedChatThing] {
+  match things_view(v) {
+    Some(t) => match kind {
+      "media" => t.media
+      "files" => t.files
+      "links" => t.links
+      "pulls" => t.pulls
+      _ => [].take_imm()
+    }
+    Option::None => if kind == "media" || kind == "files" || kind == "links" || kind == "pulls" { things_json(v, kind) } else { [].take_imm() }
+  }
+}
+
+/// Chat info needs the pull requests alone.
+pub fn chat_things_pulls_of(v : Option[codec::Json]) -> ImmArray[core_bus::TypedChatThing] {
+  chat_things_list_of(v, "pulls")
+}
+
+/// The grid reads only the days. The flat list tells it when to show the empty state.
+pub fn chat_things_media_of(v : Option[codec::Json]) -> (Bool, ImmArray[core_bus::TypedThingDay]) {
+  if things_view(v) is Some(t) {
+    if t.media.length() == 0 { return (false, [].take_imm()) }
+    return (true, t.media_days)
+  }
+  if settings::items(v, "media").length() == 0 { return (false, [].take_imm()) }
+  let days : Array[core_bus::TypedThingDay] = []
+  for d in settings::items(v, "mediaDays") {
+    let groups : Array[core_bus::TypedThingGroup] = []
+    for row in settings::items(Some(d), "groups") {
+      let g = Some(row)
+      groups.push(core_bus::TypedThingGroup::{ clock: settings::text(g, "clock"), by: settings::text(g, "by"), words: settings::text(g, "words"), items: things_json(g, "items") })
+    }
+    days.push(core_bus::TypedThingDay::{ day: settings::text(Some(d), "day"), groups: groups.take_imm() })
+  }
+  (true, days.take_imm())
+}

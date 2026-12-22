@@ -1,3 +1,4 @@
+import "station_sys"
 // Edge-case parity tests closing remaining assertions of:
 // - `station/test/job-chat-latest-prepared-bounded.test.ts`
 // - `station/test/job-ends-bounded.test.ts`
@@ -92,7 +93,8 @@ test "parity(job-chat-latest-prepared-bounded): possible cap & candidate count a
   st_null.close()
 }
 
-test "parity(job-ends-bounded): ReadIndexBuilder gates multi-step job_ends backfill on handover_open until release_handover" {
+test "parity(job-ends-bounded): ReadIndexBuilder gates multi-step job_ends backfill on handover_open until release_handover" (w : World) {
+  station_sys::set_world(w)
   let dir = scratch("job-ends-handover")
   let path = dir + "/stillfail.db"
   let st = jpi_open_file(path)
@@ -149,7 +151,8 @@ test "parity(job-ends-bounded): ReadIndexBuilder gates multi-step job_ends backf
   jno_rm_dir(dir)
 }
 
-test "parity(job-ended-time-bounded): ReadIndexBuilder gates multi-step job_ended_time backfill on handover_open until release_handover" {
+test "parity(job-ended-time-bounded): ReadIndexBuilder gates multi-step job_ended_time backfill on handover_open until release_handover" (w : World) {
+  station_sys::set_world(w)
   let dir = scratch("job-ended-time-handover")
   let path = dir + "/stillfail.db"
   let st = jpi_open_file(path)
@@ -169,6 +172,7 @@ test "parity(job-ended-time-bounded): ReadIndexBuilder gates multi-step job_ende
     Ok(())
   })
   // Reset job_ended_time to incomplete state (simulating an upgraded DB with 200 > 64 pre-existing jobs)
+  debug_assert(station_store::install_job_ended_time(db).is_ok(), "install job_ended_time for legacy backfill test")
   jno_must_exec(db, "DELETE FROM job_ended_time_by_id; DELETE FROM job_ended_by_time; UPDATE job_ended_time_meta SET complete=0, cursor=NULL, end_id=(SELECT MAX(rowid) FROM jobs) WHERE id=1;")
   let c0 = match jp_first(db, "SELECT complete FROM job_ended_time_meta WHERE id=1", []) {
     Some(r) => match sql_db::row_val(r, "complete") { Num(v, _) => v.to_int(); _ => -1 }

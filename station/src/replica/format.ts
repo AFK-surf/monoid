@@ -23,7 +23,23 @@ export type Row = Record<string, unknown>;
 /// how far it goes (`to`), when that was (`made`), how much it holds (`chats`, `messages`; `bytes` of batches and
 /// files), and the runs of its exporter that wrote it, each from the batch it began at (`runs`, the last RUNS_KEPT): a
 /// place that holds a run this station's own head does not know holds what this station lost (it was rolled back).
+export type FileMeta = {
+  origSha256: string;
+  origSize: number;
+  storedSha256: string;
+  storedSize: number;
+  codec: "raw" | "zstd" | "precomp2+zstd";
+};
+
+export function validMeta(m: FileMeta, h: string, size: number): boolean {
+  return !!m && m.origSha256 === h && m.origSize === size && isHex64(h) && typeof m.storedSha256 === "string" && isHex64(m.storedSha256)
+    && Number.isSafeInteger(size) && size >= 0 && Number.isSafeInteger(m.storedSize) && m.storedSize >= 0
+    && (m.codec === "raw" ? m.origSha256 === m.storedSha256 && m.origSize === m.storedSize
+      : (m.codec === "zstd" || m.codec === "precomp2+zstd") && size >= 16384 && size <= 16777216 && m.storedSize < size);
+}
+
 export type Head = {
+  fileMeta?: Record<string, FileMeta>;
   v: number;
   origin: string;
   workspace: string;
@@ -34,6 +50,7 @@ export type Head = {
   to: number;
   batches: string[];
   files: Record<string, number>;
+  lightFiles?: Record<string, number>;
   transcriptFiles?: Record<string, number>;
   /// Content-addressed 2-level 256-bucket transcript manifest root hash (64-char lowercase hex SHA-256).
   transcriptManifest?: string;
@@ -79,8 +96,13 @@ export function asHead(v: unknown): Head | null {
   if (typeof h.origin !== "string" || typeof h.workspace !== "string" || typeof h.gen !== "string" || !GEN.test(h.gen)) return null;
   if (!Number.isSafeInteger(h.to) || !Array.isArray(h.batches) || h.batches.some((b) => typeof b !== "string" || !BATCH.test(b))) return null;
   if (h.files === null || typeof h.files !== "object" || Array.isArray(h.files) || !allHex64Keys(h.files)) return null;
+  if (h.lightFiles !== undefined && (!h.lightFiles || typeof h.lightFiles !== "object" || Array.isArray(h.lightFiles) ||
+    Object.entries(h.lightFiles).some(([k, size]) => !isHex64(k) || !Number.isSafeInteger(size) || size < 0 ||
+      (Object.hasOwn(h.files, k) && h.files[k] !== size)))) return null;
   if (h.transcriptFiles !== undefined && (h.transcriptFiles === null || typeof h.transcriptFiles !== "object" || Array.isArray(h.transcriptFiles) || !allHex64Keys(h.transcriptFiles))) return null;
   if (h.transcriptManifest !== undefined && (typeof h.transcriptManifest !== "string" || !isHex64(h.transcriptManifest))) return null;
+  if (h.fileMeta !== undefined && (!h.fileMeta || typeof h.fileMeta !== "object" || Array.isArray(h.fileMeta)
+    || Object.entries(h.fileMeta).some(([key,m]) => !validMeta(m,key,h.files[key]!)))) return null;
   if (!Array.isArray(h.runs)) return null;
   return h;
 }

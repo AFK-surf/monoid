@@ -1,0 +1,127 @@
+// First-in first-out containers for every queue and bounded cache in the station, thin views of `ordered_collections`'
+// ring queue and FIFO eviction map. A taken or dropped item's slot is emptied at once, so neither keeps a reference to
+// what it handed out. A callback given to `each` or `retain` may read its container but never change it.
+
+import "ordered_collections"
+
+/// A first-in first-out queue: `push` at the tail, `pop` at the head, each amortised O(1).
+pub struct FifoQueue[T] {
+  priv q : ordered_collections::FifoQueue[T]
+}
+
+pub fn FifoQueue::new[T]() -> FifoQueue[T] {
+  FifoQueue::{ q: ordered_collections::FifoQueue::new() }
+}
+
+/// How many items are queued.
+pub fn FifoQueue::length[T](self : FifoQueue[T]) -> Int {
+  self.q.length()
+}
+
+pub fn FifoQueue::is_empty[T](self : FifoQueue[T]) -> Bool {
+  self.q.is_empty()
+}
+
+/// Queue `item` at the tail.
+pub fn FifoQueue::push[T](self : FifoQueue[T], item : T) -> Unit {
+  self.q.push(item)
+}
+
+/// The item at the head, left queued.
+pub fn FifoQueue::peek[T](self : FifoQueue[T]) -> Option[T] {
+  self.q.peek()
+}
+
+/// Take the item at the head.
+pub fn FifoQueue::pop[T](self : FifoQueue[T]) -> Option[T] {
+  self.q.pop()
+}
+
+/// Drop every item.
+pub fn FifoQueue::clear[T](self : FifoQueue[T]) -> Unit {
+  self.q.clear()
+}
+
+/// Call `f` on each item, head first.
+pub fn FifoQueue::each[T](self : FifoQueue[T], f : (T) -> Unit) -> Unit {
+  self.q.each(f)
+}
+
+/// Keep only the items `pred` holds, in order, in one pass.
+pub fn FifoQueue::retain[T](self : FifoQueue[T], pred : (T) -> Bool) -> Unit {
+  self.q.retain(pred)
+}
+
+/// The items, head first.
+pub fn FifoQueue::to_array[T](self : FifoQueue[T]) -> Array[T] {
+  self.q.to_array()
+}
+
+/// A map from `String` keys holding at most `max_entries` of them: a new key past that drops the oldest key put.
+/// Updating a key keeps its place; `put_last` moves it to the tail.
+pub struct BoundedFifoMap[V] {
+  priv m : ordered_collections::BoundedFifoMap[String, V]
+  priv keeps_none : Bool
+}
+
+/// A map keeping at most `max_entries` keys; one with `max_entries <= 0` keeps none.
+pub fn BoundedFifoMap::new[V](max_entries : Int) -> BoundedFifoMap[V] {
+  BoundedFifoMap::{ m: ordered_collections::BoundedFifoMap::new(max_entries), keeps_none: max_entries <= 0 }
+}
+
+/// A map that drops no key of itself: its holder bounds it, taking the oldest with `pop_oldest`.
+pub fn BoundedFifoMap::unbounded[V]() -> BoundedFifoMap[V] {
+  BoundedFifoMap::{ m: ordered_collections::BoundedFifoMap::unbounded(), keeps_none: false }
+}
+
+/// How many keys are held.
+pub fn BoundedFifoMap::length[V](self : BoundedFifoMap[V]) -> Int {
+  self.m.length()
+}
+
+pub fn BoundedFifoMap::contains[V](self : BoundedFifoMap[V], key : String) -> Bool {
+  self.m.contains(key)
+}
+
+pub fn BoundedFifoMap::get[V](self : BoundedFifoMap[V], key : String) -> Option[V] {
+  self.m.get(key)
+}
+
+/// Hold `value` under `key`, returning the oldest key and its value when a new key dropped them. A map keeping none
+/// holds nothing and drops nothing (`ordered_collections` hands the pair back there).
+pub fn BoundedFifoMap::put[V](self : BoundedFifoMap[V], key : String, value : V) -> Option[(String, V)] {
+  if self.keeps_none { return None }
+  self.m.put(key, value)
+}
+
+/// Hold `value` under `key` as the newest key (one held already moves to the tail), returning the oldest key and its
+/// value when a new key dropped them.
+pub fn BoundedFifoMap::put_last[V](self : BoundedFifoMap[V], key : String, value : V) -> Option[(String, V)] {
+  if self.keeps_none { return None }
+  self.m.put_last(key, value)
+}
+
+/// Drop `key`, returning its value.
+pub fn BoundedFifoMap::remove[V](self : BoundedFifoMap[V], key : String) -> Option[V] {
+  self.m.remove(key)
+}
+
+/// Take the oldest key and its value.
+pub fn BoundedFifoMap::pop_oldest[V](self : BoundedFifoMap[V]) -> Option[(String, V)] {
+  self.m.pop_oldest()
+}
+
+/// Call `f` on each key and its value, oldest first.
+pub fn BoundedFifoMap::each[V](self : BoundedFifoMap[V], f : (String, V) -> Unit) -> Unit {
+  self.m.each(f)
+}
+
+/// Keep only the keys `pred` holds, asking it once a key, oldest first.
+pub fn BoundedFifoMap::retain[V](self : BoundedFifoMap[V], pred : (String) -> Bool) -> Unit {
+  self.m.retain(fn(k : String, _v : V) -> Bool { pred(k) })
+}
+
+/// Drop every key.
+pub fn BoundedFifoMap::clear[V](self : BoundedFifoMap[V]) -> Unit {
+  self.m.clear()
+}

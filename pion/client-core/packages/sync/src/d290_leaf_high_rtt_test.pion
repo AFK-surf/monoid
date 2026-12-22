@@ -1,0 +1,158 @@
+import "base_codec"
+import "effect"
+import "shell"
+
+fn d290_slow(net : LfNet, sm : StationMesh) -> Unit {
+  net.admits.set(LF_D, "{\"ok\":true,\"meshLeaf\":true}")
+  let start = net.rt.now()
+  let _ = lf_connect(net, lf_station(net, sm, LF_A))
+  let _ = lf_connect(net, lf_station(net, sm, LF_D))
+  net.settle(ms=(start + 1500L - net.rt.now()).to_int())
+  lf_must(net.events_of(LF_D).length() == 0, "standby took over before the 1500ms config")
+  net.answer(net.events_of(LF_A)[0], 200, d259_config([]), hold=true)
+  net.settle(ms=0)
+  net.hold_ops.push("iroh.meshConfigure")
+  net.post_hold = true
+  let out : Array[effect::Exit[Option[String]]] = []
+  let at : Array[Int64] = []
+  let t0 = net.rt.now()
+  d259_prepare(net, sm, LF_B, out, at)
+  net.settle(ms=1000)
+  net.hold_ops.clear()
+  net.answer_held("iroh.meshConfigure")
+  net.settle(ms=2000)
+  lf_must(net.events_of(LF_D).length() == 0 && out.length() == 0, "wait for the 2000ms POST")
+  lf_must(d282_answer_posts(net, LF_A, 0) == 1, "one POST on the original link")
+  net.settle(ms=0)
+  lf_must(lf_scope_is(out, Some(LF_SCOPE1)) && at[0] - t0 == 3000L, "attach at 3000ms")
+}
+
+test "d290 leaf: Hub RTT covers a slow first config and POST with a standby" {
+  let net = lf_net()
+  let sm = lf_mesh(net)
+  sm.note_rtt_hint(700)
+  d290_slow(net, sm)
+}
+
+test "d290 leaf: timeouts leave room for handover at every RTT" {
+  for rtt in [-1, 0, 100, 200, 201, 208, 209, 400, 600, 1000, 2000, 2147483647] {
+    let follow = leaf_follow_init_ms(rtt)
+    let post = leaf_post_failover_ms(rtt)
+    let attach = leaf_attach_timeout_ms(rtt)
+    lf_must(follow < post && post * 2 == attach, "handover headroom")
+    lf_must(follow == (if rtt <= 200 { 800 } else if rtt >= 1000 { 4000 } else { rtt * 4 }), "first config")
+    lf_must(post == (if rtt <= 208 { 1250 } else if rtt >= 1000 { 6000 } else { rtt * 6 }), "POST")
+  }
+}
+
+// Forward calls to the same test network. Only the selected path reports a different RTT.
+fn d290_mesh(net : LfNet, path : Array[Int]) -> StationMesh {
+  let holder : Array[shell::Shell] = []
+  let sh = shell::Shell::stood_in(
+    net.rt,
+    fn(id : Int64, op : String, args : base_codec::Json, bytes : Option[Bytes]) -> Unit {
+      let _ = net.rt.fork_quiet(fn(done : (effect::Exit[Unit]) -> Unit) -> Unit {
+        net.sh.call_k(op, args, fn(ex : effect::Exit[shell::Answer]) -> Unit {
+          match ex {
+            effect::Exit::Succeeded(a) => holder[0].answer(id, a.json, bytes=a.bytes)
+            _ => holder[0].refuse(id, "call failed")
+          }
+          done(effect::Exit::Succeeded(()))
+        }, bytes=bytes)
+      })
+    },
+    fn(op : String, args : base_codec::Json) -> shell::AskResult {
+      if op == "conn.paths" {
+        return shell::AskResult::Ok(base_codec::json_arr([base_codec::json_obj([
+          ("selected", base_codec::json_bool(true)),
+          ("rttMs", base_codec::json_int(path[0])),
+        ])]))
+      }
+      net.sh.ask(op, args)
+    },
+    fn(n : Int) -> Bytes { net.sh.random(n) },
+  )
+  holder.push(sh)
+  StationMesh::new(sh, sm_store())
+}
+
+test "d290 leaf: path RTT alone covers a slow config and POST" {
+  let net = lf_net()
+  d290_slow(net, d290_mesh(net, [700]))
+}
+
+test "d290 leaf: a dial in the gap between owners keeps the last path RTT" {
+  let net = lf_net()
+  let path = [700]
+  let sm = d290_mesh(net, path)
+  let _ = lf_connect(net, lf_station(net, sm, LF_A))
+  let ev = net.events_of(LF_A)[0]
+  net.answer(ev, 200, d259_config([]), hold=true)
+  net.settle()
+  path[0] = 0
+  net.end(ev.sid)
+  net.settle(ms=0)
+  guard sm.leaf().slot_of(base_codec::json_int(1), LF_WS, false) is Some(slot) else { panic("missing slot") }
+  lf_must(slot.owner.is_none() && slot.last_link_rtt_ms == 700, "waiting for the same link to retry")
+  let (_, out) = start_leaf_prepare(net, sm, LF_B)
+  net.settle(ms=3000)
+  lf_must(out.length() == 0 && net.events_of(LF_A).length() == 2, "still waiting for the second config")
+  net.answer(net.events_of(LF_A)[1], 200, d259_config([]), hold=true)
+  net.settle(ms=0)
+  lf_must(lf_scope_is(out, Some(LF_SCOPE1)), "attach after the gap")
+}
+
+test "d290 leaf: silent POST yields at 3600ms with time to attach on the standby" {
+  let net = lf_net()
+  let (sm, _) = d259_rig(net, [], [LF_D])
+  sm.note_rtt_hint(600)
+  let _ = lf_connect(net, lf_station(net, sm, LF_D))
+  net.post_hold = true
+  let t0 = net.rt.now()
+  let (_, out) = start_leaf_prepare(net, sm, LF_B)
+  net.settle(ms=3590)
+  lf_must(net.events_of(LF_D).length() == 0 && out.length() == 0, "keep the first ingress")
+  net.settle(ms=10)
+  lf_must(net.events_of(LF_D).length() == 1, "take over at 3600ms")
+  net.settle(ms=2000)
+  net.post_hold = false
+  net.answer(net.events_of(LF_D)[0], 200, d259_config([LF_D]), hold=true)
+  net.settle()
+  lf_must(lf_scope_is(out, Some(LF_SCOPE1)) && net.rt.now() - t0 < 7200L, "attach within the original budget")
+}
+
+test "d290 leaf: sole silent ingress times out at 7200ms" {
+  let net = lf_net()
+  let (sm, _) = lf_linked(net, d259_config([]))
+  sm.note_rtt_hint(600)
+  net.post_hold = true
+  let (_, out) = start_leaf_prepare(net, sm, LF_B)
+  net.settle(ms=7190)
+  lf_must(out.length() == 0, "wait the full budget")
+  net.settle(ms=10)
+  lf_must(d282_cause(out) == "leaf_post_timeout", "bound a silent POST")
+}
+
+test "d290 leaf: retry keeps the hint but a network change discards both RTT sources" {
+  let net = lf_net()
+  let sm = d290_mesh(net, [700])
+  sm.note_rtt_hint(600)
+  let _ = lf_connect(net, lf_station(net, sm, LF_A))
+  net.answer(net.events_of(LF_A)[0], 200, d259_config([]), hold=true)
+  net.settle()
+  let leaf = sm.leaf()
+  guard leaf.slot_of(base_codec::json_int(1), LF_WS, false) is Some(slot) else { panic("missing slot") }
+  lf_must(leaf.effective_slot_rtt_ms(slot) == 700, "path exceeds hint")
+  let gen = leaf.net_gen()
+  let _ = sm.wake(true, false, 0L, false)
+  lf_must(leaf.net_gen() == gen + 1 && slot.last_link_rtt_gen == gen && leaf.effective_slot_rtt_ms(slot) == 0, "discard old RTT")
+  net.post_hold = true
+  let _ = start_leaf_prepare(net, sm, LF_B)
+  net.settle(ms=790)
+  lf_must(net.posts().length() == 1 && slot.owner.is_some(), "probe the old ingress")
+  net.settle(ms=10)
+  lf_must(slot.owner.is_none() && net.count("iroh.meshRemove") == 1, "release at 800ms")
+  sm.note_rtt_hint(600)
+  let _ = sm.wake(false, true, 0L, false)
+  lf_must(leaf.rtt_hint_ms == 600, "retry retains the hint")
+}

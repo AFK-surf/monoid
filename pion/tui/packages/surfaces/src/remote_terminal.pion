@@ -1,6 +1,7 @@
 import "codec"
 import "cellbuf"
 import "input"
+import "tui_words"
 import "vt100"
 import "unicode_width"
 
@@ -320,15 +321,21 @@ fn RemoteTerminal::render_chrome(self : RemoteTerminal, buf : cellbuf::ScreenBuf
   let rect = clipped(buf, area)
   let typing = field(self.state, "typing")
   let message = field(self.state, "message")
-  let state = if ended(self.state) { "Ended" } else if message != "" { message } else if self.mode is Taking {
-    "Requesting control"
-  } else if flag(self.state, "types") { "You have control" } else if typing != "" {
-    typing + " is typing"
-  } else if self.ready { "Watching" } else { "Waiting for screen" }
-  let title = "Terminal  /  " + self.name + "    " + state
+  let state = if ended(self.state) { tui_words::tr("tui.ui.terminal.stateEnded") } else if message != "" { message } else if self.mode is Taking {
+    tui_words::tr("tui.ui.terminal.stateRequesting")
+  } else if flag(self.state, "types") { tui_words::tr("tui.ui.terminal.stateControl") } else if typing != "" {
+    tui_words::fill("tui.ui.terminal.stateTyping", [("name", typing)])
+  } else if self.ready { tui_words::tr("tui.ui.terminal.stateWatching") } else { tui_words::tr("tui.ui.terminal.stateWaiting") }
+  let title = tui_words::fill("tui.ui.terminal.title", [("name", self.name), ("state", state)])
   let (_, main) = rect.split_v(1)
-  let help = if self.confirm_end { "End the session and its program?   y end   Esc cancel" } else if self.read_only { "PgUp/PgDn scroll   y copy directory" } else {
-    "t take over   PgUp/PgDn scroll   y copy directory   x end"
+  let help = if self.confirm_end { prompt_footer(tui_words::tr("tui.ui.terminal.confirmEnd"), main.w) } else {
+    let atoms : Array[String] = []
+    if !self.read_only { atoms.push(tui_words::tr("tui.ui.hint.terminalTake")) }
+    atoms.push(tui_words::tr("tui.ui.hint.terminalScroll"))
+    atoms.push(tui_words::tr("tui.ui.hint.terminalCopyDir"))
+    if !self.read_only { atoms.push(tui_words::tr("tui.ui.hint.terminalEnd")) }
+    atoms.push(tui_words::tr("tui.ui.hint.back"))
+    footer(atoms, main.w)
   }
   let view = cellbuf::Rect::new(main.x, main.y + 2, main.w, terminal_viewport_rows(rect.h))
   buf.fill(cellbuf::Rect::new(rect.x, rect.y, rect.w, min(3, rect.h)), surface_style(cellbuf::Style::plain(), light, embedded=embedded))
@@ -402,7 +409,7 @@ pub fn RemoteResources::receive(self : RemoteResources, source : String, value :
     else { params.push(("terminal", str(id))) }
     params.push(("name", str(title)))
     rows.push(DetailRow::{
-      id: source + "/" + id, label: (if screen { "Screen  " } else { "Terminal  " }) + title,
+      id: source + "/" + id, label: title, // raw: the "Screen  " / "Terminal  " prefix is said at render (`RemoteResources::render`)
       note: first(item, ["line", "typing", "by"]), lines: [first(item, ["line", "cwd"])],
       open: Some(SurfaceEffect::Navigate(if screen { "Screen" } else { "Terminal" }, obj(params))),
     })
@@ -412,4 +419,17 @@ pub fn RemoteResources::receive(self : RemoteResources, source : String, value :
   for item in self.screens { combined.push(item) }
   for item in self.terminals { combined.push(item) }
   self.list.replace(combined)
+}
+
+pub fn RemoteResources::render(self : RemoteResources, buf : cellbuf::ScreenBuf, area : cellbuf::Rect, light : Bool = false, embedded : Bool = false) -> Unit {
+  let rows : Array[DetailRow] = []
+  for item in self.list.rows {
+    let label = if item.id.starts_with("screens/") {
+      tui_words::fill("tui.ui.terminal.rowScreen", [("title", item.label)])
+    } else { tui_words::fill("tui.ui.terminal.rowTerminal", [("title", item.label)]) }
+    rows.push(DetailRow::{ id: item.id, label, note: item.note, lines: item.lines, open: item.open })
+  }
+  let shown = ListDetail::{ rows, at: self.list.at, detail: self.list.detail, offset: self.list.offset }
+  let help = footer([tui_words::tr("tui.ui.hint.select"), tui_words::tr("tui.ui.hint.open"), tui_words::tr("tui.ui.hint.back")], area.w)
+  shown.render(buf, area, tui_words::fill("tui.ui.terminal.remoteTitle", [("name", self.name)]), help, tui_words::tr("tui.ui.terminal.remoteEmpty"), light=light, embedded=embedded)
 }

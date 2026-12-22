@@ -1,3 +1,4 @@
+import "station_sys"
 import "base_codec"
 import "host_shim"
 import "station_common"
@@ -37,7 +38,8 @@ fn slots_replies(q : ReplyQueue) -> Array[PeerReply] {
 // Three remote tasks stopped at once ask one station `task.stop` and then `sync.changes` (remote_bring_back.pion):
 // six ordinary asks against its four slots. The fifth and sixth once came back "peer transport busy" at once, their
 // mirrors' results never brought back and the mirrors kept busy (pion-station-main faults-1, dirsync-remote-task).
-test "ordinary asks past a station's slot budget wait for a slot in order instead of failing busy" {
+test "ordinary asks past a station's slot budget wait for a slot in order instead of failing busy" (w : World) {
+  station_sys::set_world(w)
   let peer = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
   let p = stream_test_plane(spool_scratch("slots-wait"), peer, true)
   let secs = 1800000000L
@@ -116,7 +118,8 @@ test "ordinary asks past a station's slot budget wait for a slot in order instea
   debug_assert(p.net.bus.slot_waiting.length() == 0, "background asks never wait for a slot")
 }
 
-test "a station stopping answers the asks waiting for a slot" {
+test "a station stopping answers the asks waiting for a slot" (w : World) {
+  station_sys::set_world(w)
   let peer = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
   let p = stream_test_plane(spool_scratch("slots-stop"), peer, true)
   let secs = 1800000000L
@@ -132,7 +135,8 @@ test "a station stopping answers the asks waiting for a slot" {
   match got[0].result { Err(e) => debug_assert(e == "station mesh stopped", e); Ok(_) => panic("expected stop") }
 }
 
-test "an ordinary ask over a Hub with no fallback waits for the Hub's slot" {
+test "an ordinary ask over a Hub with no fallback waits for the Hub's slot" (w : World) {
+  station_sys::set_world(w)
   let peer = "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
   let p = stream_test_plane(spool_scratch("slots-hub"), peer, true)
   p.net.endpoint = 1L
@@ -166,7 +170,8 @@ test "an ordinary ask over a Hub with no fallback waits for the Hub's slot" {
   debug_assert(p.net.bus.slot_waiting.length() == 0 && p.hub.outbox.length() == outbox + 1, "sent through the Hub once its slot freed")
 }
 
-test "a station's notifications never wait behind its ordinary asks, and none waits once the station stops" {
+test "a station's notifications never wait behind its ordinary asks, and none waits once the station stops" (w : World) {
+  station_sys::set_world(w)
   let peer = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
   let p = stream_test_plane(spool_scratch("slots-lanes"), peer, true)
   let secs = 1800000000L
@@ -198,7 +203,8 @@ test "a station's notifications never wait behind its ordinary asks, and none wa
 
 // A dial failing says the station was not reached; a stream reset on a pooled connection or one ask's own short
 // deadline (`LIST_MS`) says nothing of it, though both end their exchange with no connection (`peer_pool.pion`).
-test "only a failed direct dial answers the asks waiting for its station" {
+test "only a failed direct dial answers the asks waiting for its station" (w : World) {
+  station_sys::set_world(w)
   let peer = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
   let p = stream_test_plane(spool_scratch("slots-dial-failed"), peer, true)
   let secs = 1800000000L
@@ -222,7 +228,8 @@ test "only a failed direct dial answers the asks waiting for its station" {
   debug_assert(p.net.bus.slot_waiting.length() == 0 && slots_dials(p, peer).length() == MAX_NORMAL_PER_PEER, "both waiting asks took the freed slots")
 }
 
-test "a failed direct dial answers a waiting ask the Hub does not carry, never one it carries now" {
+test "a failed direct dial answers a waiting ask the Hub does not carry, never one it carries now" (w : World) {
+  station_sys::set_world(w)
   let peer = "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
   let p = stream_test_plane(spool_scratch("slots-hub-dial"), peer, true)
   p.net.endpoint = 1L
@@ -270,7 +277,8 @@ test "a failed direct dial answers a waiting ask the Hub does not carry, never o
 // its next pass, 60 s to 5 min on (scheduling-policy-stations.test.ts: a login lent by a selector neither taken back
 // nor lent again after the owner changed the labels). It waits for a background slot instead, in a lane of its own,
 // and goes as soon as one frees; the syncs keep their immediate refusal.
-test "a station's word on itself waits for a background slot and goes as soon as one frees" {
+test "a station's word on itself waits for a background slot and goes as soon as one frees" (w : World) {
+  station_sys::set_world(w)
   let peer = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
   let p = stream_test_plane(spool_scratch("slots-told"), peer, true)
   let secs = 1800000000L
@@ -323,7 +331,8 @@ test "a station's word on itself waits for a background slot and goes as soon as
   debug_assert(late.length() == 1 && late[0].token == 3L && (match late[0].result { Err(e) => e == PEER_TRANSPORT_BUSY; Ok(_) => false }), "refused busy at its deadline")
 }
 
-test "a station's word on itself over a Hub with no fallback waits for the Hub's background slot" {
+test "a station's word on itself over a Hub with no fallback waits for the Hub's background slot" (w : World) {
+  station_sys::set_world(w)
   let peer = "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
   let p = stream_test_plane(spool_scratch("slots-hub-told"), peer, true)
   p.net.endpoint = 1L

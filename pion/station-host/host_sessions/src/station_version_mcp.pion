@@ -1,0 +1,139 @@
+import "base_codec"
+import "host_http"
+import "host_runtime"
+import "host_upkeep"
+
+// station_version (station/src/tools/version.ts) over host_main's updates actor: `list` reads the lines its door keeps,
+// `update`, `back` and `wait` are asked of it on the wait pool (never on the sessions actor), each said in English as
+// the station's own refusals to agents are. With no updates door (a host with no release launcher) the tool answers
+// from config.json and the release cache alone (`handle_station_version_mcp`).
+
+/// version.ts `said`: the fields of the station's line an agent goes by, `{}` where the lines have none.
+fn station_version_said(lines : base_codec::Json) -> base_codec::Json {
+  let items = match lines { Arr(items) => items; _ => [] }
+  let mut found : Option[base_codec::Json] = None
+  for it in items {
+    if found.is_none() && (base_codec::json_get(it, "id") is Some(Str("station"))) { found = Some(it) }
+  }
+  let v = match found { Some(v) => v; None => return base_codec::json_obj([]) }
+  let or_null = fn(k : String) -> base_codec::Json {
+    match base_codec::json_get(v, k) { Some(x) => x; None => base_codec::json_null() }
+  }
+  let fields : Array[(String, base_codec::Json)] = [
+    ("version", or_null("version")),
+    ("latest", or_null("latest")),
+    ("newer", or_null("newer")),
+    ("channel", or_null("channel")),
+    ("auto", or_null("auto")),
+    ("autoAfter", or_null("autoAfter")),
+    ("earlier", match base_codec::json_get(v, "earlier") { Some(x) => x; None => base_codec::json_arr([]) }),
+    ("state", or_null("state")),
+  ]
+  // (each only where JavaScript reads it as true: a non-empty string, `true`, an array)
+  for k in ["progress", "message", "note", "overridden", "overrideBase", "overrideKind", "overrideNote", "autoWhen", "autoHeld"] {
+    match base_codec::json_get(v, k) {
+      Some(Str(s)) if s != "" => fields.push((k, base_codec::json_str(s)))
+      Some(Bool(true)) => fields.push((k, base_codec::json_bool(true)))
+      Some(Arr(a)) => fields.push((k, base_codec::json_arr(a)))
+      _ => ()
+    }
+  }
+  base_codec::json_obj(fields)
+}
+
+/// The station's line as the door shows it now, in English.
+fn station_version_line_from_door(w : World, data : String, door : host_upkeep::UpdatesDoor) -> base_codec::Json {
+  station_version_said(door.view(w, data, "en"))
+}
+
+/// `{ started: true, ...line }`.
+fn station_version_started(line : base_codec::Json) -> base_codec::Json {
+  let fields : Array[(String, base_codec::Json)] = [("started", base_codec::json_bool(true))]
+  match line { Obj(fs) => { for f in fs { if f.0 != "started" { fields.push(f) } } }; _ => () }
+  base_codec::json_obj(fields)
+}
+
+/// What a `wait` asks: None to clear the conditions, else their specs as given (the actor reads each, refusing a bad one).
+fn station_version_wait_specs(args : base_codec::Json) -> Result[Option[ImmArray[String]], String] {
+  let refused = "wait: pass until (array of conditions) or clear: true"
+  if base_codec::json_get(args, "clear") is Some(Bool(true)) { return Ok(None) }
+  match base_codec::json_get(args, "until") {
+    Some(Arr(items)) => {
+      let specs : Array[String] = []
+      for it in items { match it { Str(s) => specs.push(s); _ => return Err(refused) } }
+      Ok(Some(specs.to_imm()))
+    }
+    _ => Err(refused)
+  }
+}
+
+/// A `station_version` call asked of the updates actor, waited for on the wait pool.
+struct StationVersionJob {
+  door : host_upkeep::UpdatesDoor
+  data : String
+  // ("update", "back" or "wait")
+  action : String
+  to : Option[String]
+  until : Option[ImmArray[String]]
+  stop : host_runtime::CancelToken
+  rid : String
+  done : host_http::Pending
+}
+
+fn station_version_answer(rid : String, result : base_codec::Json, done : host_http::Pending) -> Unit {
+  let id = match base_codec::json_parse(rid) { Ok(v) => v; Err(_) => base_codec::json_null() }
+  let _ = done.send(reply(200, RpcResult::{ jsonrpc: "2.0", id: id, result: result }.to_json()))
+}
+
+fn StationVersionJob::run(self : StationVersionJob, w : World) -> Unit {
+  if host_runtime::cancelled(self.stop) || self.done.is_gone() {
+    station_version_answer(self.rid, text_result("request cancelled", true), self.done)
+    return
+  }
+  let action = self.action
+  let to = self.to
+  let until = self.until
+  let asked = self.door.ask(120000L, fn(r : Channel[Result[Unit, (Int, String, Option[String])]]) -> host_upkeep::UpdatesAsk {
+    if action == "wait" { host_upkeep::UpdatesAsk::PutWait(until, "en", r) } else { host_upkeep::UpdatesAsk::UpdateOne("station", to, false, "en", r) }
+  })
+  let result = match asked {
+    Ok(_) => {
+      let line = station_version_line_from_door(w, self.data, self.door)
+      text_result(base_codec::json_stringify(if action == "wait" { line } else { station_version_started(line) }), false)
+    }
+    Err((_, e, _)) => text_result(e, true)
+  }
+  station_version_answer(self.rid, result, self.done)
+}
+
+fn StationVersionJob::refuse(self : StationVersionJob) -> Unit {
+  station_version_answer(self.rid, text_result("station stopping", true), self.done)
+}
+
+/// The tool's call: its result now, or None once handed to the wait pool, which answers `done`.
+fn station_version_mcp(
+  w : World,
+  data : String,
+  app : String,
+  updates : Option[host_upkeep::UpdatesDoor],
+  waits : WaitPool,
+  stop : host_runtime::CancelToken,
+  id : base_codec::Json,
+  args : base_codec::Json,
+  done : host_http::Pending,
+) -> Option[base_codec::Json] {
+  let door = match updates { Some(d) => d; None => return Some(handle_station_version_mcp(w, data, app, args)) }
+  // (left out, it lists: what agents most often meant by calling it bare)
+  let action = match station_version_action(args) { Ok(a) => a; Err(e) => return Some(text_result(e, true)) }
+  let mut to : Option[String] = None
+  let mut until : Option[ImmArray[String]] = None
+  match action {
+    "list" => return Some(text_result(base_codec::json_stringify(station_version_line_from_door(w, data, door)), false))
+    "update" => ()
+    "back" => match validate_station_version_back(args) { Ok(t) => to = Some(t); Err(e) => return Some(text_result(e, true)) }
+    "wait" => match station_version_wait_specs(args) { Ok(u) => until = u; Err(e) => return Some(text_result(e, true)) }
+    _ => ()
+  }
+  let job = StationVersionJob::{ door: door, data: data, action: action, to: to, until: until, stop: stop, rid: base_codec::json_stringify(id), done: done }
+  if waits.submit(StationVersion(job)) { None } else { Some(text_result("the station is busy; ask again shortly", true)) }
+}

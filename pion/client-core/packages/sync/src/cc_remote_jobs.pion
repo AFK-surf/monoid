@@ -1,0 +1,94 @@
+// sessions_remote/remote_target.pion builds room_peer from the caller and an optional sandbox.
+// A local sandbox has no caller station in the key. Its owner is on the executing station.
+import "base_codec"
+import "present"
+import "views"
+
+fn task_owner(exec : String, session : String) -> Option[(String, String, String)] {
+  let (source, key) = match present::remote_owner(session) { Some(pair) => pair; None => return None }
+  let ws = choose_scope_of(exec)
+  if choose_scope_of(source) != ws { return None }
+  let local = source == ws + "/sandbox"
+  if !local && !key.starts_with("sandbox:") { return Some((source, key, "")) }
+  let rest = if local { key } else { key.slice(8, key.length()) }
+  let at = rest.index_of(":")
+  if at <= 0 || at + 1 >= rest.length() { return None }
+  Some((if local { exec } else { source }, rest.slice(at + 1, rest.length()), rest.slice(0, at)))
+}
+
+// A possible match still needs the roster's permission and online checks in append_remote_jobs.
+fn StationEvents::has_remote_job_for(self : StationEvents, addr : String, owner_station : String, keys : Map[String, Bool]) -> Bool {
+  let authoritative = self.authoritative_jobs_loaded
+  let order = if authoritative { self.authoritative_jobs_order } else { self.job_order }
+  for jid in order {
+    let (id, session) = if authoritative {
+      match self.authoritative_jobs_by_id.get(jid) { Some(j) => (j_str(j, "id"), j_str(j, "session")); None => continue }
+    } else {
+      let j = match self.jobs.get(jid) { Some(j) if j.open => j; _ => continue }
+      match self.cached_job_json(j.id) {
+        Some(cached) => (j_str(cached, "id"), j_str(cached, "session"))
+        None => (j.id, j.session.unwrap_or(""))
+      }
+    }
+    if id != "" && task_owner(addr, session) is Some((owner, key, _)) && owner == owner_station && keys.contains(key) { return true }
+  }
+  false
+}
+
+fn ClientCore::has_remote_jobs_for_chat(self : ClientCore, station : String, agents : Array[String]) -> Bool {
+  let keys : Map[String, Bool] = Map::new()
+  for agent in agents { keys.set(agent, true) }
+  let ws = choose_scope_of(station)
+  if choose_scope_of(self.station) == ws && self.events.has_remote_job_for(self.station, station, keys) { return true }
+  for addr in self.extra_events.keys() {
+    if choose_scope_of(addr) == ws && self.extra_events.get(addr) is Some(ev) && ev.has_remote_job_for(addr, station, keys) { return true }
+  }
+  false
+}
+
+fn ClientCore::append_remote_jobs(
+  self : ClientCore, station : String, agents : Array[String], jobs : Array[base_codec::Json], briefs : Array[views::StationBrief],
+) -> Unit {
+  let keys : Map[String, Bool] = Map::new()
+  for key in agents { keys.set(key, true) }
+  let seen : Map[String, Bool] = Map::new()
+  for j in jobs { seen.set(jk_key(station, j_str(j, "id")), true) }
+  for b in briefs {
+    let addr = b.address
+    if !b.online || choose_scope_of(addr) != choose_scope_of(station) { continue }
+    let (items, _) = self.jobs_for_station(addr)
+    for j in items {
+      let id = j_str(j, "id")
+      if id == "" || seen.contains(jk_key(addr, id)) { continue }
+      match task_owner(addr, j_str(j, "session")) {
+        Some((owner, key, sandbox)) if owner == station && keys.contains(key) => {
+          let name = if sandbox != "" { sandbox } else if b.name != "" { b.name } else { b.id }
+          jobs.push(present::job_with_fields(present::job_listed(j), [
+            ("station", base_codec::json_str(addr)), ("stationName", base_codec::json_str(name)),
+          ]))
+          seen.set(jk_key(addr, id), true)
+        }
+        _ => ()
+      }
+    }
+  }
+}
+
+struct JobOwners {
+  keys : Map[String, Map[String, Bool]]
+}
+
+fn JobOwners::new() -> JobOwners { JobOwners::{ keys: Map::new() } }
+
+fn JobOwners::add(self : JobOwners, st : String, session : String, remote_only~ : Bool = false) -> Unit {
+  let (owner, key) = match task_owner(st, session) {
+    Some((s, k, _)) => (s, k)
+    None if remote_only => return
+    None => (st, session)
+  }
+  let keys = match self.keys.get(owner) {
+    Some(xs) => xs
+    None => { let xs : Map[String, Bool] = Map::new(); self.keys.set(owner, xs); xs }
+  }
+  keys.set(key, true)
+}

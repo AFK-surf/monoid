@@ -1,0 +1,46 @@
+import "base_codec"
+
+/// Only the fields the page shows. An empty command still selects the command style.
+#derive(Eq)
+pub struct TypedVaultUse {
+  pub chat_title : String
+  pub session : String
+  pub station : String
+  pub workspace : String
+  pub workspace_name : String
+  pub denied : Bool
+  pub how_text : String
+  pub has_command : Bool
+  pub at_full : String
+  pub at_ago : String
+}
+
+#derive(Eq)
+pub struct TypedVaultUsesView {
+  pub uses : ImmArray[TypedVaultUse]
+  pub head : BusJson
+}
+
+pub fn typed_vault_uses_from_base(j : base_codec::Json) -> TypedVaultUsesView {
+  let rows = bitems(Some(j), "uses")
+  let uses : Array[TypedVaultUse] = Array::with_capacity(rows.length())
+  for row in rows {
+    let uv = Some(row)
+    let at = bfield(uv, "at")
+    uses.push(TypedVaultUse::{
+      chat_title: btext(uv, "chatTitle"),
+      session: btext(uv, "session"),
+      station: btext(uv, "station"),
+      workspace: btext(uv, "workspace"),
+      workspace_name: btext(uv, "workspaceName"),
+      denied: bflag(uv, "denied"),
+      how_text: btext(uv, "howText"),
+      has_command: bopt_text(uv, "command") is Some(_),
+      at_full: btext(at, "full"),
+      at_ago: btext(at, "ago"),
+    })
+  }
+  TypedVaultUsesView::{ uses: uses.take_imm(), head: head_of_value(j, ["uses"]) }
+}
+
+pub fn typed_vault_uses_same(a : TypedVaultUsesView, b : TypedVaultUsesView) -> Bool { a == b }

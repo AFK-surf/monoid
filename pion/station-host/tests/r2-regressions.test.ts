@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { type ChildProcess, spawn, spawnSync } from "node:child_process";
-import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, closeSync, constants, existsSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readlinkSync, rmSync, statSync, symlinkSync, writeFileSync, writeSync } from "node:fs";
 import { createServer as createHttpServer, request } from "node:http";
 import { type AddressInfo, createServer, type Server } from "node:net";
 import { tmpdir } from "node:os";
@@ -9,6 +9,7 @@ import { createInterface } from "node:readline";
 import { DatabaseSync } from "node:sqlite";
 import { after, test } from "node:test";
 import { fileURLToPath } from "node:url";
+import { freePort } from "../../../station/test/free-port.ts";
 import { mbStationBinary } from "../../../station/test/mb-harness.ts";
 import { Store } from "../../../station/src/store/store.ts";
 
@@ -60,7 +61,7 @@ async function launch(data: string, app: string, env: Record<string, string> = {
   const fd = (s: Server) => (s as any)._handle.fd as number;
   const child = spawn(binary!, ["run", "--app", app, "--data", data, "--launcher-fds", "3,4,5", "--launcher-carries", "--launcher-heartbeat"], {
     stdio: ["ignore", "pipe", "pipe", fd(mcp), fd(loop), "pipe"],
-    env: { HOME: fresh("home"), TMPDIR: tmpdir(), STILLFAIL_HELD_EVERY_MS: "300", STILLFAIL_LOCAL_ADMIN: "1", STILLFAIL_NO_DISCOVERY: "1", ...env, PATH: env.PATH ?? toolsPath() },
+    env: { HOME: fresh("home"), TMPDIR: tmpdir(), STILLFAIL_HELD_EVERY_MS: "300", STILLFAIL_LOCAL_ADMIN: "1", STILLFAIL_NO_DISCOVERY: "1", STILLFAIL_NO_DHT: "1", STILLFAIL_TEST_HOST: "1", npm_config_registry: "http://127.0.0.1:9", STILLFAIL_DEVIN_MANIFEST_URL: "http://127.0.0.1:9", STILLFAIL_AGY_MANIFESTS_URL: "http://127.0.0.1:9", ...env, PATH: env.PATH ?? toolsPath() },
   });
   children.push(child);
   mcp.close();
@@ -99,16 +100,6 @@ function ask(port: number, path: string, o: { method?: string; body?: string } =
     });
     req.on("error", reject);
     req.end(o.body);
-  });
-}
-
-async function freePort(): Promise<number> {
-  return await new Promise<number>((resolve, reject) => {
-    const s = createServer();
-    s.listen(0, "127.0.0.1", () => {
-      const p = (s.address() as AddressInfo).port;
-      s.close((err) => (err ? reject(err) : resolve(p)));
-    });
   });
 }
 
@@ -301,10 +292,19 @@ test("P2-1 & P2-3: slow machine profile refresh does not block concurrent overvi
   const home = fresh("p2-home");
   mkdirSync(join(home, ".claude"), { recursive: true });
   writeFileSync(join(home, ".claude/.credentials.json"), JSON.stringify({ claudeAiOauth: { accessToken: "tok-slow" } }));
+  const gateDir = fresh("p2-gate");
+  const enteredFile = join(gateDir, "entered");
+  const releaseFifo = join(gateDir, "release.fifo");
+  const quote = (file: string) => `'${file.replaceAll("'", "'\\''")}'`;
   const path = toolsPath({
     claude: `#!/bin/sh
 if [ "$1" = "auth" ] && [ "$2" = "status" ]; then
-  sleep 1.5
+  if [ ! -p ${quote(releaseFifo)} ]; then
+    printf '{"loggedIn":false}\\n'
+    exit 0
+  fi
+  printf 'entered\\n' > ${quote(enteredFile)}
+  IFS= read -r _ < ${quote(releaseFifo)} || exit 1
   printf '{"loggedIn":true,"email":"slow@example.com","subscriptionType":"max"}\\n'
   exit 0
 fi
@@ -316,18 +316,40 @@ exit 1
     await s.next("ready", (m) => m.ready === true);
     const port = (await s.next("mcp", (m) => m.serving === "mcp")).port as number;
 
-    // P2-1: start slow POST /admin-api/profiles/machine and concurrently fetch GET /admin-api/overview
-    const postPromise = ask(port, "/admin-api/profiles/machine", { body: JSON.stringify({ runtime: "claude" }) });
-    await new Promise((r) => setTimeout(r, 150));
-    const t0 = Date.now();
-    const ovRes = await ask(port, "/admin-api/overview");
-    const elapsed = Date.now() - t0;
-    assert.equal(ovRes.status, 200, ovRes.body);
-    assert.ok(elapsed < 800, `overview should not be blocked by 1.5s refresh_now (took ${elapsed}ms)`);
+    // MachineLogins probes at startup. Only the POST's fresh probe may signal entry.
+    await within("initial Claude login probe", 10_000, async () => {
+      const overview = JSON.parse((await ask(port, "/admin-api/overview")).body);
+      return overview.machineLogins.find((l: any) => l.runtime === "claude" && l.loggedIn === false) ?? null;
+    });
+    const fifo = spawnSync("mkfifo", [releaseFifo], { encoding: "utf8" });
+    assert.equal(fifo.status, 0, fifo.stderr);
+    // P2-1: Hold the CLI probe until the overview responds.
+    const releaseFd = openSync(releaseFifo, constants.O_RDWR | constants.O_NONBLOCK);
+    let released = false;
+    let postDone = false;
+    const postPromise = ask(port, "/admin-api/profiles/machine", { body: JSON.stringify({ runtime: "claude" }) }).then((r) => {
+      postDone = true;
+      return r;
+    });
+    try {
+      const deadline = Date.now() + 10_000;
+      while (!existsSync(enteredFile)) {
+        assert.ok(Date.now() < deadline, "claude auth status did not start");
+        await new Promise((r) => setTimeout(r, 10));
+      }
+      const ovRes = await ask(port, "/admin-api/overview");
+      assert.equal(ovRes.status, 200, ovRes.body);
+      assert.equal(postDone, false, "overview must finish while refresh_now is still blocked inside claude auth status");
 
-    const postRes = await postPromise;
-    assert.equal(postRes.status, 200, postRes.body);
-    assert.equal(JSON.parse(postRes.body).id, "machine-claude");
+      writeSync(releaseFd, "go\n");
+      released = true;
+      const postRes = await postPromise;
+      assert.equal(postRes.status, 200, postRes.body);
+      assert.equal(JSON.parse(postRes.body).id, "machine-claude");
+    } finally {
+      if (!released) writeSync(releaseFd, "go\n");
+      closeSync(releaseFd);
+    }
 
     // P2-3: PUT /admin-api/threads/:id/title with 81 Chinese chars truncates to 80
     const opened = await ask(port, "/admin-api/sessions", { body: JSON.stringify({ runtime: "claude", workspace: fresh("ws") }) });
@@ -699,7 +721,7 @@ while IFS= read -r line; do
 done
 `,
   });
-  writeFileSync(join(data, "config.json"), JSON.stringify({ profiles: [{ id: "cc", name: "cc", runtime: "claude", access: { kind: "api", key: "k" }, home: "homes/cc", env: {} }] }));
+  writeFileSync(join(data, "config.json"), JSON.stringify({ maxNudges: 0, profiles: [{ id: "cc", name: "cc", runtime: "claude", access: { kind: "api", key: "k" }, home: "homes/cc", env: {} }] }));
   mkdirSync(join(data, "homes/cc"), { recursive: true });
   inWorkspace(data);
   const s = await launch(data, app, { HOME: home, PATH: path });
@@ -749,10 +771,11 @@ while IFS= read -r line; do
   while [ ! -e "${gate}" ]; do sleep 0.05; done
   printf '%s\\n' '{"type":"stream_event","event":{"type":"content_block_stop","index":0}}'
   printf '%s\\n' '{"type":"result","subtype":"success","is_error":false,"duration_ms":1,"num_turns":1,"session_id":"'"$sid"'","result":"done"}'
+  exit 0
 done
 `,
   });
-  writeFileSync(join(data, "config.json"), JSON.stringify({ profiles: [{ id: "cc", name: "cc", runtime: "claude", access: { kind: "api", key: "k" }, home: "homes/cc", env: {} }] }));
+  writeFileSync(join(data, "config.json"), JSON.stringify({ maxNudges: 0, profiles: [{ id: "cc", name: "cc", runtime: "claude", access: { kind: "api", key: "k" }, home: "homes/cc", env: {} }] }));
   mkdirSync(join(data, "homes/cc"), { recursive: true });
   inWorkspace(data);
   const s = await launch(data, app, { HOME: home, PATH: path });

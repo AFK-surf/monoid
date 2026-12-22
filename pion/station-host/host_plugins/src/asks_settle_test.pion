@@ -1,3 +1,4 @@
+import "station_sys"
 // What an ask leaving `pending` writes beside its row (`asks_store.pion` `settle_in_tx`), on a real database: its card
 // closed by the person's email, its outcome queued for the card, its chat told by a station message delivered to the
 // asking session (none for one withdrawn, none in the start's quiet pass), what each settle hands `told`, and a
@@ -31,7 +32,8 @@ fn told_texts(db : sql_db::Db, session : String) -> String {
   one(db, "SELECT COALESCE(group_concat(e.text, '|'), '') AS v FROM entries e JOIN deliveries d ON d.thread = e.thread AND d.n = e.n WHERE e.author_kind = 'station' AND d.session = '" + session + "' AND d.delivered_at IS NULL")
 }
 
-test "asks: approved and rejected by a person's email, the outcome queued for the card and the asking chat told; withdrawn tells no one" {
+test "asks: approved and rejected by a person's email, the outcome queued for the card and the asking chat told; withdrawn tells no one" (w : World) {
+  station_sys::set_world(w)
   let (d, db) = asks_data("sa", 3)
   let w = plugin_module("vn", 64)
   let m = vn_manifest(crypto::sha256_hex(w), "0.1.0")
@@ -62,7 +64,8 @@ test "asks: approved and rejected by a person's email, the outcome queued for th
   remove_tree(d)
 }
 
-test "asks: let go at its time by its id, its chat told, quietly as the station starts; never before its time" {
+test "asks: let go at its time by its id, its chat told, quietly as the station starts; never before its time" (w : World) {
+  station_sys::set_world(w)
   let (d, db) = asks_data("sb", 2)
   let w = plugin_module("vn", 64)
   let m = vn_manifest(crypto::sha256_hex(w), "0.1.0")
@@ -83,13 +86,14 @@ test "asks: let go at its time by its id, its chat told, quietly as the station 
   remove_tree(d)
 }
 
-test "asks: a settle that cannot queue its outcome is rolled back whole: still pending, its bytes kept, no card closed, nobody told" {
+test "asks: a settle that cannot queue its outcome is rolled back whole: still pending, its bytes kept, no card closed, nobody told" (w : World) {
+  station_sys::set_world(w)
   let (d, db) = asks_data("sc", 1)
   let w = plugin_module("vn", 64)
   let m = vn_manifest(crypto::sha256_hex(w), "0.1.0")
   let id = asked(must(ask_install(db, d, WS, "s1", m, w, "r", T0), "asked"))
   must(sql_err(db.exec("CREATE TABLE IF NOT EXISTS card_outbox_meta(id INTEGER PRIMARY KEY CHECK(id=1), version INTEGER NOT NULL, next_id INTEGER NOT NULL) WITHOUT ROWID; INSERT OR IGNORE INTO card_outbox_meta VALUES(1, 1, 0)")), "meta")
-  must(sql_err(db.exec("CREATE TABLE IF NOT EXISTS card_outbox(thread INTEGER NOT NULL, ts TEXT NOT NULL, id INTEGER NOT NULL, agent TEXT NOT NULL, field TEXT NOT NULL CHECK(field IN ('adb','password','plugin','rig','signin','vault')), close_card INTEGER NOT NULL CHECK(close_card IN (0,1)), outcome TEXT NOT NULL, PRIMARY KEY(thread, ts, id)) WITHOUT ROWID; CREATE TABLE IF NOT EXISTS card_outbox_head(id INTEGER PRIMARY KEY, thread INTEGER NOT NULL, ts TEXT NOT NULL)")), "outbox")
+  must(sql_err(db.exec("CREATE TABLE IF NOT EXISTS card_outbox(thread INTEGER NOT NULL, ts TEXT NOT NULL, id INTEGER NOT NULL, agent TEXT NOT NULL, field TEXT NOT NULL CHECK(field IN ('adb','enroll','folderOrganize','password','plugin','rig','signin','vault')), close_card INTEGER NOT NULL CHECK(close_card IN (0,1)), outcome TEXT NOT NULL, PRIMARY KEY(thread, ts, id)) WITHOUT ROWID; CREATE TABLE IF NOT EXISTS card_outbox_head(id INTEGER PRIMARY KEY, thread INTEGER NOT NULL, ts TEXT NOT NULL)")), "outbox")
   must(sql_err(db.exec("CREATE TRIGGER no_outcomes BEFORE INSERT ON card_outbox BEGIN SELECT RAISE(ABORT, 'outbox refused'); END")), "refusing")
   let heard : Array[SettledAsk] = []
   let told = Some(fn(s : SettledAsk) -> Unit { heard.push(s) })
@@ -101,7 +105,8 @@ test "asks: a settle that cannot queue its outcome is rolled back whole: still p
   remove_tree(d)
 }
 
-test "asks: a chat archived or gone from the card's thread is not told; a card whose entry is not here closes nothing on the devices" {
+test "asks: a chat archived or gone from the card's thread is not told; a card whose entry is not here closes nothing on the devices" (w : World) {
+  station_sys::set_world(w)
   let (d, db) = asks_data("sd", 3)
   let w = plugin_module("vn", 64)
   let m = vn_manifest(crypto::sha256_hex(w), "0.1.0")

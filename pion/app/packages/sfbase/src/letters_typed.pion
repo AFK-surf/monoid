@@ -1,0 +1,100 @@
+import "codec"
+import "collections"
+import "core_bus"
+import "settings"
+
+// A chat's letters (`chatLetters`) as its tab reads them (sfdesk's letters.pion): the chats it wrote with, each read of
+// the typed view the value came with (`core_bus::TypedChatLettersView`) where it came so, else of its JSON field for
+// field as before; a letter read into the app's JSON (chat_typed_decode) only as it shows (`LetterChat::letter_at`).
+
+///|
+/// A chat's letters: as they came typed (each read into JSON as it shows), or as JSON.
+pub enum LetterMessages {
+  Typed(ImmArray[core_bus::BusJson])
+  Json(Array[codec::Json])
+}
+
+///|
+/// The same letters where they are the same as said (the same typed array, or the same JSON array): what a page's
+/// reading of them tells a value read again from (never their contents compared).
+impl Eq for LetterMessages {
+  fn equal(a : LetterMessages, b : LetterMessages) -> Bool {
+    match (a, b) {
+      (Typed(x), Typed(y)) => physical_equal(x, y)
+      (Json(x), Json(y)) => physical_equal(x, y)
+      _ => false
+    }
+  }
+}
+
+///|
+/// A chat it wrote with: its key, title, link, last letter in brief, when it was last active (`time.lastActiveAt.ago`)
+/// and its letters.
+#derive(Eq)
+pub struct LetterChat {
+  pub key : String
+  pub title : String
+  pub link : String
+  pub last : String
+  pub ago : String
+  pub messages : LetterMessages
+}
+
+///|
+pub fn LetterChat::letter_count(self : LetterChat) -> Int {
+  match self.messages {
+    Typed(xs) => xs.length()
+    Json(xs) => xs.length()
+  }
+}
+
+///|
+/// Its letter `i` as JSON: one that came typed read into JSON now, that one alone (counted: chat_typed_decoded).
+pub fn LetterChat::letter_at(self : LetterChat, i : Int) -> Option[codec::Json] {
+  match self.messages {
+    Typed(xs) => {
+      if i < 0 || i >= xs.length() { return Option::None }
+      chat_typed_decoded.v += 1
+      Some((chat_typed_decode.v)(xs[i]))
+    }
+    Json(xs) => collections::arr_get(xs, i)
+  }
+}
+
+///|
+/// The typed letters a `chatLetters` value `v` came with (`core::typed_of`; never kept, so never in `last_said`).
+pub fn letters_typed_of(v : codec::Json) -> Option[core_bus::TypedChatLettersView] {
+  match (chats_typed_lookup.v)(v) {
+    Some(core_bus::TypedView::ChatLetters(snap)) => Some(snap)
+    _ => Option::None
+  }
+}
+
+///|
+/// The chats of a `chatLetters` value `v`: those of its typed view where it came so, else read of its JSON.
+pub fn letters_chats_of(v : Option[codec::Json]) -> Array[LetterChat] {
+  if v is Some(head) && letters_typed_of(head) is Some(snap) {
+    let out : Array[LetterChat] = Array::with_capacity(snap.chats.length())
+    for i in 0..<snap.chats.length() {
+      let c = snap.chats[i]
+      out.push(LetterChat::{ key: c.key, title: c.title, link: c.link, last: c.last, ago: c.ago, messages: Typed(c.letters) })
+    }
+    return out
+  }
+  collections::arr_map(settings::items(v, "chats"), fn(c) {
+    let cv = Some(c)
+    LetterChat::{
+      key: settings::text(cv, "key"),
+      title: settings::text(cv, "title"),
+      link: settings::text(cv, "link"),
+      last: settings::text(cv, "last"),
+      ago: settings::text(settings::field(settings::field(cv, "time"), "lastActiveAt"), "ago"),
+      messages: Json(settings::items(cv, "letters")),
+    }
+  })
+}
+
+pub fn letters_count_of(v : Option[codec::Json]) -> Int {
+  if v is Some(head) && letters_typed_of(head) is Some(snap) { return snap.chats.length() }
+  settings::items(v, "chats").length()
+}

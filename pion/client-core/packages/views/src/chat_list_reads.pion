@@ -5,56 +5,233 @@ import "store"
 import "sql"
 import "i18n"
 
+let row_touched_max : Int = 512
+let station_touched_max : Int = 64
 let told_seen_cap : Int = 1024
 
+struct GroupIndex {
+  positions : Map[String, Int]
+  pending : Map[String, Bool]
+}
+
+// Source bytes are compared separately, only when the record was actually read again.
+fn source_meta(wr : store::ChatWindowRow, st_brief : StationBrief, db_unread : Option[Int], thread_opt : Option[Int], ov : ChatChangeOverlay, marks : ViewerMarks, slack : String, archive_hint : String, st_fails_gone : Array[String]) -> String {
+  let st_emoji_s = match st_brief.emoji { Some(e) => e; None => "" }
+  let st_icon_s = match st_brief.icon { Some(ic) => ic; None => "" }
+  let db_unread_s = match db_unread { Some(u) => u.to_string(); None => "-" }
+  let rfp = db_unread_s + "\u{02}" + overlay_fingerprint(ov) + "\u{02}" +
+  marks_fingerprint(wr.station, wr.id, thread_opt, marks, slack, db_unread) +
+  "\u{02}" + st_brief.name + "\u{02}" + st_emoji_s + "\u{02}" + st_icon_s + "\u{02}" + archive_hint
+  let rfp = if st_fails_gone.length() > 0 { rfp + "\u{02}" + st_fails_gone.join("\u{03}") } else { rfp }
+  rfp
+}
+
+struct MemoEntry {
+  index_fp : String
+  meta_fp : String
+  raw_json : String
+  db_unread : Option[Int]
+  row : base_codec::Json
+  pinned_at : Option[Int64]
+  created_at : Int64
+  last_active : Int64
+  archived : Bool
+  client_key : Option[String]
+  /// The handle its record was read of and `chat`'s generation then (-1 where untrusted: `memo_fresh`).
+  db : Option[sql::Sql]
+  chat_gen : Int64
+  /// Of its record (`raw_json`): its session, thread, and the thread its changes are keyed by.
+  session : String
+  thread : Option[Int]
+  ov_thread : Option[Int]
+  /// What its record asks that words answer (`answerable_seq`), and whether it was made answered.
+  asked : Option[Int]
+  answered : Bool
+}
+
 struct ListReads {
+  mut overlay_shrink : Bool
+  mut arc_threads : Array[String]
+  mut arc_sessions : Array[String]
   mut body : Option[base_codec::Json]
   mut moves : base_codec::Json
   mut unknown_runtimes : Array[String]
   mut expires : Int64
   mut group_by_project : Bool
+  mut personal_collapsed : Bool
+  mut personal_loose : Option[PersonalLooseSummary]
   mut had_outbox : Bool
+  /// What its rows asked as it was made, none answered then (`station`, thread, seq): asked again before it is reused.
+  mut asking : Array[(String, Int, Int)]
   mut has_pending : Bool
   mut has_changing : Bool
+  mut tags_checked : Bool
+  mut tags_ready : Bool
+  mut db_id : Int
+  mut refill : Option[(Array[store::ChatWindowRow], Int)]
+  /// Every session moved away from the list's stations (`station\x01session`), as its last read took them: a told row of
+  /// one is read apart however few of them `query.apart_sessions` names (`chat_list_overlays.pion`).
+  mut moved : Map[String, Bool]
+  mut group_window : Option[GroupWindow]
+  mut window_gen : Int64
+  mut count_gen : Int64
+  mut tag_gen : Int64
   mut told_overflow : Bool
   mut query : Option[store::ChatWindowQuery]
   mut filter : store::ChatListFilter
   mut window : Option[Array[store::ChatWindowRow]]
   counts : Map[String, (Int, Int)]
+  mut workspace_sums : Option[(Array[store::ChatGroupSum], GroupIndex)]
   group_sums : Map[String, Array[store::ChatGroupSum]]
+  group_indexes : Map[String, GroupIndex]
   told : Map[String, Option[base_codec::Json]]
   told_seen : Map[String, Bool]
   opener_keys : Map[String, Bool]
+  mut arc_grouped : Bool
+  emitted_groups : Map[String, Bool]
+  expanded_groups : Map[String, Bool]
+  mut open_chat_station : String
+  mut open_chat_thread : Option[Int]
+  mut open_chat_session : Option[String]
+  /// What the chat open made of the body held (`OpenShown`, `ListReads::open_holds`): its row read apart from the
+  /// window's (`open_extra`), put in a group (`open_injected`), the rows a group shown does not show (`open_hidden`).
+  mut open_extra : Bool
+  mut open_injected : Bool
+  mut open_hidden : Array[base_codec::Json]
+  mut open_read : Option[OpenRead]
   slack_users : Map[String, Array[String]]
+  /// What `body` was made of, for a list asked again with no rows told (`ListMade`).
+  mut made : Option[ListMade]
+  /// The rows `window` and `body` show: `window_limit` and the groups' paging key (`ListReads::shape_for`). The list's
+  /// counts and groups' sums are of its filter alone and stand as they change.
+  mut shape_limit : Int
+  mut project_info : Option[String]
+  mut shape_paging : Option[String]
+  /// How thinly `window`'s stations' rows lay on the index its read walked: a page grown of it merges station by
+  /// station once sparse (`store::WindowDensity`). Learned again by every read of a window from its first row.
+  density : store::WindowDensity
 }
 
 fn ListReads::new() -> ListReads {
   ListReads::{
-    body: None,
+    arc_threads: [], arc_sessions: [], body: None,
+    moved: Map::new(),
     moves: base_codec::Json::Null,
     unknown_runtimes: [],
     expires: 0L,
     group_by_project: false,
+    personal_collapsed: false,
+    personal_loose: None,
     had_outbox: false,
+    asking: [],
     has_pending: false,
     has_changing: false,
+    tags_ready: false,
+    tags_checked: false,
+    db_id: -1,
+    refill: None, overlay_shrink: false,
+    group_window: None,
+    window_gen: -1L,
+    count_gen: -1L,
+    tag_gen: -1L,
     told_overflow: false,
     query: None,
     filter: store::chat_list_filter_none(),
     window: None,
     counts: Map::new(),
+    workspace_sums: None,
     group_sums: Map::new(),
+    group_indexes: Map::new(),
     told: Map::new(),
     told_seen: Map::new(),
     opener_keys: Map::new(),
+    arc_grouped: false,
+    emitted_groups: Map::new(),
+    expanded_groups: Map::new(),
+    open_chat_station: "",
+    open_chat_thread: None,
+    open_chat_session: None,
+    open_extra: false,
+    open_injected: false,
+    open_hidden: [],
+    open_read: None,
     slack_users: Map::new(),
+    made: None,
+    shape_limit: 0,
+    project_info: None,
+    shape_paging: None,
+    density: store::WindowDensity::new(),
   }
 }
 
+/// Take the old prefix before shape_for drops it. Keep it local to this read, even on a SQL error. A flat list's rows
+/// are of its query alone, whatever its paging key (the personal Arc's): its rows read apart (`arc`, nothing else read
+/// apart since) the same, they are the first of the wider window.
+fn ListReads::growing_window(self : ListReads, db : sql::Sql, gen : Int64, stations : Array[String], mine : Bool, limit : Int, arc : (Array[String], Array[String])) -> Option[Array[store::ChatWindowRow]] {
+  if limit <= self.shape_limit || self.shape_limit <= 0 || self.shape_paging.is_none() ||
+  gen < 0L || self.window_gen != gen || self.count_gen != gen || self.refill.is_some() ||
+  self.told_seen.length() > 0 || self.told_overflow || self.has_changing || self.has_pending ||
+  self.had_outbox || self.moved.length() > 0 || !reuse_trusted(db) { return None }
+  match (self.query, self.made, self.window) {
+    (Some(q), Some(m), Some(rows)) if physical_equal(m.db, db) && rows.length() == self.shape_limit &&
+    q.limit == self.shape_limit && q.mine == mine && !q.watching && q.hidden == 0 &&
+    arc_apart_holds(arc, stations, q) && !self.filter.unread &&
+    self.filter.project_mode == 0 && self.filter.tag.is_none() && same_list_args(stations, q.stations) => Some(rows)
+    _ => None
+  }
+}
+
+/// The list read again showing `window_limit` rows, paged as `paging_key` says (`GroupPaging::key`, `""` none): what it
+/// counts (`counts`, `group_sums`, the tag check) is kept, being of its filter alone; a window or body made for other
+/// rows is let go of. A list's window is its first rows in its order, so one of fewer rows unpaged is the first of those
+/// held (read at the generation `begin` checks them by); its body is made again of them.
+/// A flat list (`flat`: its rows and body of its query alone, never of its groups' paging, the personal Arc's) keeps
+/// them as its paging key alone moves: folding a folder of it reads nothing again.
+fn ListReads::shape_for(self : ListReads, window_limit : Int, paging_key : String, flat~ : Bool = false) -> Unit {
+  if self.shape_paging == Some(paging_key) && self.shape_limit == window_limit { return }
+  if flat && self.shape_paging.is_some() && self.shape_limit == window_limit {
+    self.shape_paging = Some(paging_key)
+    return
+  }
+  let fewer = paging_key == "" && self.shape_paging == Some("") && window_limit > 0 && window_limit < self.shape_limit
+  match self.window {
+    Some(w) if fewer => {
+      let kept : Array[store::ChatWindowRow] = []
+      for i in 0..<(if w.length() < window_limit { w.length() } else { window_limit }) { kept.push(w[i]) }
+      self.body = None
+      self.window = Some(kept)
+      self.open_read = None
+      self.open_hidden = []
+      self.clear_told()
+    }
+    _ => {
+      self.drop_window()
+      self.made = None
+    }
+  }
+  self.shape_limit = window_limit
+  self.shape_paging = Some(paging_key)
+}
+
 fn ListReads::clear_told(self : ListReads) -> Unit {
+  self.refill = None
   self.told.clear()
   self.told_seen.clear()
   self.told_overflow = false
+}
+
+/// Whether nothing its rows asked as it was made has been answered since (`answered_here.pion`): read together
+/// (`ahead`), each of what is held as the log and threads stand.
+fn ListReads::asks_hold(self : ListReads, answered : Option[(String, Int, Int) -> Bool], ahead : Option[(Array[(String, Int, Int)]) -> Unit]) -> Bool {
+  match answered {
+    Some(f) => {
+      if self.asking.length() == 0 { return true }
+      match ahead { Some(a) => a(self.asking); None => () }
+      for a in self.asking { if f(a.0, a.1, a.2) { return false } }
+      true
+    }
+    None => true
+  }
 }
 
 fn ListReads::all_keys_told(self : ListReads, ks : Array[(String, String)], stations : Array[String]) -> Bool {
@@ -87,36 +264,86 @@ fn ListReads::note_slack_users(self : ListReads, addresses : Array[String], user
   changed
 }
 
-fn ListReads::begin(self : ListReads, q : store::ChatWindowQuery, f : store::ChatListFilter, keys : Option[Array[(String, String)]]) -> Unit {
+// keyed_apart replaces the first separator with U+0002 and joins pairs with U+0001.
+// Keep only queries whose exclusions can be attributed to one station.
+fn valid_apart_keys(keys : Array[String]) -> Bool {
+  for key in keys {
+    let parts = key.split("\u{1}")
+    if parts.length() != 2 || parts[0] == "" || parts[1] == "" || key.contains("\u{2}") { return false }
+  }
+  true
+}
+
+// The whole window may shift. Only stations in the symmetric difference need new totals.
+fn ListReads::drop_changed_counts(self : ListReads, old : Array[String], next : Array[String]) -> Unit {
+  let before : Map[String, Bool] = Map::new()
+  let after : Map[String, Bool] = Map::new()
+  for key in old { before.set(key, true) }
+  for key in next { after.set(key, true) }
+  for pair in [(before,after),(after,before)] {
+    let (keys, other) = pair
+    for key in keys.keys() {
+      if !other.contains(key) {
+        let station = key.slice(0, key.index_of("\u{1}"))
+        self.counts.remove(station)
+        self.drop_groups(station)
+      }
+    }
+  }
+}
+
+fn ListReads::begin(self : ListReads, q : store::ChatWindowQuery, f : store::ChatListFilter, keys : Option[Array[(String, String)]], gen : Int64 = -1L, tag_gen : Int64 = -1L, held : Bool = false) -> Unit {
+  self.overlay_shrink = false
   let was = self.filter
   let same = match self.query {
-    Some(old) => old.limit == q.limit && old.mine == q.mine && old.watching == q.watching && old.hidden == q.hidden &&
-    same_list_args(q.stations, old.stations) && same_list_args(q.apart_threads, old.apart_threads) &&
-    same_list_args(q.apart_sessions, old.apart_sessions) && f.unread == was.unread && f.tag == was.tag &&
+    Some(old) => old.mine == q.mine && old.watching == q.watching && old.hidden == q.hidden &&
+    same_list_args(q.stations, old.stations) && f.unread == was.unread && f.tag == was.tag &&
     f.project == was.project && f.project_mode == was.project_mode
     None => false
   }
-  if !same || (match keys { Some(ks) => ks.length() == 0; None => true }) {
-    self.counts.clear()
-    self.group_sums.clear()
-    self.window = None
-    self.clear_told()
-  } else {
-    match keys {
-      Some(dirty) => {
-        for k in dirty {
-          if !q.stations.contains(k.0) { continue }
-          if self.told_overflow || !self.told_seen.contains(memo_key(k.0, k.1)) {
-            self.counts.remove(k.0)
-            self.group_sums.remove(k.0)
-            self.window = None
-          }
-        }
-      }
-      None => ()
-    }
+  // The immediate commit callback and the frame drain may read the same
+  // keys. Clearing the first reader's payloads does not undo its counts.
+  let current = gen >= 0L && self.count_gen == gen && (f.tag.is_none() || (tag_gen >= 0L && self.tag_gen == tag_gen))
+  // (how many rows the window shows is no part of what is counted; its window was let go of or cut to them already,
+  // `shape_for`, before each read begins)
+  if !same || self.tag_gen != tag_gen { self.tags_ready = false; self.tags_checked = false }
+  let (threads, sessions) = match self.query {
+    Some(old) => (same_list_args(old.apart_threads, q.apart_threads), same_list_args(old.apart_sessions, q.apart_sessions))
+    None => (false,false)
   }
-  self.query = Some(q)
+  let valid = (threads || valid_apart_keys(q.apart_threads)) && (sessions || valid_apart_keys(q.apart_sessions))
+  match self.query {
+    Some(old) if same && current && valid => {
+      if !threads { self.drop_changed_counts(old.apart_threads, q.apart_threads) }
+      if !sessions { self.drop_changed_counts(old.apart_sessions, q.apart_sessions) }
+    }
+    _ => self.drop_counts()
+  }
+  match keys {
+    Some(dirty) if same && current && threads && sessions && dirty.length() > 0 => {
+      if self.refill.is_some() && (dirty.length() != 1 || self.told_overflow || self.told_seen.length() != 1 ||
+        !self.told_seen.contains(memo_key(dirty[0].0, dirty[0].1))) { self.refill = None }
+      for k in dirty {
+        if !q.stations.contains(k.0) { continue }
+        if self.told_overflow {
+          self.counts.remove(k.0)
+          self.drop_groups(k.0)
+        }
+        // The first projection clears payloads. The second can still use
+        // the exact keys adopted at this generation, never the old body.
+        if self.told_overflow || (self.window_gen != gen && !self.told_seen.contains(memo_key(k.0, k.1))) { self.window = None }
+      }
+    }
+    // (none told, the same window read on this handle at this generation: its rows stand, `held`)
+    None if held && same && current && threads && sessions && self.window_gen == gen => {
+      self.body = None
+      self.clear_told()
+    }
+    _ => self.drop_window()
+  }
+  self.count_gen = gen
+  self.tag_gen = tag_gen
+  self.query = if valid { Some(q) } else { None }
   self.filter = f
 }
 
@@ -132,8 +359,36 @@ fn RowsMemo::list_for(self : RowsMemo, key : String) -> ListReads {
   list
 }
 
+/// How many lists' reads are held (at most eight, `list_for`).
+pub fn RowsMemo::lists_held(self : RowsMemo) -> Int {
+  self.list_keys.length()
+}
+
+/// Check the at most eight list caches once per station burst. Even a
+/// cached zero needs the next insertion to bring the station into the window.
+pub fn RowsMemo::has_list_counts(self : RowsMemo, station : String) -> Bool {
+  self.list_count_read(station, false, false).is_some()
+}
+
+fn RowsMemo::list_count_read(self : RowsMemo, station : String, tag_index : Bool, summary_tags : Bool) -> Option[CountRead] {
+  let mut held = false
+  for key in self.list_keys {
+    match self.lists.get(key) {
+      Some(list) if list.counts.contains(station) || list.group_sums.contains(station) => {
+        if tag_index && list.filter.tag.is_some() && list.tags_ready { return Some(CountRead::TagWindow) }
+        held = true
+      }
+      _ => ()
+    }
+  }
+  if held { Some(CountRead::Window(summary_tags)) } else { None }
+}
+
 /// Drop cached list reads for `station` after untracked SQL mutations, viewer mark updates, or incoming moves.
-pub fn RowsMemo::invalidate_station(self : RowsMemo, station : String) -> Unit {
+pub fn RowsMemo::invalidate_station(self : RowsMemo, station : String, keep_row_span~ : Bool = false) -> Unit {
+  if !keep_row_span { self.break_row_span() }
+  self.fleet.drop(station)
+  match self.projects { Some(c) => c.drop(station); None => () }
   self.archive_filters.remove(station)
   for key in self.list_keys {
     match self.lists.get(key) {
@@ -143,13 +398,15 @@ pub fn RowsMemo::invalidate_station(self : RowsMemo, station : String) -> Unit {
         }
         match list.query {
           Some(q) if q.stations.contains(station) => {
+            list.overlay_shrink = false
             list.body = None
             list.window = None
             list.counts.remove(station)
-            list.group_sums.remove(station)
+            list.drop_groups(station)
             list.clear_told()
           }
           None => {
+            list.overlay_shrink = false
             list.body = None
             list.window = None
             list.clear_told()
@@ -162,8 +419,37 @@ pub fn RowsMemo::invalidate_station(self : RowsMemo, station : String) -> Unit {
   }
 }
 
+/// Overlays change rendered rows and exclusions. The next query compares those
+/// exclusions and the database generations before reusing the window or counts.
+pub fn RowsMemo::invalidate_overlay(self : RowsMemo, station : String) -> Unit {
+  // Writes to changing leave chat intact. A complete count_commit requires row_told
+  // for every key written in the burst. observe_rows breaks the span for other writes.
+  self.fleet.drop(station)
+  match self.projects { Some(c) => c.drop(station); None => () }
+  self.archive_filters.remove(station)
+  for key in self.list_keys {
+    if self.lists.get(key) is Some(list) {
+      if list.opener_keys.length() > 0 { list.body = None }
+      match list.query {
+        Some(q) if q.stations.contains(station) => { list.body = None; list.clear_told(); list.overlay_shrink = true }
+        None => { list.overlay_shrink = false; list.body = None; list.window = None; list.clear_told() }
+        _ => ()
+      }
+    }
+  }
+}
+
+/// An opener may be named by a list outside the workspace of the row it reads.
+pub fn RowsMemo::lists_have_openers(self : RowsMemo) -> Bool {
+  for key in self.list_keys {
+    if self.lists.get(key) is Some(list) && list.opener_keys.length() > 0 { return true }
+  }
+  false
+}
+
 /// Drop cached list bodies that display resolved opener titles (e.g. when an archived opener row changes).
-pub fn RowsMemo::invalidate_openers(self : RowsMemo) -> Unit {
+pub fn RowsMemo::invalidate_openers(self : RowsMemo, keep_row_span~ : Bool = false) -> Unit {
+  if !keep_row_span { self.break_row_span() }
   for key in self.list_keys {
     match self.lists.get(key) {
       Some(list) if list.opener_keys.length() > 0 => list.body = None
@@ -172,7 +458,139 @@ pub fn RowsMemo::invalidate_openers(self : RowsMemo) -> Unit {
   }
 }
 
-pub fn RowsMemo::row_told(self : RowsMemo, station : String, id : String, before : Option[base_codec::Json], after : Option[base_codec::Json]) -> Unit {
+fn ListReads::drop_window(self : ListReads) -> Unit {
+  self.overlay_shrink = false
+  self.body = None
+  self.personal_loose = None
+  self.window = None
+  self.group_window = None
+  self.window_gen = -1L
+  self.open_read = None
+  self.open_hidden = []
+  self.clear_told()
+}
+
+fn ListReads::same_arc_apart(self : ListReads, apart : (Array[String], Array[String])) -> Bool {
+  same_list_args(self.arc_threads, apart.0) && same_list_args(self.arc_sessions, apart.1)
+}
+
+fn ListReads::drop_reads(self : ListReads) -> Unit {
+  self.arc_threads = []
+  self.arc_sessions = []
+  self.drop_window()
+  self.drop_counts()
+  self.arc_grouped = false
+  self.personal_collapsed = false
+  self.personal_loose = None
+  self.emitted_groups.clear()
+  self.expanded_groups.clear()
+  self.open_chat_station = ""
+  self.open_chat_thread = None
+  self.open_chat_session = None
+  self.open_extra = false
+  self.open_injected = false
+  self.open_hidden = []
+  self.open_read = None
+}
+
+fn ListReads::drop_counts(self : ListReads) -> Unit {
+  self.counts.clear()
+  self.workspace_sums = None
+  self.group_sums.clear()
+  self.group_indexes.clear()
+}
+
+// Start a new interval only at a trusted read. Never bridge an unknown write or a change of handle.
+fn RowsMemo::break_row_span(self : RowsMemo) -> Unit {
+  self.row_db = None
+  self.row_gen_from = -1L
+  self.row_gen_to = -1L
+  self.row_touched.clear()
+  self.station_touched.clear()
+}
+
+fn RowsMemo::observe_rows(self : RowsMemo, db : sql::Sql, gen : Int64) -> Unit {
+  if gen >= 0L && self.row_gen_to == gen && self.row_db is Some(d) && physical_equal(d, db) { return }
+  self.break_row_span()
+  if gen >= 0L {
+    self.row_db = Some(db)
+    self.row_gen_from = gen
+    self.row_gen_to = gen
+  }
+}
+
+fn RowsMemo::record_current(self : RowsMemo, prev : MemoEntry, station : String, key : String, db : sql::Sql, trusted : Bool, gen : Int64) -> Bool {
+  if memo_fresh(prev, db, trusted, gen) { return true }
+  trusted && gen >= 0L && gen == self.row_gen_to && prev.chat_gen >= self.row_gen_from &&
+  prev.chat_gen < gen && prev.db is Some(d) && physical_equal(d, db) &&
+  self.row_db is Some(handle) && physical_equal(handle, db) &&
+  self.row_touched.get(key).unwrap_or(-1L) <= prev.chat_gen &&
+  self.station_touched.get(station).unwrap_or(-1L) <= prev.chat_gen
+}
+
+// One generation interval per commit, even when it changed only archived rows.
+// Dirty keys describe this burst, not any writes missing before it.
+pub fn RowsMemo::count_commit(self : RowsMemo, span : Option[(Int64, Int64)], rows_complete~ : Bool = true, touched_station~ : Option[String] = None) -> Unit {
+  // Archived or untracked writes name either rows or one station; break the span otherwise.
+  match span {
+    Some((start, end)) if start >= 0L && start == self.row_gen_to && end > start =>
+    match (rows_complete, touched_station) {
+      (true, _) => self.row_gen_to = end
+      (false, Some(st)) if self.station_touched.length() < station_touched_max || self.station_touched.contains(st) => {
+        self.row_gen_to = end
+        self.station_touched.set(st, end)
+      }
+      _ => self.break_row_span()
+    }
+    _ => self.break_row_span()
+  }
+  self.fleet.commit(span)
+  self.commit_projects(span)
+  for key in self.list_keys {
+    let list = match self.lists.get(key) { Some(l) => l; None => continue }
+    match span {
+      Some((start, end)) => {
+        if start != list.count_gen { list.drop_reads() }
+        list.count_gen = end
+      }
+      None => { list.drop_reads(); list.count_gen = -1L }
+    }
+  }
+}
+
+/// The only write deleted one live row. A window which excluded that
+/// row still has the same keys until the overlay itself comes off.
+pub fn RowsMemo::commit_restore_delete(
+  self : RowsMemo, db : sql::Sql, station : String, id : String, doc : base_codec::Json,
+  counts : Option[ListCountDelta], span : (Int64, Int64),
+) -> Unit {
+  self.count_commit(Some(span))
+  self.row_told(station, id, Some(doc), None, counts)
+  if counts.is_none() || span.0 < 0L || span.1 != span.0 + 1L || !self.fleet.guard_.matches_gens(db, [span.1]) { return }
+  for key in self.list_keys {
+    if self.lists.get(key) is Some(list) && list.db_id == db.id && list.window_gen == span.0 &&
+    list.window is Some(win) && !list.group_by_project && list.has_changing && list.query is Some(q) && q.stations.contains(station) {
+      let mut found = false
+      for r in win { if r.station == station && r.id == id { found = true; break } }
+      if !found { list.window_gen = span.1 }
+    }
+  }
+}
+
+pub fn RowsMemo::touch_row(self : RowsMemo, station : String, id : String) -> Unit {
+  if self.row_gen_to < 0L { return }
+  let key = memo_key(station, id)
+  if self.row_touched.length() >= row_touched_max && !self.row_touched.contains(key) {
+    self.break_row_span()
+  } else {
+    self.row_touched.set(key, self.row_gen_to)
+  }
+}
+
+pub fn RowsMemo::row_told(self : RowsMemo, station : String, id : String, before : Option[base_codec::Json], after : Option[base_codec::Json], counts : Option[ListCountDelta] = None) -> Unit {
+  self.touch_row(station, id)
+  self.fleet.told(station, id, before, after, counts)
+  match self.projects { Some(c) => c.told(station, before, after, counts); None => () }
   let (projects_changed, tags_changed) = archive_filter_delta(before, after)
   if projects_changed {
     self.archive_filters.invalidate_projects(station)
@@ -182,7 +600,7 @@ pub fn RowsMemo::row_told(self : RowsMemo, station : String, id : String, before
   }
   for key in self.list_keys {
     match self.lists.get(key) {
-      Some(list) => list.row_told(station, id, before, after)
+      Some(list) => list.row_told(station, id, before, after, counts)
       None => ()
     }
   }
@@ -196,30 +614,6 @@ fn row_has_tag(doc : base_codec::Json, want : String) -> Bool {
     }
   }
   false
-}
-
-fn row_explicit_false(doc : base_codec::Json, key : String) -> Bool {
-  match base_codec::json_get(doc, key) {
-    Some(base_codec::Json::Bool(false)) => true
-    Some(base_codec::Json::Num(v, _)) => v == 0.0
-    Some(base_codec::Json::Null) => true
-    _ => false
-  }
-}
-
-fn row_last_active(doc : base_codec::Json) -> Int64 {
-  match j_opt_int64(doc, "lastActiveAt") {
-    Some(v) => v
-    None => j_opt_int64(doc, "lastActive").unwrap_or(0L)
-  }
-}
-
-fn row_pinned_at(doc : base_codec::Json) -> Option[Int64] {
-  match j_opt_int64(doc, "pinned") {
-    Some(v) => Some(v)
-    None if base_codec::json_get(doc, "pinned").is_some() => None
-    None => j_opt_int64(doc, "pinnedAt")
-  }
 }
 
 fn sort_window_rows(win : Array[store::ChatWindowRow], stations : Array[String]) -> Unit {
@@ -277,54 +671,220 @@ fn row_touches_openers(
   }
 }
 
-fn row_is_apart(doc : base_codec::Json, station : String, q : store::ChatWindowQuery) -> Bool {
-  if q.apart_threads.length() > 0 {
-    match j_opt_int(doc, "thread") {
-      Some(th) => if q.apart_threads.contains(station + "\u{01}" + th.to_string()) { return true }
-      None => ()
-    }
-  }
-  if q.apart_sessions.length() > 0 {
-    match j_opt_str(doc, "session") {
-      Some(s) => if q.apart_sessions.contains(station + "\u{01}" + s) { return true }
-      None => ()
-    }
-  }
-  false
+// The SQL columns not recoverable from a row's JSON. In particular, only groups
+// fall back to running when state is NULL. "done" is a tone, not unread.
+pub struct ListCountRow {
+  pub ord : Double
+  pub pinned_at : Option[Int64]
+  pub project : Option[String]
+  pub thread : Option[Int64]
+  pub session : Option[String]
+  pub unread : Bool
+  pub mine : Bool
+  pub hidden : Bool
+  pub led : Bool
+  pub watched : Bool
+  pub run : Bool
+  pub group_run : Bool
+  pub waiting : Bool
+  pub old_tags : Option[String]
+  pub ask : Bool
+  pub done : Bool
+  pub alert : Bool
+  pub active : Bool
+  pub latest : Int64
 }
 
-fn row_may_enter_list(doc : base_codec::Json, q : store::ChatWindowQuery, f : store::ChatListFilter) -> Bool {
-  if is_led_subchat(doc) { return false }
-  if q.mine && row_explicit_false(doc, "mine") { return false }
-  if q.hidden == 0 && j_bool(doc, "hidden") { return false }
-  if q.hidden == 1 && !j_bool(doc, "hidden") { return false }
-  if q.watching && !store::has_active_watch(j_arr(doc, "agents")) { return false }
-  if f.unread && row_explicit_false(doc, "unread") { return false }
-  if f.project_mode == 1 {
-    if j_opt_str(doc, "project").unwrap_or("").length() > 0 { return false }
-  } else if f.project_mode == 2 {
-    if j_opt_str(doc, "project") != Some(f.project) { return false }
+pub struct ListCountDelta {
+  pub old : Option[ListCountRow]
+  pub next : Option[ListCountRow]
+}
+
+// An overlaid row is read separately. Its title may still change the body.
+fn row_is_apart(cols : Option[ListCountRow], station : String, q : store::ChatWindowQuery, moved : Map[String, Bool]) -> Bool {
+  let c = match cols { Some(v) => v; None => return false }
+  match c.thread { Some(th) if q.apart_threads.length() > 0 && q.apart_threads.contains(station + "\u{1}" + th.to_string()) => return true; _ => () }
+  match c.session {
+    Some(key) => (q.apart_sessions.length() > 0 && q.apart_sessions.contains(station + "\u{1}" + key)) || (moved.length() > 0 && moved.contains(station + "\u{1}" + key))
+    None => false
   }
-  match f.tag {
-    Some(want) => if !row_has_tag(doc, want) { return false }
-    None => ()
+}
+
+fn listed_count_row(
+  doc : Option[base_codec::Json], cols : Option[ListCountRow],
+  q : store::ChatWindowQuery, f : store::ChatListFilter,
+) -> Option[ListCountRow] {
+  let row = match doc { Some(r) => r; None => return None }
+  let c = match cols { Some(v) => v; None => return None }
+  if c.led || (q.mine && !c.mine) || (q.watching && !c.watched) ||
+  (q.hidden != 2 && c.hidden != (q.hidden == 1)) || (f.unread && !c.unread) { return None }
+  let project = c.project
+  if f.project_mode == 1 && project.unwrap_or("") != "" { return None }
+  if f.project_mode == 2 && project != Some(f.project) { return None }
+  match f.tag { Some(t) if t == "" || !row_has_tag(row, t) => return None; _ => () }
+  Some(c)
+}
+
+fn count_flag(v : Bool) -> Int { if v { 1 } else { 0 } }
+
+fn count_run(row : Option[ListCountRow]) -> Int {
+  match row { Some(r) if r.run => 1; _ => 0 }
+}
+
+// Check the subtraction first. An inconsistent baseline must not be made
+// plausible by adding the new row back, nor can a count wrap through zero.
+fn count_after(n : Int, old : Int, next : Int, total : Int) -> Int {
+  if total < next || n < old || n - old > total - next { return -1 }
+  n - old + next
+}
+
+fn chat_count_after(n : Int, old : Bool, next : Bool) -> Int {
+  count_after(n, count_flag(old), count_flag(next), 2147483647)
+}
+
+fn ListReads::drop_groups(list : ListReads, station : String) -> Unit {
+  list.workspace_sums = None
+  list.group_sums.remove(station)
+  list.group_indexes.remove(station)
+}
+
+// Build the index only on the first group change. A snapshot can touch
+// every project. Looking for each one in the array would take quadratic time.
+fn ListReads::group_positions(list : ListReads, station : String, sums : Array[store::ChatGroupSum]) -> GroupIndex {
+  match list.group_indexes.get(station) { Some(index) => return index; None => () }
+  let index = group_index(sums)
+  list.group_indexes.set(station, index)
+  index
+}
+
+fn group_index(sums : Array[store::ChatGroupSum]) -> GroupIndex {
+  let positions : Map[String, Int] = Map::new()
+  for i in 0..<sums.length() { positions.set(sums[i].project, i) }
+  GroupIndex::{ positions, pending: Map::new() }
+}
+
+fn change_group(sums : Array[store::ChatGroupSum], groups : GroupIndex, project : String, old : Option[ListCountRow], next : Option[ListCountRow]) -> Bool {
+  let positions = groups.positions
+  let index = positions.get(project).unwrap_or(-1)
+  let prev = if index < 0 {
+    if old.is_some() { return false }
+    store::ChatGroupSum::{ unclassified: project == "", project, chat_count: 0, running: 0, asking: 0, unread: 0, alert: 0, active: 0, latest: 0L }
+  } else { sums[index] }
+  let n = chat_count_after(prev.chat_count, old.is_some(), next.is_some())
+  if n < 0 { return false }
+  let mut latest = prev.latest
+  // After losing a maximum, no later change in this burst may rely on
+  // its old value. Continue to check and update all the counts.
+  match old {
+    Some(r) if !groups.pending.contains(project) => {
+      if r.latest > latest { return false }
+      if prev.chat_count == 1 && r.latest != latest { return false }
+      if r.latest == latest && prev.chat_count > 1 {
+        match next { Some(v) if v.latest >= latest => (); _ => groups.pending.set(project, true) }
+      }
+    }
+    _ => ()
+  }
+  match next {
+    Some(r) if r.latest > latest || n == 1 => latest = r.latest
+    _ => ()
+  }
+  let active = fn(row : Option[ListCountRow], kind : (ListCountRow) -> Bool) -> Int {
+    match row { Some(r) => count_flag(kind(r)); None => 0 }
+  }
+  let updated = fn(value : Int, kind : (ListCountRow) -> Bool) -> Int {
+    let removed = active(old, kind)
+    if value < removed || value - removed > prev.chat_count - count_flag(old.is_some()) { return -1 }
+    count_after(value, removed, active(next, kind), n)
+  }
+  let running = updated(prev.running, fn(r) { r.group_run })
+  let asking = updated(prev.asking, fn(r) { r.ask })
+  let unread = updated(prev.unread, fn(r) { r.done })
+  let alert = updated(prev.alert, fn(r) { r.alert })
+  let active_n = updated(prev.active, fn(r) { r.active })
+  if running < 0 || asking < 0 || unread < 0 || alert < 0 || active_n < 0 { return false }
+  if n == 0 {
+    sums[index] = sums[sums.length() - 1]
+    positions.set(sums[index].project, index)
+    groups.pending.remove(project)
+    positions.remove(project)
+    let _ = sums.pop()
+  } else {
+    let sum = store::ChatGroupSum::{ ..prev, chat_count: n, running, asking, unread, alert, active: active_n, latest }
+    if index < 0 { positions.set(project, sums.length()); sums.push(sum) } else { sums[index] = sum }
   }
   true
 }
 
-fn row_definitely_in_list(doc : base_codec::Json, q : store::ChatWindowQuery, f : store::ChatListFilter) -> Bool {
-  if !row_may_enter_list(doc, q, f) { return false }
-  if q.mine && !j_bool(doc, "mine") { return false }
-  if f.unread && !j_bool(doc, "unread") { return false }
-  true
+fn ListReads::apply_counts(list : ListReads, station : String, old : Option[ListCountRow], next : Option[ListCountRow]) -> Unit {
+  let changed = old.is_some() != next.is_some()
+  if changed { list.body = None }
+  match list.counts.get(station) {
+    Some((total, running)) => {
+      let n = chat_count_after(total, old.is_some(), next.is_some())
+      let r = count_after(running, count_run(old), count_run(next), n)
+      if n < 0 || r < 0 || running - count_run(old) > total - count_flag(old.is_some()) {
+        list.body = None
+        list.window = None
+        list.counts.remove(station)
+        list.drop_groups(station)
+        return
+      }
+      if changed || running != r {
+        list.body = None
+        list.counts.set(station, (n,r))
+      }
+    }
+    None => list.body = None
+  }
+  let sums = match list.workspace_sums {
+    Some((rows, _)) => rows
+    None => match list.group_sums.get(station) {
+      Some(xs) => xs
+      None => { if list.group_by_project || list.personal_collapsed { list.body = None }; return }
+    }
+  }
+  let a = match old { Some(x) => x.project.unwrap_or(""); None => "" }
+  let b = match next { Some(y) => y.project.unwrap_or(""); None => "" }
+  if a == b {
+    match (old, next) {
+      (Some(x), Some(y)) if x.group_run == y.group_run && x.ask == y.ask &&
+      x.done == y.done && x.alert == y.alert && x.active == y.active && x.latest == y.latest => return
+      _ => ()
+    }
+  }
+  list.body = None
+  let groups = match list.workspace_sums {
+    Some((_, index)) => index
+    None => list.group_positions(station, sums)
+  }
+  let ok = if a == b {
+    change_group(sums, groups, a, old, next)
+  } else {
+    (old.is_none() || change_group(sums, groups, a, old, None)) &&
+    (next.is_none() || change_group(sums, groups, b, None, next))
+  }
+  if !ok { list.window = None }
+  if !ok || ((list.workspace_sums.is_some() || list.filter.tag.is_some()) && groups.pending.length() > 0) { list.drop_groups(station) }
 }
 
-fn ListReads::row_told(list : ListReads, station : String, id : String, before : Option[base_codec::Json], after : Option[base_codec::Json]) -> Unit {
+// A tag window reads the tag table itself. An update can repair a missing or
+// stale projection even when the JSON still names the same tags. An insert
+// can remove orphan tags for which the previous chat had no row to check.
+fn ListReads::tags_proved(list : ListReads, old : Option[ListCountRow], before : Option[base_codec::Json]) -> Bool {
+  if list.filter.tag.is_none() { return true }
+  if !list.tags_ready { return false }
+  match old { Some(r) => stored_tags_match(r, archive_doc_tags(before)); None => false }
+}
+
+fn ListReads::row_told(list : ListReads, station : String, id : String, before : Option[base_codec::Json], after : Option[base_codec::Json], counts : Option[ListCountDelta]) -> Unit {
   if list.opener_keys.length() > 0 && row_touches_openers(list.opener_keys, station, id, before, after) {
     list.body = None
   }
-  let q = match list.query { Some(v) => v; None => return }
+  let q = match list.query { Some(v) => v; None => { list.drop_reads(); return } }
   if !q.stations.contains(station) { return }
+  list.refill = None
+  let first = list.told_seen.length() == 0
   let dk = memo_key(station, id)
   if !list.told_seen.contains(dk) {
     if list.told_seen.length() < told_seen_cap {
@@ -334,37 +894,112 @@ fn ListReads::row_told(list : ListReads, station : String, id : String, before :
     }
   }
   let f = list.filter
-  match (before, after) {
-    (Some(a), Some(b)) => if !row_may_enter_list(a, q, f) && !row_may_enter_list(b, q, f) {
+  // Decide membership once for both the count and the window. The SQL
+  // viewer flags may be inherited even when the JSON says null.
+  let delta = match counts {
+    Some(d) if !list.told_overflow && list.tags_proved(d.old, before) &&
+    d.old.is_some() == before.is_some() && d.next.is_some() == after.is_some() => d
+    _ => {
+      list.body = None
+      list.window = None
+      list.counts.remove(station)
+      list.drop_groups(station)
       list.told.remove(dk)
       return
     }
-    (Some(a), None) => if !row_may_enter_list(a, q, f) {
-      list.told.remove(dk)
-      return
-    }
-    (None, Some(b)) => if !row_may_enter_list(b, q, f) {
-      list.told.remove(dk)
-      return
-    }
-    (None, None) => ()
   }
+  let was_apart = row_is_apart(delta.old, station, q, list.moved)
+  let now_apart = row_is_apart(delta.next, station, q, list.moved)
+  let old = if was_apart { None } else { listed_count_row(before, delta.old, q, f) }
+  let next = if now_apart { None } else { listed_count_row(after, delta.next, q, f) }
+  if old.is_none() && next.is_none() {
+    if was_apart || now_apart { list.body = None }
+    list.told.remove(dk)
+    return
+  }
+  list.apply_counts(station, old, next)
   // A snapshot may contain every record. Hold only a window's worth until its next read, while updating existing entries.
   if list.told.contains(dk) || list.told.length() < q.limit { list.told.set(dk, after) }
-  match (before, after) {
-    (Some(a), Some(b)) => {
-      let differs = fn(key : String) -> Bool {
-        !base_codec::json_eq(base_codec::json_get(a,key).unwrap_or(base_codec::Json::Null),base_codec::json_get(b,key).unwrap_or(base_codec::Json::Null))
+  // Grouped by project, a window's last row is no foot of the list (each group is read of its own first rows): a row
+  // below it may still be one a group shows, and one leaving it leaves no slot one read fills (`tail_blocks`,
+  // `leave_slot`). Its counts and groups' sums are kept as they were changed; an in-place update inside an unemitted
+  // group past the frontier cannot change any emitted group or `more`, so `list.body` stays cached for that fast path.
+  if list.group_by_project {
+    let matches_open = fn(r : ListCountRow) -> Bool {
+      if list.open_chat_station.length() == 0 || station != list.open_chat_station { return false }
+      match list.open_chat_thread {
+        Some(t) => r.thread == Some(t.to_int64())
+        None => match list.open_chat_session {
+          Some(s) => r.session == Some(s) || id == s
+          None => false
+        }
       }
-      let shown = differs("mine") || differs("hidden") || is_led_subchat(a) != is_led_subchat(b) ||
-      store::has_active_watch(j_arr(a,"agents")) != store::has_active_watch(j_arr(b,"agents")) ||
-      differs("thread") || differs("session") || (f.unread && differs("unread")) ||
-      (f.project_mode != 0 && differs("project")) || (f.tag.is_some() && differs("tags"))
-      let order_other = differs("pinned") || differs("pinnedAt") || differs("ord")
-      let la_changed = differs("lastActiveAt") || differs("lastActive")
-      let apart_any = row_is_apart(a, station, q) || row_is_apart(b, station, q)
-      let la_a = row_last_active(a)
-      let la_b = row_last_active(b)
+    }
+    let gkey_of = fn(r : ListCountRow) -> String {
+      match r.project { Some(p) if p.length() > 0 => "project:" + p; _ => "unclassified" }
+    }
+    let expand_all = q.mine || f.unread
+    let group_expanded = fn(gk : String) -> Bool { expand_all || list.expanded_groups.contains(gk) }
+    // Only an emitted Arc group can be known to be collapsed. A first stopped row may add a visible group.
+    let mut keep_body = false
+    let mut keep_window = false
+    if list.emitted_groups.length() > 0 && !list.has_pending && !list.has_changing {
+      match (old, next) {
+        (Some(a), Some(b)) => {
+          let ga = gkey_of(a)
+          let gb = gkey_of(b)
+          if ga == gb && a.active == b.active {
+            if !list.emitted_groups.contains(ga) {
+              keep_window = true
+              keep_body = true
+            } else if !a.active && !b.active && !group_expanded(ga) && !matches_open(a) && !matches_open(b) {
+              // Stopped-to-stopped update in an emitted unexpanded non-openChat group cannot change visible rows,
+              // but must still rebuild `list.body` when any group header aggregate (unread/alert/latest/etc.) moves.
+              keep_window = true
+              keep_body = a.group_run == b.group_run && a.ask == b.ask && a.done == b.done && a.alert == b.alert && a.latest == b.latest
+            }
+          }
+        }
+        (Some(a), None) => {
+          let ga = gkey_of(a)
+          keep_window = !a.active && !group_expanded(ga) && (!list.arc_grouped || list.emitted_groups.contains(ga)) && !matches_open(a)
+        }
+        (None, Some(b)) => {
+          let gb = gkey_of(b)
+          keep_window = !b.active && !group_expanded(gb) && (!list.arc_grouped || list.emitted_groups.contains(gb)) && !matches_open(b)
+        }
+        _ => ()
+      }
+    }
+    if !keep_window { list.window = None }
+    if !keep_body { list.body = None }
+    return
+  }
+  if list.personal_collapsed { list.row_told_personal_collapsed(station, id, old, next); return }
+  match (old, next) {
+    (Some(a), None) if !now_apart && !list.has_pending && !list.has_changing && !list.had_outbox &&
+    list.count_gen >= 0L && list.counts.contains(station) => {
+      // A row outside a full window cannot leave a hole in it. Its
+      // removal still changes the header, and possibly a group.
+      match list.window {
+        Some(win) if q.limit > 0 && win.length() == q.limit => {
+          for i in 0..<win.length() {
+            if win[i].station == station && win[i].id == id {
+              list.leave_slot(q, win, i, a, None, first)
+              break
+            }
+          }
+        }
+        _ => list.window = None
+      }
+    }
+    (Some(a), Some(b)) => {
+      // A shared row can change SQL ord without changing its JSON. A newer
+      // timestamp still wins before ord, so keep that fast path and its new ord.
+      let la_a = a.latest
+      let la_b = b.latest
+      let la_changed = la_b != la_a
+      let order_other = a.pinned_at != b.pinned_at || (!la_changed && a.ord != b.ord)
       let mut can_keep_body = false
       match list.window {
         Some(win) => {
@@ -376,119 +1011,127 @@ fn ListReads::row_told(list : ListReads, station : String, id : String, before :
             }
           }
           if idx >= 0 {
-            if shown || order_other || apart_any {
-              list.window = None
+            if order_other || la_b < la_a {
+              list.leave_slot(q, win, idx, a, Some(b), first)
             } else if la_changed {
-              if la_b >= la_a && row_definitely_in_list(b, q, f) {
-                let mut tied = false
-                let cur_pin = win[idx].pinned_at
-                for k in 0..<win.length() {
-                  if k != idx && win[k].pinned_at == cur_pin && win[k].last_active == la_b {
-                    tied = true
-                    break
-                  }
+              let mut tied = false
+              let cur_pin = win[idx].pinned_at
+              for k in 0..<win.length() {
+                if k != idx && win[k].pinned_at == cur_pin && win[k].last_active == la_b {
+                  tied = true
+                  break
                 }
-                if tied {
-                  list.window = None
-                } else {
-                  win[idx] = store::ChatWindowRow::{ ..win[idx], last_active: la_b }
-                  sort_window_rows(win, q.stations)
-                }
-              } else {
+              }
+              if tied {
                 list.window = None
+              } else {
+                win[idx] = store::ChatWindowRow::{ ..win[idx], last_active: la_b, ord: b.ord }
+                sort_window_rows(win, q.stations)
               }
             }
           } else {
-            if shown || order_other {
+            if order_other {
               list.window = None
             } else if la_changed {
-              let tail_blocks = if q.limit > 0 && win.length() == q.limit && row_pinned_at(b).is_none() {
+              let tail_blocks = if q.limit > 0 && win.length() == q.limit && b.pinned_at.is_none() {
                 let tail = win[win.length() - 1]
                 tail.pinned_at.is_some() || la_b < tail.last_active
               } else {
                 false
               }
               if tail_blocks {
-                can_keep_body = !apart_any && !list.has_pending && !list.has_changing
+                can_keep_body = !list.has_pending && !list.has_changing
               } else {
                 list.window = None
               }
             } else {
-              can_keep_body = q.limit > 0 && !apart_any && !list.has_pending && !list.has_changing
+              can_keep_body = q.limit > 0 && !list.has_pending && !list.has_changing
             }
           }
         }
         None => ()
       }
-      let state_a = store::row_state(j_arr(a,"agents"))
-      let state_b = store::row_state(j_arr(b,"agents"))
-      let counts_changed = shown || (state_a == Some("run")) != (state_b == Some("run")) || differs("running")
-      if counts_changed {
-        list.counts.remove(station)
-      }
-      let mut group_sums_changed = list.group_by_project && !list.group_sums.contains(station)
-      if list.group_sums.contains(station) {
-        let group_meta_changed = shown || differs("project") || state_a != state_b || differs("running") ||
-        differs("tone") || differs("asks") || differs("unread") ||
-        (undecided_of_row(a).length() > 0) != (undecided_of_row(b).length() > 0)
-        if group_meta_changed || apart_any {
-          list.group_sums.remove(station)
-          group_sums_changed = true
-        } else if la_changed {
-          if la_b < la_a || !row_definitely_in_list(b, q, f) {
-            list.group_sums.remove(station)
-            group_sums_changed = true
-          } else if la_b > la_a {
-            let proj = j_opt_str(b, "project").unwrap_or("")
-            let is_unclassified = proj.length() == 0
-            let mut matched = false
-            match list.group_sums.get(station) {
-              Some(sums) => {
-                for s in sums {
-                  if (is_unclassified && s.unclassified) || (!is_unclassified && !s.unclassified && s.project == proj) {
-                    if la_b > s.latest {
-                      s.latest = la_b
-                      group_sums_changed = true
-                    }
-                    matched = true
-                    break
-                  }
-                }
-              }
-              None => ()
-            }
-            if !matched {
-              list.group_sums.remove(station)
-              group_sums_changed = true
-            }
-          }
-        }
-      }
-      if !can_keep_body || counts_changed || group_sums_changed || !list.counts.contains(station) {
-        list.body = None
-      }
+      if !can_keep_body { list.body = None }
     }
     _ => {
       list.body = None
       list.window = None
-      list.counts.remove(station)
-      list.group_sums.remove(station)
     }
   }
 }
 
-fn ListReads::window_rows(self : ListReads, db : sql::Sql, q : store::ChatWindowQuery, f : store::ChatListFilter) -> sql::SqlResult[Array[store::ChatWindowRow]] {
-  match self.window { Some(v) => return sql::SqlResult::Ok(v); None => () }
-  match store::query_chat_window_filtered(db,q,f) {
-    sql::SqlResult::Ok(v) => { self.window = Some(v); sql::SqlResult::Ok(v) }
+// If a single known row leaves a full window or falls strictly below
+// its old tail, the other N-1 rows still lead the list in the same order.
+// Keep the candidate apart from a usable window until the next read.
+fn ListReads::leave_slot(self : ListReads, q : store::ChatWindowQuery, win : Array[store::ChatWindowRow], i : Int, a : ListCountRow, next : Option[ListCountRow], first : Bool) -> Unit {
+  self.window = None
+  let f = self.filter
+  let old = win[i]
+  if !first || self.count_gen < 0L || self.window_gen < 0L || !self.counts.contains(old.station) ||
+  self.had_outbox || self.has_pending || self.has_changing || win.length() != q.limit ||
+  q.mine || q.watching || q.hidden != 0 || q.apart_threads.length() > 0 || q.apart_sessions.length() > 0 ||
+  f.unread || f.tag.is_some() || f.project_mode != 0 ||
+  old.ord != a.ord || old.pinned_at != a.pinned_at || old.last_active != a.latest { return }
+  match next {
+    Some(b) => {
+      let tail = win[win.length() - 1]
+      let later = match (tail.pinned_at, b.pinned_at) {
+        (Some(_), None) => true
+        (Some(x), Some(y)) if x != y => x > y
+        (None, Some(_)) => false
+        _ => tail.last_active > b.latest
+      }
+      if !later { return }
+    }
+    None => ()
+  }
+  self.refill = Some((win, i))
+}
+
+fn ListReads::window_rows(self : ListReads, db : sql::Sql, q : store::ChatWindowQuery, f : store::ChatListFilter, total : Int, prefix : Option[Array[store::ChatWindowRow]]) -> sql::SqlResult[Array[store::ChatWindowRow]] {
+  match self.window {
+    Some(v) => { self.window_gen = self.count_gen; return sql::SqlResult::Ok(v) }
+    None => ()
+  }
+  let refill = self.refill
+  self.refill = None
+  match refill {
+    Some((win, slot)) if db.indexes_later.contains("chat_visible") && total >= q.limit - 1 => {
+      match store::query_chat_window_tail(db, q) {
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        sql::SqlResult::Ok(rows) if rows.length() == (if total >= q.limit { 1 } else { 0 }) => {
+          let out : Array[store::ChatWindowRow] = []
+          for i in 0..<win.length() { if i != slot { out.push(win[i]) } }
+          for row in rows { out.push(row) }
+          self.window = Some(out)
+          self.window_gen = self.count_gen
+          return sql::SqlResult::Ok(out)
+        }
+        _ => ()
+      }
+    }
+    _ => ()
+  }
+  if prefix.is_none() { self.density.sparse = false }
+  match store::query_chat_window_filtered(db,q,f,counts=Some(self.counts),prefix~,density=Some(self.density)) {
+    sql::SqlResult::Ok(v) => { self.window = Some(v); self.window_gen = self.count_gen; sql::SqlResult::Ok(v) }
     sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
   }
 }
 
-fn ListReads::count(self : ListReads, db : sql::Sql, q : store::ChatWindowQuery, f : store::ChatListFilter) -> sql::SqlResult[Int] {
+fn ListReads::count(self : ListReads, db : sql::Sql, q : store::ChatWindowQuery, f : store::ChatListFilter, pre~ : Array[store::ArcApartRow] = []) -> sql::SqlResult[Int] {
   let missing : Array[String] = []
   for station in q.stations { if !self.counts.contains(station) { missing.push(station) } }
-  match store::read_chat_counts(db, store::ChatWindowQuery::{ ..q, stations: missing }, f, self.counts) {
+  // A tag table that is being rebuilt may still lack old rows. The trigger
+  // already maintains new rows. Check once on a cold tag list, never per write.
+  if f.tag.is_some() && missing.length() > 0 && !self.tags_checked {
+    self.tags_checked = true
+    self.tags_ready = match store::row_typed(db, "SELECT 1 FROM meta WHERE key = ?", [sql::SqlParam::Text(store::CHAT_REMAKE)], fn(_r : sql::SqlRow) -> Bool { true }) {
+      sql::SqlResult::Ok(found) => found.is_none()
+      sql::SqlResult::Err(_) => false
+    }
+  }
+  match store::read_chat_counts(db, store::ChatWindowQuery::{ ..q, stations: missing }, f, self.counts, pre~) {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     _ => ()
   }
@@ -497,11 +1140,51 @@ fn ListReads::count(self : ListReads, db : sql::Sql, q : store::ChatWindowQuery,
   sql::SqlResult::Ok(total)
 }
 
-fn ListReads::group_totals(self : ListReads, db : sql::Sql, q : store::ChatWindowQuery, f : store::ChatListFilter, totals : Map[String, GroupCounts]) -> sql::SqlResult[Unit] {
+// A failed lookup or a missing group falls back to the regular summary.
+fn ListReads::refresh_latest(self : ListReads, db : sql::Sql, q : store::ChatWindowQuery, f : store::ChatListFilter) -> Unit {
+  let wanted : Map[String, Array[String]] = Map::new()
+  for st in q.stations {
+    match self.group_indexes.get(st) {
+      Some(g) if g.pending.length() > 0 => wanted.set(st, g.pending.keys())
+      _ => ()
+    }
+  }
+  if wanted.length() == 0 { return }
+  let result = store::chat_group_latest(db, q, f, wanted).unwrap_or(Map::new())
+  for st in wanted.keys() {
+    match (self.group_sums.get(st), self.group_indexes.get(st), result.get(st)) {
+      (Some(sums), Some(groups), Some(values)) => {
+        for project in groups.pending.keys() {
+          match (groups.positions.get(project), values.get(project)) {
+            (Some(i), Some(at)) => sums[i].latest = at
+            _ => { self.drop_groups(st); break }
+          }
+        }
+        groups.pending.clear()
+      }
+      _ => self.drop_groups(st)
+    }
+  }
+}
+
+fn ListReads::group_totals(self : ListReads, db : sql::Sql, q : store::ChatWindowQuery, f : store::ChatListFilter, total : Int, totals : Map[String, GroupCounts]) -> sql::SqlResult[Unit] {
+  if self.group_sums.length() == 0 {
+    if self.workspace_sums.is_none() {
+      match store::workspace_groups(db, q, f, total) {
+        Some(rows) => self.workspace_sums = Some((rows, group_index(rows)))
+        None => ()
+      }
+    }
+    match self.workspace_sums {
+      Some((sums, _)) => { group_totals_add_sums(totals, sums); return sql::SqlResult::Ok(()) }
+      None => ()
+    }
+  }
+  self.refresh_latest(db, q, f)
   let missing : Array[String] = []
   for station in q.stations { if !self.group_sums.contains(station) { missing.push(station) } }
   if missing.length() > 0 {
-    match store::read_chat_group_sums_by_station(db, store::ChatWindowQuery::{ ..q, stations: missing }, f, self.group_sums) {
+    match store::read_chat_group_sums_by_station(db, store::ChatWindowQuery::{ ..q, stations: missing }, f, self.group_sums, station_counts=Some(self.counts)) {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
       sql::SqlResult::Ok(_) => ()
     }
@@ -572,12 +1255,236 @@ fn list_with_header(body : base_codec::Json, stations : Array[StationBrief], lis
   base_codec::json_obj(view_fields)
 }
 
-fn list_body_key(ws_key : String, stations : Array[StationBrief], f : ChatFilter, mine : Bool, hidden : Int, watching : Bool, limit : Int, day : Int64) -> String {
+fn list_body_key(ws_key : String, stations : Array[StationBrief], f : ChatFilter, mine : Bool, hidden : Int, watching : Bool, day : Int64) -> String {
+  // (how many rows it shows and how its groups are paged are no part of it: one list's reads a filter, its window made
+  // again as they change, `ListReads::shape_for`; a core shows one window of a filter at a time, `chats_window_key`)
   let parts = [base_codec::json_str(ws_key),base_codec::json_bool(f.unread),base_codec::json_bool(f.unclassified),base_codec::json_bool(f.group_by_project),
-    base_codec::json_bool(mine),base_codec::json_bool(watching),base_codec::json_int(hidden),base_codec::json_int(limit),base_codec::json_int64(day)]
+    base_codec::json_bool(mine),base_codec::json_bool(watching),base_codec::json_int(hidden),base_codec::json_int64(day)]
   for value in [f.project,f.tag] { parts.push(match value { Some(x) => base_codec::json_str(x); None => base_codec::Json::Null }) }
   for st in stations {
     parts.push(base_codec::json_arr([base_codec::json_str(st.address),base_codec::json_str(st.name),base_codec::json_str(st.emoji.unwrap_or("")),base_codec::json_str(st.icon.unwrap_or(""))]))
   }
   base_codec::json_stringify(base_codec::json_arr(parts))
+}
+
+// A project icon change invalidates the finished body without discarding the row window.
+fn ListReads::note_project_info(self : ListReads, db : sql::Sql, workspace : String) -> Unit {
+  let info = match store::get_workspace_pref(db, workspace, "choice:projectsInfo") { sql::SqlResult::Ok(r) => r; _ => None }
+  if info != self.project_info { self.project_info = info; self.body = None }
+}
+
+// A cached prefix can only shrink when every old exclusion is still present.
+fn added_apart(old : Array[String], next : Array[String]) -> Option[Array[String]] {
+  if !valid_apart_keys(next) { return None }
+  let remaining : Map[String, Bool] = Map::new()
+  for key in next { remaining.set(key, true) }
+  for key in old { if !remaining.contains(key) { return None } }
+  for key in old { remaining.remove(key) }
+  Some(remaining.keys())
+}
+
+fn ListReads::shrink_window(self : ListReads, db : sql::Sql, q : store::ChatWindowQuery, f : store::ChatListFilter, gen : Int64) -> Option[(Array[store::ChatWindowRow], Bool)] {
+  if gen < 0L || self.window_gen != gen || self.count_gen != gen || self.told_seen.length() > 0 || self.told_overflow || self.refill.is_some() ||
+  q.limit <= 0 || q.watching || q.hidden != 0 || f.unread || f.tag.is_some() || f.project_mode != 0 { return None }
+  let win = match self.window { Some(v) => v; None => return None }
+  let old = match self.query { Some(v) => v; None => return None }
+  let was = self.filter
+  if was.unread != f.unread || was.tag != f.tag || was.project_mode != f.project_mode || was.project != f.project ||
+  old.limit != q.limit || old.mine != q.mine || old.watching != q.watching || old.hidden != q.hidden || !same_list_args(old.stations, q.stations) { return None }
+  if same_list_args(old.apart_threads, q.apart_threads) && same_list_args(old.apart_sessions, q.apart_sessions) { return None }
+  // Removing exclusions can expose other rows with the same thread or
+  // session. Keep the window only if the index finds no such live row.
+  let undo = old.apart_threads.length() + old.apart_sessions.length() > q.apart_threads.length() + q.apart_sessions.length()
+  let (a, b) = if undo { (q, old) } else { (old, q) }
+  if undo && (!valid_apart_keys(q.apart_threads) || !valid_apart_keys(q.apart_sessions)) { return None }
+  let ts = match added_apart(a.apart_threads, b.apart_threads) { Some(v) => v; None => return None }
+  let ss = match added_apart(a.apart_sessions, b.apart_sessions) { Some(v) => v; None => return None }
+  if ts.length() + ss.length() == 0 || ts.length() + ss.length() > 8 { return None }
+  // SQLite resolves both INDEXED BY clauses when it prepares the union, even for an empty input.
+  if db.indexes_later.contains("chat_thread") || db.indexes_later.contains("chat_session") { return None }
+  let threads : Array[(String, Int)] = []
+  let sessions : Array[(String, String)] = []
+  for key in ts {
+    let parts = key.split("\u{1}")
+    let n = match base_codec::parse_int64_str(parts[1]) { Some(v) => v.to_int(); None => return None }
+    if n.to_string() != parts[1] { return None }
+    threads.push((parts[0], n))
+  }
+  for key in ss {
+    let parts = key.split("\u{1}")
+    sessions.push((parts[0], parts[1]))
+  }
+  let ids = match store::chat_ids_for_apart(db, threads, sessions) { sql::SqlResult::Ok(v) => v; _ => return None }
+  if undo { return if ids.length() == 0 { Some((win, true)) } else { None } }
+  let removed : Map[String, Bool] = Map::new()
+  for id in ids { removed.set(memo_key(id.0, id.1), true) }
+  let kept : Array[store::ChatWindowRow] = []
+  for row in win { if !removed.contains(memo_key(row.station, row.id)) { kept.push(row) } }
+  Some((kept, kept.length() == win.length() || win.length() < q.limit))
+}
+
+fn ListReads::begin_with_apart_shrink(self : ListReads, db : sql::Sql, q : store::ChatWindowQuery, f : store::ChatListFilter, keys : Option[Array[(String, String)]], gen~ : Int64, tag_gen~ : Int64, held~ : Bool, flat~ : Bool) -> Option[Array[store::ChatWindowRow]] {
+  let allow = self.overlay_shrink
+  self.overlay_shrink = false
+  let shrink = if allow && held && flat { self.shrink_window(db, q, f, gen) } else { None }
+  self.begin(q, f, keys, gen~, tag_gen~, held~)
+  match shrink {
+    Some((rows, true)) => { self.window = Some(rows); self.window_gen = gen; None }
+    Some((rows, false)) if rows.length() > 0 => Some(rows)
+    _ => None
+  }
+}
+
+fn RowsMemo::commit_projects_for(self : RowsMemo, db : sql::Sql, gen_before : Int64, gen_after : Int64) -> Unit {
+  if self.projects is Some(c) && c.db_id == db.id { self.commit_projects(Some((gen_before, gen_after))) }
+}
+
+fn advance_list_span(list : ListReads, db : sql::Sql, gen_before : Int64, gen_after : Int64, advance_made~ : Bool = true) -> Unit {
+  list.count_gen = gen_after
+  if list.window_gen == gen_before { list.window_gen = gen_after }
+  if list.group_window is Some(gw) && gw.gen == gen_before {
+    list.group_window = Some(GroupWindow::{ ..gw, gen: gen_after })
+  }
+  if advance_made && list.made is Some(m) && physical_equal(m.db, db) && m.gens.length() > 0 && m.gens[0] == gen_before {
+    m.gens[0] = gen_after
+  }
+}
+
+/// Viewer marks affect presentation alone. The next projection checks each row's marks.
+pub fn RowsMemo::invalidate_marks(self : RowsMemo, station : String) -> Unit {
+  for key in self.list_keys {
+    let list = match self.lists.get(key) { Some(l) => l; None => continue }
+    if list.query is Some(q) && !q.stations.contains(station) { continue }
+    list.body = None
+    list.clear_told()
+  }
+}
+
+pub fn RowsMemo::advance_over_archived_only(self : RowsMemo, db : sql::Sql, station : String, gen_before : Int64, gen_after : Int64, changed~ : Bool = true) -> Unit {
+  if gen_before < 0L || gen_after <= gen_before || !self.fleet.guard_.matches_gens(db, [gen_after]) { return }
+  self.advance_live_lists(db, station, gen_before, gen_after, 0, [], changed)
+  self.forget_fleet_archive(station)
+}
+
+pub fn RowsMemo::advance_over_unread(self : RowsMemo, db : sql::Sql, station : String, gen_before : Int64, gen_after : Int64, changed : Int, legacy : Int, ids : Array[String]) -> Unit {
+  if gen_before < 0L || gen_after <= gen_before || !self.fleet.guard_.matches_gens(db, [gen_after]) { return }
+  if station == "" {
+    self.count_commit(None, rows_complete=false)
+  } else if legacy != 0 || changed < 0 {
+    self.count_commit(Some((gen_before, gen_after)), rows_complete=false)
+    self.invalidate_station(station)
+  } else {
+    self.advance_live_lists(db, station, gen_before, gen_after, changed, ids, false)
+  }
+}
+
+/// Undo names every row it can change, even where a read receipt
+/// prevented the write. Carry the span once for all stations together.
+pub fn RowsMemo::advance_over_unread_stations(
+  self : RowsMemo, db : sql::Sql, touched : Map[String, Map[String, Bool]], first : Int64, last : Int64,
+) -> Unit {
+  if first < 0L || last <= first || !self.fleet.guard_.matches_gens(db, [last]) { return }
+  let stations = touched.keys()
+  if stations.length() == 0 { self.count_commit(None, rows_complete=false); return }
+  if self.row_gen_to == first && self.row_db is Some(d) && physical_equal(d, db) {
+    self.row_gen_to = last
+    for st in stations {
+      if touched.get(st) is Some(ids) { self.touch_unread(st, ids.keys(), last) }
+      if self.row_gen_to != last { break }
+    }
+  } else {
+    self.break_row_span()
+  }
+  self.advance_list_reads(db, stations, first, last, false)
+}
+
+fn RowsMemo::touch_unread(self : RowsMemo, station : String, ids : Array[String], last : Int64) -> Unit {
+  for id in ids {
+    let key = memo_key(station, id)
+    if self.row_touched.length() >= row_touched_max && !self.row_touched.contains(key) { self.break_row_span(); break }
+    self.row_touched.set(key, last)
+  }
+}
+
+/// Archive pages leave live rows intact but may change their openers. A read
+/// changes only the named live rows and summaries that depend on unread.
+fn RowsMemo::advance_live_lists(self : RowsMemo, db : sql::Sql, station : String, first : Int64, last : Int64, unread : Int, ids : Array[String], archive_changed : Bool) -> Unit {
+  if ids.length() >= unread && self.row_gen_to == first && self.row_db is Some(d) && physical_equal(d, db) {
+    self.row_gen_to = last
+    if unread > 0 { self.touch_unread(station, ids, last) }
+  } else {
+    self.break_row_span()
+  }
+  self.advance_list_reads(db, if unread > 0 { [station] } else { [] }, first, last, archive_changed)
+}
+
+fn RowsMemo::advance_list_reads(self : RowsMemo, db : sql::Sql, stations : Array[String], first : Int64, last : Int64, archive_changed : Bool) -> Unit {
+  let unread = stations.length() > 0
+  self.fleet.commit(Some((first, last)))
+  self.commit_projects_for(db, first, last)
+  if unread && self.projects is Some(c) && c.db_id == db.id { for st in stations { c.projects.drop(st) } }
+  for key in self.list_keys {
+    let list = match self.lists.get(key) { Some(l) => l; None => continue }
+    if list.db_id != db.id { continue }
+    if list.count_gen != first || (unread && list.query.is_none()) {
+      list.drop_reads()
+      list.count_gen = -1L
+      continue
+    }
+    let mut hit = false
+    if unread && list.query is Some(q) {
+      for st in stations {
+        if !q.stations.contains(st) { continue }
+        hit = true
+        if list.filter.unread { list.counts.remove(st) }
+        list.drop_groups(st)
+      }
+    }
+    if hit {
+      list.count_gen = last
+      list.body = None
+      list.clear_told()
+      list.overlay_shrink = false
+      if list.filter.unread || list.group_by_project {
+        list.drop_window()
+      } else if list.window_gen == first {
+        list.window_gen = last
+      }
+    } else {
+      let drop_body = archive_changed && list.opener_keys.length() > 0
+      advance_list_span(list, db, first, last, advance_made=!drop_body)
+      if drop_body { list.body = None }
+    }
+  }
+}
+
+// Only the newest ticket for each row is live. Renumber in queue order, before the clock can wrap.
+fn memo_touch(memo : RowsMemo, key : String) -> Unit {
+  if memo.lru_clock >= 1000000000 || memo.lru_keys.length() >= 4 * (memo.rows.length() + 64) {
+    let kept : Array[(String, Int)] = []
+    for i in memo.lru_head..<memo.lru_keys.length() {
+      let (k, g) = memo.lru_keys[i]
+      if memo.lru_gen.get(k) == Some(g) { kept.push((k, kept.length() + 1)) }
+    }
+    for pair in kept { memo.lru_gen.set(pair.0, pair.1) }
+    memo.lru_keys = kept
+    memo.lru_clock = kept.length()
+    memo.lru_head = 0
+  }
+  memo.lru_clock += 1
+  memo.lru_gen.set(key, memo.lru_clock)
+  memo.lru_keys.push((key, memo.lru_clock))
+}
+
+fn memo_put(memo : RowsMemo, key : String, entry : MemoEntry) -> Unit {
+  memo.rows.set(key, entry)
+  memo_touch(memo, key)
+  while memo.rows.length() > memo_max_entries {
+    let (k, g) = memo.lru_keys[memo.lru_head]
+    memo.lru_head += 1
+    if memo.lru_gen.get(k) == Some(g) {
+      memo.rows.remove(k)
+      memo.lru_gen.remove(k)
+    }
+  }
 }

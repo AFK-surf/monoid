@@ -304,10 +304,12 @@ fn ClientCore::keep_moved_given(self : ClientCore, f : MovedReadFence, logs : Ar
   if next_logs.is_none() && next_bodies.is_none() {
     return Ok(false)
   }
+  let now_secs = self.rt.now().to_double() / 1000.0
+  let (tx_auth_epoch, made_opt) = self.moved_tx_auth_epoch_if_changes(ws, next_logs, next_bodies, now_secs)
   let wrote = sql::Burst::new(self.db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
     match next_logs {
       Some(l) =>
-      match b.run(store::sql_pref_put(), params=[base_codec::json_str(ws), base_codec::json_str("lockLogs"), base_codec::json_str(mv_logs_json(l))]) {
+      match store::put_workspace_pref_in_burst(b, ws, "lockLogs", mv_logs_json(l)) {
         sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
         _ => ()
       }
@@ -315,21 +317,31 @@ fn ClientCore::keep_moved_given(self : ClientCore, f : MovedReadFence, logs : Ar
     }
     match next_bodies {
       Some(bs) =>
-      match b.run(store::sql_pref_put(), params=[base_codec::json_str(ws), base_codec::json_str("lockBodies"), base_codec::json_str(mv_bodies_json(bs))]) {
+      match store::put_workspace_pref_in_burst(b, ws, "lockBodies", mv_bodies_json(bs)) {
         sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
         _ => ()
       }
       None => ()
     }
-    match b.run(store::sql_pref_delete(), params=[base_codec::json_str(ws), base_codec::json_str("lockSafe")]) {
-      sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
-      _ => sql::SqlResult::Ok(())
+    match store::delete_workspace_pref_in_burst(b, ws, "lockSafe") {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      _ => ()
     }
+    if tx_auth_epoch > 0L {
+      match store::put_account_doc_in_burst(b, "auth_epoch", tx_auth_epoch.to_string()) {
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        _ => ()
+      }
+    }
+    sql::SqlResult::Ok(())
   })
   match wrote {
     sql::SqlResult::Ok(_) => {
+      if tx_auth_epoch > 0L {
+        self.auth.note_tx_auth_epoch_committed(tx_auth_epoch)
+      }
       self.hand_over_topic_changed(ws)
-      self.refresh_moved_effective(ws)
+      self.refresh_moved_effective(ws, now_secs_opt=Some(now_secs), tx_epoch_committed=tx_auth_epoch > 0L, made_opt=made_opt)
       Ok(true)
     }
     sql::SqlResult::Err(e) => refused("failed to persist lock state: " + e.to_string())

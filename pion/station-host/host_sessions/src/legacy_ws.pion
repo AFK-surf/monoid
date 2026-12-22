@@ -9,6 +9,11 @@ import "station_sys"
 
 let LEGACY_WS_MAX_ROWS : Int = 1000
 
+// Compare stored paths with station_sys::realpath without collapsing dot or empty components.
+fn local_slashes(path : String, sep~ : String = peer_path_sep()) -> String {
+  if sep == "\\" { path.replace("\\", "/") } else { path }
+}
+
 fn ws_path_has_traversal(path : String) -> Bool {
   let b = path.to_bytes()
   for i in 0..<b.length() {
@@ -46,8 +51,8 @@ fn ws_canonicalize_existing_ancestor(target : String) -> Result[String, String] 
   let mut steps = 0
   while steps < 64 {
     steps = steps + 1
-    let parent = nodepath::dirname("/", cur)
-    let base = nodepath::basename("/", cur)
+    let parent = nodepath::dirname(peer_path_sep(), cur)
+    let base = nodepath::basename(peer_path_sep(), cur)
     if parent == cur || base == "" {
       return Err("no existing ancestor for workspace path")
     }
@@ -61,7 +66,7 @@ fn ws_canonicalize_existing_ancestor(target : String) -> Result[String, String] 
           parts.push(tail[ti])
           ti = ti - 1
         }
-        return Ok(nodepath::join("/", parts))
+        return Ok(local_slashes(nodepath::join(peer_path_sep(), parts)))
       }
       Err(code) if code == -2 => ()
       Err(code) => return Err("realpath failed for ancestor (" + code.to_string() + ")")
@@ -137,6 +142,23 @@ fn verify_legacy_workspace_against(
   Ok(canon_ws)
 }
 
+/// The sessions of another workspace than `eff_ws` (`COALESCE(NULLIF(ws, ''), home_ws) != eff_ws`) whose
+/// `workspace` is, holds or lies in the session's (`?2`..`?9`), as ranges of `sessions_of_ws`
+/// (`COALESCE(ws, ''), key`) around `?1` = `eff_ws`: the expression over `home_ws` matched no index, so every
+/// start scanned every session ever kept. A row with no `ws` counts as `home_ws`'s, so it is in the range below
+/// `eff_ws` only when `home_ws` is not `eff_ws`. A store without the index reads the same rows by a scan.
+fn legacy_ws_other_query(eff_ws : String, home_ws : String) -> String {
+  let path_cond = "workspace != '' AND (workspace = ?2 OR substr(workspace, 1, ?3) = ?4 OR (length(workspace) < ?5 AND substr(?2, 1, length(workspace) + 1) = workspace || '/') OR workspace = ?6 OR substr(workspace, 1, ?7) = ?8 OR (length(workspace) < ?9 AND substr(?6, 1, length(workspace) + 1) = workspace || '/'))"
+  let above = "SELECT workspace FROM sessions WHERE COALESCE(ws, '') > ?1 AND " + path_cond
+  if eff_ws == "" {
+    above + " LIMIT 1001"
+  } else if eff_ws == home_ws {
+    "SELECT workspace FROM sessions WHERE COALESCE(ws, '') > '' AND COALESCE(ws, '') < ?1 AND " + path_cond + " UNION ALL " + above + " LIMIT 1001"
+  } else {
+    "SELECT workspace FROM sessions WHERE COALESCE(ws, '') < ?1 AND " + path_cond + " UNION ALL " + above + " LIMIT 1001"
+  }
+}
+
 fn verify_legacy_workspace_db(
   db : sql_db::Db,
   row_workspace : String,
@@ -170,10 +192,11 @@ fn verify_legacy_workspace_db(
   let eff_ws = if sess_ws != "" { sess_ws } else { home_ws }
   let trimmed_child = if trimmed.ends_with("/") { trimmed } else { trimmed + "/" }
   let canon_child = if canon_ws.ends_with("/") { canon_ws } else { canon_ws + "/" }
-  let rows = match db.all(
-    "SELECT workspace FROM sessions WHERE workspace != '' AND COALESCE(NULLIF(ws, ''), ?1) != ?2 AND (workspace = ?3 OR substr(workspace, 1, ?4) = ?5 OR (length(workspace) < ?6 AND substr(?3, 1, length(workspace) + 1) = workspace || '/') OR workspace = ?7 OR substr(workspace, 1, ?8) = ?9 OR (length(workspace) < ?10 AND substr(?7, 1, length(workspace) + 1) = workspace || '/')) LIMIT 1001",
+  let others : Array[String] = []
+  let mut row_count = 0
+  match db.each_row(
+    legacy_ws_other_query(eff_ws, home_ws),
     [
-      base_codec::json_str(home_ws),
       base_codec::json_str(eff_ws),
       base_codec::json_str(trimmed),
       base_codec::json_int(trimmed_child.length()),
@@ -184,17 +207,19 @@ fn verify_legacy_workspace_db(
       base_codec::json_str(canon_child),
       base_codec::json_int(canon_ws.length()),
     ],
+    fn(cur : sql_db::RowCursor) -> Unit {
+      row_count = row_count + 1
+      if row_count <= LEGACY_WS_MAX_ROWS && !cur.is_null(0) {
+        let wpath = cur.str(0).trim()
+        if wpath != "" { others.push(wpath) }
+      }
+    },
   ) {
-    Ok(r) => r
+    Ok(_) => ()
     Err(e) => return Err("cannot verify cross-workspace isolation: " + e.message)
   }
-  if rows.length() > LEGACY_WS_MAX_ROWS {
+  if row_count > LEGACY_WS_MAX_ROWS {
     return Err("fail-closed: cross-workspace candidate rows exceeded safety cap")
-  }
-  let others : Array[String] = []
-  for r in rows {
-    let wpath = text_column(r, "workspace").trim()
-    if wpath != "" { others.push(wpath) }
   }
   if others.length() == 0 {
     return Ok(canon_ws)
@@ -223,7 +248,7 @@ fn resolve_session_cwd(
       if ws_path_has_traversal(trimmed) {
         return Err("session cwd contains path traversal")
       }
-      if !trimmed.starts_with("/") {
+      if !station_sys::is_abs_path(trimmed) {
         return Err("session cwd must be an absolute path")
       }
       ws_canonicalize_existing_ancestor(trimmed)

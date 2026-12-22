@@ -71,7 +71,8 @@ fn mpb6_repo_needs_of(db : sql_db::Db, key : String) -> Array[String] {
   out
 }
 
-test "move-plan-bounded parity: linked worktree added or removed between two scans is seen in chat_items needs immediately" {
+test "move-plan-bounded parity: linked worktree added or removed between two scans is seen in chat_items needs immediately" (w : World) {
+  station_sys::set_world(w)
   let root = mpb6_tmp_dir("wt-dyn")
   let repo = root + "/repos/r7"
   let wt_meta = repo + "/.git/worktrees/late"
@@ -115,7 +116,8 @@ test "move-plan-bounded parity: linked worktree added or removed between two sca
   mpb6_cleanup(root)
 }
 
-test "move-plan-bounded parity: first-page empty-cursor vm_steps stays O(1) across 40 vs 4000 unrelated rows and full plan scales linearly" {
+test "move-plan-bounded parity: first-page empty-cursor vm_steps stays O(1) across 40 vs 4000 unrelated rows and full plan scales linearly" (w : World) {
+  station_sys::set_world(w)
   // Part A: Fixed target first page (empty cursor, limit=50) against 40 vs 4000 unrelated rows
   // for BOTH `chat_sessions_page_of_ws` AND `sessions_of_connect`.
   // Adding an unindexed COUNT(*) or full scan on page 1 must violate these constant vm_steps bounds.
@@ -256,7 +258,8 @@ test "move-plan-bounded parity: first-page empty-cursor vm_steps stays O(1) acro
   debug_assert(rows300 <= 2 * 300 + 200 && rows2384 <= 2 * 2384 + 200, "rows bounded")
 }
 
-test "move-plan-bounded parity: combined multi-module plan items preserve workspace isolation and dependencies" {
+test "move-plan-bounded parity: combined multi-module plan items preserve workspace isolation and dependencies" (w : World) {
+  station_sys::set_world(w)
   let dir = mpb6_tmp_dir("multi-mod")
   let db = mpb_create_base_db()
   debug_assert(
@@ -311,7 +314,8 @@ test "move-plan-bounded parity: combined multi-module plan items preserve worksp
   mpb6_cleanup(dir)
 }
 
-test "move-plan-bounded parity: full 7-module combined golden plan dump and bounded per-page SQL/FS invariants" {
+test "move-plan-bounded parity: full 7-module combined golden plan dump and bounded per-page SQL/FS invariants" (w : World) {
+  station_sys::set_world(w)
   // Mirrors station/test/move-plan-bounded.test.ts:104-141,242,266-269:
   // all 7 modules (accounts, chats, connects, repos, jobs, vault, settings) in canonical order with
   // exact dependencies, states, wouldStop, cannot, linked-worktree repo discovery (ignoring standalone

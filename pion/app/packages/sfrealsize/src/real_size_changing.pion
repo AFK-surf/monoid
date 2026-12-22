@@ -82,8 +82,8 @@ fn RealSizeChanging::held_of(self : RealSizeChanging, name : String, params : co
   match collections::ordered_map_get_mapkey(self.held, key) {
     Some(h) => Some(h)
     Option::None => {
-      let asked = sfbase::core_topic_params(name, params)
-      match real_size_value(name, asked, naming_too=changing_naming) {
+      let (asked, value) = real_size_match(name, sfbase::core_topic_params(name, params), changing_naming)
+      match value {
         Option::None => Option::None
         Some(v) => {
           let v = changing_named(v)

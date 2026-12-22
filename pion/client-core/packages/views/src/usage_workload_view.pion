@@ -367,9 +367,12 @@ fn uw_nonneg_i64(j : base_codec::Json, k : String) -> Int64 {
   }
 }
 
+/// `stale`: the window kept nearest the one shown, while that one is read (`usage-workload.ts` `stale`): shown, and
+/// still reading.
 fn uw_parse_station_doc(
   b : StationBrief,
   raw_opt : Option[base_codec::Json],
+  stale : Bool = false,
 ) -> UwStationParsed {
   let empty_map : Map[Int64, UwBucketIn] = Map::new()
   let doc = match raw_opt {
@@ -475,7 +478,8 @@ fn uw_parse_station_doc(
     name: b.name,
     online: b.online,
     reported: true,
-    waiting: false,
+    // (shown while its window is read, where it is: one offline shows it as it was, reading nothing)
+    waiting: stale && b.online,
     as_of: j_opt_int64(doc, "asOf"),
     standing_count: uw_nonneg_i64(doc, "standingCount"),
     host_since: host_since_opt,
@@ -498,7 +502,7 @@ struct UwStationAvg {
 /// Project `usageWorkload` view (`UsageWorkloadView`) strictly matching `client/core-ts/src/views/usage-workload.ts`.
 pub fn project_usage_workload(
   db : sql::Sql,
-  _ws_scope : String,
+  ws_scope : String,
   briefs : Array[StationBrief],
   now_ms : Int64,
   utc_offset_min : Int = 0,
@@ -509,38 +513,73 @@ pub fn project_usage_workload(
   station_opt : Option[String] = None,
   mem_lookup : Option[(String, Int64, Int64, Int) -> Option[base_codec::Json]] = None,
   allow_station : Option[(String) -> Bool] = None,
+  nearest : Option[Map[String, base_codec::Json]] = None,
 ) -> sql::SqlResult[base_codec::Json] {
   let win = workload_window(days_asked, day_opt, now_ms, utc_offset_min, offset_at=offset_at)
   let off = fn(ms : Int64) -> Int { uw_offset(offset_at, utc_offset_min, ms) }
   let parsed : Array[UwStationParsed] = []
   let window_kind = "workload:" + win.from_ms.to_string() + ":" + win.to_ms.to_string() + ":" + win.step_ms.to_string()
-  for i in 0..<briefs.length() {
-    let b = briefs[i]
-    let allowed = match allow_station {
-      Some(pred) => pred(b.address)
-      None => true
+  // Only allowed stations have an entry. None means that the station still needs a document.
+  let docs : Map[String, Option[base_codec::Json]] = Map::new()
+  let prefix = ws_scope + "/"
+  let mut scoped = ws_scope.length() > 0
+  let mut missing = 0
+  for b in briefs {
+    match allow_station {
+      Some(pred) => if !pred(b.address) { continue }
+      None => ()
     }
-    let mut raw_doc : Option[base_codec::Json] = None
-    if allowed {
-      match mem_lookup {
-        Some(lookup) => raw_doc = lookup(b.address, win.from_ms, win.to_ms, win.step_ms)
+    let doc = match mem_lookup {
+      Some(lookup) => lookup(b.address, win.from_ms, win.to_ms, win.step_ms)
+      None => None
+    }
+    docs.set(b.address, doc)
+    if doc.is_none() {
+      missing += 1
+      if !b.address.starts_with(prefix) { scoped = false }
+    }
+  }
+  // Each kind takes one index range, even when no station has a saved window.
+  for kind in [window_kind, "workload"] {
+    if missing == 0 { break }
+    let rows = if scoped {
+      store::list_workspace_station_docs(db, ws_scope, kind=kind)
+    } else {
+      store::list_stations(db, kind=kind)
+    }
+    let found = match rows {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(xs) => xs
+    }
+    for row in found {
+      match docs.get(row.address) {
+        Some(None) => {
+          docs.set(row.address, Some(parse_json_or_null(row.json)))
+          missing -= 1
+        }
+        _ => ()
+      }
+    }
+  }
+  for b in briefs {
+    let entry = docs.get(b.address)
+    let mut raw_doc = entry.unwrap_or(None)
+    // (a rolling window just moved on shows the one kept nearest it while it is read, never an empty chart:
+    // `nearest`, read for every station lacking it in one go)
+    let mut stale = false
+    if entry.is_some() && raw_doc.is_none() {
+      match nearest {
+        Some(m) => match m.get(b.address) {
+          Some(d) => if !j_bool(d, "unsupported") {
+            raw_doc = Some(d)
+            stale = true
+          }
+          None => ()
+        }
         None => ()
       }
-      if raw_doc.is_none() {
-        match store::get_station_doc(db, b.address, kind=window_kind) {
-          sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-          sql::SqlResult::Ok(Some(r)) => raw_doc = Some(parse_json_or_null(r.json))
-          sql::SqlResult::Ok(None) => {
-            match store::get_station_doc(db, b.address, kind="workload") {
-              sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-              sql::SqlResult::Ok(Some(r2)) => raw_doc = Some(parse_json_or_null(r2.json))
-              sql::SqlResult::Ok(None) => ()
-            }
-          }
-        }
-      }
     }
-    parsed.push(uw_parse_station_doc(b, raw_doc))
+    parsed.push(uw_parse_station_doc(b, raw_doc, stale=stale))
   }
 
   let mut selected_station = ""

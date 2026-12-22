@@ -406,6 +406,28 @@ fn ClientCore::call_rig_more(self : ClientCore, id : Int64, name : String, param
       self.rig_vouch_k(ws, rig, code, later)
       None
     }
+    "rig.setAutoUpdate" => {
+      let on = match base_codec::json_get(params, "on") {
+        Some(base_codec::Json::Bool(b)) => b
+        _ => return refused(self.rig_missing("on"))
+      }
+      let ws = match need("workspace") { Ok(v) => v; Err(e) => return refused(e) }
+      let rig = match need("rig") { Ok(v) => v; Err(e) => return refused(e) }
+      self.rig_software_k(ws, rig, "auto", Some(on), later)
+      None
+    }
+    "rig.update" => {
+      let ws = match need("workspace") { Ok(v) => v; Err(e) => return refused(e) }
+      let rig = match need("rig") { Ok(v) => v; Err(e) => return refused(e) }
+      self.rig_software_k(ws, rig, "update", None, later)
+      None
+    }
+    "rig.checkUpdates" => {
+      let ws = match need("workspace") { Ok(v) => v; Err(e) => return refused(e) }
+      let rig = match need("rig") { Ok(v) => v; Err(e) => return refused(e) }
+      self.rig_software_k(ws, rig, "check", None, later)
+      None
+    }
     _ => refused(protocol::CoreError::{ code: "unknown_call", message: name })
   }
 }
@@ -637,6 +659,75 @@ fn ClientCore::rig_settings_k(
     match s {
       Err(e) => k(Err((e, 0)))
       Ok(signed) => self.rig_via_k(f, "POST", rig_path(rig, "settings"), base_codec::json_obj([("signed", signed), ("chain", self.rig_chain())]), "rig-settings", k)
+    }
+  })
+}
+
+/// Software control of rig `rig` (`rig.setAutoUpdate`, `rig.update`, `rig.checkUpdates`), signed on the owner's
+/// personal lock (`stillfail-rig-software/1`) with a monotonic per-rig sequence number, forwarded via a station
+/// of the workspace (`POST /rigs/:id/software`), triggering a rigs refresh on success.
+fn ClientCore::rig_software_k(
+  self : ClientCore,
+  ws : String,
+  rig : String,
+  action : String,
+  auto_opt : Option[Bool],
+  k : (Result[base_codec::Json, (protocol::CoreError, Int)]) -> Unit,
+) -> Unit {
+  let (_, rname) = match self.rig_mine(ws, rig) {
+    Ok(m) => m
+    Err(e) => {
+      k(Err((e, 0)))
+      return
+    }
+  }
+  let f = self.rig_fence(ws)
+  let mut known = 0.0
+  let told = self.rig_told(ws, rig)
+  for i in 0..<told.length() {
+    known = rig_max(known, rig_number(told[i], "softwareSeq"))
+  }
+  match self.rig_fence_err(f) {
+    Some(e) => {
+      k(Err((e, 0)))
+      return
+    }
+    None => ()
+  }
+  let now = self.rig_now()
+  let key = "software:" + ws + "/" + rig
+  let seq = self.rig_next_seq(key, known, now)
+  if !rig_safe_seq(seq) {
+    k(Err((protocol::CoreError::{ code: "bad_response", message: i18n::tr(self.lang, "station.core.invalidReply") }, 0)))
+    return
+  }
+  self.rigs_devices.numbered.set(key, seq.to_int64())
+  let fields : Array[(String, base_codec::Json)] = [
+    ("ws", base_codec::json_str(ws)),
+    ("rig", base_codec::json_str(rig)),
+    ("action", base_codec::json_str(action)),
+    ("seq", base_codec::json_int64(seq.to_int64())),
+    ("at", base_codec::json_int64(now)),
+  ]
+  match auto_opt {
+    Some(on) => fields.push(("auto", base_codec::json_bool(on)))
+    None => ()
+  }
+  let reason = i18n::tr(self.lang, "core-misc.rig.reason.software", [("name", rname)])
+  self.rig_sign_k(f, "software", fields, reason, None, fn(s : Result[base_codec::Json, protocol::CoreError]) -> Unit {
+    match s {
+      Err(e) => k(Err((e, 0)))
+      Ok(signed) => self.rig_via_k(f, "POST", rig_path(rig, "software"), base_codec::json_obj([("signed", signed), ("chain", self.rig_chain())]), "rig-software", fn(r : Result[base_codec::Json, (protocol::CoreError, Int)]) -> Unit {
+        match r {
+          Ok(_) => {
+            for st in self.rig_stations(ws) {
+              self.read_rigs_devices("rigs", st)
+            }
+            k(r)
+          }
+          Err(_) => k(r)
+        }
+      })
     }
   })
 }

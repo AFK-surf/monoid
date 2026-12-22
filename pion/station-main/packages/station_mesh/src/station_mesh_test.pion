@@ -410,6 +410,12 @@ test "mark_emoji supports full Extended_Pictographic ranges and first-grapheme t
 test "ways validate_relay_url strictly validates IPv6 literals" {
   assert(validate_relay_url("https://[zz]") is None)
   assert(validate_relay_url("https://[zz]:443/path") is None)
+  for bad in ["1::2::3", "1:2:3:4:5:6:7::8", ":1::2", "1::2:", ":::", "::01.2.3.4", "::1.2.3", "::12345", "fe80::1%eth0", "1:2:3:4:5:6:7"] {
+    assert(validate_relay_url("https://[" + bad + "]") is None)
+  }
+  for good in ["::", "::1", "1::", "FE80::abcd", "1:2:3:4:5:6:7:8", "1:2:3:4:5:6::8", "::ffff:1.2.3.4", "1:2:3:4:5:6:1.2.3.4"] {
+    assert(validate_relay_url("https://[" + good + "]") is Some(_))
+  }
   assert(validate_relay_url("https://[1:2:3]") is None)
   assert(validate_relay_url("https://[1:::2]") is None)
   assert(validate_relay_url("https://[2001:db8::1::2]") is None)

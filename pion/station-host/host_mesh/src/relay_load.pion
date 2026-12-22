@@ -226,22 +226,24 @@ fn Plane::relay_watch_tick(self : Plane, now : Int64, secs : Int64) -> Unit {
   }
   relay.ping_results.clear()
   relay.ping_secs = secs
+  let fields = [
+    ("method", base_codec::json_str("GET")),
+    ("headers", base_codec::json_arr([])),
+    ("timeoutMs", base_codec::json_int(5000)),
+  ]
+  if add_env_ca(fields).is_err() { return }
   for u in ours {
     let url = if u.ends_with("/") { u + "generate_204" } else { u + "/generate_204" }
     self.serial -= 1L
     let id = self.serial
-    let args = base_codec::json_obj([
-      ("url", base_codec::json_str(url)),
-      ("method", base_codec::json_str("GET")),
-      ("headers", base_codec::json_arr([])),
-      ("timeoutMs", base_codec::json_int(5000)),
-    ])
+    base_codec::json_obj_set(fields, "url", base_codec::json_str(url))
+    let args = base_codec::json_obj(fields)
     host_shim::shell_call(id, "fetch", base_codec::json_stringify(args), None)
     relay.ping_inflight.set(id, (u, now))
   }
 }
 
-fn Plane::relay_sample_tick(self : Plane, now : Int64) -> Unit {
+fn Plane::sync_relay_endpoint(self : Plane, now : Int64) -> Unit {
   let relay = self.net.relay_sample
   if relay.endpoint != self.net.endpoint {
     relay.endpoint = self.net.endpoint
@@ -261,6 +263,11 @@ fn Plane::relay_sample_tick(self : Plane, now : Int64) -> Unit {
     self.inbox.relay_conflict.store(0)
     self.publish_relay_load()
   }
+}
+
+fn Plane::relay_sample_tick(self : Plane, now : Int64) -> Unit {
+  self.sync_relay_endpoint(now)
+  let relay = self.net.relay_sample
   if relay.endpoint < 0L || relay.next > now { return }
   // timer: sample this endpoint's relay and its round trip without waiting in the plane.
   relay.next = now + 60000L

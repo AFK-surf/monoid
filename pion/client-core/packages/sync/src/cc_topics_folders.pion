@@ -1,0 +1,100 @@
+import "base_codec" as b
+import "present"
+import "protocol"
+import "sql"
+import "store"
+
+// Personal folder summaries are paged independently from prompts and the individual folder's pins.
+fn folder_summaries(doc : b::Json,q : String) -> Array[b::Json] {
+  let by : Map[String,b::Json] = Map::new()
+  let keys : Array[String] = []
+  if b::json_get(doc,"folders") is Some(Obj(rows)) {
+    for pair in rows {
+      let f = pair.1
+      if j_bool(f,"gone") || (q != "" && !j_str(f,"name").contains(q)) { continue }
+      by.set(pair.0,j_without_keys(f,["prompt","refs"]))
+      keys.push(pair.0)
+    }
+  }
+  let out : Array[b::Json] = []
+  for item in present::cj_arr(shared_field(doc,"order"),"top") {
+    if item is Str(k) && k.starts_with("folder:") {
+      let id = k.slice(7,k.length())
+      if let Some(f) = by.get(id) { out.push(f); by.remove(id) }
+    }
+  }
+  for id in keys { if let Some(f) = by.get(id) { out.push(f) } }
+  out
+}
+
+fn folder_page(base : b::Json,field : String,rows : Array[b::Json],start : Int) -> b::Json {
+  let out : Array[b::Json] = []
+  let mut bytes = b::json_stringify(base).to_bytes().length() + 128
+  let mut page = base
+  for i in start..<rows.length() {
+    let cost = b::json_stringify(rows[i]).to_bytes().length() + 1
+    if bytes + cost > 32000 && out.length() > 0 {
+      page = present::cj_with(page,"nextCursor",b::json_str(i.to_string()))
+      break
+    }
+    out.push(rows[i])
+    bytes += cost
+  }
+  present::cj_with(page,field,b::json_arr(out))
+}
+
+fn ClientCore::evaluate_folders_topic(self : ClientCore,id : Int64,topic : protocol::Topic) -> Option[protocol::CoreEvent] {
+  let ws = topic_text(topic,"scope")
+  if !self.choose_ws_held(ws) { return Some(self.projects_unread(id,ws)) }
+  self.activate_folders(ws)
+  let doc = self.folder_doc(ws)
+  let cursor = b::parse_int64_str(topic_text(topic,"cursor")).unwrap_or(0L)
+  let start = if cursor >= 0L && cursor < 2147483647L { cursor.to_int() } else { 0 }
+  if topic.name == "folders" {
+    let page = folder_page(b::json_obj([]),"items",folder_summaries(doc,topic_text(topic,"q")),start)
+    return Some(protocol::CoreEvent::Value(id,page,None))
+  }
+  let fid = topic_text(topic,"id")
+  let record = shared_field(shared_field(doc,"folders"),fid)
+  if j_bool(record,"gone") || !j_has(record,"name") {
+    return Some(protocol::CoreEvent::Value(id,b::json_obj([("id",b::json_str(fid)),("gone",b::json_bool(true))]),None))
+  }
+  let order = shared_field(shared_field(doc,"order"),"byFolder")
+  let held : Map[String,Bool] = Map::new()
+  let natural : Array[String] = []
+  for st in self.choose_ws_stations(ws) {
+    let address = ws + "/" + j_str(st,"id")
+    if !self.can_read_station(address) { continue }
+    match store::rows_typed(self.db,"SELECT coalesce(session,id) FROM chat WHERE station=? AND archived=0 AND pin_folder=? ORDER BY json_extract(json,'$.pinFolderAt') DESC,id",[sql::SqlParam::Text(address),sql::SqlParam::Text(fid)],fn(r : sql::SqlRow) { r.col_text(0) }) {
+      sql::SqlResult::Ok(keys) => { for key in keys { held.set(address + "/" + key,true); natural.push(address + "/" + key) } }
+      sql::SqlResult::Err(e) => return Some(protocol::CoreEvent::Err(id,protocol::CoreError::{code:"sql_error",message:e.to_string()}))
+    }
+  }
+  let pins : Array[b::Json] = []
+  for key in present::cj_arr(order,fid) {
+    if key is Str(k) && held.contains(k) { pins.push(key); held.remove(k) }
+  }
+  for k in natural { if held.contains(k) { pins.push(b::json_str(k)) } }
+  Some(protocol::CoreEvent::Value(id,folder_detail(record,pins,start),None))
+}
+
+// A cursor covers references first and session keys second. A single reference has at most 512 UTF-16 units.
+fn folder_detail(record : b::Json,pins : Array[b::Json],start : Int) -> b::Json {
+  let refs = present::cj_arr(record,"refs")
+  let mut page = present::cj_without(record,"refs")
+  let chunk : Array[b::Json] = []
+  let keys : Array[b::Json] = []
+  let mut bytes = b::json_stringify(page).to_bytes().length() + 128
+  for i in start..<(refs.length() + pins.length()) {
+    let ref = i < refs.length()
+    let item = if ref { refs[i] } else { pins[i - refs.length()] }
+    let cost = b::json_stringify(item).to_bytes().length() + 1
+    if bytes + cost > 32000 {
+      page = present::cj_with(page,"nextCursor",b::json_str(i.to_string()))
+      break
+    }
+    if ref { chunk.push(item) } else { keys.push(item) }
+    bytes += cost
+  }
+  present::cj_with(present::cj_with(page,"refs",b::json_arr(chunk)),"sessions",b::json_arr(keys))
+}

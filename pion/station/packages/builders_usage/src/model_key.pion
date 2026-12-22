@@ -117,11 +117,11 @@ fn mk_stamp(s : String) -> Bool {
   }
 }
 
-let MK_AGY_LEVELS : Array[String] = ["none", "minimal", "low", "medium", "high", "xhigh", "max"]
+let MK_AGY_LEVELS : ImmArray[String] = ["none", "minimal", "low", "medium", "high", "xhigh", "max"]
 
-let MK_DEVIN_LEVELS : Array[String] = ["low", "medium", "high", "xhigh", "max"]
+let MK_DEVIN_LEVELS : ImmArray[String] = ["low", "medium", "high", "xhigh", "max"]
 
-fn mk_level_of(levels : Array[String], s : String) -> Option[String] {
+fn mk_level_of(levels : ImmArray[String], s : String) -> Option[String] {
   let slen = s.to_bytes().length()
   for i in 0..<levels.length() {
     let l = levels[i]

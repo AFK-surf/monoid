@@ -1,0 +1,170 @@
+import "base_codec"
+
+// Each worker gets fresh mutable lists and binding data. No configuration
+// file is reopened between choosing a worker and starting it.
+struct WorkerConfig {
+  id : String
+  name : String
+  bot_name : String
+  kind : String
+  workspace : String
+  enabled : Bool
+  hub_transfer_pending : Bool
+  mode : String
+  require_mention : Bool
+  bind_json : String
+  bind_runtime : String
+  bind_profile : String
+  slack_app_token : String
+  slack_bot_token : String
+  feishu_app_id : String
+  feishu_app_secret : String
+  feishu_domain : String
+  feishu_threads : Bool
+  feishu_direct_threads : Bool
+  feishu_bot_open_id : String
+  comma_server : String
+  comma_token : String
+  comma_product : String
+  comma_tenant_name : String
+  comma_group_name : String
+  group_server : String
+  group_relays : ImmArray[String]
+  group_ips : ImmArray[String]
+  group_key : String
+  group_code : String
+  group_bound : String
+  group_bot_name : String
+  group_member_id : String
+  group_name : String
+  weixin_bot_token : String
+  weixin_bot_id : String
+  weixin_user_id : String
+  weixin_base_url : String
+  weixin_cdn_base_url : String
+  weixin_route_tag : String
+  weixin_bot_name : String
+  weixin_binding_id : String
+  telegram_bot_token : String
+  telegram_bot_id : String
+  telegram_username : String
+  telegram_bot_name : String
+  /// The Telegram user ids bound to the connect (`telegram.users[].id`).
+  telegram_users : ImmArray[String]
+  owner_email : String
+  starts_on : Option[String]
+  starts_on_stations : Option[ImmArray[String]]
+  starts_on_auto : Bool
+}
+
+fn LiveConnectConfig::snapshot(self : LiveConnectConfig) -> WorkerConfig {
+  WorkerConfig::{
+    id: self.id,
+    name: self.name,
+    bot_name: self.bot_name,
+    kind: self.kind,
+    workspace: self.workspace,
+    enabled: self.enabled,
+    hub_transfer_pending: self.hub_transfer_pending,
+    mode: self.mode,
+    require_mention: self.require_mention,
+    bind_json: base_codec::json_stringify(self.bind_json),
+    bind_runtime: self.bind_runtime,
+    bind_profile: self.bind_profile,
+    slack_app_token: self.slack_app_token,
+    slack_bot_token: self.slack_bot_token,
+    feishu_app_id: self.feishu_app_id,
+    feishu_app_secret: self.feishu_app_secret,
+    feishu_domain: self.feishu_domain,
+    feishu_threads: self.feishu_threads,
+    feishu_direct_threads: self.feishu_direct_threads,
+    feishu_bot_open_id: self.feishu_bot_open_id,
+    comma_server: self.comma_server,
+    comma_token: self.comma_token,
+    comma_product: self.comma_product,
+    comma_tenant_name: self.comma_tenant_name,
+    comma_group_name: self.comma_group_name,
+    group_server: self.group_server,
+    group_relays: self.group_relays.to_imm(),
+    group_ips: self.group_ips.to_imm(),
+    group_key: self.group_key,
+    group_code: self.group_code,
+    group_bound: self.group_bound,
+    group_bot_name: self.group_bot_name,
+    group_member_id: self.group_member_id,
+    group_name: self.group_name,
+    weixin_bot_token: self.weixin_bot_token,
+    weixin_bot_id: self.weixin_bot_id,
+    weixin_user_id: self.weixin_user_id,
+    weixin_base_url: self.weixin_base_url,
+    weixin_cdn_base_url: self.weixin_cdn_base_url,
+    weixin_route_tag: self.weixin_route_tag,
+    weixin_bot_name: self.weixin_bot_name,
+    weixin_binding_id: self.weixin_binding_id,
+    telegram_bot_token: self.telegram_bot_token,
+    telegram_bot_id: self.telegram_bot_id,
+    telegram_username: self.telegram_username,
+    telegram_bot_name: self.telegram_bot_name,
+    telegram_users: self.telegram_users.to_imm(),
+    owner_email: self.owner_email,
+    starts_on: self.starts_on,
+    starts_on_stations: match self.starts_on_stations { Some(xs) => Some(xs.to_imm()); None => None },
+    starts_on_auto: self.starts_on_auto,
+  }
+}
+
+fn WorkerConfig::local(self : WorkerConfig) -> LiveConnectConfig {
+  LiveConnectConfig::{
+    id: self.id,
+    name: self.name,
+    bot_name: self.bot_name,
+    kind: self.kind,
+    workspace: self.workspace,
+    enabled: self.enabled,
+    hub_transfer_pending: self.hub_transfer_pending,
+    mode: self.mode,
+    require_mention: self.require_mention,
+    bind_json: match base_codec::json_parse(self.bind_json) { Ok(j) => j; Err(_) => panic("invalid bind snapshot") },
+    bind_runtime: self.bind_runtime,
+    bind_profile: self.bind_profile,
+    slack_app_token: self.slack_app_token,
+    slack_bot_token: self.slack_bot_token,
+    feishu_app_id: self.feishu_app_id,
+    feishu_app_secret: self.feishu_app_secret,
+    feishu_domain: self.feishu_domain,
+    feishu_threads: self.feishu_threads,
+    feishu_direct_threads: self.feishu_direct_threads,
+    feishu_bot_open_id: self.feishu_bot_open_id,
+    comma_server: self.comma_server,
+    comma_token: self.comma_token,
+    comma_product: self.comma_product,
+    comma_tenant_name: self.comma_tenant_name,
+    comma_group_name: self.comma_group_name,
+    group_server: self.group_server,
+    group_relays: self.group_relays.to_array(),
+    group_ips: self.group_ips.to_array(),
+    group_key: self.group_key,
+    group_code: self.group_code,
+    group_bound: self.group_bound,
+    group_bot_name: self.group_bot_name,
+    group_member_id: self.group_member_id,
+    group_name: self.group_name,
+    weixin_bot_token: self.weixin_bot_token,
+    weixin_bot_id: self.weixin_bot_id,
+    weixin_user_id: self.weixin_user_id,
+    weixin_base_url: self.weixin_base_url,
+    weixin_cdn_base_url: self.weixin_cdn_base_url,
+    weixin_route_tag: self.weixin_route_tag,
+    weixin_bot_name: self.weixin_bot_name,
+    weixin_binding_id: self.weixin_binding_id,
+    telegram_bot_token: self.telegram_bot_token,
+    telegram_bot_id: self.telegram_bot_id,
+    telegram_username: self.telegram_username,
+    telegram_bot_name: self.telegram_bot_name,
+    telegram_users: self.telegram_users.to_array(),
+    owner_email: self.owner_email,
+    starts_on: self.starts_on,
+    starts_on_stations: match self.starts_on_stations { Some(xs) => Some(xs.to_array()); None => None },
+    starts_on_auto: self.starts_on_auto,
+  }
+}

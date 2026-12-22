@@ -4,8 +4,8 @@
 // run at once. No test waits a fixed time:
 // a job that must outlive something waits at a gate (a fifo) the test opens, and a service's pause is on a TestClock.
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { execFileSync, spawn } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, utimesSync, watch, writeFileSync } from "node:fs";
 import { writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -14,7 +14,7 @@ import { type Clock, type Duration, Effect, Exit, Scope } from "effect";
 import { TestClock } from "effect/testing";
 import { endGroup, groupAlive, signalGroup } from "../src/ops/group.ts";
 import { killGroups } from "./kill-groups.ts";
-import { Jobs, notifyEndpoint, screenEndpoint, shown, tail } from "../src/jobs/jobs.ts";
+import { Jobs, WINDOWS_UTF8_WRAPPER, WRAPPER, jobWrapperFor, notifyEndpoint, parseProcStatBtimeMs, screenEndpoint, shown, tail, withWindowsUtf8Env } from "../src/jobs/jobs.ts";
 import { readExit, watching } from "./reference/jobs.ts";
 import { openAgentsDoor } from "../src/tools/http.ts";
 import { McpEndpoint } from "../src/tools/mcp.ts";
@@ -250,7 +250,7 @@ describe("jobs", { concurrency: true }, () => {
     await until("it ends", () => r.state(job.id) !== "running");
     const ended = r.store.getJob(job.id)!;
     assert.equal(ended.state, "exited");
-    const usage = "usage: stillfail-job notify <words> | stillfail-job screen <command>... | stillfail-job show <command>...";
+    const usage = "usage: stillfail-job notify <words> | stillfail-job report [--outcome changed|ok|noop|failed] <words> | stillfail-job screen <command>... | stillfail-job show <command>...";
     assert.equal(await tail(ended.log, 10), `${usage}\nset`);
     // The station's stillfail-cli (pion/cli) itself; on Windows its .exe and the Git Bash trampoline.
     assert.deepEqual(readdirSync(join(r.dir, "jobs", "bin")).sort(), WINDOWS ? ["stillfail-job", "stillfail-job.exe"] : ["stillfail-job"]);
@@ -649,5 +649,252 @@ describe("jobs", { concurrency: true }, () => {
     // "exited" is written as its end is taken in, and what a session is told then is told at once.
     await until("it ends", () => r.state(job.id) === "exited");
     assert.deepEqual(r.said(), []);
+  });
+
+  test("jobWrapperFor and withWindowsUtf8Env enable UTF-8 only on Windows and keep caller overrides", () => {
+    assert.equal(jobWrapperFor(false), WRAPPER);
+    assert.equal(jobWrapperFor(true), WINDOWS_UTF8_WRAPPER);
+    assert.ok(WINDOWS_UTF8_WRAPPER.startsWith("trap 'exit 143' TERM; "));
+    assert.ok(WINDOWS_UTF8_WRAPPER.includes("chcp.com 65001"));
+    assert.deepEqual(withWindowsUtf8Env({ PATH: "/usr/bin" }, false), { PATH: "/usr/bin" });
+    assert.deepEqual(withWindowsUtf8Env({ PATH: "C:\\Windows" }, true), { PATH: "C:\\Windows", PYTHONUTF8: "1", PYTHONIOENCODING: "utf-8" });
+    assert.deepEqual(withWindowsUtf8Env({ pythonutf8: "0", PythonIOEncoding: "cp936" }, true), { pythonutf8: "0", PythonIOEncoding: "cp936" });
+  });
+
+  test("WRAPPER skips writing exit file when wrapper itself receives SIGTERM, but still writes on inner kill or normal exit", { skip: WINDOWS ? "POSIX sh only" : false }, async () => {
+    const dir = tempdir();
+    const runWrapper = async (name: string, cmd: string, onReady?: (wpid: number, cpid: number) => void) => {
+      const exitFile = join(dir, `${name}.exit`);
+      const child = spawn("/bin/sh", ["-c", WRAPPER, "_", cmd, exitFile], { stdio: ["ignore", "pipe", "ignore"] });
+      let buf = "";
+      let signaled = false;
+      child.stdout!.on("data", (chunk: Buffer) => {
+        buf += chunk.toString("utf8");
+        const m = /^ready (\d+)\n/m.exec(buf);
+        if (m !== null && !signaled && onReady !== undefined) {
+          signaled = true;
+          onReady(child.pid!, Number(m[1]));
+        }
+      });
+      const code = await new Promise<number | null>((resolve) => child.once("exit", (c) => resolve(c)));
+      return { code, exists: existsSync(exitFile), content: existsSync(exitFile) ? readFileSync(exitFile, "utf8") : null };
+    };
+
+    const ok = await runWrapper("normal", "exit 7");
+    assert.deepEqual(ok, { code: 7, exists: true, content: "7" });
+
+    // Wrapper + inner child both receive SIGTERM (reboot/cgroup teardown): trap exits 143 without writing exitFile.
+    const reboot = await runWrapper("reboot", "printf 'ready %s\\n' $$; exec sleep 30", (wpid, cpid) => {
+      process.kill(wpid, "SIGTERM");
+      process.kill(cpid, "SIGTERM");
+    });
+    assert.deepEqual(reboot, { code: 143, exists: false, content: null });
+
+    // Only inner child receives SIGTERM (manual kill of child): wrapper writes 143.
+    const innerOnly = await runWrapper("inner", "printf 'ready %s\\n' $$; exec sleep 30", (_wpid, cpid) => {
+      process.kill(cpid, "SIGTERM");
+    });
+    assert.deepEqual(innerOnly, { code: 143, exists: true, content: "143" });
+  });
+
+  test("ended() preserves running state when host is stopping (SIGTERM 143) or closing, while still finalizing stop/remote/normal 143", async () => {
+    // 1) System stopping + non-stopping non-remote job exiting 143 -> stays running, no notice, exit file cleaned.
+    {
+      const dir = tempdir();
+      const store = memory();
+      const told: Told = [];
+      const work = join(dir, "work");
+      mkdirSync(work);
+      const checked = Promise.withResolvers<void>();
+      let checkedOnce = false;
+      const jobs = new Jobs({
+        store, data: dir, notify: (s, t) => void told.push([s, t]), link: () => null,
+        fence: async () => null,
+        isSystemStopping: async () => {
+          checkedOnce = true;
+          checked.resolve();
+          return true;
+        },
+      });
+      all.push(jobs);
+      const job = await jobs.start("s1", "watch", "exit 143", work, null, true);
+      const exitGone = Promise.withResolvers<void>();
+      const exitDir = join(dir, "jobs", "exit");
+      const watcher = watch(exitDir, () => {
+        if (checkedOnce && !existsSync(jobs.exitFile(job.id))) exitGone.resolve();
+      });
+      try {
+        await checked.promise;
+        if (!existsSync(jobs.exitFile(job.id))) exitGone.resolve();
+        await exitGone.promise;
+      } finally {
+        watcher.close();
+      }
+      await jobs.shutdown();
+      assert.equal(store.getJob(job.id)!.state, "running");
+      assert.equal(store.getJob(job.id)!.exitCode, null);
+      assert.deepEqual(told, []);
+      assert.equal(existsSync(jobs.exitFile(job.id)), false);
+    }
+
+    // 2) System NOT stopping + job exiting 143 -> finalized as exited (143).
+    {
+      const dir = tempdir();
+      const store = memory();
+      const notified = Promise.withResolvers<string>();
+      const work = join(dir, "work");
+      mkdirSync(work);
+      const jobs = new Jobs({
+        store, data: dir, notify: (_s, t) => notified.resolve(t), link: () => null,
+        fence: async () => null,
+        isSystemStopping: async () => false,
+      });
+      all.push(jobs);
+      const job = await jobs.start("s1", "watch", "exit 143", work, null, true);
+      const text = await notified.promise;
+      assert.match(text, /exit code 143/);
+      assert.equal(store.getJob(job.id)!.state, "exited");
+      assert.equal(store.getJob(job.id)!.exitCode, 143);
+    }
+
+    // 3) Explicit job_stop even while isSystemStopping()=true -> finalized as stopped.
+    {
+      const dir = tempdir();
+      const store = memory();
+      const work = join(dir, "work");
+      mkdirSync(work);
+      const jobs = new Jobs({
+        store, data: dir, notify: () => {}, link: () => null,
+        fence: async () => null,
+        isSystemStopping: async () => true,
+      });
+      all.push(jobs);
+      const job = await jobs.start("s1", "long", FOREVER, work, null, true);
+      await jobs.stop(job.id);
+      assert.equal(store.getJob(job.id)!.state, "stopped");
+    }
+
+    // 4) Remote task exiting 143 even while isSystemStopping()=true -> still finalized as exited (143).
+    {
+      const dir = tempdir();
+      const store = memory();
+      const work = join(dir, "work");
+      mkdirSync(work);
+      const remoteDone = Promise.withResolvers<void>();
+      const origJobEnded = store.jobEnded.bind(store);
+      store.jobEnded = ((...args: Parameters<Store["jobEnded"]>) => {
+        const res = origJobEnded(...args);
+        if (args[0] === "remote_sysstop_143") remoteDone.resolve();
+        return res;
+      }) as Store["jobEnded"];
+      const jobs = new Jobs({
+        store, data: dir, notify: () => {}, link: () => null,
+        fence: async () => null,
+        isSystemStopping: async () => true,
+      });
+      all.push(jobs);
+      const job = await jobs.startId("remote:ws:peer:s", "task", "exit 143", work, null, false, "remote_sysstop_143");
+      await remoteDone.promise;
+      assert.equal(store.getJob(job.id)!.state, "exited");
+      assert.equal(store.getJob(job.id)!.exitCode, 143);
+    }
+
+    // 5) Station closing (`shutdown()`) prevents an in-flight exit from finalizing a running job as `exited`.
+    if (!WINDOWS) {
+      const dir = tempdir();
+      const store = memory();
+      const told: Told = [];
+      const work = join(dir, "work");
+      mkdirSync(work);
+      const fifo = join(dir, "closing-go");
+      execFileSync("mkfifo", [fifo]);
+      const jobs = new Jobs({
+        store, data: dir, notify: (s, t) => void told.push([s, t]), link: () => null,
+        fence: async () => null,
+      });
+      all.push(jobs);
+      const job = await jobs.start("s1", "closing", `cat '${fifo}' >/dev/null; exit 143`, work, null, true);
+      const closing = jobs.shutdown();
+      await writeFile(fifo, "go");
+      await closing;
+      await Effect.runPromise(endGroup(job.pgid!, 50));
+      assert.equal(store.getJob(job.id)!.state, "running");
+      assert.equal(store.getJob(job.id)!.exitCode, null);
+      assert.deepEqual(told, []);
+    }
+  });
+
+  test("relaunch() discards stale pre-boot 143 exit files and relaunches non-remote jobs, keeping post-boot 143, non-143, and remote jobs terminal", async () => {
+    assert.equal(parseProcStatBtimeMs("cpu  1 2 3\nbtime 1797590000\nprocesses 42\n"), 1797590000_000);
+    assert.equal(parseProcStatBtimeMs("cpu  1 2 3\n"), null);
+
+    const dir = tempdir();
+    const store = memory();
+    const told: Told = [];
+    const work = join(dir, "work");
+    mkdirSync(work);
+    const bootMs = Date.now() + 60_000;
+    const preBootSec = Math.floor((bootMs - 120_000) / 1000);
+    const postBootSec = Math.floor((bootMs + 120_000) / 1000);
+
+    const before = new Jobs({ store, data: dir, notify: () => {}, link: () => null, fence: async () => null });
+    all.push(before);
+
+    const stale143 = await before.start("s1", "stale-watch", FOREVER, work, null, true);
+    const fresh143 = await before.start("s1", "fresh-watch", FOREVER, work, null, true);
+    const stale137 = await before.start("s1", "oom-job", FOREVER, work, null, false);
+    const staleRemote = await before.startId("remote:ws:peer:s", "rem", FOREVER, work, null, false, "remote_preboot_143");
+    await before.shutdown();
+
+    for (const j of [stale143, fresh143, stale137, staleRemote]) {
+      await Effect.runPromise(endGroup(j.pgid!, 50));
+    }
+
+    writeFileSync(before.exitFile(stale143.id), "143");
+    utimesSync(before.exitFile(stale143.id), preBootSec, preBootSec);
+
+    writeFileSync(before.exitFile(fresh143.id), "143");
+    utimesSync(before.exitFile(fresh143.id), postBootSec, postBootSec);
+
+    writeFileSync(before.exitFile(stale137.id), "137");
+    utimesSync(before.exitFile(stale137.id), preBootSec, preBootSec);
+
+    writeFileSync(before.exitFile(staleRemote.id), "143");
+    utimesSync(before.exitFile(staleRemote.id), preBootSec, preBootSec);
+
+    const threeNotices = Promise.withResolvers<void>();
+    const remoteSettled = Promise.withResolvers<void>();
+    const origJobEnded = store.jobEnded.bind(store);
+    store.jobEnded = ((...args: Parameters<Store["jobEnded"]>) => {
+      const res = origJobEnded(...args);
+      if (args[0] === staleRemote.id) remoteSettled.resolve();
+      return res;
+    }) as Store["jobEnded"];
+    const after = new Jobs({
+      store, data: dir,
+      notify: (s, t) => {
+        told.push([s, t]);
+        if (told.length >= 3) threeNotices.resolve();
+      },
+      link: () => null,
+      fence: async () => null,
+      bootTimeMs: async () => bootMs,
+    });
+    all.push(after);
+    await after.relaunch();
+    await Promise.all([threeNotices.promise, remoteSettled.promise]);
+
+    assert.equal(store.getJob(stale143.id)!.state, "running");
+    assert.equal(store.getJob(stale143.id)!.restarts, 1);
+    assert.equal(store.getJob(fresh143.id)!.state, "exited");
+    assert.equal(store.getJob(fresh143.id)!.exitCode, 143);
+    assert.equal(store.getJob(fresh143.id)!.restarts, 0);
+    assert.equal(store.getJob(stale137.id)!.state, "exited");
+    assert.equal(store.getJob(stale137.id)!.exitCode, 137);
+    assert.equal(store.getJob(stale137.id)!.restarts, 0);
+    assert.equal(store.getJob(staleRemote.id)!.state, "exited");
+    assert.equal(store.getJob(staleRemote.id)!.exitCode, 143);
+    assert.equal(store.getJob(staleRemote.id)!.restarts, 0);
+    await after.stop(stale143.id);
   });
 });

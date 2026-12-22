@@ -1,13 +1,13 @@
 #!/bin/sh
 # still.fail's beta Mac app and, with MONOID_CI=on, monoid's beside it (still.fail's unsigned bundle renamed:
-# pion/app/scripts/mac-app.sh MBUI_MAC_FROM), signed and notarized at once on one Mac: pipeline.yml's desktop, under
+# pion/app/scripts/mac-app.sh STILLFAIL_MAC_FROM), signed and notarized at once on one Mac: pipeline.yml's desktop, under
 # `.github/mac_signing.py run --`, whose keychain is opened once and stays open until both are done (release-desktop.sh
 # signs in it, MAC_SIGN_IDENTITY set). Most of each is Apple's notary service answering, so one Mac does both in the
 # time of the longer.
 #   sh .github/release-desktop-both.sh STILLFAIL_OUT MONOID_OUT
 # still.fail's failing fails this. monoid's warns, its log printed and MONOID_OUT removed, never holding still.fail's
-# back (as desktop-win's). monoid's shares none of still.fail's files: its own MBUI_CACHE (beta.sh's logs) and
-# MBUI_MAC_OUT (mac-app.sh's bundle, entitlements, DMG background), never still.fail's PostHog key.
+# back (as desktop-win's). Only the DMG background is shared. monoid has its own STILLFAIL_CACHE (beta.sh's logs) and
+# STILLFAIL_MAC_OUT (mac-app.sh's bundle and entitlements).
 # monoid's is waited for MONOID_BUDGET_S (210) from the start at most, and MONOID_GRACE_S (75) after still.fail's is
 # done: past that (Apple's notary slow for it) every process of it is stopped, so the job's 5 minutes still leave
 # still.fail's put and hand theirs. Its log (its notary submission's id among it, `notarytool: submitted <id>`) is in
@@ -21,12 +21,16 @@ log=$tmp/monoid-desktop.log
 ended=$tmp/monoid-desktop.status
 began=$(date +%s)
 rm -rf "$monoid_out" "$ended"
+export SF_MAC_DMG_BG_CACHE_DIR="${SF_MAC_DMG_BG_CACHE_DIR:-$tmp/dmg-bg-cache}"
+if [ -z "${STILLFAIL_SKIP_DMG:-}" ] && command -v swift >/dev/null 2>&1 && command -v tiffutil >/dev/null 2>&1; then
+  bash pion/app/scripts/mac-dmg.sh --render-bg "$SF_MAC_DMG_BG_CACHE_DIR" || exit $?
+fi
 monoid=
 if [ "${MONOID_CI:-}" = on ]; then
   (
     (
-      unset POSTHOG_JSON STILLFAIL_POSTHOG MBUI_MAC_CACHE
-      export MBUI_CACHE="$tmp/mbui-cache-monoid" MBUI_MAC_OUT="$tmp/mac-monoid"
+      unset STILLFAIL_MAC_CACHE
+      export STILLFAIL_CACHE="$tmp/app-cache-monoid" STILLFAIL_MAC_OUT="$tmp/mac-monoid"
       exec sh .github/release-desktop.sh --product monoid --out "$monoid_out"
     ) > "$log" 2>&1
     echo "$?" > "$ended"

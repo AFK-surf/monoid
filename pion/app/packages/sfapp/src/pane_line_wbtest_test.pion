@@ -2,8 +2,8 @@ import "dmath"
 import "sf"
 
 // 中屏's page panel's line takes no room: what it holds is laid out to its edge, under its line, and cut at its edge
-// (mbui's push_box_clip), not at the line's inside. Cut there, a chat's rows across the panel were cut a point at each
-// side, none ever wholly inside the clip it is painted in (so none kept as drawn: mbui's Ctx::paint_list_row).
+// (Invar's push_box_clip), not at the line's inside. Cut there, a chat's rows across the panel were cut a point at each
+// side, none ever wholly inside the clip it is painted in (so none kept as drawn: Invar's Ctx::paint_list_row).
 
 ///|
 test "中屏: a chat's rows across the page panel lie inside what it cuts them to, left and right" {

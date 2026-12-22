@@ -53,6 +53,9 @@ pub struct Roster {
   newest : Option[String]
   settings : Option[form::Json]
   off_statement : Option[(String, String)]
+  /// `(from, successor)` of each `succeed` committed (its `prev` a whole statement, never another succession) whose signer's log is that of an owner now (its person's
+  /// effective admit, not retired): sorted, each once.
+  successors : Array[(String, String)]
 }
 
 pub let root_admit : String = "~root"
@@ -454,13 +457,16 @@ fn roster_of(
   }
   sort_by(refused, form::mbt_pair_cmp)
   let kept : Map[String, form::Json] = Map::new()
+  // A succession is a leaf beside the statements: kept apart, never in force or any statement's `prev`, so what a
+  // reader that knows no `succeed` makes of the rest is the same (its own `prev` names the statement before it).
+  let succeed_kept : Map[String, form::Json] = Map::new()
   let mut bi = 0
   while bi < bodies.length() {
     let b = bodies[bi]
     match body_why(b) {
       None => {
         match body_hash(b, c) {
-          Ok(h) => kept.set(h, b)
+          Ok(h) => if opt_str_eq(text_of(field(Some(b), "kind")), "succeed") { succeed_kept.set(h, b) } else { kept.set(h, b) }
           Err(_) => ()
         }
       }
@@ -490,6 +496,7 @@ fn roster_of(
   let gs = logs.keys()
   form::sort_strings_mbt(gs)
   let in_force_all : Array[(String, String, form::Json, String)] = []
+  let succeeds : Array[(String, String, form::Json, String)] = []
   let lacking : Array[String] = []
   let mut gi = 0
   while gi < gs.length() {
@@ -533,7 +540,18 @@ fn roster_of(
                 lacking.push(x)
               }
             }
-            None => lacking.push(x)
+            None => match succeed_kept.get(hb) {
+              Some(b) => {
+                if opt_str_eq(text_of(field(Some(b), "ws")), ws) {
+                  if whole(b) {
+                    succeeds.push((x, hb, b, g))
+                  }
+                } else {
+                  lacking.push(x)
+                }
+              }
+              None => lacking.push(x)
+            }
           }
         }
       }
@@ -608,6 +626,7 @@ fn roster_of(
         newest: newest0,
         settings: settings0,
         off_statement: off0,
+        successors: [],
       }
       return (empty, logs, offs, kept)
     }
@@ -1177,6 +1196,59 @@ fn roster_of(
     }
     said.push(Said::{ hash: s.hash, kind: s.kind, log: s.log, by: s.by, label: l, why: why, decided: decided })
   }
+  // A succession counts only from an owner as the list stands now: the effective admit of its signer's person names
+  // that very log (so a removed or lowered owner, the root's log once it is out, an undecided pair or another log of
+  // the same person says nothing), and that log is not retired.
+  let succeed_why = fn(g : String) -> Option[String] {
+    match logs.get(g) {
+      Some((p, _)) => {
+        if p.retired {
+          Some("its signer's log is retired")
+        } else {
+          match best.get(p.sub) {
+            Some((r, lock, _)) => if r == "owner" && lock == g { None } else { Some("its signer is not an owner") }
+            None => Some(if undecided.contains(p.sub + "|" + g) { "its signer is undecided (a circle of removals)" } else { "its signer is not in the list" })
+          }
+        }
+      }
+      None => Some("its signer is not in the list")
+    }
+  }
+  let succ_all : Array[(String, String)] = []
+  let mut sci = 0
+  while sci < succeeds.length() {
+    let (x, _, b, g) = succeeds[sci]
+    sci = sci + 1
+    let by_sub = match logs.get(g) {
+      Some((pr, _)) => pr.sub
+      None => ""
+    }
+    let why = succeed_why(g)
+    if why.is_none() {
+      match (text_of(field(Some(b), "from")), text_of(field(Some(b), "successor"))) {
+        (Some(f), Some(n)) => succ_all.push((f, n))
+        _ => ()
+      }
+    }
+    let l = if why.is_none() { "in" } else { "out" }
+    said.push(Said::{ hash: x, kind: "ws.succeed", log: g, by: by_sub, label: l, why: why, decided: None })
+  }
+  sort_by(succ_all, form::mbt_pair_cmp)
+  let successors : Array[(String, String)] = []
+  let mut sui = 0
+  while sui < succ_all.length() {
+    let (f, n) = succ_all[sui]
+    let dup = if successors.length() > 0 {
+      let (pf, pn) = successors[successors.length() - 1]
+      pf == f && pn == n
+    } else {
+      false
+    }
+    if !dup {
+      successors.push((f, n))
+    }
+    sui = sui + 1
+  }
   sort_by(said, fn(a : Said, b : Said) -> Int { form::mbt_str_cmp(a.hash, b.hash) })
   let members : Array[Bound] = []
   let subs = best.keys()
@@ -1265,6 +1337,7 @@ fn roster_of(
     newest: newest,
     settings: settings,
     off_statement: off_statement,
+    successors: successors,
   }
   (res, logs, offs, kept)
 }

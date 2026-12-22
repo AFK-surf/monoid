@@ -1,3 +1,4 @@
+import "station_sys"
 // Parity tests for `station/test/runtime-compat.test.ts` against production `runtime_compat.pion`
 // (`runtime_compatible_reply`, `project_sse_piece`, `sse_frame_once`, `compute_overview_patch`,
 // `identities_view`, `runtime_compat_from_headers`).
@@ -16,7 +17,7 @@ fn rc_json(s : String) -> base_codec::Json {
 }
 
 fn rc_modern_headers() -> String {
-  "{\"stillfail-runtimes\":\"" + KNOWN_RUNTIME_KINDS.join(",") + "\",\"stillfail-profile-services\":\"1\"}"
+  "{\"stillfail-runtimes\":\"" + KNOWN_RUNTIME_KINDS.to_array().join(",") + "\",\"stillfail-profile-services\":\"1\"}"
 }
 
 fn rc_sample_overview() -> String {
@@ -65,7 +66,7 @@ test "parity(runtime-compat): legacy view projects overview and account routes w
   debug_assert(modern_ov.body == raw, "modern reader gets original answer")
   // Real PendingOverviews::answer_or_park / drain path (`answer_overview_compat`) projects Direct & WithField overviews.
   let ov_inbox = host_mesh::PlaneInbox::new()
-  let ov_viewer = host_mesh::Viewer::{ sub: "u", email: "u@example.com", name: "", role: "owner", workspace: "w", device: "d", home: true, lock_base: None, lock_proof: None }
+  let ov_viewer = host_mesh::Viewer::{ managed_by_org: false, org_mode: "", sub: "u", email: "u@example.com", name: "", role: "owner", workspace: "w", device: "d", home: true, lock_base: None, lock_proof: None }
   answer_overview_compat(host_mesh::MemberAsk::new(ov_viewer, "GET", "/overview", "{}", "", 10L, ov_inbox), Direct, rc_json(raw))
   let (_, _, ov_direct_legacy) = rc_take_told(ov_inbox)
   debug_assert(!ov_direct_legacy.contains("\"hermes\""), "answer_overview_compat Direct filters hermes for legacy client")
@@ -195,7 +196,7 @@ fn rc_take_told(inbox : host_mesh::PlaneInbox) -> (Int64, Int, String) {
 test "parity(runtime-compat): OnceBook caches canonical response and projects per caller vocabulary (legacy-first, modern-first, and concurrent waiter)" {
   let book = host_mesh::OnceBook::new()
   let inbox = host_mesh::PlaneInbox::new()
-  let viewer = host_mesh::Viewer::{
+  let viewer = host_mesh::Viewer::{ managed_by_org: false, org_mode: "",
     sub: "u1",
     email: "lin@example.com",
     name: "Lin",
@@ -209,7 +210,7 @@ test "parity(runtime-compat): OnceBook caches canonical response and projects pe
   let mut writes = 0
   let ov_json = rc_json(rc_sample_overview())
   let modern_hdr_with_key = fn(key : String) -> String {
-    "{\"idempotency-key\":\"" + key + "\",\"stillfail-runtimes\":\"" + KNOWN_RUNTIME_KINDS.join(",") + "\",\"stillfail-profile-services\":\"1\"}"
+    "{\"idempotency-key\":\"" + key + "\",\"stillfail-runtimes\":\"" + KNOWN_RUNTIME_KINDS.to_array().join(",") + "\",\"stillfail-profile-services\":\"1\"}"
   }
   let legacy_hdr_with_key = fn(key : String) -> String {
     "{\"idempotency-key\":\"" + key + "\"}"
@@ -271,9 +272,10 @@ test "parity(runtime-compat): OnceBook caches canonical response and projects pe
   debug_assert(t6 == 6L && b6.contains("\"hermes\""), "modern concurrent waiter gets full view")
 }
 
-test "parity(runtime-compat): MemberEvents::tell preserves MoreMany multicast for legacy clients when event is unchanged" {
+test "parity(runtime-compat): MemberEvents::tell preserves MoreMany multicast for legacy clients when event is unchanged" (w : World) {
+  station_sys::set_world(w)
   let inbox = host_mesh::PlaneInbox::new()
-  let viewer = host_mesh::Viewer::{
+  let viewer = host_mesh::Viewer::{ managed_by_org: false, org_mode: "",
     sub: "u1",
     email: "lin@example.com",
     name: "Lin",
@@ -316,7 +318,7 @@ test "parity(runtime-compat): POST /changed/sessions digest refresh filters orde
     db.exec("INSERT INTO sessions(key, connect, scope, runtime, profile, workspace, token, created_at, last_active_at, ws) VALUES ('cc', 'ember', 'cc', 'claude', 'p1', '/w/cc', 't1', 100, 200, 'w1'), ('hm', 'ember', 'hm', 'hermes', 'p2', '/w/hm', 't2', 100, 150, 'w1')").is_ok(),
     "insert claude + hermes sessions",
   )
-  let viewer = host_mesh::Viewer::{
+  let viewer = host_mesh::Viewer::{ managed_by_org: false, org_mode: "",
     sub: "u1",
     email: "lin@example.com",
     name: "Lin",
@@ -327,7 +329,7 @@ test "parity(runtime-compat): POST /changed/sessions digest refresh filters orde
     lock_base: None,
     lock_proof: None,
   }
-  let modern_hdr = "{\"stillfail-runtimes\":\"" + KNOWN_RUNTIME_KINDS.join(",") + "\",\"stillfail-profile-services\":\"1\"}"
+  let modern_hdr = "{\"stillfail-runtimes\":\"" + KNOWN_RUNTIME_KINDS.to_array().join(",") + "\",\"stillfail-profile-services\":\"1\"}"
   let legacy_hdr = "{}"
 
   // First fetch with modern headers and empty held to get exact canonical session rows & compute digests.
@@ -406,9 +408,10 @@ test "parity(runtime-compat): POST /changed/sessions digest refresh filters orde
   db.close()
 }
 
-test "parity(runtime-compat): real /events?overviewPatch=1 subscription sends filtered baseline overview then filtered overview-patch" {
+test "parity(runtime-compat): real /events?overviewPatch=1 subscription sends filtered baseline overview then filtered overview-patch" (w : World) {
+  station_sys::set_world(w)
   let inbox = host_mesh::PlaneInbox::new()
-  let viewer = host_mesh::Viewer::{
+  let viewer = host_mesh::Viewer::{ managed_by_org: false, org_mode: "",
     sub: "u1",
     email: "lin@example.com",
     name: "Lin",
@@ -462,7 +465,8 @@ test "parity(runtime-compat): real /events?overviewPatch=1 subscription sends fi
   db.close()
 }
 
-test "parity(profilePatch): checkedAt-only changes suppressed, profilePatch=1 sends profilesPatch.set, legacy sends set.profiles, compat projects profilesPatch" {
+test "parity(profilePatch): checkedAt-only changes suppressed, profilePatch=1 sends profilesPatch.set, legacy sends set.profiles, compat projects profilesPatch" (w : World) {
+  station_sys::set_world(w)
   let base_ov = "{\"counts\":{\"sessions\":1},\"profiles\":[{\"id\":\"p1\",\"runtime\":\"claude\",\"check\":{\"state\":\"ok\",\"checkedAt\":1000},\"quota\":{\"state\":\"ok\",\"checkedAt\":1000,\"windows\":[{\"usedPercent\":10}]}},{\"id\":\"p2\",\"runtime\":\"claude\",\"check\":{\"state\":\"ok\",\"checkedAt\":1000},\"quota\":{\"state\":\"ok\",\"checkedAt\":1000,\"windows\":[{\"usedPercent\":20}]}},{\"id\":\"p3\",\"runtime\":\"hermes\",\"check\":{\"state\":\"ok\",\"checkedAt\":1000},\"quota\":{\"state\":\"ok\",\"checkedAt\":1000,\"windows\":[{\"usedPercent\":30}]}}]}"
   let checked_at_only = base_ov.replace("\"checkedAt\":1000", "\"checkedAt\":2000")
   debug_assert(compute_overview_patch(base_ov, checked_at_only, profile_patch=true).is_none(), "checkedAt-only change must return None (profilePatch=true)")
@@ -502,7 +506,7 @@ test "parity(profilePatch): checkedAt-only changes suppressed, profilePatch=1 se
 
   // Real /events?noping=1&overviewPatch=1&profilePatch=1 stream delivers profilesPatch and suppresses checkedAt-only.
   let inbox = host_mesh::PlaneInbox::new()
-  let viewer = host_mesh::Viewer::{
+  let viewer = host_mesh::Viewer::{ managed_by_org: false, org_mode: "",
     sub: "u1",
     email: "lin@example.com",
     name: "Lin",
@@ -572,7 +576,7 @@ test "parity(profilePatch): checkedAt-only changes suppressed, profilePatch=1 se
   debug_assert(hour_patch.contains("\"profilesPatch\"") && hour_patch.contains("3600400"), "hour crossing emits profilesPatch.set")
   debug_assert(compute_overview_patch(prec_hour, prec_hour_next, profile_patch=true).is_none(), "subsequent tick in new hour returns None")
 
-  // 3) Legacy non-overviewPatch stream suppresses checkedAt-only changes too.
+  // 3) A stream saying no `overviewPatch=1` (patched all the same) suppresses checkedAt-only changes too.
   let legacy_inbox = host_mesh::PlaneInbox::new()
   let legacy_events = open_member_events("", db, None)
   legacy_events.shared.told = Some(Map::new())
@@ -743,9 +747,9 @@ test "parity(profilePatch): checkedAt-only changes suppressed, profilePatch=1 se
     }
   }
 
-  // 8) Mixed full-overview (!overviewPatch) and overviewPatch=1 streams on the SAME viewer/device key:
-  //    at t-2m when p1 jitters to t+504 and only modelMakers changes, full stream gets `overview` and patch stream gets
-  //    `overview-patch` syncing `profiles` with 1800000600504 so both match server at t.
+  // 8) A table stream (no `overviewPatch=1` nor `profilePatch=1` said) and a row stream on the SAME viewer/device key:
+  //    at t-2m when p1 jitters to t+504 and only modelMakers changes, both get `overview-patch` syncing `profiles`
+  //    with 1800000600504 so both match server at t.
   let inbox_fp = host_mesh::PlaneInbox::new()
   let ev_fp = open_member_events("", db, None)
   ev_fp.shared.told = Some(Map::new())
@@ -766,18 +770,18 @@ test "parity(profilePatch): checkedAt-only changes suppressed, profilePatch=1 se
   for _ in 0..<2 {
     match inbox_fp.input.try_recv() {
       Ok(Some(More(tok, text, _))) => {
-        debug_assert(text.contains("1800000600504"), "mixed full+patch frame carries 1800000600504: " + text)
+        debug_assert(text.contains("1800000600504"), "mixed table+rows frame carries 1800000600504: " + text)
         if tok == 41L {
-          debug_assert(text.contains("event: overview\n"), "legacy stream stays event: overview")
+          debug_assert(text.contains("event: overview-patch\n"), "a stream saying no overviewPatch=1 is patched too")
           saw_full = true
         } else if tok == 42L {
           debug_assert(text.contains("event: overview-patch\n"), "patch stream stays event: overview-patch")
           saw_patch = true
         }
       }
-      _ => panic("expected frames for both mixed full and patch streams")
+      _ => panic("expected frames for both mixed table and row streams")
     }
   }
-  debug_assert(saw_full && saw_patch, "both full and patch streams delivered")
+  debug_assert(saw_full && saw_patch, "both table and row streams delivered")
   db.close()
 }

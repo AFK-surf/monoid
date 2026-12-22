@@ -1,0 +1,135 @@
+// Owned by the slot set, including across a promotion. Only the upkeep position and the work it found
+// survive a host wake. No suspended closure or account is kept while the app's messages run.
+struct DeviceWake {
+  mut started : Int64
+  mut draining : Bool
+  mut pending : Bool
+  mut opened : Bool
+  mut upkeep : Int
+  mut upkeep_slots : Int
+  mut slot_md_more : Bool
+  mut more : Bool
+  mut due : Option[Int64]
+}
+
+fn DeviceWake::new() -> DeviceWake {
+  DeviceWake::{ started: -1L, draining: false, pending: false, opened: false, upkeep: 0, upkeep_slots: 0, slot_md_more: false, more: false, due: None }
+}
+
+// Only a time slice can suspend a pass. A message can cancel a walk or replace the slots
+// whose work we already visited, so the next pass has to see the new requests from the start.
+fn DeviceWake::reset_upkeep(self : DeviceWake) -> Unit {
+  self.upkeep = 0
+  self.upkeep_slots = 0
+  self.slot_md_more = false
+  self.more = false
+  self.due = None
+}
+
+fn DeviceWake::expired(self : DeviceWake) -> Bool {
+  pion_core_mono_us() - self.started >= WAKE_SLICE_US
+}
+
+fn DeviceWake::spent(self : DeviceWake) -> Bool {
+  app_waits() || self.expired()
+}
+
+fn DeviceWake::note_delay(self : DeviceWake, now : Int64, delay : Option[Int64]) -> Unit {
+  match delay {
+    Some(d) if d == 0L => self.more = true
+    Some(d) => self.due = earlier_due(self.due, Some(now + d))
+    None => ()
+  }
+}
+
+// A pass starts with receipts, visits each slot, then the device's register, WAL and former history.
+// Advance even after an expensive step. Otherwise the same first slot can starve all the others.
+// Indices only order work: every visit reads the current slot, never one captured before a switch.
+let SLOT_UPKEEP_STEPS : Int = 5
+
+fn wake_upkeep(sess : RuntimeSession, next_due : Option[Int64]) -> Int64 {
+  let wake = sess.slots.wake
+  let steps = sess.telemetry.steps
+  let slots = all_slots(sess)
+  let tail = 1 + slots.length() * SLOT_UPKEEP_STEPS
+  if wake.upkeep > 0 && wake.upkeep_slots != slots.length() { wake.reset_upkeep() }
+  wake.upkeep_slots = slots.length()
+  let yield_now = fn() -> Bool { wake.spent() }
+  while wake.upkeep < tail + 3 {
+    if app_waits() {
+      wake.reset_upkeep()
+      return 0L
+    }
+    if wake.expired() { return 0L }
+    let at = wake.upkeep
+    wake.upkeep += 1
+    let from = pion_core_mono_us()
+    if at == 0 {
+      flush_credential_receipts(sess)
+      steps.note("maintenance", "credential_receipts", from)
+    } else if at < tail {
+      let s = slots[(at - 1) / SLOT_UPKEEP_STEPS]
+      if s.stopped { continue }
+      match (at - 1) % SLOT_UPKEEP_STEPS {
+        0 => {
+          let (md_more, flush_more) = flush_session_md_stores(s, yield_now=yield_now)
+          s.core.folders_sync_soon_losses()
+          wake.slot_md_more = md_more
+          if md_more || flush_more { wake.more = true }
+          steps.note("flush", "", from)
+        }
+        1 => {
+          if s.core.cache_usage_turn() { wake.more = true }
+          steps.note("maintenance", "cache_usage", from)
+        }
+        2 => {
+          if s.core.chat_find_walk_turn() { wake.more = true }
+          steps.note("search", "chat_find_walk", from)
+        }
+        3 => {
+          if s.core.search_said_turn(yield_now=yield_now) { wake.more = true }
+          steps.note("search", "said_walk", from)
+        }
+        _ => if s.core.md_ahead_has_work() {
+          let more = s.core.md_ahead_step(yield_now=yield_now, allow_evict=!wake.slot_md_more)
+          steps.note("md_ahead", "", from)
+          if s.core.md_evicting() { wake.more = true }
+          if more || (s.live_sync_enabled && s.core.outbox.waiting() > 0) {
+            // Keep the next batch behind its frame. When the slice ran out, resume
+            // at the next slot instead of making the first account monopolize upkeep.
+            if !app_waits() && wake.expired() {
+              wake.more = true
+            } else {
+              wake.reset_upkeep()
+            }
+            return 0L
+          }
+        }
+      }
+    } else if at == tail {
+      let (delay, name) = maint_wake(sess)
+      steps.note("maintenance", name, from)
+      wake.note_delay(sess.sh.rt.now(), delay)
+    } else if at == tail + 1 {
+      if !wake.more {
+        let (delay, ran) = wal_checkpoint_wake(sess)
+        if ran { steps.note("maintenance", "wal.checkpoint", from) }
+        wake.note_delay(sess.sh.rt.now(), delay)
+      }
+    } else if !sess.stopped {
+      if runtime_former_history_turn(sess) { wake.more = true }
+      steps.note("maintenance", "former_history", from)
+    }
+  }
+  let more = wake.more
+  let due = earlier_due(next_due, wake.due)
+  wake.reset_upkeep()
+  if more || wake.pending || yield_now() { return 0L }
+  match due {
+    None => -1L
+    Some(t) => {
+      let rem = t - sess.sh.rt.now()
+      if rem <= 0L { 0L } else { rem }
+    }
+  }
+}

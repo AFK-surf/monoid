@@ -1,0 +1,247 @@
+import "base_codec"
+import "station_sys"
+
+// Each local account's own Chrome (chrome_account.pion): its screens named apart from another's, its profile its
+// home's own directory, what it keeps read and moved in once, and its end a latch every waiter reads.
+
+fn account_test_dir(name : String) -> String {
+  let dir = station_sys::tmpdir() + "/stillfail-acct-" + name + "-" + station_sys::random_hex(4).unwrap_or("x")
+  let _ = station_sys::mkdir_p(dir)
+  dir
+}
+
+test "account screens: acct-<n>-<target> names one account's Chrome's tab; any other shape is none" {
+  let target = "0123456789abcdef0123456789ABCDEF"
+  debug_assert(account_screen_parts("acct-3-" + target) == Some((3, target)), "seq and target")
+  debug_assert(account_screen_parts("acct-12-" + target) == Some((12, target)), "two digits")
+  debug_assert(account_screen_parts(target).is_none(), "a station Chrome target is not an account's")
+  debug_assert(account_screen_parts("acct--" + target).is_none(), "no seq")
+  debug_assert(account_screen_parts("acct-3" + target).is_none(), "no dash")
+  debug_assert(account_screen_parts("acct-3-u_deadbeef").is_none(), "not a Chrome target")
+  debug_assert(account_screen_parts("acct-1-" + target + "x").is_none(), "longer than a target")
+  // Two accounts' Chromes naming a target alike are two screens.
+  debug_assert(account_screen_prefix(1) + target != account_screen_prefix(2) + target, "prefixed apart")
+  debug_assert(agent_browser_screen_id("browser:acct-1-" + target) == Some("browser:acct-1-" + target), "members name it")
+  debug_assert(!valid_browser_agent_screen_id("browser:acct-1-" + target), "agents never drive an account's sign-in")
+}
+
+test "account profile: made 0700 in the home, never through a link to another account's" (w : World) {
+  station_sys::set_world(w)
+  let dir = account_test_dir("profile")
+  let alice = dir + "/homes/alice"
+  let carol = dir + "/homes/carol"
+  let _ = station_sys::mkdir_p(alice)
+  let _ = station_sys::mkdir_p(carol)
+  match account_profile(alice) {
+    Ok((home, profile)) => {
+      debug_assert(profile == home + "/" + ACCOUNT_PROFILE_DIR, "in the home")
+      debug_assert(station_sys::realpath(profile) == Some(profile), "a directory of its own")
+    }
+    Err(e) => debug_assert(false, "alice's profile: " + e)
+  }
+  // The same account named another way: the same profile.
+  let _ = station_sys::symlink(alice, dir + "/homes/alias")
+  match (account_profile(dir + "/homes/alias"), account_profile(alice)) {
+    (Ok((_, a)), Ok((_, b))) => debug_assert(a == b, "one home, one profile")
+    _ => debug_assert(false, "alias resolves")
+  }
+  // A profile that is a link to another account's is refused.
+  let _ = station_sys::symlink(alice + "/" + ACCOUNT_PROFILE_DIR, carol + "/" + ACCOUNT_PROFILE_DIR)
+  debug_assert(account_profile(carol).is_err(), "a linked profile is refused")
+}
+
+test "account passkeys: none kept is none; an unreadable file is never taken for none; the move is marked by version" (w : World) {
+  station_sys::set_world(w)
+  let dir = account_test_dir("keys")
+  let home = dir + "/home"
+  let _ = station_sys::mkdir_p(home + "/" + ACCOUNT_PROFILE_DIR)
+  debug_assert(account_passkeys(home) is Some(none) && none.length() == 0, "none kept")
+  let held : Mutex[Map[String, String]] = Mutex::new(Map::new())
+  let key = base_codec::json_obj([("credentialId", base_codec::json_str("Y3JlZA")), ("rpId", base_codec::json_str("example.com")), ("privateKey", base_codec::json_str("a2V5")), ("signCount", base_codec::json_int(3))])
+  held.with_lock(fn(items) { items.set("Y3JlZA", base_codec::json_stringify(key)) })
+  debug_assert(account_keep_passkeys(home, held) is Ok(_), "written")
+  match account_passkeys(home) {
+    Some(read) => debug_assert(read.length() == 1 && read.contains("Y3JlZA"), "kept and read again")
+    None => debug_assert(false, "readable")
+  }
+  let _ = station_sys::write_atomic_under_nofollow(home, ACCOUNT_PROFILE_DIR + "/" + ACCOUNT_PASSKEYS_FILE, "{not json".to_bytes())
+  debug_assert(account_passkeys(home).is_none(), "unreadable is not none")
+  debug_assert(!account_migrated(home), "not moved yet")
+  let _ = station_sys::write_atomic_under_nofollow(home, ACCOUNT_PROFILE_DIR + "/" + ACCOUNT_MIGRATED_FILE, "{\"version\":0}\n".to_bytes())
+  debug_assert(!account_migrated(home), "an older version is not this move")
+  let _ = station_sys::write_atomic_under_nofollow(home, ACCOUNT_PROFILE_DIR + "/" + ACCOUNT_MIGRATED_FILE, "{\"version\":1}\n".to_bytes())
+  debug_assert(account_migrated(home), "moved")
+}
+
+test "account end: none started is nothing to wait for; one started is waited for, read by every waiter, refused when not confirmed" {
+  let station = LoginPageLife::new()
+  debug_assert(station.browser_gone_now() == Some(Ok(())), "the station's browser: nothing to wait for")
+  debug_assert(station.wait_browser_gone(0L) is Ok(_), "waits for nothing")
+  let life = LoginPageLife::new()
+  debug_assert(life.claim_own(), "claimed")
+  let _ = life.next_epoch()
+  life.settle_open()
+  debug_assert(life.browser_gone_now().is_none(), "still ending")
+  debug_assert(life.wait_browser_gone(10L) is Err(_), "not ended within its time")
+  life.wait_then(1, 0)
+  debug_assert(life.waiting() == 1, "a profile waits on it")
+  life.settle_gone(Ok(()))
+  debug_assert(life.browser_gone_now() == Some(Ok(())), "ended")
+  debug_assert(life.wait_browser_gone(10L) is Ok(_), "every waiter reads it")
+  debug_assert(life.wait_browser_gone(10L) is Ok(_), "again")
+  life.waited()
+  debug_assert(life.waiting() == 0, "taken")
+  let stuck = LoginPageLife::new()
+  debug_assert(stuck.claim_own(), "claimed")
+  let _ = stuck.next_epoch()
+  stuck.settle_open()
+  stuck.settle_gone(Err("the sign-in browser (pid 4242) did not end"))
+  debug_assert(stuck.wait_browser_gone(10L) is Err(_), "refused")
+  debug_assert(stuck.browser_gone_now() is Some(Err(_)), "kept refused")
+  // Ended again after a refused end: the refusal is not read meanwhile, the new end is.
+  stuck.unsettle_gone_of(1)
+  debug_assert(stuck.browser_gone_now().is_none(), "told anew")
+  stuck.settle_gone_of(1, Ok(()))
+  debug_assert(stuck.browser_gone_now() == Some(Ok(())), "its new end")
+}
+
+test "account screens: a login page's screen carries its account's prefix" {
+  let life = LoginPageLife::new()
+  let target = "0123456789abcdef0123456789abcdef"
+  life.shown.set(target)
+  debug_assert(life.screen() == Some("browser:" + target), "the station's browser")
+  life.prefix.set(account_screen_prefix(4))
+  debug_assert(life.screen() == Some("browser:acct-4-" + target), "an account's own")
+  debug_assert(life.visible("browser:acct-4-" + target) && !life.visible("browser:" + target), "only by its own name")
+}
+
+test "account end: a page is claimed before the browser is asked; while an ask is out nothing is read as ended, an earlier Chrome's end least of all" {
+  let closed = LoginPageLife::new()
+  closed.mark_closed("")
+  debug_assert(!closed.claim_own(), "a sign-in already let go of claims nothing")
+  debug_assert(closed.browser_gone_now() == Some(Ok(())), "and waits on nothing")
+  let life = LoginPageLife::new()
+  debug_assert(life.claim_own(), "claimed")
+  debug_assert(life.browser_gone_now().is_none(), "claimed: its ask is out")
+  life.settle_open()
+  debug_assert(life.browser_gone_now() == Some(Ok(())), "nothing started: nothing to wait for")
+  // A first ask that started nothing, then another of the same sign-in: its end is not the first's.
+  debug_assert(life.claim_own(), "asked again")
+  debug_assert(life.browser_gone_now().is_none(), "the second ask is out: nothing read as ended")
+  debug_assert(life.wait_browser_gone(10L) is Err(_), "nor waited through")
+  let first = life.next_epoch()
+  life.settle_open()
+  debug_assert(life.browser_gone_now().is_none(), "a Chrome started: its own end")
+  life.settle_gone_of(first, Ok(()))
+  debug_assert(life.browser_gone_now() == Some(Ok(())), "its end told")
+  // The same sign-in's page opened again (its tab closed by a person): the earlier Chrome's Ok is never this one's,
+  // before its port is there or after.
+  debug_assert(life.claim_own(), "opened again")
+  debug_assert(life.browser_gone_now().is_none(), "while it starts, the earlier end is not read")
+  debug_assert(life.wait_browser_gone(10L) is Err(_), "nor waited through")
+  let second = life.next_epoch()
+  debug_assert(life.browser_gone_now().is_none(), "its ask still out")
+  life.settle_open()
+  debug_assert(life.browser_gone_now().is_none(), "the earlier end is not this one's")
+  life.settle_gone_of(first, Ok(()))
+  debug_assert(life.wait_browser_gone(10L) is Err(_), "a stale end is dropped")
+  debug_assert(life.wait_gone_of(first, 10L) is Ok(_), "though read as its own Chrome's")
+  life.settle_gone_of(second, Ok(()))
+  debug_assert(life.wait_browser_gone(10L) is Ok(_), "this one's")
+  // Two asks out at once: one answered first does not settle the other's.
+  let two = LoginPageLife::new()
+  debug_assert(two.claim_own() && two.claim_own(), "two asks")
+  two.settle_open()
+  debug_assert(two.browser_gone_now().is_none(), "one still out")
+  two.settle_open()
+  debug_assert(two.browser_gone_now() == Some(Ok(())), "both answered, none started")
+  // Closed while an ask is out: no new claim, the one out still held.
+  let racing = LoginPageLife::new()
+  debug_assert(racing.claim_own(), "claimed")
+  racing.mark_closed("")
+  debug_assert(!racing.claim_own(), "none after its close")
+  debug_assert(racing.browser_gone_now().is_none(), "the one out is still held")
+  racing.settle_open()
+  debug_assert(racing.browser_gone_now() == Some(Ok(())), "settled")
+}
+
+test "account passkeys: never written where they were not read; refused where new ones were not kept or the pool's worker had not stopped" (w : World) {
+  station_sys::set_world(w)
+  let dir = account_test_dir("keepend")
+  let home = dir + "/home"
+  let _ = station_sys::mkdir_p(home + "/" + ACCOUNT_PROFILE_DIR)
+  let before = "{\"version\":1,\"passkeys\":[{\"credentialId\":\"T2xk\",\"rpId\":\"example.com\",\"privateKey\":\"a2V5\",\"signCount\":1}]}\n"
+  let _ = station_sys::write_atomic_under_nofollow(home, ACCOUNT_PROFILE_DIR + "/" + ACCOUNT_PASSKEYS_FILE, before.to_bytes())
+  let read = fn() -> String {
+    match station_sys::read_file_under_nofollow_capped(home, ACCOUNT_PROFILE_DIR + "/" + ACCOUNT_PASSKEYS_FILE, 65536L) { Ok(b) => b.to_string(); Err(_) => "" }
+  }
+  // A Chrome that failed before its passkeys were read: its empty map never written over the file.
+  let none : Mutex[Map[String, String]] = Mutex::new(Map::new())
+  debug_assert(account_keep_end(home, none, false, true) is Ok(_), "nothing to keep")
+  debug_assert(read() == before, "byte for byte as it was")
+  // Nothing read, nothing held, its pool's worker not stopped: refused (what it held may not be all), never written.
+  debug_assert(account_keep_end(home, none, false, false) is Err(_), "a worker not stopped is no keep")
+  debug_assert(read() == before, "still byte for byte as it was")
+  // One unread that holds new ones: not written, refused.
+  let some : Mutex[Map[String, String]] = Mutex::new(Map::new())
+  some.with_lock(fn(m) { m.set("TmV3", "{\"credentialId\":\"TmV3\",\"rpId\":\"example.com\",\"privateKey\":\"a2V5\",\"signCount\":0}") })
+  debug_assert(account_keep_end(home, some, false, true) is Err(_), "refused")
+  debug_assert(read() == before, "still as it was")
+  // A worker not stopped: what it held written, the end refused.
+  debug_assert(account_keep_end(home, some, true, false) is Err(_), "not told kept")
+  debug_assert(read().contains("TmV3"), "written all the same")
+  // A worker stopped and its passkeys kept: ok; a write that fails: refused.
+  debug_assert(account_keep_end(home, some, true, true) is Ok(_), "kept")
+  let bad = dir + "/bad"
+  let _ = station_sys::mkdir_p(bad)
+  let _ = station_sys::write_atomic_under_nofollow(bad, ACCOUNT_PROFILE_DIR, "x".to_bytes())
+  debug_assert(account_keep_end(bad, some, true, true) is Err(_), "a failed write is no keep")
+  // A file one row of which is not understood is unreadable (written over, that row would be lost).
+  let _ = station_sys::write_atomic_under_nofollow(home, ACCOUNT_PROFILE_DIR + "/" + ACCOUNT_PASSKEYS_FILE, "{\"passkeys\":[{\"credentialId\":\"T2xk\"}]}".to_bytes())
+  debug_assert(account_passkeys(home).is_none(), "unreadable")
+  // A worker's stop is a latch: a later end reads it too.
+  let done : Channel[Bool] = Channel::new(1)
+  let _ = done.send(true)
+  debug_assert(account_worker_stopped(Some(done), 10L), "stopped")
+  debug_assert(account_worker_stopped(Some(done), 10L), "read again")
+  debug_assert(!account_worker_stopped(Some(Channel::new(1)), 10L), "not stopped")
+}
+
+test "account migration: never marked nor the old state removed unless all of it was moved" (w : World) {
+  station_sys::set_world(w)
+  let dir = account_test_dir("migrate")
+  // A state kept before that does not parse: kept for a later try, nothing marked.
+  let bad = dir + "/bad"
+  let _ = station_sys::mkdir_p(bad + "/" + ACCOUNT_PROFILE_DIR)
+  let _ = station_sys::write_atomic_under_nofollow(bad, LOGIN_BROWSER_STATE, "{\"cookies\":[".to_bytes())
+  let keys : Mutex[Map[String, String]] = Mutex::new(Map::new())
+  debug_assert(account_migrate(fn(_c : Array[base_codec::Json]) -> Result[Unit, String] { Ok(()) }, bad, keys, false) is Err(_), "refused")
+  debug_assert(!account_migrated(bad) && station_sys::lstat_raw(bad + "/" + LOGIN_BROWSER_STATE).is_some(), "kept, unmarked")
+  // One that parses but is not wholly understood (a list where an object's field was, a passkey or cookie missing what
+  // it needs, neither list nor object): kept, unmarked, never read as less of itself.
+  for wrong in ["{\"cookies\":{}}", "{\"cookies\":[],\"passkeys\":[{\"credentialId\":\"Y3JlZA\"}]}", "[{\"name\":\"a\"}]", "\"x\"", "{\"cookies\":[],\"passkeys\":3}"] {
+    let _ = station_sys::write_atomic_under_nofollow(bad, LOGIN_BROWSER_STATE, wrong.to_bytes())
+    debug_assert(account_migrate(fn(_c : Array[base_codec::Json]) -> Result[Unit, String] { Ok(()) }, bad, keys, false) is Err(_), "refused: " + wrong)
+    debug_assert(!account_migrated(bad) && station_sys::lstat_raw(bad + "/" + LOGIN_BROWSER_STATE).is_some(), "kept, unmarked: " + wrong)
+  }
+  // Its passkeys where the account's own cannot be read: kept for a later try.
+  let unread = dir + "/unread"
+  let _ = station_sys::mkdir_p(unread + "/" + ACCOUNT_PROFILE_DIR)
+  let legacy = "{\"cookies\":[],\"passkeys\":[{\"credentialId\":\"Y3JlZA\",\"rpId\":\"example.com\",\"privateKey\":\"a2V5\",\"signCount\":3}]}"
+  let _ = station_sys::write_atomic_under_nofollow(unread, LOGIN_BROWSER_STATE, legacy.to_bytes())
+  debug_assert(account_migrate(fn(_c : Array[base_codec::Json]) -> Result[Unit, String] { Ok(()) }, unread, keys, true) is Err(_), "refused")
+  debug_assert(!account_migrated(unread) && station_sys::lstat_raw(unread + "/" + LOGIN_BROWSER_STATE).is_some(), "kept, unmarked")
+  // Its passkeys not written (no profile to write them in): kept for a later try.
+  let unwritten = dir + "/unwritten"
+  let _ = station_sys::mkdir_p(unwritten)
+  // (its profile a file, not a directory: nothing can be written in it)
+  let _ = station_sys::write_atomic_under_nofollow(unwritten, ACCOUNT_PROFILE_DIR, "x".to_bytes())
+  let _ = station_sys::write_atomic_under_nofollow(unwritten, LOGIN_BROWSER_STATE, legacy.to_bytes())
+  debug_assert(account_migrate(fn(_c : Array[base_codec::Json]) -> Result[Unit, String] { Ok(()) }, unwritten, keys, false) is Err(_), "refused")
+  debug_assert(station_sys::lstat_raw(unwritten + "/" + LOGIN_BROWSER_STATE).is_some(), "kept")
+  // All of it moved: marked, the old one removed.
+  let _ = station_sys::unlink(unwritten + "/" + ACCOUNT_PROFILE_DIR)
+  let _ = station_sys::mkdir_p(unwritten + "/" + ACCOUNT_PROFILE_DIR)
+  debug_assert(account_migrate(fn(_c : Array[base_codec::Json]) -> Result[Unit, String] { Ok(()) }, unwritten, keys, false) is Ok(_), "moved")
+  debug_assert(account_migrated(unwritten) && station_sys::lstat_raw(unwritten + "/" + LOGIN_BROWSER_STATE).is_none(), "marked, removed")
+}

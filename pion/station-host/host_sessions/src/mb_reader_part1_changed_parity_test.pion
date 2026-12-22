@@ -10,7 +10,8 @@ import "readops_core"
 // - exact matching digest omission vs stale/swapped/non-string row return + id="nope"
 // - sharedChats runtime projection preserves last.authorRuntime="grok" while filtering unsupported agents (agents.length==0 vs 1)
 
-test "mb-reader-changed: 6-op matrix across 5 runtime sets and sharedChats runtimeView projection" {
+test "mb-reader-changed: 6-op matrix across 5 runtime sets and sharedChats runtimeView projection" (w : World) {
+  host_shim::set_world(w)
   let db = mb_views_db()
   let client = builders_core::ShellClient::new(routed=Some(fn(_op : String, _raw : String, _payload : Option[Bytes]) -> Result[host_shim::ShellDone, builders_core::ShellError] {
     Ok(host_shim::ShellDone::{ id: 1L, error: "ENOENT", json: "", bytes: None })

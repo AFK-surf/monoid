@@ -1,0 +1,348 @@
+// `store`'s transcript writes in rows of 64/16/4/1 a statement (`transcript_put`) and a session's sent Slack rows read
+// once for many calls' results (`read_slack_said`, `slack_said_out_index.pion`), on real SQLite (`sqlite_shell`): each
+// held to what the one-row-a-statement and one-read-a-result ways leave (every row of `transcript`, `log_bytes`, and
+// `slack_said`, what is answered) and counted in statements.
+
+import "base_codec"
+import "effect"
+import "sql"
+import "sqlite_shell"
+import "store"
+
+let TSB_ST : String = "ws/a"
+
+fn tsb_must(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("transcript/slack batch check failed: " + msg)
+  }
+}
+
+fn tsb_db(sh : sqlite_shell::SqliteShell, name : String) -> sql::Sql {
+  seed_empty_account(sh, name)
+  let db = match store::open_account_db(sh.sh, name) {
+    sql::SqlResult::Ok(h) => h.db
+    sql::SqlResult::Err(e) => panic("transcript/slack batch: open: " + e.message)
+  }
+  // Every station's logs counted, so `log_bytes`' triggers write.
+  match db.run("INSERT OR IGNORE INTO log_bytes_done (tbl, station) VALUES ('transcript', '')") {
+    sql::SqlResult::Ok(_) => ()
+    sql::SqlResult::Err(e) => panic("transcript/slack batch: counted: " + e.message)
+  }
+  db
+}
+
+fn tsb_ran(sh : sqlite_shell::SqliteShell, start : Int, prefix : String) -> Int {
+  let mut n = 0
+  for i in start..<sh.ran.length() {
+    if sh.ran[i].starts_with(prefix) { n += 1 }
+  }
+  n
+}
+
+fn tsb_dump(db : sql::Sql, stmt : String) -> String {
+  match db.all(stmt) {
+    sql::SqlResult::Ok(rows) => {
+      let out : Array[base_codec::Json] = []
+      for r in rows { out.push(base_codec::json_arr(r)) }
+      base_codec::json_stringify(base_codec::json_arr(out))
+    }
+    sql::SqlResult::Err(e) => panic("transcript/slack batch: dump: " + e.message)
+  }
+}
+
+fn tsb_item(i : Int, v : String) -> (Int, base_codec::Json) {
+  (i, base_codec::json_obj([("kind", base_codec::json_str("text")), ("i", base_codec::json_int(i)), ("text", base_codec::json_str(v))]))
+}
+
+/// `transcript_put` as it was: what is held of the span read, then one statement a row differing, then the cut.
+fn tsb_put_one_a_row(db : sql::Sql, key : String, items : Array[(Int, base_codec::Json)], cut_after : Option[Int]) -> (Bool, Array[Int]) {
+  let fresh : Array[Int] = []
+  let r = sql::Burst::new(db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Bool] {
+    let mut changed = false
+    if items.length() > 0 {
+      let mut lo = items[0].0
+      let mut hi = items[0].0
+      for it in items {
+        if it.0 < lo { lo = it.0 }
+        if it.0 > hi { hi = it.0 }
+      }
+      let held : Map[Int, String] = Map::new()
+      match b.query_each("SELECT i, json FROM transcript WHERE station = ? AND session = ? AND i >= ? AND i <= ? ORDER BY i", [sql::SqlParam::Text(TSB_ST), sql::SqlParam::Text(key), sql::SqlParam::Int(lo), sql::SqlParam::Int(hi)], fn(row : sql::SqlRow) -> Bool {
+        held.set(row.col_int(0), row.col_text(1))
+        true
+      }) {
+        sql::SqlResult::Ok(_) => ()
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      }
+      for it in items {
+        let json = base_codec::json_stringify(it.1)
+        if held.get(it.0) == Some(json) { continue }
+        match b.run_typed("INSERT OR REPLACE INTO transcript (station, session, i, json) VALUES (?, ?, ?, ?)", params=[sql::SqlParam::Text(TSB_ST), sql::SqlParam::Text(key), sql::SqlParam::Int(it.0), sql::SqlParam::Text(json)]) {
+          sql::SqlResult::Ok(_) => {
+            changed = true
+            if held.get(it.0).is_none() && !fresh.contains(it.0) { fresh.push(it.0) }
+          }
+          sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        }
+      }
+    }
+    match cut_after {
+      Some(c) => match b.run_typed("DELETE FROM transcript WHERE station = ? AND session = ? AND i > ?", params=[sql::SqlParam::Text(TSB_ST), sql::SqlParam::Text(key), sql::SqlParam::Int(c)]) {
+        sql::SqlResult::Ok(n) => if n > 0 { changed = true }
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      }
+      None => ()
+    }
+    sql::SqlResult::Ok(changed)
+  })
+  match r {
+    sql::SqlResult::Ok(c) => (c, fresh)
+    sql::SqlResult::Err(e) => panic("transcript/slack batch: one a row: " + e.message)
+  }
+}
+
+/// `len` items over 300 held: every fifth the same as held (not written), the rest new or written over, one number
+/// given twice where there are four or more.
+fn tsb_items(len : Int, round : Int) -> Array[(Int, base_codec::Json)] {
+  let items : Array[(Int, base_codec::Json)] = []
+  for x in 0..<len {
+    let i = (x * 7) % 400
+    items.push(tsb_item(i, if x % 5 == 0 && i < 300 { "seed " + i.to_string() } else { "round " + round.to_string() + " " + x.to_string() }))
+  }
+  if len >= 4 {
+    items.push(tsb_item(items[1].0, "twice " + round.to_string()))
+  }
+  items
+}
+
+fn tsb_seed(db : sql::Sql, key : String) -> Unit {
+  let seed : Array[(Int, base_codec::Json)] = []
+  for i in 0..<300 { seed.push(tsb_item(i, "seed " + i.to_string())) }
+  let _ = tsb_put_one_a_row(db, key, seed, None)
+}
+
+test "transcript batch: rows written in 64/16/4/1 a statement leave what one a statement left, log_bytes too" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let db = tsb_db(sh, "tsb-new")
+  let was = tsb_db(sh, "tsb-was")
+  let lens = [0, 1, 4, 16, 64, 65, 200]
+  for li in 0..<lens.length() {
+    let len = lens[li]
+    let key = "k" + len.to_string()
+    tsb_seed(db, key)
+    tsb_seed(was, key)
+    for round in 0..<2 {
+      let items = tsb_items(len, round)
+      let cut_after = if len == 65 && round == 1 { Some(350) } else if len == 0 { Some(250 - round) } else { None }
+      let added : Array[Int] = []
+      let cut : Array[Int] = []
+      let start = sh.ran.length()
+      let changed = match store::transcript_put(db, TSB_ST, key, items, cut_after, added=added, cut=cut) {
+        sql::SqlResult::Ok(c) => c
+        sql::SqlResult::Err(e) => panic("put: " + e.message)
+      }
+      let inserts = tsb_ran(sh, start, "INSERT OR REPLACE INTO transcript")
+      let was_start = sh.ran.length()
+      let (was_changed, was_added) = tsb_put_one_a_row(was, key, items, cut_after)
+      let rows = tsb_ran(sh, was_start, "INSERT OR REPLACE INTO transcript")
+      tsb_must(changed == was_changed, "changed " + len.to_string())
+      tsb_must(added == was_added, "added " + len.to_string())
+      tsb_must(inserts == tsb_chunks(rows), "rows " + rows.to_string() + " in " + inserts.to_string() + " statements")
+    }
+    tsb_must(tsb_dump(db, "SELECT session, i, json FROM transcript ORDER BY session, i") == tsb_dump(was, "SELECT session, i, json FROM transcript ORDER BY session, i"), "rows " + len.to_string())
+    tsb_must(tsb_dump(db, "SELECT tbl, station, id, bytes FROM log_bytes ORDER BY tbl, station, id") == tsb_dump(was, "SELECT tbl, station, id, bytes FROM log_bytes ORDER BY tbl, station, id"), "log_bytes " + len.to_string())
+  }
+  // 200 rows none held: 3 of 64 and 2 of 4, 5 statements where there were 200.
+  let fresh : Array[(Int, base_codec::Json)] = []
+  for i in 0..<200 { fresh.push(tsb_item(i, "fresh")) }
+  let fresh_start = sh.ran.length()
+  let _ = store::transcript_put(db, TSB_ST, "fresh", fresh, None)
+  tsb_must(tsb_ran(sh, fresh_start, "INSERT OR REPLACE INTO transcript") == 5, "200 rows in 5 statements")
+  tsb_must(store::transcript_count(db, TSB_ST, "fresh", 0, 199) == 200, "200 rows held")
+  let bytes = tsb_dump(db, "SELECT bytes FROM log_bytes WHERE tbl = 'transcript'")
+  tsb_must(bytes != "[]", "log_bytes counted")
+  // The same 200 again: all held the same, none written.
+  let start = sh.ran.length()
+  match store::transcript_put(db, TSB_ST, "fresh", fresh, None) {
+    sql::SqlResult::Ok(c) => tsb_must(!c, "nothing changed")
+    sql::SqlResult::Err(e) => panic("again: " + e.message)
+  }
+  tsb_must(tsb_ran(sh, start, "INSERT OR REPLACE INTO transcript") == 0, "nothing written again")
+  sh.dispose()
+}
+
+/// How many statements `rows` rows take in 64/16/4/1.
+fn tsb_chunks(rows : Int) -> Int {
+  let mut left = rows
+  let mut n = 0
+  for c in [64, 16, 4, 1] {
+    n += left / c
+    left = left % c
+  }
+  n
+}
+
+fn tsb_said(i : Int, k : Int, out : Bool, call : Option[String], to : String) -> store::SlackSaid {
+  store::SlackSaid::{
+    i,
+    k,
+    out,
+    call,
+    user: if out { None } else { Some("U" + i.to_string()) },
+    who: if out { None } else { Some("who " + i.to_string()) },
+    at: 1000.0 + i.to_double(),
+    to,
+    text: "said " + i.to_string() + "/" + k.to_string(),
+    failed: false,
+    refused: false,
+    agent_identity: None,
+    bot: false,
+  }
+}
+
+/// `read_slack_said` as it was: each item alone (none read ahead), in the order it sorts them.
+fn tsb_read_one_at_a_time(db : sql::Sql, key : String, items : Array[(Int, store::SlackRead)]) -> Bool {
+  let sorted = items.copy()
+  for x in 1..<sorted.length() {
+    let it = sorted[x]
+    let mut j = x
+    while j > 0 && sorted[j - 1].0 > it.0 {
+      sorted[j] = sorted[j - 1]
+      j -= 1
+    }
+    sorted[j] = it
+  }
+  match sql::Burst::new(db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Bool] {
+    let mut changed = false
+    for it in sorted {
+      match store::read_slack_said(b, TSB_ST, key, [it], false) {
+        sql::SqlResult::Ok(c) => if c { changed = true }
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      }
+    }
+    sql::SqlResult::Ok(changed)
+  }) {
+    sql::SqlResult::Ok(c) => c
+    sql::SqlResult::Err(e) => panic("one at a time: " + e.message)
+  }
+}
+
+fn tsb_read(db : sql::Sql, key : String, items : Array[(Int, store::SlackRead)]) -> Bool {
+  match sql::Burst::new(db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Bool] { store::read_slack_said(b, TSB_ST, key, items, false) }) {
+    sql::SqlResult::Ok(c) => c
+    sql::SqlResult::Err(e) => panic("read: " + e.message)
+  }
+}
+
+let TSB_SAID_ROWS : String = "SELECT session, i, k, out, call, user, who, at, dest, text, failed, refused, agent_identity, bot FROM slack_said ORDER BY session, i, k"
+
+/// Both ways over the same `seed` then `items`: the same rows and answer; the reads asked of the new way.
+fn tsb_slack_case(name : String, seed : Array[(Int, store::SlackRead)], items : Array[(Int, store::SlackRead)]) -> (Int, Int) {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let db = tsb_db(sh, "tsb-slack-" + name)
+  let was = tsb_db(sh, "tsb-slack-was-" + name)
+  if seed.length() > 0 {
+    let _ = tsb_read_one_at_a_time(db, "s", seed)
+    let _ = tsb_read_one_at_a_time(was, "s", seed)
+  }
+  let start = sh.ran.length()
+  let changed = tsb_read(db, "s", items)
+  let preload = tsb_ran(sh, start, "SELECT i, k, call, dest, failed, refused FROM slack_said")
+  let each = tsb_ran(sh, start, "SELECT i, dest, failed, refused FROM slack_said")
+  let was_changed = tsb_read_one_at_a_time(was, "s", items)
+  tsb_must(changed == was_changed, name + ": changed")
+  let got = tsb_dump(db, TSB_SAID_ROWS)
+  let want = tsb_dump(was, TSB_SAID_ROWS)
+  if got != want {
+    panic("transcript/slack batch check failed: " + name + ": rows\n got  " + got + "\n want " + want)
+  }
+  sh.dispose()
+  (preload, each)
+}
+
+fn tsb_result(call : Option[String], failed : Bool, refused : Bool, ts : Option[String]) -> store::SlackRead {
+  store::SlackRead::CallResult(call, failed, refused, ts)
+}
+
+test "slack said batch: 80 results over no sent rows read the session once" {
+  let items : Array[(Int, store::SlackRead)] = []
+  for x in 0..<80 {
+    items.push((x * 2 + 1, tsb_result(if x % 2 == 0 { Some("c" + x.to_string()) } else { None }, x % 3 == 0, false, Some("1.0"))))
+    items.push((x * 2, store::SlackRead::SaidThere([tsb_said(x * 2, 0, false, None, "C1")])))
+  }
+  let (preload, each) = tsb_slack_case("none-sent", [], items)
+  tsb_must(preload == 1 && each == 0, "one read, not 80: " + preload.to_string() + "/" + each.to_string())
+}
+
+/// Sent rows held and said anew, interleaved with what was heard, several to a number, results by call and by the
+/// number before, two onto one number, each moving where it sends and whether it failed.
+fn tsb_mixed(overwrite : Int) -> (Array[(Int, store::SlackRead)], Array[(Int, store::SlackRead)]) {
+  let seed : Array[(Int, store::SlackRead)] = []
+  for x in 0..<20 {
+    let n = x * 10
+    seed.push((n, store::SlackRead::SaidThere([
+      tsb_said(n, 1, true, Some("call" + x.to_string()), "C" + x.to_string()),
+      tsb_said(n, 0, true, Some(if x % 4 == 0 { "shared" } else { "call" + x.to_string() + "b" }), "D" + x.to_string()),
+      tsb_said(n, 2, false, None, "C" + x.to_string()),
+    ])))
+  }
+  let items : Array[(Int, store::SlackRead)] = []
+  for x in 0..<20 {
+    let n = 200 + x * 10
+    items.push((n, store::SlackRead::SaidThere([
+      tsb_said(n, 3, true, Some("new" + x.to_string()), "N" + x.to_string()),
+      tsb_said(n, 1, true, Some(if x % 3 == 0 { "shared" } else { "new" + x.to_string() }), "M" + x.to_string() + "/9.9"),
+      tsb_said(n, 0, false, None, "H" + x.to_string()),
+    ])))
+    items.push((n + 1, tsb_result(None, x % 2 == 0, x % 5 == 0, Some("2." + x.to_string()))))
+    items.push((n + 2, tsb_result(Some("new" + x.to_string()), false, x % 2 == 1, None)))
+    items.push((n + 3, tsb_result(Some("new" + x.to_string()), true, false, Some("3." + x.to_string()))))
+  }
+  for x in 0..<20 {
+    items.push((x * 10 + 5, tsb_result(Some("call" + x.to_string()), x % 2 == 1, false, Some("4." + x.to_string()))))
+    items.push((x * 10 + 6, tsb_result(Some("call" + x.to_string() + "b"), false, true, None)))
+    items.push((x * 10 + 1, tsb_result(None, false, false, Some("5." + x.to_string()))))
+  }
+  items.push((7, tsb_result(Some("shared"), true, true, Some("6.0"))))
+  items.push((8, tsb_result(Some("missing"), true, true, None)))
+  items.push((9999, tsb_result(None, true, true, None)))
+  match overwrite {
+    // A sent row said again as heard, before results that look for it.
+    1 => items.push((40, store::SlackRead::SaidThere([tsb_said(40, 1, false, None, "Z")])))
+    // A sent row said again under another call.
+    2 => items.push((40, store::SlackRead::SaidThere([tsb_said(40, 0, true, Some("other"), "Y")])))
+    _ => ()
+  }
+  if overwrite > 0 {
+    items.push((41, tsb_result(Some("call4"), false, false, Some("7.0"))))
+    items.push((42, tsb_result(Some("other"), true, false, Some("7.1"))))
+    items.push((43, tsb_result(Some("shared"), false, true, None)))
+    items.push((41, tsb_result(None, true, true, None)))
+  }
+  (seed, items)
+}
+
+test "slack said batch: sent rows held and said anew, results by call and by number, as one read a result left them" {
+  let (seed, items) = tsb_mixed(0)
+  let (preload, each) = tsb_slack_case("mixed", seed, items)
+  tsb_must(preload == 1 && each == 0, "one read: " + preload.to_string() + "/" + each.to_string())
+}
+
+test "slack said batch: a sent row written over lets the index go, every result after read of SQLite" {
+  for overwrite in [1, 2] {
+    let (seed, items) = tsb_mixed(overwrite)
+    let (preload, each) = tsb_slack_case("over" + overwrite.to_string(), seed, items)
+    tsb_must(preload == 1 && each > 0, "read again after the overwrite: " + preload.to_string() + "/" + each.to_string())
+  }
+}
+
+test "slack said batch: a single result reads as before" {
+  let items : Array[(Int, store::SlackRead)] = [
+    (0, store::SlackRead::SaidThere([tsb_said(0, 0, true, Some("c"), "C")])),
+    (1, tsb_result(Some("c"), false, false, Some("1.0"))),
+  ]
+  let (preload, each) = tsb_slack_case("single", [], items)
+  tsb_must(preload == 0 && each == 1, "no read ahead for one: " + preload.to_string() + "/" + each.to_string())
+}

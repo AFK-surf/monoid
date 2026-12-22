@@ -1,0 +1,482 @@
+// Deterministic regression tests for FB-189:
+// sign_in re-invocation / reask / stuck when the bound browser tab is closed,
+// rebound to a new live sign-in tab, or concurrently finalized.
+
+import "base_codec"
+import "host_connects"
+import "host_http"
+import "host_runtime"
+import "sql_db"
+import "station_sys"
+
+fn fb189_assert(ok : Bool, why : String) -> Unit {
+  if !ok { panic("site_signin_closed_tab_test: " + why) }
+}
+
+fn fb189_rechecked(
+  id : String,
+  session : String,
+  site : String,
+  expected_tab : String,
+  args : base_codec::Json,
+  outcome : SiteSigninTabOutcome,
+) -> SiteSigninRechecked {
+  let ch : Channel[host_http::Reply] = Channel::new(1)
+  SiteSigninRechecked::{
+    id,
+    session,
+    site,
+    expected_tab,
+    args_json: base_codec::json_stringify(args),
+    outcome,
+    rid: "189",
+    done: host_http::Pending::waiting(ch),
+  }
+}
+
+fn fb189_seed_signin(
+  db : sql_db::Db,
+  owner : TurnOwner,
+  words : host_upkeep::Words,
+  id : String,
+  tab : String,
+  now : Int64,
+  status : String = "pending",
+) -> base_codec::Json {
+  let row = base_codec::json_obj([
+    ("id", base_codec::json_str(id)),
+    ("session", base_codec::json_str("s1")),
+    ("owner", base_codec::json_str("alice@example.com")),
+    ("site", base_codec::json_str("github.com")),
+    ("tab", base_codec::json_str(tab)),
+    ("reason", base_codec::json_str("push release")),
+    ("origin", base_codec::json_str("https://github.com")),
+    ("farview", base_codec::json_bool(false)),
+    ("at", base_codec::json_int64(now / 1000L)),
+    ("status", base_codec::json_str(status)),
+  ])
+  let target = match signin_thread(db, "s1") {
+    Ok(t) => t
+    Err(e) => panic("signin_thread failed: " + e)
+  }
+  match site_signin_post_with(db, owner, row, target, false, now, words) {
+    Ok(_) => ()
+    Err(e) => panic("site_signin_post_with failed: " + e)
+  }
+  match signin_by_id(db, id) {
+    Some(saved) => saved
+    None => panic("expected saved signin_asks row " + id)
+  }
+}
+
+fn fb189_card_count(db : sql_db::Db) -> Int {
+  match db.first("SELECT COUNT(*) AS c FROM entries WHERE thread=1 AND card IS NOT NULL", []) {
+    Ok(Some(r)) => match sql_db::row_val(r, "c") { Num(n, _) => n.to_int(); _ => 0 }
+    _ => 0
+  }
+}
+
+fn fb189_closed_count(db : sql_db::Db) -> Int {
+  match db.first("SELECT COUNT(*) AS c FROM closed_cards WHERE thread=1", []) {
+    Ok(Some(r)) => match sql_db::row_val(r, "c") { Num(n, _) => n.to_int(); _ => 0 }
+    _ => 0
+  }
+}
+
+fn fb189_latest_card_json(db : sql_db::Db) -> String {
+  match db.first("SELECT card FROM entries WHERE thread=1 AND card IS NOT NULL ORDER BY n DESC LIMIT 1", []) {
+    Ok(Some(r)) => text_column(r, "card")
+    _ => ""
+  }
+}
+
+test "FB-189: signin_probe_tab_with distinguishes alive tab, rebind, gone, explicit tab, and transient probe errors" {
+  let page2 = host_connects::SigninPage::{
+    target: "tab-2",
+    url: "https://github.com/login",
+    origin: "https://github.com",
+    farview: false,
+  }
+  let mut find_calls = 0
+
+  // 1. Bound tab alive & no new tab requested -> Alive without calling find_page.
+  let r1 = signin_probe_tab_with(
+    "tab-1",
+    "",
+    fn(t : String) -> Result[Bool, String] { fb189_assert(t == "tab-1", "probe bound tab"); Ok(true) },
+    fn(_ : String) -> Result[host_connects::SigninPage, String] { find_calls += 1; Ok(page2) },
+  )
+  fb189_assert(r1 is Ok(SiteSigninTabOutcome::Alive) && find_calls == 0, "alive bound tab returns Alive without find_page")
+
+  // 2. Bound tab alive & same tab requested with browser: prefix -> Alive.
+  let r2 = signin_probe_tab_with(
+    "tab-1",
+    "browser:tab-1",
+    fn(_ : String) -> Result[Bool, String] { Ok(true) },
+    fn(_ : String) -> Result[host_connects::SigninPage, String] { find_calls += 1; Ok(page2) },
+  )
+  fb189_assert(r2 is Ok(SiteSigninTabOutcome::Alive) && find_calls == 0, "same requested tab returns Alive")
+
+  // 3. Bound tab closed & live replacement login page exists -> Rebind(page2).
+  let r3 = signin_probe_tab_with(
+    "tab-1",
+    "",
+    fn(_ : String) -> Result[Bool, String] { Ok(false) },
+    fn(target : String) -> Result[host_connects::SigninPage, String] { fb189_assert(target == "", "fallback searches any tab"); Ok(page2) },
+  )
+  fb189_assert(r3 is Ok(SiteSigninTabOutcome::Rebind(p)) && p.target == "tab-2", "closed tab rebinds to live login page")
+
+  // 4. Bound tab closed & no login page open -> Gone(why).
+  let r4 = signin_probe_tab_with(
+    "tab-1",
+    "",
+    fn(_ : String) -> Result[Bool, String] { Ok(false) },
+    fn(_ : String) -> Result[host_connects::SigninPage, String] { Err("This chat's browser has no tab on github.com.") },
+  )
+  fb189_assert(r4 is Ok(SiteSigninTabOutcome::Gone(w)) && w.contains("no tab on github.com"), "closed tab with no replacement returns Gone")
+
+  // 5. Explicit new tab requested & valid -> Rebind(page2) even if old tab is still alive.
+  let r5 = signin_probe_tab_with(
+    "tab-1",
+    "browser:tab-2",
+    fn(_ : String) -> Result[Bool, String] { Ok(true) },
+    fn(target : String) -> Result[host_connects::SigninPage, String] { fb189_assert(target == "tab-2", "explicit tab passed"); Ok(page2) },
+  )
+  fb189_assert(r5 is Ok(SiteSigninTabOutcome::Rebind(p)) && p.target == "tab-2", "explicit live tab triggers Rebind")
+
+  // 6. Explicit new tab requested & missing, while old tab is still alive -> Err(why), NOT Gone.
+  let r6 = signin_probe_tab_with(
+    "tab-1",
+    "tab-missing",
+    fn(_ : String) -> Result[Bool, String] { Ok(true) },
+    fn(_ : String) -> Result[host_connects::SigninPage, String] { Err("This chat's browser has no tab tab-missing.") },
+  )
+  fb189_assert(r6 is Err(e) && e.contains("tab-missing"), "missing explicit tab with live bound tab preserves card via Err")
+
+  // 7. Explicit new tab requested & missing, and old tab is also closed -> Gone(why).
+  let r7 = signin_probe_tab_with(
+    "tab-1",
+    "tab-missing",
+    fn(_ : String) -> Result[Bool, String] { Ok(false) },
+    fn(_ : String) -> Result[host_connects::SigninPage, String] { Err("This chat's browser has no tab tab-missing.") },
+  )
+  fb189_assert(r7 is Ok(SiteSigninTabOutcome::Gone(w)) && w.contains("tab-missing"), "missing explicit tab with dead bound tab returns Gone")
+
+  // 8. Transient probe error -> Err, NOT Gone.
+  let r8 = signin_probe_tab_with(
+    "tab-1",
+    "",
+    fn(_ : String) -> Result[Bool, String] { Err("the station's browser is busy or stopping") },
+    fn(_ : String) -> Result[host_connects::SigninPage, String] { Ok(page2) },
+  )
+  fb189_assert(r8 is Err(e) && e.contains("busy or stopping"), "transient probe error does not close card")
+}
+
+test "FB-189: alive tab preserves reask, stuck, repeated sign_in, and left refill behavior" (w : World) {
+  station_sys::set_world(w)
+  let db = vsp_db()
+  let owner = vsp_owner()
+  let words = vsp_words()
+  let t0 = 1800000000000L
+  let _ = fb189_seed_signin(db, owner, words, "g_alive", "tab-live", t0)
+
+  // Repeated sign_in while card is open returns waiting status without reposting.
+  let rep1 = site_signin_rechecked_with(
+    db, owner,
+    fb189_rechecked("g_alive", "s1", "github.com", "tab-live", base_codec::json_obj([]), SiteSigninTabOutcome::Alive),
+    t0 + 1000L, words,
+  )
+  fb189_assert(rep1 is Ok(msg) && msg.contains("is pending"), "alive repeated sign_in reports pending")
+  fb189_assert(fb189_card_count(db) == 1, "no duplicate card posted")
+
+  // Close the card to simulate it no longer being pending, then reask: true reposts on tab-live.
+  fb189_assert(db.run("INSERT INTO closed_cards(thread,n,viewer,at) SELECT thread,n,'',?1 FROM entries WHERE thread=1 AND card IS NOT NULL", [base_codec::json_int64(t0 + 2000L)]).is_ok(), "close pending card")
+  let rep2 = site_signin_rechecked_with(
+    db, owner,
+    fb189_rechecked("g_alive", "s1", "github.com", "tab-live", base_codec::json_obj([("reask", base_codec::json_bool(true))]), SiteSigninTabOutcome::Alive),
+    t0 + 3000L, words,
+  )
+  fb189_assert(rep2 is Ok(_), "alive reask succeeds")
+  fb189_assert(fb189_card_count(db) == 2 && fb189_latest_card_json(db).contains("browser:tab-live"), "alive reask posts card for tab-live")
+
+  // stuck transitions to person on tab-live.
+  let rep3 = site_signin_rechecked_with(
+    db, owner,
+    fb189_rechecked("g_alive", "s1", "github.com", "tab-live", base_codec::json_obj([("stuck", base_codec::json_str("solve captcha"))]), SiteSigninTabOutcome::Alive),
+    t0 + 4000L, words,
+  )
+  fb189_assert(rep3 is Ok(msg) && msg.contains("tab-live"), "alive stuck keeps tab-live")
+  let saved = signin_by_id(db, "g_alive").unwrap_or(base_codec::json_null())
+  fb189_assert(field(saved, "status") == "person" && field(saved, "said") == "solve captcha", "alive stuck records person state")
+
+  // status == left with held signin_values invokes refill_left callback.
+  fb189_assert(signin_record_state(db, t0 + 4500L, saved, "left", box=Some(owner.box)).is_ok(), "set status left")
+  owner.signin_values.set("g_alive", SigninHeld::{
+    attempt: "a1",
+    values: host_connects::SigninValues::{ username: "u", password: "p", code: "" },
+    rule: None,
+    used: [],
+    until: t0 + 60000L,
+    stop: host_runtime::CancelToken::new(),
+  })
+  let mut refilled = false
+  let rep4 = site_signin_rechecked_with(
+    db, owner,
+    fb189_rechecked("g_alive", "s1", "github.com", "tab-live", base_codec::json_obj([]), SiteSigninTabOutcome::Alive),
+    t0 + 5000L, words,
+    refill_left=Some(fn(_r : base_codec::Json, _h : SigninHeld) -> Result[String, String] { refilled = true; Ok("refilling") }),
+  )
+  fb189_assert(rep4 == Ok("refilling") && refilled, "alive left status invokes refill_left")
+  db.close()
+}
+
+test "FB-189: closed tab with no replacement closes stale card, clears held values, and prompts reopen" (w : World) {
+  station_sys::set_world(w)
+  let db = vsp_db()
+  let owner = vsp_owner()
+  let words = vsp_words()
+  let t0 = 1800000000000L
+  let _ = fb189_seed_signin(db, owner, words, "g_dead", "tab-dead", t0)
+  let stop_tok = host_runtime::CancelToken::new()
+  owner.signin_values.set("g_dead", SigninHeld::{
+    attempt: "a1",
+    values: host_connects::SigninValues::{ username: "u", password: "p", code: "" },
+    rule: None,
+    used: [],
+    until: t0 + 60000L,
+    stop: stop_tok,
+  })
+
+  let why = "This chat's browser has no tab on github.com: open its sign-in page there first (the `browser` tool), then call sign_in."
+  let res = site_signin_rechecked_with(
+    db, owner,
+    fb189_rechecked("g_dead", "s1", "github.com", "tab-dead", base_codec::json_obj([("reask", base_codec::json_bool(true))]), SiteSigninTabOutcome::Gone(why)),
+    t0 + 1000L, words,
+  )
+  match res {
+    Err(msg) => fb189_assert(msg.contains("tab-dead") && msg.contains("closed") && msg.contains("`browser` tool"), "error explains closed tab and reopen steps: " + msg)
+    Ok(msg) => panic("expected Err for closed tab without replacement, got Ok: " + msg)
+  }
+  fb189_assert(fb189_card_count(db) == 1, "must NOT repost card pointing to dead tab")
+  fb189_assert(fb189_closed_count(db) == 1, "old card is closed in closed_cards")
+  fb189_assert(!owner.signin_values.contains("g_dead") && host_runtime::cancelled(stop_tok), "held signin values dropped and cancelled")
+  let after = signin_by_id(db, "g_dead").unwrap_or(base_codec::json_null())
+  fb189_assert(field(after, "status") == "ended", "signin_asks status marked ended")
+  fb189_assert(active_site_signin(db, "s1", "github.com").unwrap_or(None) is None, "no longer active so fresh sign_in can start")
+  db.close()
+}
+
+test "FB-189: closed tab with live replacement automatically rebinds tab/origin/farview and refreshes card" (w : World) {
+  station_sys::set_world(w)
+  let db = vsp_db()
+  let owner = vsp_owner()
+  let words = vsp_words()
+  let t0 = 1800000000000L
+  let orig = fb189_seed_signin(db, owner, words, "g_rebind", "tab-old", t0, status="left")
+  let old_ts = field(orig, "cardTs")
+  let stop_tok = host_runtime::CancelToken::new()
+  owner.signin_values.set("g_rebind", SigninHeld::{
+    attempt: "a1",
+    values: host_connects::SigninValues::{ username: "u", password: "p", code: "" },
+    rule: None,
+    used: [],
+    until: t0 + 60000L,
+    stop: stop_tok,
+  })
+
+  let new_page = host_connects::SigninPage::{
+    target: "fv_0123456789abcdef01234567",
+    url: "https://enterprise.github.com/login",
+    origin: "https://enterprise.github.com",
+    farview: true,
+  }
+  let res = site_signin_rechecked_with(
+    db, owner,
+    fb189_rechecked("g_rebind", "s1", "github.com", "tab-old", base_codec::json_obj([("reask", base_codec::json_bool(true))]), SiteSigninTabOutcome::Rebind(new_page)),
+    t0 + 2000L, words,
+  )
+  match res {
+    Ok(msg) => fb189_assert(msg.contains("fv_0123456789abcdef01234567") && msg.contains("Rebound"), "rebind message names new tab: " + msg)
+    Err(e) => panic("expected rebind Ok, got Err: " + e)
+  }
+  let updated = signin_by_id(db, "g_rebind").unwrap_or(base_codec::json_null())
+  fb189_assert(field(updated, "tab") == "fv_0123456789abcdef01234567", "signin_asks.tab updated")
+  fb189_assert(field(updated, "origin") == "https://enterprise.github.com", "signin_asks.origin updated")
+  fb189_assert(prop(updated, "farview") is Bool(true), "signin_asks.farview updated")
+  fb189_assert(field(updated, "status") == "pending", "left status reset to pending on new tab")
+  fb189_assert(field(updated, "cardTs") != old_ts && field(updated, "cardTs") != "", "cardTs refreshed to new card")
+  fb189_assert(fb189_card_count(db) == 2, "new card posted")
+  fb189_assert(fb189_closed_count(db) == 1, "old card closed atomically")
+  let latest_card = fb189_latest_card_json(db)
+  fb189_assert(latest_card.contains("browser:fv_0123456789abcdef01234567") && latest_card.contains("\"farview\":true") && latest_card.contains("https://enterprise.github.com"), "new card points to new tab/origin/farview: " + latest_card)
+  fb189_assert(!owner.signin_values.contains("g_rebind") && host_runtime::cancelled(stop_tok), "stale held values cleared on rebind")
+
+  // Rebind with stuck sets status=person and said on the new tab.
+  let page3 = host_connects::SigninPage::{
+    target: "tab-3",
+    url: "https://github.com/login",
+    origin: "https://github.com",
+    farview: false,
+  }
+  let res2 = site_signin_rechecked_with(
+    db, owner,
+    fb189_rechecked("g_rebind", "s1", "github.com", "fv_0123456789abcdef01234567", base_codec::json_obj([("stuck", base_codec::json_str("need 2FA"))]), SiteSigninTabOutcome::Rebind(page3)),
+    t0 + 4000L, words,
+  )
+  fb189_assert(res2 is Ok(msg) && msg.contains("tab-3"), "rebind with stuck succeeds")
+  let updated2 = signin_by_id(db, "g_rebind").unwrap_or(base_codec::json_null())
+  fb189_assert(field(updated2, "tab") == "tab-3" && field(updated2, "status") == "person" && field(updated2, "why") == "agent" && field(updated2, "said") == "need 2FA", "rebind with stuck sets person/agent/said")
+
+  // Rebind from status="code" resets status to "pending" on the new login page.
+  fb189_assert(signin_record_state(db, t0 + 4500L, updated2, "code", box=Some(owner.box)).is_ok(), "set status code")
+  let page4 = host_connects::SigninPage::{
+    target: "tab-4",
+    url: "https://github.com/login",
+    origin: "https://github.com",
+    farview: false,
+  }
+  let res3 = site_signin_rechecked_with(
+    db, owner,
+    fb189_rechecked("g_rebind", "s1", "github.com", "tab-3", base_codec::json_obj([]), SiteSigninTabOutcome::Rebind(page4)),
+    t0 + 5000L, words,
+  )
+  fb189_assert(res3 is Ok(msg) && msg.contains("tab-4"), "rebind from code succeeds")
+  let updated3 = signin_by_id(db, "g_rebind").unwrap_or(base_codec::json_null())
+  fb189_assert(field(updated3, "tab") == "tab-4" && field(updated3, "status") == "pending", "code status reset to pending on rebind")
+  let cards_after_code_rebind = fb189_card_count(db)
+
+  // Concurrent second auto-rebind for the same target tab-4 with open card does NOT repost a duplicate card.
+  let dup_rebind = site_signin_rechecked_with(
+    db, owner,
+    fb189_rechecked("g_rebind", "s1", "github.com", "tab-3", base_codec::json_obj([]), SiteSigninTabOutcome::Rebind(page4)),
+    t0 + 5500L, words,
+  )
+  fb189_assert(dup_rebind is Ok(msg) && msg.contains("is pending"), "concurrent duplicate rebind returns waiting status")
+  fb189_assert(fb189_card_count(db) == cards_after_code_rebind, "concurrent duplicate rebind posts no duplicate card")
+  db.close()
+}
+
+test "FB-189: Rebind failure on CARD_OCCUPIED preserves owner.signin_values and original signin_asks row" (w : World) {
+  station_sys::set_world(w)
+  let db = vsp_db()
+  let owner = vsp_owner()
+  let words = vsp_words()
+  let t0 = 1800000000000L
+  let _ = fb189_seed_signin(db, owner, words, "g_occ", "tab-old", t0, status="left")
+  let stop_tok = host_runtime::CancelToken::new()
+  owner.signin_values.set("g_occ", SigninHeld::{
+    attempt: "a_occ",
+    values: host_connects::SigninValues::{ username: "u", password: "p", code: "" },
+    rule: None,
+    used: [],
+    until: t0 + 60000L,
+    stop: stop_tok,
+  })
+  // Another unrelated pending card occupies the thread.
+  fb189_assert(
+    db.run(
+      "INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,card,at) VALUES(1,99,'message','other-ts','agent','s1','other','{\"type\":\"text\"}',?1)",
+      [base_codec::json_int64(t0 + 500L)],
+    ).is_ok(),
+    "insert other pending card",
+  )
+  let new_page = host_connects::SigninPage::{
+    target: "tab-new",
+    url: "https://github.com/login",
+    origin: "https://github.com",
+    farview: false,
+  }
+  let res = site_signin_rechecked_with(
+    db, owner,
+    fb189_rechecked("g_occ", "s1", "github.com", "tab-old", base_codec::json_obj([("reask", base_codec::json_bool(true))]), SiteSigninTabOutcome::Rebind(new_page)),
+    t0 + 1000L, words,
+  )
+  match res {
+    Err(e) => fb189_assert(e.contains("Another card is pending"), "blocked by CARD_OCCUPIED: " + e)
+    Ok(msg) => panic("expected CARD_OCCUPIED Err, got Ok: " + msg)
+  }
+  fb189_assert(owner.signin_values.contains("g_occ") && !host_runtime::cancelled(stop_tok), "held signin_values preserved and not cancelled on rollback")
+  let still = signin_by_id(db, "g_occ").unwrap_or(base_codec::json_null())
+  fb189_assert(field(still, "tab") == "tab-old" && field(still, "status") == "left", "signin_asks row untouched after rollback")
+  db.close()
+}
+
+test "FB-189: cancel on closed tab succeeds without browser probe and TOCTOU guard never overwrites terminal state" (w : World) {
+  station_sys::set_world(w)
+  let db = vsp_db()
+  let owner = vsp_owner()
+  let words = vsp_words()
+  let t0 = 1800000000000L
+  let row = fb189_seed_signin(db, owner, words, "g_race", "tab-dead", t0)
+
+  // 1. cancel: true succeeds immediately even when tab is dead (no browser needed).
+  let cancelled = site_signin_change_with(db, owner, row, base_codec::json_obj([("cancel", base_codec::json_bool(true))]), t0 + 1000L, words)
+  fb189_assert(cancelled is Ok(msg) && msg.contains("Withdrew"), "cancel succeeds on dead tab")
+  let after_cancel = signin_by_id(db, "g_race").unwrap_or(base_codec::json_null())
+  fb189_assert(field(after_cancel, "status") == "withdrawn", "status is withdrawn")
+
+  // 2. Late worker reply (Gone / Rebind / Alive) arriving after cancel MUST NOT overwrite withdrawn status or post a card.
+  let late_gone = site_signin_rechecked_with(
+    db, owner,
+    fb189_rechecked("g_race", "s1", "github.com", "tab-dead", base_codec::json_obj([("reask", base_codec::json_bool(true))]), SiteSigninTabOutcome::Gone("no tab")),
+    t0 + 2000L, words,
+  )
+  fb189_assert(late_gone is Err(e) && e.contains("withdrawn"), "late Gone rejected without overwriting withdrawn")
+
+  let late_rebind = site_signin_rechecked_with(
+    db, owner,
+    fb189_rechecked(
+      "g_race", "s1", "github.com", "tab-dead",
+      base_codec::json_obj([("reask", base_codec::json_bool(true))]),
+      SiteSigninTabOutcome::Rebind(host_connects::SigninPage::{ target: "tab-new", url: "https://github.com/login", origin: "https://github.com", farview: false }),
+    ),
+    t0 + 3000L, words,
+  )
+  fb189_assert(late_rebind is Err(e) && e.contains("withdrawn"), "late Rebind rejected without overwriting withdrawn")
+  let still = signin_by_id(db, "g_race").unwrap_or(base_codec::json_null())
+  fb189_assert(field(still, "status") == "withdrawn" && field(still, "tab") == "tab-dead" && fb189_card_count(db) == 1, "withdrawn row and card count untouched")
+
+  // 3. Same TOCTOU guard for concurrent done: true.
+  let row2 = fb189_seed_signin(db, owner, words, "g_done", "tab-1", t0 + 4000L)
+  let done_res = site_signin_change_with(db, owner, row2, base_codec::json_obj([("done", base_codec::json_bool(true))]), t0 + 5000L, words)
+  fb189_assert(done_res is Ok(_), "done succeeds")
+  let late_after_done = site_signin_rechecked_with(
+    db, owner,
+    fb189_rechecked("g_done", "s1", "github.com", "tab-1", base_codec::json_obj([]), SiteSigninTabOutcome::Gone("closed")),
+    t0 + 6000L, words,
+  )
+  fb189_assert(late_after_done is Err(e) && e.contains("done"), "late Gone after done rejected")
+  fb189_assert(field(signin_by_id(db, "g_done").unwrap_or(base_codec::json_null()), "status") == "done", "done status preserved")
+
+  // 4. Concurrent rebind guard: stale Gone for tab-1 must not close row already rebound to tab-2.
+  let _ = fb189_seed_signin(db, owner, words, "g_rebound", "tab-2", t0 + 7000L)
+  let stale_gone = site_signin_rechecked_with(
+    db, owner,
+    fb189_rechecked("g_rebound", "s1", "github.com", "tab-1", base_codec::json_obj([]), SiteSigninTabOutcome::Gone("closed")),
+    t0 + 8000L, words,
+  )
+  fb189_assert(stale_gone is Ok(msg) && msg.contains("is pending"), "stale Gone for old tab does not close rebound row")
+  fb189_assert(field(signin_by_id(db, "g_rebound").unwrap_or(base_codec::json_null()), "status") == "pending", "rebound row stays pending")
+  db.close()
+}
+
+test "FB-189: actor shutdown refuses SiteSigninRechecked with station stopping" {
+  let ch : Channel[host_http::Reply] = Channel::new(1)
+  refuse_stopping(Request::SiteSigninRechecked(SiteSigninRechecked::{
+    id: "g_stop",
+    session: "s1",
+    site: "github.com",
+    expected_tab: "tab-1",
+    args_json: "{}",
+    outcome: SiteSigninTabOutcome::Alive,
+    rid: "89",
+    done: host_http::Pending::waiting(ch),
+  }))
+  match ch.recv() {
+    Some(rep) => {
+      fb189_assert(rep.status == 200, "SiteSigninRechecked answered via JSON-RPC 200")
+      fb189_assert(rep.body.contains("\"id\":89") && rep.body.contains("\"isError\":true") && rep.body.contains("station stopping"), "SiteSigninRechecked stopping body: " + rep.body)
+    }
+    None => panic("expected SiteSigninRechecked reply on shutdown")
+  }
+}

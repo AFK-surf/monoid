@@ -1,3 +1,4 @@
+import "codec"
 import "collections"
 import "dmath"
 import "paint"
@@ -6,6 +7,8 @@ import "sf"
 import "sfbase"
 import "sfdesk"
 import "sfpages"
+import "sffixture"
+import "signals"
 import "ui"
 import "utf16"
 import "view"
@@ -35,7 +38,7 @@ fn finder_tester(w : Double, platform : Int, regular : Bool, words : String) -> 
   } else {
     // a mouse's: ⌘K, in every tier
     t.key(ui::key_of_char('k'), mods=ui::mod_cmd)
-    t.frame()
+    t.run_for(ui::move_most_ms)
   }
   t.type_text(words)
   t.frame()
@@ -230,7 +233,7 @@ test "small with a mouse, ⌘K: the search's page in the lists' box, the keys in
   let t = small_mouse(calls)
   if sfdesk::is_wide(t.ctx()) { panic("assertion failed at finder_wbtest.mbt:200: expected false") }
   t.key(ui::key_of_char('k'), mods=ui::mod_cmd)
-  t.frame()
+  t.run_for(ui::move_most_ms)
   if !(sfpages::search_opened()) { panic("assertion failed at finder_wbtest.mbt:203: expected true") }
   if sfdesk::switcher_open() { panic("assertion failed at finder_wbtest.mbt:204: expected false") }
   // the lists gone from under it, as under a finger's (not seen through its rows)
@@ -240,14 +243,14 @@ test "small with a mouse, ⌘K: the search's page in the lists' box, the keys in
   // what can be done here among what it finds: 设置 with its keys, Enter runs it
   t.type_text("设置")
   t.frame()
-  if !(t.find("⌘,") is Some(_)) { panic("assertion failed at finder_wbtest.mbt:212: " + collections::arr_map(t.words(), fn(w) { w.0 }).join("|")) }
+  if !(t.find("⌘") is Some(_) && t.find(",") is Some(_)) { panic("assertion failed at finder_wbtest.mbt:212: " + collections::arr_map(t.words(), fn(w) { w.0 }).join("|")) }
   t.enter()
   t.frame()
   if !(sfbase::app.nav.top() == sfbase::Page::Settings) { panic("assertion failed at finder_wbtest.mbt:215: expected true") }
   // a chat found: Enter opens it
   let t = small_mouse(calls)
   t.key(ui::key_of_char('k'), mods=ui::mod_cmd)
-  t.frame()
+  t.run_for(ui::move_most_ms)
   t.type_text("签名")
   t.frame()
   if !(t.find_last("签名证书续期") is Some(_)) { panic("assertion failed at finder_wbtest.mbt:222: expected true") }
@@ -259,10 +262,10 @@ test "small with a mouse, ⌘K: the search's page in the lists' box, the keys in
   // Esc on Home's: closed, the lists as they were
   let t = small_mouse(calls)
   t.key(ui::key_of_char('k'), mods=ui::mod_cmd)
-  t.frame()
+  t.run_for(ui::move_most_ms)
   if !(sfpages::search_opened()) { panic("assertion failed at finder_wbtest.mbt:232: expected true") }
   t.key(ui::key_escape)
-  t.frame()
+  t.run_for(ui::move_most_ms)
   if sfpages::search_opened() { panic("assertion failed at finder_wbtest.mbt:235: expected false") }
   if !(sfbase::app.nav.top() == .Home) { panic("assertion failed at finder_wbtest.mbt:236: expected true") }
   if !(t.find("整理发布清单") is Some(_)) { panic("assertion failed at finder_wbtest.mbt:237: expected true") }
@@ -276,7 +279,7 @@ test "small with a mouse, ⌘K in a chat: the search's page over it; Esc back to
   t.run_for(ui::move_most_ms)
   if !(sfbase::app.nav.depth() == 2) { panic("assert_eq failed at finder_wbtest.mbt:246") }
   t.key(ui::key_of_char('k'), mods=ui::mod_cmd)
-  t.frame()
+  t.run_for(ui::move_most_ms)
   if !(sfpages::search_opened()) { panic("assertion failed at finder_wbtest.mbt:249: expected true") }
   t.type_text("签名")
   t.frame()
@@ -287,13 +290,13 @@ test "small with a mouse, ⌘K in a chat: the search's page over it; Esc back to
   t.frame()
   if !(sfpages::search_opened() && sfpages::finder_query() == "") { panic("assertion failed at finder_wbtest.mbt:257: expected true") }
   t.key(ui::key_escape)
-  t.frame()
+  t.run_for(ui::move_most_ms)
   if sfpages::search_opened() { panic("assertion failed at finder_wbtest.mbt:260: expected false") }
   if !(sfbase::app.nav.depth() == 2) { panic("assert_eq failed at finder_wbtest.mbt:261") }
   if !(match sfbase::app.nav.top() { .Chat(at) => if (at.title == "夜里的构建又失败了") { true } else { false }, _ => false }) { panic("assertion failed at finder_wbtest.mbt:262: expected true") }
   // again, a row pressed: its chat over this one, the search gone
   t.key(ui::key_of_char('k'), mods=ui::mod_cmd)
-  t.frame()
+  t.run_for(ui::move_most_ms)
   t.type_text("签名")
   t.frame()
   let (x, y) = collections::opt_unwrap(t.find_last("签名证书续期"))
@@ -345,9 +348,9 @@ test "⌘K laid out Medium and Large: its panel, room round it on every side" {
 }
 
 ///|
-test "⌘K's scrolling results reach its curved foot and fade towards it" {
+test "⌘K's scrolling results fade above its keyboard hints" {
   for width in [600.0, 1280.0] {
-    let height = 180.0
+    let height = (124.0 + 57.0) / 0.72
     let calls : Array[Made] = []
     // A short window cuts the first, initially selected result partway through, without moving the pointer.
     let t = wide_tester(calls, w=width, h=height, platform=0)
@@ -360,20 +363,21 @@ test "⌘K's scrolling results reach its curved foot and fade towards it" {
     let list = lists[0]
     let foot = list.y + list.h
     let rows = collections::arr_filter(t.drawn_instances(), fn(a) {
-      a[5] == 0.0 && (a[0] - list.x).abs() < 0.5 && (a[2] - list.w).abs() < 0.5 && a[1] < foot && a[1] + a[3] > foot
+      a[5] == 0.0 && a[3] > 2.0 && (a[0] - list.x).abs() < 0.5 && (a[2] - list.w).abs() < 0.5 && a[1] < foot && a[1] + a[3] > foot
     })
     if !(rows.length() == 1) { panic("assert_eq failed at finder_wbtest.mbt:337: \{dmath::format_double_shortest(width)}x\{dmath::format_double_shortest(height)}: a selected row crosses the foot") }
     let row = rows[0]
-    // The viewport reaches the panel's edge; the panel itself cuts its contents to its outline.
-    if !((foot - (py + ph)).abs() < 0.5) { panic("assertion failed at finder_wbtest.mbt:340: \{dmath::format_double_shortest(width)}: list ends at \{dmath::format_double_shortest(foot)}, panel at \{dmath::format_double_shortest(py + ph)}") }
+    // The viewport ends at the keyboard strip.
+    if !((foot - (py + ph - 32.0)).abs() < 0.5) { panic("assertion failed at finder_wbtest.mbt:340: \{dmath::format_double_shortest(width)}: list ends at \{dmath::format_double_shortest(foot)}, panel at \{dmath::format_double_shortest(py + ph)}") }
     if !(corner_cover(row, list.x + list.w / 2.0, foot - 2.0, 2.0) > 0.9) { panic("assertion failed at finder_wbtest.mbt:341: \{dmath::format_double_shortest(width)}: middle") }
     let panels = collections::arr_filter(t.boxes_held(), fn(b) { (b.x - px).abs() < 0.5 && (b.y - py).abs() < 0.5 && (b.w - pw).abs() < 0.5 && (b.border_w > 0.0 || b.radius > 0.0) })
     if !(panels.length() == 1) { panic("assert_eq failed at finder_wbtest.mbt:343: \{dmath::format_double_shortest(width)}: panel") }
-    let inset = list.x - px
+    let inset = 8.0
     // (cut at the panel's own edge: its line takes no room and is drawn over what it holds)
     let r = panels[0].radius
-    // Its colour fades per pixel to the foot; the panel and its border stay whole.
-    if !((row[54] - foot).abs() < 0.5 && (row[55] - inset).abs() < 0.5) { panic("assertion failed at finder_wbtest.mbt:348: \{dmath::format_double_shortest(width)}: fade \{dmath::format_double_shortest(row[54])}, \{dmath::format_double_shortest(row[55])}") }
+    // Its colour fades per pixel to the foot, eased (a negative length: View::fades' smooth); the panel and its border
+    // stay whole.
+    if !((row[54] - foot).abs() < 0.5 && row[55] < 0.0 && (row[55].abs() - inset).abs() < 0.5) { panic("assertion failed at finder_wbtest.mbt:348: \{dmath::format_double_shortest(width)}: fade \{dmath::format_double_shortest(row[54])}, \{dmath::format_double_shortest(row[55])}") }
     let cover = fn(d : Double) { sf::dmax(0.0, sf::dmin(1.0, 0.5 - d * 2.0)) }
     for x0 in [list.x, list.x + list.w - 22.0] {
       for i in 0..<44 {
@@ -403,7 +407,7 @@ test "⌘K: the pointer going down its rows leaves only the one under it shown c
   let list = lists[0]
   // the grounds drawn as wide as the list: the rows shown chosen, each at its top
   let chosen = fn() {
-    collections::arr_map(collections::arr_filter(t.drawn_instances(), fn(a) { a[5] == 0.0 && (a[0] - list.x).abs() < 0.5 && (a[2] - list.w).abs() < 0.5 }), fn(a) { a[1] })
+    collections::arr_map(collections::arr_filter(t.drawn_instances(), fn(a) { a[5] == 0.0 && a[3] > 2.0 && (a[0] - list.x).abs() < 0.5 && (a[2] - list.w).abs() < 0.5 }), fn(a) { a[1] })
   }
   let first = chosen()
   if !(first.length() == 1) { panic("assert_eq failed at finder_wbtest.mbt:381: as it opens") }
@@ -428,17 +432,19 @@ test "⌘K: ↓ and ↑ move the list only as far as brings the line chosen whol
   let lists = switcher_lists(t, (px, py, pw, ph))
   if !(lists.length() == 1) { panic("assert_eq failed at finder_wbtest.mbt:401: lists") }
   let list = lists[0]
-  // (the room after the last line fades over the list's foot, as tall as the panel's side room)
+  // (the room after the last line fades over the list's foot, above its keyboard hints)
   let top = list.y
-  let bottom = list.y + list.h - (list.x - px)
+  let bottom = list.y + list.h - 8.0
   // the ground of the line shown chosen (as wide as the list), and where the list's first block stands
   let chosen = fn() {
-    let rows = collections::arr_filter(t.drawn_instances(), fn(a) { a[5] == 0.0 && (a[0] - list.x).abs() < 0.5 && (a[2] - list.w).abs() < 0.5 })
+    let rows = collections::arr_filter(t.drawn_instances(), fn(a) { a[5] == 0.0 && a[3] > 2.0 && (a[0] - list.x).abs() < 0.5 && (a[2] - list.w).abs() < 0.5 })
     if !(rows.length() == 1) { panic("assert_eq failed at finder_wbtest.mbt:409: one line chosen: \{repr_array(collections::arr_map(rows, fn(e) { repr_array(collections::arr_map(e, fn(el) { dmath::format_double_shortest(el) })) }))}") }
     (rows[0][1], rows[0][1] + rows[0][3])
   }
   let scrolled = fn() { switcher_blocks(t, list)[0].y }
   let (y0, _) = chosen()
+  t.move_to(list.x + list.w / 2.0, y0 + 6.0)
+  t.frame()
   let s0 = scrolled()
   // ↓ while the next line still shows whole: the list stays where it is, the line chosen goes down it
   let mut moved_at = -1
@@ -483,22 +489,16 @@ test "⌘K: ↓ and ↑ move the list only as far as brings the line chosen whol
 }
 
 ///|
-/// What the corner rule finds in ⌘K's panel as what the words find comes to a line or so (its list as tall as its
-/// lines, the panel's foot over its last), on main as well: a design not yet decided, apart from where its list stands.
-// moved to 00_init_order_test.pion: finder_short_corners_known
-
-///|
 test "⌘K: as words are typed letter by letter and cleared, the list stands at its top, the line chosen, the first, in view" {
   let calls : Array[Made] = []
   let t = wide_tester(calls, w=1280.0, h=640.0, platform=0)
-  t.corners_known(finder_short_corners_known)
   t.draw()
   t.key(ui::key_of_char('k'), mods=ui::mod_cmd)
   t.run_for(ui::move_most_ms)
   // the list's top, its first block, and the line shown chosen (its ground as wide as the list), where it stands now
   let look = fn(at : String) {
     let (px, py, pw, ph) = switcher_panel_rect(t)
-    let lists = collections::arr_filter(t.boxes_held(), fn(b) { b.w > pw * 0.8 && b.x >= px && b.x + b.w <= px + pw && b.y >= py && b.y < py + ph && b.h > 0.0 && collections::arr_iter(t.boxes_held()).any(fn(c) { c.parent == b.index && c.y <= b.y && c.h >= b.h - 0.5 }) })
+    let lists = collections::arr_filter(t.boxes_held(), fn(b) { b.w > pw * 0.8 && b.x >= px && b.x + b.w <= px + pw && b.y >= py + sfpages::finder_filters_height() && b.y < py + ph && b.h > 44.0 && collections::arr_iter(t.boxes_held()).any(fn(c) { c.parent == b.index && c.y <= b.y && c.h >= b.h - 0.5 }) })
     if !(lists.length() > 0) { panic("assertion failed at finder_wbtest.mbt:476: \{at}: the list") }
     let list = lists[0]
     let content = collections::arr_iter(t.boxes_held()).find_first(fn(c) { c.parent == list.index && c.h >= list.h - 0.5 })
@@ -506,7 +506,7 @@ test "⌘K: as words are typed letter by letter and cleared, the list stands at 
       Some(c) => { if !((c.y - list.y).abs() < 0.5) { panic("assertion failed at finder_wbtest.mbt:480: \{at}: what it scrolls at \{dmath::format_double_shortest(c.y)}, its top at \{dmath::format_double_shortest(list.y)}") } }
       None => { panic("abort: fail at finder_wbtest.mbt:481: \{at}: what the list scrolls") }
     }
-    let rows = collections::arr_filter(t.drawn_instances(), fn(a) { a[5] == 0.0 && (a[0] - list.x).abs() < 0.5 && (a[2] - list.w).abs() < 0.5 })
+    let rows = collections::arr_filter(t.drawn_instances(), fn(a) { a[5] == 0.0 && a[3] > 2.0 && (a[0] - list.x).abs() < 0.5 && (a[2] - list.w).abs() < 0.5 })
     // (none where nothing is found to choose)
     if !(rows.length() <= 1) { panic("assertion failed at finder_wbtest.mbt:485: \{at}: one line shown chosen at most: \{repr_array(collections::arr_map(rows, fn(e) { repr_array(collections::arr_map(e, fn(el) { dmath::format_double_shortest(el) })) }))}") }
     for r in rows {
@@ -527,7 +527,7 @@ test "⌘K: as words are typed letter by letter and cleared, the list stands at 
 }
 
 ///|
-test "⌘K at its end leaves its last result as far from the foot as from the sides" {
+test "⌘K at its end leaves its last result eight points above its keyboard hints" {
   for width in [600.0, 1280.0] {
     let calls : Array[Made] = []
     let t = wide_tester(calls, w=width, h=800.0, platform=0)
@@ -543,9 +543,9 @@ test "⌘K at its end leaves its last result as far from the foot as from the si
     let children = switcher_blocks(t, list)
     if !(children.length() >= 1) { panic("assertion failed at finder_wbtest.mbt:518: \{dmath::format_double_shortest(width)}: last row") }
     let last = children[children.length() - 1]
-    let inset = list.x - px
+    let inset = 8.0
     // (the room under it the list's own foot, under what it scrolls, no block of it)
-    if !(((last.y + last.h) - (py + ph - inset)).abs() < 0.5) { panic("assertion failed at finder_wbtest.mbt:522: \{dmath::format_double_shortest(width)}: last result ends at \{dmath::format_double_shortest(last.y + last.h)}, panel at \{dmath::format_double_shortest(py + ph)}") }
+    if !(((last.y + last.h) - (py + ph - 32.0 - inset)).abs() < 0.5) { panic("assertion failed at finder_wbtest.mbt:522: \{dmath::format_double_shortest(width)}: last result ends at \{dmath::format_double_shortest(last.y + last.h)}, panel at \{dmath::format_double_shortest(py + ph)}") }
   }
 }
 
@@ -797,9 +797,9 @@ fn switcher_lists(t : ui::Tester, panel : (Double, Double, Double, Double)) -> A
     b.w > pw * 0.8 &&
     b.x >= px &&
     b.x + b.w <= px + pw &&
-    b.y >= py &&
+    b.y >= py + sfpages::finder_filters_height() &&
     b.y < py + ph &&
-    b.h > 0.0 &&
+    b.h > 1.0 &&
     collections::arr_iter(boxes).any(fn(c) { c.parent == b.index && c.h > b.h && c.y <= b.y })
   })
 }
@@ -868,5 +868,1523 @@ test "a place's sidebar over a core that answers after it opens: its list at its
     if !(gone.length() == 1) { panic("assert_eq failed at finder_wbtest.mbt:841: \{at}: the sidebar's list: \{repr_array(collections::arr_map(gone, fn(e) { repr_tuple([dmath::format_double_shortest(e.0), dmath::format_double_shortest(e.1)]) }))}") }
     if !(gone[0].0 < 0.5) { panic("assertion failed at finder_wbtest.mbt:842: \{at}: scrolled \{dmath::format_double_shortest(gone[0].0)} of \{dmath::format_double_shortest(gone[0].1)}") }
     t.run_for(ui::move_most_ms)
+  }
+}
+
+fn finder_funnel(t : ui::Tester) -> Unit {
+  t.click(.Button, label=sf::t("web-main.attention.filter"))
+  t.run_for(ui::move_most_ms)
+  if t.find("不含已归档") is None { panic("Filter menu did not open") }
+}
+
+fn finder_dismiss(t : ui::Tester) -> Unit {
+  t.run_for(ui::move_most_ms)
+  t.key(ui::key_escape)
+  t.run_for(ui::move_most_ms)
+}
+
+fn finder_clear_filter(t : ui::Tester, name : String) -> Unit {
+  t.click(.Button, label=sf::t("web-main.projects.filter_clear") + " " + name)
+  t.run_for(ui::move_most_ms)
+}
+
+test "finder search fixed panel, keyboard scopes, field focus and exit snapshot" {
+  let calls : Array[Made] = []
+  let t = wide_tester(calls, w=1280.0, h=800.0, platform=0)
+  t.draw()
+  t.key(ui::key_of_char('k'), mods=ui::mod_cmd)
+  t.frame()
+  let height = fn() { switcher_panel_rect(t).3 }
+  let h = height()
+  if (h - 504.0).abs() >= 0.01 || sfpages::finder_filters_height() != 40.0 { panic("Unexpected panel or tab height: \{h}") }
+  let stable = fn() {
+    for _ in 0..<12 {
+      t.frame()
+      if (height() - h).abs() > 0.01 { panic("Search panel changed height from \{h} to \{height()}") }
+    }
+  }
+  stable()
+  if t.find("不含已归档") is Some(_) || t.find("仅当前工作区") is Some(_) { panic("Inactive filters took a row") }
+  finder_funnel(t)
+  t.tap_text("不含已归档")
+  finder_dismiss(t)
+  stable()
+  t.run_for(ui::move_most_ms)
+  if sfpages::finder_filters_height() != 76.0 { panic("Missing filter count or strip") }
+  finder_clear_filter(t, "不含已归档")
+  stable()
+  t.type_text("签")
+  stable()
+  t.type_text("名")
+  stable()
+  t.key(ui::key_tab)
+  stable()
+  if sfpages::finder_kind() != "chat" { panic("Tab did not select chats") }
+  t.key(ui::key_tab, mods=ui::mod_shift_key)
+  stable()
+  if sfpages::finder_kind() != "" { panic("Shift Tab did not return to all") }
+  t.key(ui::key_tab)
+  t.frame()
+  t.key(ui::key_escape)
+  stable()
+  if sfpages::finder_kind() != "" || sfpages::finder_query() != "" { panic("Clearing must reset the category") }
+  t.type_text("签名")
+  stable()
+  if t.find("签名证书续期") is None { panic("Lost focus after switching scopes") }
+  t.key(ui::key_of_char('k'), mods=ui::mod_cmd)
+  t.frame()
+  if sfdesk::switcher_open() { panic("Exit still modal") }
+  if !collections::arr_iter(t.words()).any(fn(w) { w.0 == "签名证书续期" && w.5 > 0.0 }) { panic("Exit lost rows: " + collections::arr_map(t.words(), fn(w) { w.0 }).join("|")) }
+  t.tap_text("夜里的构建又失败了")
+  t.run_for(ui::move_most_ms)
+  if !(sfbase::app.nav.top() is .Chat(_)) { panic("Closing panel swallowed a click") }
+  if t.find("签名证书续期") is Some(_) { panic("Exit snapshot outlived the transition") }
+}
+
+test "finder search scope clicks and workspace and station filters change the visible hits" {
+  let t = finder_tester(1280.0, 0, false, "发布")
+  t.run_for(ui::move_most_ms)
+  if t.find("发布节奏复盘") is None { panic("Missing cross-workspace hit") }
+  finder_funnel(t)
+  t.tap_text("仅当前工作区")
+  finder_dismiss(t)
+  t.run_for(ui::move_most_ms)
+  if t.find("发布节奏复盘") is Some(_) { panic("Outside hit survived workspace filter") }
+  finder_clear_filter(t, "仅当前工作区")
+  if t.find("发布节奏复盘") is None { panic("Outside hit not restored") }
+  finder_funnel(t)
+  let (x, y, width, height) = collections::opt_unwrap(board_words_at(t, "Maple"))
+  t.tap(x + width / 2.0, y + height / 2.0)
+  finder_dismiss(t)
+  t.run_for(ui::move_most_ms)
+  if t.find("发布节奏复盘") is Some(_) { panic("Maple filter left another workspace visible") }
+  finder_clear_filter(t, "Station Maple")
+  if t.find("发布节奏复盘") is None { panic("Station clear failed") }
+  t.type_text("会")
+  if sfpages::finder_field().text() != "发布会" { panic("Station menu took the field focus") }
+  t.tap_text("消息")
+  t.run_for(ui::move_most_ms)
+  if t.find("仅当前工作区") is Some(_) { panic("Workspace filter on messages") }
+  if sfpages::finder_kind() != "message" { panic("Scope click failed") }
+  let all = collections::opt_unwrap(board_words_at(t, "全部"))
+  t.tap(all.0 + all.2 / 2.0, all.1 + all.3 / 2.0)
+  t.frame()
+  if sfpages::finder_kind() != "" { panic("All did not reset the category") }
+}
+
+test "finder search filters archived chats and messages independently of the sidebar" {
+  let t = screen_in("projects-grouped", ("wide", 1280.0, 800.0, 0, ""), "zh", loc="src/sfapp/finder_wbtest.pion@stillfail")
+  t.key(ui::key_of_char('k'), mods=ui::mod_cmd)
+  t.run_for(ui::move_most_ms)
+  t.type_text("签名")
+  t.run_for(ui::move_most_ms)
+  let tap = fn(word : String) {
+    for b in t.words() {
+      if b.0 == word && b.1 > 300.0 {
+        t.tap(b.1 + b.3 / 2.0, b.2 + b.4 / 2.0)
+        t.run_for(ui::move_most_ms)
+        return
+      }
+    }
+    panic("Missing " + word + ": " + collections::arr_map(t.words(), fn(w) { w.0 }).join("|"))
+  }
+  if t.find("签名证书续期") is None { panic("Default must include archived chats") }
+  finder_funnel(t)
+  tap("不含已归档")
+  finder_dismiss(t)
+  if t.find("签名证书续期") is Some(_) { panic("Archive toggle ineffective") }
+  finder_clear_filter(t, "不含已归档")
+  finder_funnel(t)
+  if t.find("项目") is Some(_) || t.find("标签") is Some(_) { panic("legacy search filter") }
+  finder_dismiss(t)
+  if t.find("签名证书续期") is None || t.find("安装包的签名对上了") is None { panic("clearing archive filter failed") }
+  t.type_text("证书")
+  if sfpages::finder_field().text() != "签名证书" { panic("Project panel took the field focus") }
+}
+
+test "finder search tabs and results respect the corners at four widths" {
+  for w in [320.0, 390.0, 768.0, 1280.0] {
+    let t = finder_tester(w, if w < 600.0 { 2 } else { 0 }, false, "签名")
+    t.run_for(ui::move_most_ms)
+    let all = collections::opt_unwrap(board_words_at(t, "全部"))
+    let chat = collections::arr_iter(t.words()).find_first(fn(b) { b.0 == "对话" && b.2 > all.1 + all.3 && b.1 >= all.0 - 10.0 })
+    if chat is Some(b) {
+      if w < 600.0 {
+        if all.0 - 10.0 != 16.0 || b.1 != 16.0 { panic("Phone pill or heading inset at \{w}: \{all.0} vs \{b.1}") }
+      } else if b.1 != all.0 - 10.0 { panic("Tab and heading misaligned at \{w}: \{all.0} vs \{b.1}") }
+    } else { panic("Missing heading at \{w}") }
+    if !t.corner_faults().is_empty() { panic("Search corners at \{w}: " + t.corner_faults().join(" | ")) }
+    finder_funnel(t)
+    t.tap_text("不含已归档")
+    finder_dismiss(t)
+    t.run_for(ui::move_most_ms)
+    if !t.corner_faults().is_empty() { panic("Active filter corners at \{w}: " + t.corner_faults().join(" | ")) }
+    finder_clear_filter(t, "不含已归档")
+    if t.find("不含已归档") is Some(_) { panic("Empty filter bar at \{w}") }
+  }
+}
+
+test "finder search returns to the top even when a filter leaves all rows unchanged" {
+  let t = finder_tester(1280.0, 0, false, "")
+  t.run_for(ui::move_most_ms)
+  let list = switcher_lists(t, switcher_panel_rect(t))[0]
+  let offset = fn() {
+    let list = switcher_lists(t, switcher_panel_rect(t))[0]
+    let offsets = scrolled_lists(t, fn(b) { b.index == list.index })
+    if offsets.is_empty() { panic("Missing scroll geometry at \{list.x} \{list.y} \{list.w} \{list.h}") }
+    offsets[0].0
+  }
+  t.wheel(list.x + list.w / 2.0, list.y + list.h / 2.0, 1000.0)
+  t.run_for(ui::move_most_ms)
+  if offset() < 1.0 { panic("No scroll before filter") }
+  finder_funnel(t)
+  t.tap_text("仅当前工作区")
+  finder_dismiss(t)
+  t.run_for(ui::move_most_ms)
+  if offset() > 0.5 { panic("Equal results did not return to top") }
+}
+
+test "finder search Enter after Tab opens the first matching chat" {
+  let t = finder_tester(1280.0, 0, false, "签名")
+  t.key(ui::key_tab)
+  t.frame()
+  if sfpages::finder_kind() != "chat" { panic("Tab did not select chats") }
+  t.enter()
+  t.run_for(ui::move_most_ms)
+  if sfdesk::switcher_open() { panic("Enter returned to all instead of opening a chat") }
+  match sfbase::app.nav.top() {
+    .Chat(r) if r.title == "签名证书续期" => ()
+    _ => panic("Enter did not open the first chat")
+  }
+}
+
+test "finder search keyboard scroll ignores a stationary pointer until it moves three points" {
+  let calls : Array[Made] = []
+  let t = wide_tester(calls, w=1280.0, h=520.0, platform=0)
+  t.draw()
+  t.key(ui::key_of_char('k'), mods=ui::mod_cmd)
+  t.run_for(ui::move_most_ms)
+  let panel = switcher_panel_rect(t)
+  let list = switcher_lists(t, panel)[0]
+  let selection = fn() {
+    let rows = collections::arr_filter(t.drawn_instances(), fn(a) {
+      a[5] == 0.0 && a[3] > 2.0 && (a[0] - list.x).abs() < 0.5 && (a[2] - list.w).abs() < 0.5
+    })
+    if rows.length() != 1 { panic("Expected exactly one highlighted row") }
+    (rows[0][1], rows[0][1] + rows[0][3])
+  }
+  let x = list.x + list.w / 2.0
+  let initial = selection()
+  let y = (initial.0 + initial.1) / 2.0
+  t.move_to(x, y)
+  t.frame()
+  let bottom = list.y + list.h - 8.0
+  let mut scrolled = false
+  for _ in 0..<7 {
+    t.key(ui::key_code_down)
+    t.run_for(ui::move_most_ms)
+    let row = selection()
+    if row.0 <= y { panic("The stationary pointer took the selection") }
+    if scrolled && (row.1 - bottom).abs() > 0.5 { panic("Keyboard selection lost the last visible row") }
+    if (row.1 - bottom).abs() < 0.5 { scrolled = true }
+  }
+  if !scrolled { panic("The list did not scroll") }
+  t.move_to(x + 3.0, y)
+  t.run_for(ui::move_most_ms)
+  let hover = selection()
+  if hover.0 > y || hover.1 <= y { panic("Pointer movement did not restore hover selection") }
+}
+
+test "finder search clicking Chats keeps typing and Enter in the field" {
+  let t = finder_tester(1280.0, 0, false, "")
+  for b in t.words() {
+    if b.0 == "对话" && b.1 > 350.0 {
+      t.tap(b.1 + b.3 / 2.0, b.2 + b.4 / 2.0)
+      break
+    }
+  }
+  t.frame()
+  if sfpages::finder_kind() != "chat" { panic("Chats was not selected") }
+  t.type_text("签名")
+  t.run_for(ui::move_most_ms)
+  if sfpages::finder_field().text() != "签名" { panic("Chats took the field's focus") }
+  t.enter()
+  t.run_for(ui::move_most_ms)
+  match sfbase::app.nav.top() {
+    .Chat(r) if r.title == "签名证书续期" => ()
+    _ => panic("Enter after clicking Chats did not open its first match")
+  }
+}
+
+test "finder search crosses reused recent and command rows after clearing settings" {
+  let calls : Array[Made] = []
+  let t = wide_tester(calls, w=1280.0, h=800.0, platform=0)
+  t.draw()
+  t.key(ui::key_of_char('k'), mods=ui::mod_cmd)
+  t.run_for(ui::move_most_ms)
+  t.type_text("设置")
+  t.run_for(ui::move_most_ms)
+  t.key(ui::key_escape)
+  t.run_for(ui::move_most_ms)
+  let panel = switcher_panel_rect(t)
+  let list = switcher_lists(t, panel)[0]
+  let bottom = list.y + list.h - 8.0
+  let offset = fn() {
+    let offsets = scrolled_lists(t, fn(b) { b.index == list.index })
+    if offsets.is_empty() { panic("Missing scroll geometry at \{list.x} \{list.y} \{list.w} \{list.h}") }
+    offsets[0].0
+  }
+  let check = fn() {
+    let rows = collections::arr_filter(t.drawn_instances(), fn(a) {
+      a[5] == 0.0 && a[3] > 2.0 && (a[0] - list.x).abs() < 0.5 && (a[2] - list.w).abs() < 0.5
+    })
+    if rows.length() != 1 { panic("Missing selection at \{offset()}") }
+    let y = rows[0][1]
+    let end = y + rows[0][3]
+    if y < list.y - 0.5 || end > bottom + 0.5 { panic("Clipped row \{y}..\{end} in \{list.y}..\{bottom}") }
+    collections::arr_map(collections::arr_filter(t.words(), fn(b) { b.1 >= list.x && b.2 >= y && b.2 < end }), fn(b) { b.0 }).join("|")
+  }
+  let mut trace = ""
+  for _ in 0..<11 {
+    let before = offset()
+    t.key(ui::key_code_down)
+    t.run_for(105.0)
+    trace = trace + "/" + check()
+    if offset() < before - 0.5 { panic("Down reversed at " + trace) }
+  }
+  if !trace.contains("新建对话") || !trace.contains("侧") { panic("Commands missing " + trace) }
+  for _ in 0..<2 {
+    t.key(ui::key_code_up)
+    t.run_for(105.0)
+    check() |> ignore
+  }
+  if !check().contains("周报的模板") { panic("Did not return to the last chat " + trace + " -> " + check()) }
+}
+
+test "finder search empty state clears filters and returns focus to the field" {
+  let t = finder_tester(1280.0, 0, false, "签名")
+  t.run_for(ui::move_most_ms)
+  if t.find("清空") is None { panic("Missing Esc hint") }
+  t.click(.Button, label=sf::t("common.clearSearch"))
+  t.run_for(ui::move_most_ms)
+  if sfpages::finder_query() != "" || t.find("关闭") is None { panic("Clear did not restore the idle state") }
+  t.key(ui::key_tab)
+  t.run_for(ui::move_most_ms)
+  if t.find("返回") is None { panic("Missing scope hint") }
+  finder_funnel(t)
+  t.tap_text("不含已归档")
+  finder_dismiss(t)
+  t.run_for(ui::move_most_ms)
+  t.type_text("xyzmissing123")
+  t.run_for(ui::move_most_ms)
+  if sfpages::finder_field().text() != "xyzmissing123" { panic("Lost input after closing the filter panel: " + sfpages::finder_field().text()) }
+  let clear = sf::t("web-main.projects.filter_clear")
+  let buttons = collections::arr_filter(t.words(), fn(w) { w.0 == clear && w.1 > 350.0 })
+  if buttons.length() != 1 { panic("Expected one strip action: " + collections::arr_map(t.words(), fn(w) { w.0 }).join("|")) }
+  let b = buttons[0]
+  t.tap(b.1 + b.3 / 2.0, b.2 + b.4 / 2.0)
+  t.run_for(ui::move_most_ms)
+  if t.find(clear) is Some(_) || sfpages::finder_filters_height() != 40.0 { panic("Filters still active") }
+  t.type_text("a")
+  if sfpages::finder_field().text() != "xyzmissing123a" { panic("Empty state stole focus: " + sfpages::finder_field().text()) }
+}
+
+test "finder search filter anchor is stationary and dismissal restores the field" {
+  for look in ["comma", "default"] {
+    for dark in [false, true] {
+      let t = screen_in("projects-grouped", ("wide", 1280.0, 800.0, 0, ""), "zh", comma=look == "comma", dark=dark, loc="src/sfapp/finder_wbtest.pion@stillfail")
+      let settle = fn() { t.run_for(ui::move_most_ms) }
+      t.key(ui::key_of_char('k'), mods=ui::mod_cmd)
+      settle()
+      let anchor = t.get(.Button, label=sf::t("web-main.attention.filter")).rect
+      let (x, y, w, h) = anchor
+      let (left, _, width, _) = switcher_panel_rect(t)
+      let right = left + width
+      if w != 28.0 || h != 28.0 || right - x - w != 16.0 { panic("Wrong desktop funnel inset") }
+      let tab = t.get(.Tab, label="全部").rect
+      if tab.0 - left != 24.0 || tab.1 + tab.3 / 2.0 != y + h / 2.0 { panic("Scope rail drifted") }
+      let tint = ui::tree_theme().color(.Tint)
+      if !collections::arr_iter(collections::opt_unwrap(ui::view_tree()).drawn()).any(fn(b) { b.ground == tint && b.h == 20.0 && b.w == 20.0 && b.x == left + 24.0 }) { panic("Footer off left rail") }
+      finder_funnel(t)
+      t.tap(x + w / 2.0, y + h / 2.0)
+      settle()
+      if t.find("不含已归档") is Some(_) { panic("Trigger failed to close its panel") }
+      finder_funnel(t)
+      t.tap_text("仅当前工作区")
+      settle()
+      t.tap_text("不含已归档")
+      settle()
+      let station = collections::opt_unwrap(collections::arr_iter(t.words()).find_first(fn(w) { w.0 == "Maple" && w.1 > 580.0 && w.1 < 730.0 }))
+      t.tap(station.1 + station.3 / 2.0, station.2 + station.4 / 2.0)
+      settle()
+      if t.find("项目") is Some(_) || t.find("不含已归档") is None { panic("unexpected search filters") }
+      finder_dismiss(t)
+      t.type_text("签名")
+      settle()
+      if sfpages::finder_field().text() != "签名" { panic("Search did not regain focus") }
+      if collections::opt_unwrap(t.query(.Button, has="筛选：")).rect != anchor { panic("Filter moved") }
+      t.move_to(x + w / 2.0, y + h / 2.0)
+      settle()
+      finder_check_dot(t, right - 24.0, y)
+      if t.find("仅当前工作区") is Some(_) { panic("Redundant workspace pill") }
+      if !t.corner_faults().is_empty() { panic(t.corner_faults().join("|")) }
+      if !sl_audit(t).is_empty() { panic(sl_audit(t).join("|")) }
+      let (ax, ay, _, ah) = collections::opt_unwrap(board_words_at(t, "不含已归档"))
+      let clear = collections::opt_unwrap(collections::arr_iter(t.words()).find_first(fn(b) { b.0 == sf::t("web-main.projects.filter_clear") && b.1 > ax }))
+      let cross = t.get(.Button, label=sf::t("common.clearSearch")).rect
+      if cross.0 + cross.2 / 2.0 != x + w / 2.0 { panic("Clear and funnel centres differ") }
+      if right - clear.1 - clear.3 < 23.0 || right - clear.1 - clear.3 > 25.0 { panic("Clear label off right rail") }
+      let delta = ay + ah / 2.0 - (clear.2 + clear.4 / 2.0)
+      if delta < -0.5 || delta > 0.5 { panic("Filter text centres differ by " + delta.to_string()) }
+      let neutral = ui::tree_theme().color(.Neutral)
+      if !collections::arr_iter(collections::opt_unwrap(ui::view_tree()).drawn()).any(fn(b) { b.ground == neutral && b.x <= ax && b.y <= ay && b.y + b.h > ay && b.h == 28.0 }) { panic("No neutral pill") }
+      finder_clear_filter(t, "Station Maple")
+      if t.find("仅当前工作区") is None { panic("Workspace preference lost") }
+      for tab in ["文件", "任务"] {
+        t.click(.Tab, label=tab)
+        settle()
+        if t.find("不含已归档") is Some(_) || t.find("仅当前工作区") is Some(_) { panic("Dormant filters shown") }
+      }
+      t.click(.Tab, label="全部")
+      settle()
+      if t.find("不含已归档") is None || t.find("仅当前工作区") is None { panic("Lost preferences") }
+    }
+  }
+}
+
+test "finder search phone filter targets and keyboard scopes at large text" {
+  for w in [320.0, 390.0] {
+    let t = finder_tester(w, 2, false, "签名")
+    t.set_font_scale(1.3)
+    t.run_for(ui::move_most_ms)
+    let (x, y, fw, fh) = t.get(.Button, label=sf::t("web-main.attention.filter")).rect
+    if fw < 44.0 || fh < 44.0 || x + fw != w - 1.0 { panic("Phone trigger") }
+    finder_funnel(t)
+    t.tap_text("不含已归档")
+    finder_dismiss(t)
+    finder_check_dot(t, w - 16.0, y + 8.0)
+    let (cx, _, cw, ch) = collections::opt_unwrap(collections::arr_last(t.all(.Button, label=sf::t("web-main.projects.filter_clear")))).rect
+    if ch < 44.0 || cx + cw > w - 6.0 { panic("Phone clear") }
+    let (dx, _, dw, _) = t.get(.Button, label=sf::t("web-main.projects.filter_clear") + " 不含已归档").rect
+    if dx + dw > cx { panic("Clipped pill") }
+    if !t.corner_faults().is_empty() { panic(t.corner_faults().join("|")) }
+  }
+}
+
+test "finder search keyboard reveals the selected scope past the horizontal fold" {
+  let t = finder_tester(320.0, 0, false, "签名")
+  t.set_font_scale(1.3)
+  t.run_for(ui::move_most_ms)
+  for backwards in [true, false] {
+    for _ in [1, 2, 3, 4, 5] {
+      t.key(ui::key_tab, mods=if backwards { ui::mod_shift_key } else { 0 })
+      t.run_for(ui::move_most_ms)
+      let (x, _, w, _) = t.get(.Tab, selected=true).rect
+      let limit = match t.query(.Button, label=sf::t("web-main.attention.filter")) {
+        Some(node) => node.rect.0
+        None => 320.0
+      }
+      if x < -0.01 || x + w > limit + 0.01 { panic("Hidden scope " + sfpages::finder_kind() + " at " + x.to_string()) }
+    }
+  }
+}
+
+///|
+fn finder_check_dot(t : ui::Tester, right : Double, top : Double) -> Unit {
+  if !collections::arr_iter(t.drawn_rects()).any(fn(r) {
+    r.4 == sf::theme().p.accent && r.2 == 6.0 && r.3 == 6.0 && r.0 + r.2 == right && r.1 == top
+  }) { panic("Filter dot off rail") }
+}
+
+///|
+test "finder search phone timestamps share a trailing edge with or without a subtitle" {
+  let t = search_mode("search-results")
+  t.draw()
+  t.run_for(600.0)
+  let times = collections::arr_filter(t.words(), fn(b) { b.0.contains("分钟前") && b.2 > 120.0 })
+  if times.length() != 6 { panic("Missing time column " + times.length().to_string()) }
+  let end = times[0].1 + times[0].3
+  for stamp in times {
+    let delta = stamp.1 + stamp.3 - end
+    if delta < -0.5 || delta > 0.5 { panic("Time column drift") }
+  }
+  let wait = collections::opt_unwrap(board_words_at(t, "正在等待 mini"))
+  if wait.0 != 48.0 || !collections::arr_iter(collections::opt_unwrap(ui::view_tree()).drawn()).any(fn(b) {
+    b.x == 16.0 && b.w == 20.0 && b.x + b.w + 12.0 == wait.0 && b.y < wait.1 + wait.3 && b.y + b.h > wait.1
+  }) { panic("Waiting mark and text left their columns") }
+  let query = collections::opt_unwrap(collections::arr_iter(t.words()).find_first(fn(b) { b.0 == sf::t("android-chat.search.field") && b.2 < 60.0 }))
+  let title = collections::opt_unwrap(board_words_at(t, "登录页在 Safari 上没反应"))
+  if query.1 - title.0 > 1.5 || title.0 - query.1 > 1.5 { panic("Query left edge") }
+  let u = finder_tester(390.0, 2, false, "签名")
+  let job = collections::opt_unwrap(board_words_at(u, "签名检查页"))
+  if !collections::arr_iter(u.words()).any(fn(b) { b.0 == "Willow" && b.1 == job.0 && b.2 > job.1 && b.2 < job.1 + 35.0 }) { panic("Station without time must stay left") }
+}
+
+// The topic and commands can arrive in either order, even between two layouts.
+fn finder_stream(reloads? : Array[String], h? : Double, chat_count? : Int, delay_files? : Bool, start? : String, remote? : Bool, history? : Bool, partial? : Bool, comma? : Bool, dark? : Bool) -> (ui::Tester, signals::Signal[Int], () -> Unit) {
+  new_run()
+  let wave = signals::signal(0)
+  let calls : Array[Made] = []
+  // (made as the window's tree is first made, its env in place: what the fixture reads of the look and the theme)
+  let made_src : signals::Ref[Option[sfbase::Source]] = signals::ref_new(None)
+  let made = fn() {
+    match made_src.v {
+      Some(s) => s
+      None => {
+        let base = sffixture::fixture("home")
+        let s = sfbase::Source::{ ..base, topic_read: fn(name, params) {
+          if name != "search" { return (base.topic_read)(name, params) }
+          let n = wave.get()
+          let args = Some(codec::Json::Object(params))
+          let query = settings::text(args, "query")
+          if query == "" && remote.unwrap_or(false) {
+            let recent = settings::obj([("station", codec::Json::String("ws1/st1")), ("id", codec::Json::String("old")), ("session", codec::Json::String("old")), ("title", codec::Json::String("Recent chat"))])
+            let queries : Array[codec::Json] = if history.unwrap_or(false) && (n == 1 || n == 3) { [.String("first query"), .String("last query")] } else { [] }
+            return sfbase::Topic::{ value: Some(settings::obj([("items", codec::Json::Array([recent])), ("recentQueries", .Array(queries))])), version: n + 1, error: None }
+          }
+          if query == "" || n == 0 || (query == "qzxy" && n < 3) {
+            return sfbase::Topic::{ value: None, error: None, version: 0 }
+          }
+          let chats : Array[codec::Json] = []
+          let messages : Array[codec::Json] = []
+          let groups : Array[codec::Json] = []
+          if settings::text(args, "kind") == "file" {
+            if delay_files.unwrap_or(false) && n == 2 { return sfbase::Topic::{ value: None, error: None, version: 0 } }
+            let files : Array[codec::Json] = []
+            let add = fn(title : String) {
+              files.push(settings::obj([("kind", codec::Json::String("file")), ("key", codec::Json::String(title)), ("title", codec::Json::String(title))]))
+            }
+            if n > 1 { for i in 1..<5 { add("File_New\{i}") } }
+            for i in 1..<7 { add("File_Old\{i}") }
+            groups.push(settings::obj([("kind", codec::Json::String("file")), ("items", codec::Json::Array(files))]))
+          } else {
+            for i in 1..<(if partial.unwrap_or(false) { 4 } else { 6 }) {
+              let chat = settings::obj([("station", codec::Json::String("ws1/st1")), ("id", codec::Json::String("c\{i}")), ("session", codec::Json::String("s\{i}")), ("title", codec::Json::String(if n == 3 { "Updated\{i}" } else { "Chat\{i}" }))])
+              if n > 1 && (n == 4 || i <= chat_count.unwrap_or(5)) { chats.push(chat) }
+              messages.push(settings::obj([("chat", settings::obj([("session", codec::Json::String("s\{i}")), ("title", codec::Json::String("Thread\{i}"))])), ("station", codec::Json::String("ws1/st1")), ("seq", codec::Json::Number(i.to_double(), None)), ("text", codec::Json::String("Msg\{i}"))]))
+            }
+          }
+          if n == 5 && messages.length() > 1 {
+            let first = messages[0]
+            messages[0] = messages[1]
+            messages[1] = first
+          }
+          let value = settings::obj([("items", codec::Json::Array(chats)), ("messages", codec::Json::Array(messages)), ("messagesMore", if partial.unwrap_or(false) { .True } else { .False }), ("groups", codec::Json::Array(groups)), ("localReading", if n == 1 { codec::Json::True } else { codec::Json::False }), ("wait", settings::obj([("reading", if n == 1 || remote.unwrap_or(false) { codec::Json::True } else { codec::Json::False })]))])
+          sfbase::Topic::{ value: Some(value), version: n, error: None }
+        }, call: fn(name, params, done) {
+          if name == "commands.find" {
+            calls.push(Made::{ name: name, params: params, bytes: None, done: done })
+          } else { (base.call)(name, params, done) }
+        } }
+        made_src.v = Some(s)
+        s
+      }
+    }
+  }
+  let env : Array[(String, String)] = []
+  if dark.unwrap_or(false) { env.push(("STILLFAIL_DARK", "1")) }
+  if comma.unwrap_or(false) { env.push(("STILLFAIL_LOOK", "comma")) }
+  let t = ui::Tester::new(fn(c) { view(c, made()) }, tree=fn(root) {
+    (app_tree(made()))(root)
+    if reloads is Some(log) {
+      sfbase::surface_register(root, fn() { Some(.FullTab) }, fn() { true }, fn(action) { log.push(action); true })
+    }
+  }, w=1280.0, h=h.unwrap_or(405.0), platform=0, dark=dark.unwrap_or(false), env=env, keeps_sources=comma.unwrap_or(false), loc="src/sfapp/finder_wbtest_test.pion:1370@stillfail")
+  t.draw()
+  t.key(ui::key_of_char('k'), mods=ui::mod_cmd)
+  t.run_for(ui::move_most_ms)
+  // Avoid synchronous matches on the IDs of local commands.
+  t.type_text(start.unwrap_or("qzx"))
+  t.draw()
+  (t, wave, fn() {
+    let items = collections::arr_map(["chat.new", "settings", "shortcuts"], fn(id) {
+      settings::obj([("id", codec::Json::String(id)), ("label", codec::Json::String("qzx Cmd " + id))])
+    })
+    let group = settings::obj([("group", codec::Json::String("actions")), ("title", codec::Json::String("Actions")), ("commands", codec::Json::Array(items))])
+    (calls[calls.length() - 1].done)(Ok(settings::obj([("groups", codec::Json::Array([group]))])))
+  })
+}
+
+fn finder_stream_offset(t : ui::Tester) -> Double {
+  let list = switcher_lists(t, switcher_panel_rect(t))[0]
+  scrolled_lists(t, fn(b) { b.index == list.index })[0].0
+}
+
+fn finder_stream_selected(t : ui::Tester, label : String, top? : Bool) -> Unit {
+  let list = switcher_lists(t, switcher_panel_rect(t))[0]
+  if top.unwrap_or(true) {
+    let offset = finder_stream_offset(t)
+    if offset.abs() >= 0.5 { panic("Expected \{label} at top, offset \{offset}") }
+  }
+  let (_, y, _, h) = collections::opt_unwrap(board_words_at(t, label))
+  let mid = y + h / 2.0
+  let lit = collections::arr_filter(t.drawn_instances(), fn(a) {
+    a[5] == 0.0 && a[3] > 2.0 && (a[0] - list.x).abs() < 0.5 && (a[2] - list.w).abs() < 0.5
+  })
+  if lit.length() != 1 || mid < lit[0][1] || mid > lit[0][1] + lit[0][3] || mid < list.y || mid > list.y + list.h {
+    panic("Expected visible selection on \{label}")
+  }
+}
+
+test "finder search streaming commands before messages, then chats" {
+  let (t, wave, commands) = finder_stream()
+  wave.set(1)
+  t.run_for(sfpages::finder_local_batch_ms)
+  finder_stream_selected(t, "Msg1")
+  let list = switcher_lists(t, switcher_panel_rect(t))[0]
+  if !collections::arr_iter(t.words()).any(fn(r) { r.0 == sf::t("web-main.switcher.messages") && r.2 >= list.y && r.2 < list.y + sf::theme().chat_list.found.head_h }) {
+    panic("Missing messages heading at top")
+  }
+  commands()
+  t.draw()
+  finder_stream_selected(t, "qzx Cmd chat.new")
+  wave.set(2)
+  t.draw()
+  finder_stream_selected(t, "qzx Cmd chat.new")
+}
+
+test "finder search streaming chats before messages across layouts" {
+  let (t, wave, _) = finder_stream()
+  wave.set(1)
+  t.run_for(sfpages::finder_local_batch_ms)
+  finder_stream_selected(t, "Msg1")
+  wave.set(2)
+  t.draw()
+  finder_stream_selected(t, "Chat1")
+  finder_no_banner(t)
+}
+
+test "finder search streaming files without headings" {
+  let (t, wave, _) = finder_stream()
+  tap_word(t, "文件")
+  t.run_for(ui::move_most_ms)
+  wave.set(1)
+  t.draw()
+  finder_stream_selected(t, "File_Old1")
+  wave.set(2)
+  t.draw()
+  finder_stream_selected(t, "File_New1")
+}
+
+test "finder search streaming chats before the first message layout" {
+  let (t, wave, _) = finder_stream()
+  wave.set(1)
+  wave.set(2)
+  t.run_for(sfpages::finder_local_batch_ms)
+  finder_stream_selected(t, "Chat1")
+}
+
+test "finder search streaming keeps the reading position when chats arrive" {
+  let (t, wave, _) = finder_stream()
+  wave.set(1)
+  t.run_for(sfpages::finder_local_batch_ms)
+  let list = switcher_lists(t, switcher_panel_rect(t))[0]
+  t.wheel(list.x + list.w / 2.0, list.y + list.h / 2.0, 135.0)
+  t.run_for(ui::move_most_ms)
+  // Leave room below the viewport even after the waiting row disappears.
+  let (offset, limit) = scrolled_lists(t, fn(b) { b.index == list.index })[0]
+  if offset <= 100.0 || limit - offset < sf::theme().chat_list.found.quiet_h { panic("Expected a scroll away from both ends") }
+  let y = collections::opt_unwrap(board_words_at(t, "Msg4")).1
+  wave.set(2)
+  t.draw()
+  if finder_stream_offset(t) <= 100.0 || (collections::opt_unwrap(board_words_at(t, "Msg4")).1 - y).abs() > 0.5 { panic("Lost the message being read") }
+}
+
+test "finder search streaming resets before the new query has a value" {
+  let (t, wave, _) = finder_stream()
+  wave.set(2)
+  t.run_for(sfpages::finder_local_batch_ms)
+  let list = switcher_lists(t, switcher_panel_rect(t))[0]
+  t.wheel(list.x + list.w / 2.0, list.y + list.h / 2.0, 135.0)
+  t.run_for(ui::move_most_ms)
+  if finder_stream_offset(t) <= 100.0 { panic("Expected a scrolled list") }
+  t.type_text("y")
+  t.run_for(sfpages::finder_local_batch_ms)
+  finder_stream_selected(t, "Chat1")
+  wave.set(3)
+  t.draw()
+  finder_stream_selected(t, "Updated1")
+}
+
+test "finder search streaming keeps the message chosen with the keyboard" {
+  let (t, wave, _) = finder_stream(h=900.0, chat_count=1)
+  wave.set(1)
+  t.run_for(sfpages::finder_local_batch_ms)
+  t.key(ui::key_code_down)
+  t.key(ui::key_code_down)
+  t.run_for(ui::move_most_ms)
+  finder_stream_selected(t, "Msg3", top=false)
+  wave.set(2)
+  t.draw()
+  finder_stream_selected(t, "Msg3", top=false)
+}
+
+test "finder search streaming hover does not hide new chats above messages" {
+  let (t, wave, _) = finder_stream(h=520.0)
+  wave.set(1)
+  t.run_for(ui::move_most_ms)
+  let list = switcher_lists(t, switcher_panel_rect(t))[0]
+  let (_, y, _, h) = collections::opt_unwrap(board_words_at(t, "Msg3"))
+  t.move_to(list.x + list.w / 2.0, y + h / 2.0)
+  t.run_for(ui::move_most_ms)
+  finder_stream_selected(t, "Msg3")
+  wave.set(2)
+  t.draw()
+  finder_stream_selected(t, "Chat1")
+  t.run_for(ui::move_most_ms)
+  finder_stream_selected(t, "Chat1")
+}
+
+test "finder search streaming switching tabs resets before files arrive" {
+  let (t, wave, _) = finder_stream(delay_files=true)
+  wave.set(2)
+  t.run_for(sfpages::finder_local_batch_ms)
+  let list = switcher_lists(t, switcher_panel_rect(t))[0]
+  t.wheel(list.x + list.w / 2.0, list.y + list.h / 2.0, 135.0)
+  t.run_for(ui::move_most_ms)
+  if finder_stream_offset(t) <= 100.0 { panic("Expected a scrolled list") }
+  tap_word(t, "文件")
+  t.draw()
+  if sfpages::finder_kind() != "file" || finder_stream_offset(t).abs() >= 0.5 { panic("Tab did not reset before files arrived") }
+  wave.set(1)
+  t.draw()
+  finder_stream_selected(t, "File_Old1")
+}
+
+test "finder search streaming preserves the hovered message below the top" {
+  let (t, wave, _) = finder_stream()
+  wave.set(1)
+  t.run_for(sfpages::finder_local_batch_ms)
+  let list = switcher_lists(t, switcher_panel_rect(t))[0]
+  t.wheel(list.x + list.w / 2.0, list.y + list.h / 2.0, 135.0)
+  t.run_for(ui::move_most_ms)
+  let (offset, limit) = scrolled_lists(t, fn(b) { b.index == list.index })[0]
+  if offset <= 100.0 || limit - offset < sf::theme().chat_list.found.quiet_h { panic("Expected a scroll away from both ends") }
+  let (_, y, _, h) = collections::opt_unwrap(board_words_at(t, "Msg4"))
+  t.move_to(list.x + list.w / 2.0, y + h / 2.0)
+  t.run_for(ui::move_most_ms)
+  finder_stream_selected(t, "Msg4", top=false)
+  wave.set(2)
+  t.draw()
+  if (collections::opt_unwrap(board_words_at(t, "Msg4")).1 - y).abs() >= 0.5 { panic("The hovered message moved") }
+  finder_stream_selected(t, "Msg4", top=false)
+}
+
+fn finder_batch_held(t : ui::Tester) -> Unit {
+  if t.find("Recent chat").is_none() || t.find("Msg1").is_some() || t.find("qzx Cmd chat.new").is_some() {
+    panic("Partial results replaced the recent chat")
+  }
+}
+
+test "finder local batch commits all local sources before the station replies" {
+  let (t, wave, commands) = finder_stream(h=1100.0, chat_count=1, remote=true)
+  t.run_for(10.0)
+  wave.set(1)
+  t.draw()
+  finder_batch_held(t)
+  t.run_for(20.0)
+  commands()
+  t.draw()
+  finder_batch_held(t)
+  t.run_for(20.0)
+  wave.set(2)
+  t.draw()
+  finder_stream_selected(t, "qzx Cmd chat.new")
+  if t.find("Chat1").is_none() || t.find("Msg1").is_none() { panic("Missing local results") }
+  t.assert_idle()
+}
+
+test "finder local batch deadline stays fixed and later replies stream" {
+  let (t, wave, _) = finder_stream(remote=true)
+  t.run_for(10.0)
+  wave.set(1)
+  t.draw()
+  t.run_for(60.0)
+  finder_batch_held(t)
+  t.run_for(10.0)
+  finder_stream_selected(t, "Msg1")
+  t.run_for(70.0)
+  wave.set(2)
+  t.draw()
+  finder_stream_selected(t, "Chat1")
+}
+
+test "finder local batch restarts only when typing another query" {
+  let (t, wave, _) = finder_stream(start="q", remote=true)
+  wave.set(1)
+  t.draw()
+  for letter in ["z", "x"] {
+    t.run_for(40.0)
+    finder_batch_held(t)
+    t.type_text(letter)
+    t.draw()
+  }
+  t.run_for(79.0)
+  finder_batch_held(t)
+  t.run_for(1.0)
+  finder_stream_selected(t, "Msg1")
+}
+
+test "finder local batch Enter waits for a current target then opens it immediately" {
+  let (t, wave, _) = finder_stream(remote=true)
+  t.run_for(5.0)
+  t.enter()
+  t.draw()
+  if !sfdesk::switcher_open() { panic("Enter opened the previous query") }
+  wave.set(2)
+  t.draw()
+  t.run_for(15.0)
+  t.enter()
+  t.run_for(ui::move_most_ms)
+  match sfbase::app.nav.top() {
+    .Chat(r) if r.title == "Chat1" => ()
+    _ => panic("Enter missed the current chat")
+  }
+  let (late, _, _) = finder_stream(remote=true)
+  late.run_for(sfpages::finder_local_batch_ms + 5.0)
+  late.enter()
+  late.draw()
+  if !sfdesk::switcher_open() { panic("Enter opened a stale chat after the deadline") }
+}
+
+test "finder local batch cancels on clear and close" {
+  let (t, wave, _) = finder_stream(remote=true)
+  wave.set(1)
+  t.draw()
+  t.run_for(10.0)
+  t.clear()
+  t.draw()
+  finder_batch_held(t)
+  t.run_for(90.0)
+  finder_batch_held(t)
+  t.type_text("qzx")
+  t.draw()
+  t.run_for(10.0)
+  t.key(ui::key_of_char('k'), mods=ui::mod_cmd)
+  t.run_for(75.0)
+  finder_batch_held(t)
+  t.run_for(ui::move_most_ms)
+  if sfdesk::switcher_open() { panic("Search stayed open") }
+  t.assert_idle()
+}
+
+test "finder local batch Down then Enter opens the second current chat" {
+  let (t, wave, _) = finder_stream(remote=true)
+  t.run_for(15.0)
+  wave.set(2)
+  t.draw()
+  t.run_for(5.0)
+  t.key(ui::key_code_down)
+  t.enter()
+  t.run_for(ui::move_most_ms)
+  match sfbase::app.nav.top() {
+    .Chat(r) if r.title == "Chat2" => ()
+    _ => panic("Down then Enter missed the second current chat")
+  }
+}
+
+fn finder_ranked(query : String) -> ui::Tester {
+  new_run()
+  let base = sffixture::fixture("home")
+  let value = match codec::parse_json(
+    #|{"items":[{"station":"ws1/st1","session":"one","id":"one","title":"修复设置页"}],"messages":[{"chat":{"session":"two","title":"登录修复记录"},"station":"ws1/st1","seq":1,"text":"测试通过"}],"groups":[{"kind":"file","title":"文件","items":[{"kind":"file","key":"report","title":"📄修复说明.md"}]}]}
+  ) { Ok(v) => v, Err(_) => panic("search fixture") }
+  let extra = match codec::parse_json(
+    #|{"items":[{"station":"ws1/st1","session":"three","id":"three","title":"整理发布清单"},{"station":"ws1/st1","session":"four","id":"four","title":"修复登录页的闪退问题"}],"groups":[{"kind":"file","title":"文件","items":[{"kind":"file","key":"source","title":"switcher.pion"}]}]}
+  ) { Ok(v) => v, Err(_) => panic("search fixture") }
+  let src = sfbase::Source::{ ..base, topic_read: fn(name, params) {
+    if name != "search" { return (base.topic_read)(name, params) }
+    let q = settings::text(Some(codec::Json::Object(params)), "query")
+    sfbase::Topic::{ value: Some(if q == "fbqd" || q == "登录闪退" || q == "swp" { extra } else if q == "修复" || q == "设置" || q == "sz" || q == "" { value } else { settings::obj([]) }), version: 1, error: None }
+  }, call: fn(name, params, done) {
+    if name == "search.history" { panic("commands must not record history") }
+    if name != "commands.find" { return (base.call)(name, params, done) }
+    let q = settings::text(Some(params), "query")
+    let answer = match q {
+      "sz" | "设置" => "{\"groups\":[{\"group\":\"global\",\"title\":\"全局\",\"commands\":[{\"id\":\"settings\",\"label\":\"设置\"}]},{\"group\":\"settings\",\"title\":\"设置\",\"commands\":[{\"id\":\"settings.about\",\"label\":\"关于\"}]}]}"
+      "check update" => "{\"groups\":[{\"group\":\"update\",\"title\":\"更新\",\"commands\":[{\"id\":\"update.check\",\"label\":\"检查更新\"}]}]}"
+      _ => return
+    }
+    match codec::parse_json(answer) { Ok(v) => done(Ok(v)), Err(_) => panic("commands fixture") }
+  } }
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1280.0, h=900.0, platform=0, loc="src/sfapp/finder_wbtest_test.pion:1688@stillfail")
+  t.draw()
+  if query == "check update" {
+    sfbase::set_update_source(Some(sfbase::UpdateSource::{ check: fn(_, _, _) { }, url: fn(file) { file } }))
+  }
+  t.key(ui::key_of_char('k'), mods=ui::mod_cmd)
+  t.run_for(ui::move_most_ms)
+  if query != "" { t.type_text(query); t.run_for(ui::move_most_ms) }
+  t
+}
+
+fn finder_marked(label : String, hit : String) -> Unit {
+  for d in collections::opt_unwrap(ui::view_tree()).drawn() {
+    if d.runs.is_empty() && d.words == label && hit == "" { return }
+    let mut full = ""
+    let mut marked = ""
+    for r in d.runs {
+      full = full + r.text
+      if r.weight >= 600 && r.color == sf::theme().p.accent_text { marked = marked + r.text }
+    }
+    if full == label && marked == hit { return }
+  }
+  panic("Expected “\{hit}” highlighted in “\{label}”")
+}
+
+fn finder_ranked_selected(t : ui::Tester, label : String) -> Unit {
+  let (px, py, pw, ph) = switcher_panel_rect(t)
+  for r in t.words() {
+    if r.0 != label || r.1 < px || r.1 > px + pw || r.2 < py + sfpages::finder_filters_height() || r.2 >= py + ph { continue }
+    let mid = r.2 + r.4 / 2.0
+    for a in t.drawn_instances() {
+      if a[5] == 0.0 && a[0] >= px && a[2] > pw * 0.8 && a[2] <= pw && a[3] > 2.0 && a[3] < 80.0 && mid >= a[1] && mid <= a[1] + a[3] { return }
+    }
+  }
+  panic("Expected selection on " + label + " among " + collections::arr_map(t.words(), fn(r) { r.0 }).join("|"))
+}
+
+test "finder ranked titles, files and message subtitles highlight only the query" {
+  let t = finder_ranked("修复")
+  for label in ["修复设置页", "📄修复说明.md", "登录修复记录"] {
+    finder_marked(label, "修复")
+  }
+  finder_marked("关于 › 更新日志", "")
+  t.key(ui::key_escape)
+  t.run_for(ui::move_most_ms)
+  finder_marked("修复设置页", "")
+}
+
+test "finder ranked weak synonyms follow content and stay in actions" {
+  let t = finder_ranked("修复")
+  finder_ranked_selected(t, "修复设置页")
+  let y = fn(label : String) { collections::opt_unwrap(board_words_at(t, label)).1 }
+  if y("📄修复说明.md") >= y("关于 › 更新日志") { panic("command above file") }
+  t.click(.Tab, label="操作")
+  t.run_for(ui::move_most_ms)
+  if sfpages::finder_kind() != "command" { panic("Actions tab not selected") }
+  finder_ranked_selected(t, "关于 › 更新日志")
+}
+
+test "finder ranked exact action stays first with more for weak matches" {
+  let t = finder_ranked("设置")
+  finder_ranked_selected(t, "设置")
+  if t.find("关于").is_some() || t.find(sf::t("web-main.switcher.more")).is_none() { panic("weak action took a top slot") }
+  finder_marked("设置", "设置")
+  finder_marked("修复设置页", "设置")
+}
+
+test "finder ranked weak action alone runs on Enter" {
+  let t = finder_ranked("check update")
+  finder_ranked_selected(t, "检查更新")
+  t.enter()
+  t.run_for(ui::move_most_ms)
+  if !sfbase::update_dialog_open() { panic("Enter missed update check") }
+}
+
+test "finder ranked local commands match across words before the reply" {
+  let t = finder_ranked("外观 深色")
+  finder_ranked_selected(t, "外观")
+  finder_marked("外观", "外观")
+  let other = finder_ranked("更新 日志")
+  finder_ranked_selected(other, "关于 › 更新日志")
+  finder_marked("关于 › 更新日志", "更新日志")
+}
+
+// The command reply is synchronous. Search can still be pending, show an
+// excerpt, or replace that excerpt with a title for the same chat.
+fn finder_reply_order(initial : Int) -> (ui::Tester, signals::Signal[Int]) {
+  new_run()
+  let wave = signals::signal(initial)
+  let base = sffixture::fixture("home")
+  let parse = fn(s : String) {
+    match codec::parse_json(s) { Ok(v) => v, Err(_) => panic("finder reply fixture") }
+  }
+  let src = sfbase::Source::{ ..base, topic_read: fn(name, params) {
+    if name != "search" { return (base.topic_read)(name, params) }
+    let n = wave.get()
+    if n == 0 || settings::text(Some(codec::Json::Object(params)), "query") == "" {
+      return sfbase::Topic::{ value: None, version: 0, error: None }
+    }
+    let result = if n == 1 {
+      #|{"items":[{"station":"ws1/st1","session":"one","id":"one","title":"修复设置页","foundText":"正在修复","foundMarks":[{"from":2,"to":4}]}]}
+    } else {
+      #|{"items":[{"station":"ws1/st1","session":"one","id":"one","title":"修复设置页"}]}
+    }
+    sfbase::Topic::{ value: Some(parse(result)), version: n, error: None }
+  }, call: fn(name, params, done) {
+    if name != "commands.find" { return (base.call)(name, params, done) }
+    let answer = if settings::text(Some(params), "query") == "修复" {
+      #|{"groups":[{"group":"settings","title":"设置","commands":[{"id":"settings.find/about/changelog","label":"关于 › 更新日志"}]}]}
+    } else {
+      #|{"groups":[]}
+    }
+    done(Ok(parse(answer)))
+  } }
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1280.0, h=900.0, platform=0, loc="src/sfapp/finder_wbtest_test.pion:1795@stillfail")
+  t.draw()
+  t.key(ui::key_of_char('k'), mods=ui::mod_cmd)
+  t.run_for(ui::move_most_ms)
+  t.type_text("修复")
+  t.draw()
+  (t, wave)
+}
+
+test "finder reply order: a weak command cannot take Enter while search is pending" {
+  let (t, wave) = finder_reply_order(0)
+  t.enter()
+  t.draw()
+  if !sfdesk::switcher_open() { panic("Early Enter ran the synonym") }
+  t.run_for(sfpages::finder_local_batch_ms + 5.0)
+  finder_ranked_selected(t, "关于 › 更新日志")
+  t.enter()
+  t.draw()
+  if !sfdesk::switcher_open() { panic("Enter after the deadline ran the synonym") }
+  wave.set(2)
+  t.run_for(ui::move_most_ms)
+  finder_ranked_selected(t, "修复设置页")
+  t.enter()
+  t.run_for(ui::move_most_ms)
+  match sfbase::app.nav.top() {
+    .Chat(r) if r.title == "修复设置页" => ()
+    _ => panic("Enter missed the chat")
+  }
+}
+
+test "finder reply order: a recycled excerpt highlights its title without a stroke" {
+  let (t, wave) = finder_reply_order(1)
+  let stroked = fn() {
+    for d in collections::opt_unwrap(ui::view_tree()).drawn() {
+      for line in d.lines {
+        if line.color == sf::theme().p.accent && line.width == sf::line_stroke.width { return true }
+      }
+    }
+    false
+  }
+  t.run_for(sf::strokes_ms(1))
+  if t.find("正在修复").is_none() || !stroked() { panic("Expected an underlined excerpt") }
+  wave.set(2)
+  t.draw()
+  t.run_for(sf::strokes_ms(1))
+  if t.find("正在修复").is_some() { panic("Excerpt stayed on screen") }
+  finder_marked("修复设置页", "修复")
+  if stroked() { panic("Recycled title retained the excerpt stroke") }
+}
+
+test "finder ranked initials select settings and highlight chat" {
+  let t = finder_ranked("sz")
+  finder_ranked_selected(t, "设置")
+  finder_marked("设置", "设置")
+  finder_marked("修复设置页", "设置")
+}
+
+test "finder ranked pinyin, split terms and file initials" {
+  let _ = finder_ranked("fbqd")
+  finder_marked("整理发布清单", "发布清单")
+  let _ = finder_ranked("登录闪退")
+  finder_marked("修复登录页的闪退问题", "登录闪退")
+  let _ = finder_ranked("swp")
+  finder_marked("switcher.pion", "swp")
+}
+
+test "finder search collapse opens the full message list from More" {
+  finder_count(false)
+}
+
+test "finder search partial count includes a plus sign" {
+  finder_count(true)
+}
+
+fn finder_count(partial : Bool) -> Unit {
+  new_run()
+  let base = sffixture::fixture("home")
+  let src = sfbase::Source::{ ..base, topic_read: fn(name, params) {
+    if name != "search" { return (base.topic_read)(name, params) }
+    let expanded = settings::text(Some(codec::Json::Object(params)), "kind") == "message"
+    let messages : Array[String] = []
+    for n in 0..<(if expanded { 4 } else { 1 }) {
+      messages.push("{\"chat\":{\"session\":\"room\",\"title\":\"项目\"},\"station\":\"ws1/st1\",\"seq\":" + (4 - n).to_string() + ",\"text\":\"进展记录" + n.to_string() + "\"" + (if expanded { "" } else if partial { ",\"moreInChat\":7,\"moreInChatAtLeast\":true" } else { ",\"moreInChat\":3" }) + "}")
+    }
+    if !partial {
+      for n in 0..<(if expanded { 3 } else { 2 }) {
+        let second = n == 0 || (expanded && n == 2)
+        messages.push("{\"chat\":{\"session\":\"" + (if second { "two" } else { "three" }) + "\",\"title\":\"版本\"},\"station\":\"ws1/st1\",\"seq\":" + (n + 1).to_string() + ",\"text\":\"进展补充" + n.to_string() + "\"" + (if !expanded && second { ",\"moreInChat\":1" } else { "" }) + "}")
+      }
+    }
+    let value = match codec::parse_json("{\"messages\":[" + messages.join(",") + "],\"messagesMore\":" + (if expanded { "false" } else { "true" }) + "}") { Ok(v) => v, Err(_) => panic("search fixture") }
+    sfbase::Topic::{ value: Some(value), version: 1, error: None }
+  } }
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1280.0, h=900.0, platform=0)
+  t.draw()
+  t.key(ui::key_of_char('k'), mods=ui::mod_cmd)
+  t.run_for(ui::move_most_ms)
+  t.type_text("进展")
+  t.run_for(ui::move_most_ms)
+  if partial {
+    if t.find("消息 8+") is None { panic("partial badge") }
+    if t.find("另有 7+ 条") is None { panic("partial count") }
+    return
+  }
+  if t.find("消息 7") is None || t.find("消息 7+") is Some(_) { panic("4 + 2 + 1 matches") }
+  if t.find("另有 3 条") is None || t.find("进展记录3") is Some(_) { panic("collapsed message count") }
+  t.tap_text("查看更多")
+  t.run_for(ui::move_most_ms)
+  if t.find("消息 7") is None { panic("expanded count") }
+  if t.find("另有 3 条") is Some(_) { panic("count on expanded row") }
+  for n in 0..<4 {
+    if t.find("进展记录" + n.to_string()) is None { panic("missing expanded message") }
+  }
+}
+
+test "finder roadmap badges track tab scope" {
+  let (t, wave, reply) = finder_stream(chat_count=3)
+  reply()
+  wave.set(2)
+  t.run_for(ui::move_most_ms)
+  for label in ["对话 3", "消息 5", "操作 3"] {
+    if t.find(label) is None { panic(label) }
+  }
+  tap_word(t, "文件")
+  t.run_for(ui::move_most_ms)
+  if t.find("文件 10") is None || t.find("对话 3") is None { panic("tab counts") }
+  t.type_text("x")
+  wave.set(3)
+  t.run_for(ui::move_most_ms)
+  if t.find("对话 3") is Some(_) { panic("stale count") }
+  t.key(ui::key_escape)
+  t.run_for(ui::move_most_ms)
+  if t.find("文件 10") is Some(_) { panic("empty query count") }
+}
+
+test "finder roadmap broaden a search without closing" {
+  let t = finder_tester(1280.0, 0, false, "zz_unmatched_912")
+  t.key(ui::key_tab)
+  t.run_for(ui::move_most_ms)
+  if t.find("在「全部」中搜索") is None { panic("all scopes") }
+  t.enter()
+  t.run_for(ui::move_most_ms)
+  if sfpages::finder_kind() != "" || !sfdesk::switcher_open() { panic("broaden") }
+  finder_funnel(t)
+  t.tap_text("不含已归档")
+  finder_dismiss(t)
+  t.run_for(ui::move_most_ms)
+  t.tap_text("包含已归档对话")
+  t.run_for(ui::move_most_ms)
+  if t.find("包含已归档对话") is Some(_) { panic("archive") }
+  finder_funnel(t)
+  let (x, y, w, h) = collections::opt_unwrap(board_words_at(t, "Maple"))
+  t.tap(x + w / 2.0, y + h / 2.0)
+  finder_dismiss(t)
+  t.run_for(ui::move_most_ms)
+  if t.find("包含其他工作区") is Some(_) { panic("station") }
+  if t.find("清除全部筛选条件") is None { panic(collections::arr_map(t.words(), fn(w) { w.0 }).join("|")) }
+  t.tap_text("清除全部筛选条件")
+  t.run_for(ui::move_most_ms)
+  if t.find("Station Maple") is Some(_) { panic("station filter") }
+}
+
+test "finder roadmap recent searches replay remove and clear" {
+  let t = finder_tester(1280.0, 0, false, "签")
+  t.type_text("名")
+  t.run_for(ui::move_most_ms)
+  let reopen = fn() {
+    t.enter()
+    t.run_for(ui::move_most_ms)
+    t.key(ui::key_of_char('k'), mods=ui::mod_cmd)
+    t.run_for(ui::move_most_ms)
+    if t.find("最近搜索") is None { panic("no history " + collections::arr_map(t.words(), fn(w) { w.0 }).join("|")) }
+  }
+  reopen()
+  t.key(ui::key_code_up)
+  t.enter()
+  t.run_for(ui::move_most_ms)
+  if sfpages::finder_query() != "签名" || !sfdesk::switcher_open() { panic("replay") }
+  reopen()
+  let (x, y, w, h) = switcher_panel_rect(t)
+  let mut clicked = false
+  for item in t.words() {
+    if item.0 == "签名" && item.1 > x && item.1 < x + w && item.2 > y && item.2 < y + h {
+      t.right_click(item.1 + item.3 / 2.0, item.2 + item.4 / 2.0)
+      clicked = true
+      break
+    }
+  }
+  if !clicked { panic("missing recent row") }
+  t.run_for(ui::move_most_ms)
+  if t.find("从最近搜索移除") is None { panic(collections::arr_map(t.words(), fn(w) { w.0 }).join("|")) }
+  t.tap_text("从最近搜索移除")
+  t.run_for(ui::move_most_ms)
+  if t.find("最近搜索") is Some(_) { panic("removed or intermediate query") }
+  t.type_text("签名")
+  t.run_for(ui::move_most_ms)
+  reopen()
+  t.tap_text("清除最近搜索")
+  t.run_for(ui::move_most_ms)
+  if t.find("最近搜索") is Some(_) { panic("clear") }
+}
+
+test "finder review partial messages with no grouped extras" {
+  let (t, wave, reply) = finder_stream(partial=true)
+  reply()
+  wave.set(2)
+  t.run_for(ui::move_most_ms)
+  if t.find("消息 3+") is None { panic("missing lower bound") }
+}
+
+test "finder review late queries keep the first chat selected and Enter opens it" {
+  let (t, wave, _) = finder_stream(h=900.0, start="", remote=true, history=true)
+  wave.set(1)
+  t.run_for(ui::move_most_ms)
+  if t.find("last query") is None { panic("missing queries") }
+  finder_stream_selected(t, "Recent chat", top=false)
+  t.enter()
+  t.run_for(ui::move_most_ms)
+  if sfdesk::switcher_open() { panic("Enter must open the chat") }
+}
+
+test "finder review up from the first chat selects the last query" {
+  let (t, wave, _) = finder_stream(h=900.0, start="", remote=true, history=true)
+  wave.set(1)
+  t.run_for(ui::move_most_ms)
+  t.key(ui::key_code_up)
+  t.enter()
+  t.run_for(ui::move_most_ms)
+  if sfpages::finder_query() != "last query" { panic("wrong query") }
+}
+
+test "finder review cleared history keeps selection on the chat" {
+  for external in [true, false] {
+    let (t, wave, _) = finder_stream(h=900.0, start="", remote=true, history=true)
+    wave.set(1)
+    t.run_for(ui::move_most_ms)
+    if external { wave.set(2) } else { t.tap_text("清除最近搜索") }
+    t.run_for(ui::move_most_ms)
+    if t.find("最近搜索") is Some(_) { panic("stale history") }
+    finder_stream_selected(t, "Recent chat", top=false)
+  }
+}
+
+test "finder review filtered tabs keep other counts" {
+  for station in [true, false] {
+    let (t, wave, reply) = finder_stream(h=900.0, chat_count=3)
+    reply()
+    wave.set(2)
+    t.run_for(ui::move_most_ms)
+    finder_funnel(t)
+    if station {
+      let (x, y, w, h) = collections::opt_unwrap(board_words_at(t, "Maple"))
+      t.tap(x + w / 2.0, y + h / 2.0)
+    } else { t.tap_text("不含已归档") }
+    finder_dismiss(t)
+    t.run_for(ui::move_most_ms)
+    if t.find("对话 3") is None { panic("missing filtered count") }
+    t.click(.Tab, label=if station { "操作" } else { "文件" })
+    t.run_for(ui::move_most_ms)
+    if sfpages::finder_kind() != (if station { "command" } else { "file" }) { panic("wrong tab") }
+    if t.find("对话 3") is None { panic("lost filtered count") }
+  }
+}
+
+test "finder keeps the first query selected across an asynchronous refresh" {
+  let (t, wave, _) = finder_stream(h=900.0, start="", remote=true, history=true)
+  wave.set(1)
+  t.run_for(ui::move_most_ms)
+  t.key(ui::key_code_up)
+  t.key(ui::key_code_up)
+  wave.set(3)
+  t.run_for(ui::move_most_ms)
+  t.enter()
+  t.run_for(ui::move_most_ms)
+  if sfpages::finder_query() != "first query" { panic("lost first query") }
+}
+
+test "finder completes the final token only and leaves the field focused" {
+  let t = finder_tester(1280.0,0,false,"签名 :")
+  t.run_for(ui::move_most_ms)
+  if t.find("筛选语法") is None { panic("missing syntax") }
+  t.enter()
+  t.run_for(ui::move_most_ms)
+  if sfpages::finder_query() != "签名 from:" { panic(sfpages::finder_query()) }
+  t.enter()
+  t.run_for(ui::move_most_ms)
+  if sfpages::finder_query() != "签名 from:me " || t.find("筛选语法") is Some(_) { panic("completion") }
+  t.type_text("x")
+  if sfpages::finder_query() != "签名 from:me x" { panic("lost focus") }
+}
+
+test "finder pages a single category in place and resets on edit" {
+  new_run()
+  let base = sffixture::fixture("home")
+  let windows : Array[Int] = []
+  let src = sfbase::Source::{ ..base, topic_read: fn(name, params) {
+    let args = Some(codec::Json::Object(params))
+    if name != "search" || settings::text(args,"kind") != "chat" { return (base.topic_read)(name,params) }
+    let requested = settings::number(args,"limit").to_int()
+    windows.push(requested)
+    let count = if requested > 0 { requested } else { 50 }
+    let chats : Array[codec::Json] = []
+    for i in 0..<count {
+      chats.push(sffixture::login_chat("c"+i.to_string(),"report "+i.to_string(),i+1))
+    }
+    let value = settings::obj([("items",codec::Json::Array(chats)),("chatsMore",codec::Json::True)])
+    sfbase::Topic::{ value: Some(value), version: 1, error: None }
+  } }
+  let t = ui::Tester::new(fn(c) { view(c,src) },tree=app_tree(src),w=1280.0,h=800.0,platform=0)
+  t.draw()
+  t.key(ui::key_of_char('k'),mods=ui::mod_cmd)
+  t.run_for(ui::move_most_ms)
+  t.type_text("report\u{3000}\u{00A0}")
+  t.run_for(ui::move_most_ms)
+  t.key(ui::key_tab)
+  t.run_for(ui::move_most_ms)
+  let list = switcher_lists(t,switcher_panel_rect(t))[0]
+  t.wheel(list.x + list.w/2.0,list.y + list.h/2.0,2500.0)
+  t.run_for(ui::move_most_ms)
+  finder_no_banner(t)
+  if !windows.contains(100) || finder_stream_offset(t) < 1000.0 { panic("expected a second page in place " + windows.length().to_string()) }
+  t.type_text("s")
+  t.run_for(ui::move_most_ms)
+  if windows[windows.length()-1] != 0 || finder_stream_offset(t) > 0.5 { panic("edit kept the previous window") }
+}
+
+test "finder retains the first 50 messages during an empty reading frame" {
+  new_run()
+  let base = sffixture::fixture("home")
+  let ready = signals::signal(false)
+  let requested = signals::ref_new(0)
+  let src = sfbase::Source::{ ..base, topic_read: fn(name, params) {
+    let args = Some(codec::Json::Object(params))
+    if name != "search" || settings::text(args,"kind") != "message" { return (base.topic_read)(name,params) }
+    let limit = settings::number(args,"limit").to_int()
+    requested.v = limit
+    let pending = limit == 100 && !ready.get()
+    let count = if pending { 0 } else if limit == 100 { 100 } else { 50 }
+    let messages : Array[codec::Json] = []
+    let room = sffixture::login_chat("room","report",1)
+    for i in 1..<(count+1) {
+      messages.push(sffixture::login_message(room,i,"Lin","report "+i.to_string(),i))
+    }
+    let wait = settings::obj([("reading",if pending { codec::Json::True } else { codec::Json::False })])
+    let value = settings::obj([("messages",codec::Json::Array(messages)),("messagesMore",if count < 100 { .True } else { .False }),("wait",wait)])
+    sfbase::Topic::{ value: Some(value), version: count+1, error: None }
+  } }
+  let t = ui::Tester::new(fn(c) { view(c,src) },tree=app_tree(src),w=1280.0,h=800.0,platform=0)
+  t.draw()
+  t.key(ui::key_of_char('k'),mods=ui::mod_cmd)
+  t.run_for(ui::move_most_ms)
+  t.type_text("report")
+  t.run_for(ui::move_most_ms)
+  t.click(.Tab,label="消息")
+  t.run_for(ui::move_most_ms)
+  let list = switcher_lists(t,switcher_panel_rect(t))[0]
+  let bottom = fn() {
+    t.wheel(list.x + list.w/2.0,list.y + list.h/2.0,6000.0)
+    t.run_for(ui::move_most_ms)
+  }
+  bottom()
+  if requested.v != 100 { panic("missing request") }
+  if finder_stream_offset(t) <= 1000.0 || t.find("report 50") is None || t.find("正在加载更多…") is None { panic("lost first page while reading") }
+  ready.set(true)
+  t.run_for(ui::move_most_ms)
+  if finder_stream_offset(t) <= 1000.0 || t.find("report 50") is None || t.find("消息 100") is None { panic("page did not append") }
+  bottom()
+  if t.find("report 100") is None { panic("missing final row") }
+}
+
+test "finder omits commands for an exclusion without positive words" {
+  let t = finder_tester(1280.0,0,false,"-draft")
+  t.run_for(ui::move_most_ms)
+  if t.find("新建对话") is Some(_) && board_words_at(t,"通用") is Some(_) { panic("empty command search") }
+}
+
+fn finder_no_banner(t : ui::Tester) -> Unit {
+  if collections::arr_iter(t.words()).any(fn(r) { r.0.contains("条新结果") }) { panic("Unexpected refresh prompt") }
+}
+
+fn finder_pending_chats() -> ui::Tester {
+  let (t, wave, _) = finder_stream(h=900.0, chat_count=3)
+  wave.set(1)
+  t.run_for(sfpages::finder_local_batch_ms)
+  t.key(ui::key_code_down)
+  t.run_for(ui::move_most_ms)
+  finder_stream_selected(t, "Msg2", top=false)
+  wave.set(2)
+  t.run_for(ui::move_most_ms)
+  t.run_for(sf::later_ms)
+  if t.find(sf::t("common.reading")) is Some(_) { panic("The station already replied") }
+  if board_words_at(t, "Chat1").is_some() { panic("Late chats displaced the selected message before refresh") }
+  if t.find("对话 3") is Some(_) || t.find("3 条新结果") is None { panic("Expected pending chats and unchanged tab count") }
+  finder_stream_selected(t, "Msg2", top=false)
+  t
+}
+
+// The late results' pill as it is drawn: the innermost box round its words the height of the pill (its face, not
+// the press target round it).
+fn finder_late_face(label : String) -> Option[view::Drawn] {
+  let ds = collections::opt_unwrap(ui::view_tree()).drawn()
+  guard collections::arr_iter(ds).find_first(fn(d) { d.words == label }) is Some(w) else { return None }
+  let round = collections::arr_filter(ds, fn(d) {
+    d.words == "" && d.h == 32.0 && d.radius >= 16.0 && d.x <= w.x && d.x + d.w >= w.x + w.w && d.y <= w.y && d.y + d.h >= w.y + w.h
+  })
+  collections::arr_get(round, round.length() - 1)
+}
+
+test "finder late pill stays opaque under the hand and falls in short" {
+  let label = "3 条新结果"
+  for comma in [false, true] {
+    for dark in [false, true] {
+      let (t, wave, _) = finder_stream(h=900.0, chat_count=3, comma=comma, dark=dark)
+      wave.set(1)
+      t.run_for(sfpages::finder_local_batch_ms)
+      t.key(ui::key_code_down)
+      t.run_for(ui::move_most_ms)
+      wave.set(2)
+      // (where it is as it comes in, against where it rests: a short fall from above, never a fly-in)
+      let mut first : Option[Double] = None
+      for _ in 0..<40 {
+        t.run_for(8.0)
+        if first is None && finder_late_face(label) is Some(f) { first = Some(f.y) }
+      }
+      t.run_for(sf::later_ms)
+      let rest = match finder_late_face(label) {
+        Some(f) => f
+        None => panic("No late pill (comma \{comma}, dark \{dark})")
+      }
+      match first {
+        Some(y) => if y - rest.y < -6.5 || y - rest.y > 0.0 { panic("Late pill came in from \{y - rest.y}pt") }
+        None => panic("Late pill never seen coming in")
+      }
+      let hover = sf::theme().p.hover
+      for pointed in [false, true] {
+        if pointed {
+          t.move_to(rest.x + rest.w / 2.0, rest.y + rest.h / 2.0)
+          t.run_for(ui::move_most_ms)
+        }
+        let f = collections::opt_unwrap(finder_late_face(label))
+        if (f.ground & 0xFFL) != 0xFFL || f.ground == hover { panic("Late pill ground see-through (comma \{comma}, dark \{dark}, pointed \{pointed}): \{f.ground}") }
+        let cast = if comma { sf::comma_shadow_sm() } else { sf::float_shadow() }
+        if f.shadow != cast { panic("Late pill shadow \{f.shadow.0} \{f.shadow.1} \{f.shadow.2}") }
+        if dark && f.ground == sf::panel_ground() { panic("Late pill lost on the dark panel \{f.ground} \{sf::panel_ground()} \{sf::theme().dark} \{f.x} \{f.w} \{comma}") }
+      }
+      // (taken: it goes with the words it came with, and is gone by its leave)
+      t.tap(rest.x + rest.w / 2.0, rest.y + rest.h / 2.0)
+      let mut waited = 0.0
+      while waited < sfpages::finder_late_leave_ms + 16.0 {
+        t.run_for(8.0)
+        waited = waited + 8.0
+        if t.find("排序已更新") is Some(_) { panic("Late pill said the order changed as it went") }
+        if waited <= sfpages::finder_late_leave_ms / 2.0 && finder_late_face(label) is None { panic("Late pill cut at \{waited}ms instead of fading out") }
+      }
+      t.run_for(ui::move_most_ms)
+      if finder_late_face(label) is Some(_) { panic("Late pill stayed") }
+      finder_stream_selected(t, "Chat1")
+    }
+  }
+}
+
+test "finder late results wait for refresh after keyboard navigation" {
+  let t = finder_pending_chats()
+  t.tap_text("3 条新结果")
+  t.run_for(ui::move_most_ms)
+  finder_no_banner(t)
+  finder_stream_selected(t, "Chat1")
+  if t.find("对话 3") is None { panic("Missing refreshed chat count") }
+  t.type_text("y")
+  if sfpages::finder_field().text() != "qzxy" { panic("Refresh took focus from search") }
+}
+
+test "finder late results leave Enter on the visible message" {
+  let t = finder_pending_chats()
+  t.enter()
+  t.run_for(ui::move_most_ms)
+  match sfbase::app.nav.top() {
+    .Chat(r) if r.title == "Thread2" => ()
+    _ => panic("Enter opened a different result")
+  }
+}
+
+test "finder late results coalesce while scrolling until keyboard refresh" {
+  let (t, wave, _) = finder_stream(chat_count=3)
+  wave.set(1)
+  t.run_for(sfpages::finder_local_batch_ms)
+  let list = switcher_lists(t, switcher_panel_rect(t))[0]
+  t.wheel(list.x + list.w / 2.0, list.y + list.h / 2.0, 135.0)
+  t.run_for(ui::move_most_ms)
+  let y = collections::opt_unwrap(board_words_at(t, "Msg4")).1
+  for batch in [(2, "3 条新结果"), (4, "5 条新结果")] {
+    let (n, label) = batch
+    wave.set(n)
+    t.run_for(ui::move_most_ms)
+    if t.find(label) is None || (collections::opt_unwrap(board_words_at(t, "Msg4")).1 - y).abs() >= 0.5 { panic(label) }
+  }
+  t.key(ui::key_of_char('r'), mods=ui::mod_cmd)
+  t.run_for(ui::move_most_ms)
+  finder_no_banner(t)
+  finder_stream_selected(t, "Chat1")
+  if t.find("对话 5") is None { panic("Refresh missed the last station") }
+}
+
+test "finder late results remove the waiting row without new hits" {
+  let (t, wave, _) = finder_stream(h=1100.0, chat_count=0)
+  wave.set(1)
+  t.run_for(sfpages::finder_local_batch_ms)
+  t.key(ui::key_code_down)
+  t.run_for(ui::move_most_ms)
+  t.run_for(sf::later_ms)
+  let reading = sf::t("common.reading")
+  if t.find(reading) is None { panic("Expected a waiting row") }
+  wave.set(2)
+  t.run_for(ui::move_most_ms)
+  if t.find(reading) is Some(_) { panic("Waiting row survived the last reply") }
+  finder_no_banner(t)
+}
+
+test "finder late results clear on edit tab filter and close" {
+  for change in 0..<4 {
+    let t = finder_pending_chats()
+    if change == 0 { t.type_text("y") }
+    if change == 1 { t.key(ui::key_tab) }
+    if change == 2 {
+      finder_funnel(t)
+      t.tap_text("仅当前工作区")
+      finder_dismiss(t)
+    }
+    if change == 3 { t.key(ui::key_escape); t.run_for(ui::move_most_ms); t.key(ui::key_escape) }
+    t.run_for(ui::move_most_ms)
+    finder_no_banner(t)
+  }
+}
+
+test "finder search window reorder refresh takes precedence over web reload" {
+  let log : Array[String] = []
+  let (t, wave, _) = finder_stream(chat_count=0, reloads=log)
+  wave.set(1)
+  t.run_for(sfpages::finder_local_batch_ms)
+  t.key(ui::key_code_down)
+  t.run_for(ui::move_most_ms)
+  wave.set(5)
+  t.run_for(ui::move_most_ms)
+  if t.find("排序已更新") is None { panic("Missing reorder notice") }
+  finder_stream_selected(t, "Msg2", top=false)
+  for _ in 0..<2 {
+    t.key(ui::key_of_char('r'), mods=ui::mod_cmd)
+    t.run_for(ui::move_most_ms)
+    if log.length() != 0 || t.find("排序已更新") is Some(_) { panic("Finder refresh leaked or stayed pending") }
+    finder_stream_selected(t, "Msg2")
+  }
+  t.key(ui::key_escape); t.run_for(ui::move_most_ms); t.key(ui::key_escape)
+  t.run_for(ui::move_most_ms)
+  t.key(ui::key_of_char('r'), mods=ui::mod_cmd)
+  if log != ["web.reload"] { panic("Background reload control") }
+}
+
+///|
+/// A tap on the words `s` alone, the last of them drawn (over the rest): Tester::tap_text takes the first drawn that
+/// holds them, the Arc sidebar's 文件夹 under a dialog's 文件.
+fn tap_word(t : ui::Tester, s : String) -> Unit {
+  let drawn = collections::opt_unwrap(ui::view_tree()).drawn()
+  match collections::arr_iter(drawn).filter(fn(d) { d.words == s && d.alpha > 0.02 }).last() {
+    Some(d) => t.tap(d.x + d.w / 2.0, d.y + d.h / 2.0)
+    None => panic("no words \{s} drawn")
   }
 }

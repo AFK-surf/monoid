@@ -22,7 +22,7 @@ import { PRODUCTS, STILLFAIL } from "../../../client/i18n/brand.ts";
 import { ResourceWatch } from "./watch.ts";
 
 /// The desktop app's bundle ids begin so, each product's (fail.still.desktop, fail.still.desktop.beta,
-/// build.monoid.desktop, …: apps/mbui's, in the Electron app's place, as that app's were).
+/// build.monoid.desktop, …: the app's, in the Electron app's place, as that app's were).
 const APP_IDS = [STILLFAIL, ...PRODUCTS.map((p) => p.product)].map((p) => `${p.reverse}.desktop`);
 
 /// Whether `command` runs from a bundle of the desktop app's: its Info.plist names the id (as text in an XML plist or a

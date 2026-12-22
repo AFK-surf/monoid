@@ -1,0 +1,436 @@
+// `chat.find`'s step under a budget of time (`cc_chat_find.pion` `chat_find_maint_step`, cc_station_search.pion
+// `ChatFindPlannedRun`, `store::chat_find_unmade_within`), on real SQLite: the step's time is one budget for reading,
+// planning and writing its rows. Reading and planning that spent half of it or more leave the writes to the next steps,
+// with the rows they planned kept, never read again: out of its budget where it spent all of it (its size halved, never
+// stuck), else more to do. What was planned and kept is let go of as `chat` is written, the key changes, a search makes
+// rows first or the account goes, and what is made is what an unbudgeted make makes, no gram left behind. The read
+// itself runs under the step's budget, and is read whole where the shell runs none.
+//
+// A read that takes long is told by the runtime's clock (`effect::Runtime::live`): each `chat_find_unmade` read the
+// shell runs moves it on by `SbClock.read_ms`.
+
+import "base_codec"
+import "effect"
+import "shell"
+import "sql"
+import "sqlite_shell"
+import "store"
+
+fn sb_must(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("chat_find_step_budget_test: " + msg)
+  }
+}
+
+/// The test's clock: `now` ms, moved on by `read_ms` for each `chat_find_unmade` read of the shell's (counted in `reads`)
+/// as it is looked at.
+struct SbClock {
+  mut now : Int64
+  mut read_ms : Int64
+  mut reads : Int
+  mut seen : Int
+  shells : Array[sqlite_shell::SqliteShell]
+}
+
+fn SbClock::look(self : SbClock) -> Int64 {
+  if self.shells.length() > 0 {
+    let s = self.shells[0]
+    while self.seen < s.ran.length() {
+      if s.ran[self.seen].contains("LEFT JOIN chat AS c") {
+        self.reads += 1
+        self.now = self.now + self.read_ms
+      }
+      self.seen += 1
+    }
+  }
+  self.now
+}
+
+/// A shell on a runtime whose clock is `clock`'s.
+fn sb_shell(clock : SbClock) -> (effect::Runtime, sqlite_shell::SqliteShell) {
+  let rt = effect::Runtime::live(fn() -> Int64 { clock.look() })
+  let s = sqlite_shell::SqliteShell::new(rt)
+  clock.shells.push(s)
+  (rt, s)
+}
+
+fn sb_clock() -> SbClock {
+  SbClock::{ now: 1000L, read_ms: 0L, reads: 0, seen: 0, shells: [] }
+}
+
+fn sb_done(clock : SbClock, s : sqlite_shell::SqliteShell) -> Unit {
+  clock.shells.clear()
+  s.dispose()
+}
+
+/// The native budget (50 ms), its time aside for SQLite in memory: what the step's clock says spends it here.
+fn sb_budget() -> sql::Budget {
+  sql::budget(steps=Some(100000000L), ms=Some(store::MAINT_STEP_MS), give_way=false)
+}
+
+/// How a run of steps went: steps, out of budget, stuck at their least (as `maint_turn` counts them), the steps that
+/// both read records and wrote rows, the reads.
+struct SbRun {
+  mut steps : Int
+  mut outs : Int
+  mut stuck : Int
+  mut read_and_wrote : Int
+  mut reads : Int
+}
+
+/// Whether statement `q` writes (a step's own `BEGIN` is the shell's `sql.begin`, no statement).
+fn sb_writes(q : String) -> Bool {
+  q.starts_with("INSERT") || q.starts_with("UPDATE") || q.starts_with("DELETE") || q.starts_with("REPLACE")
+}
+
+/// One step as the register takes it, `size` its size: what it said, and whether it read and wrote.
+fn sb_step(core : ClientCore, s : sqlite_shell::SqliteShell, size : store::MaintSize, run : SbRun, b : sql::Budget) -> store::MaintStepped {
+  let from = s.ran.length()
+  run.steps += 1
+  let stepped = core.chat_find_maint_step(Some(b), size.n)
+  let mut read = false
+  let mut began = false
+  for i in from..<s.ran.length() {
+    if s.ran[i].contains("LEFT JOIN chat AS c") { read = true }
+    if sb_writes(s.ran[i]) { began = true }
+  }
+  if read { run.reads += 1 }
+  if read && began { run.read_and_wrote += 1 }
+  match stepped {
+    store::MaintStepped::More(_) => size.held()
+    store::MaintStepped::Out => {
+      run.outs += 1
+      if size.ran_out() && core.chat_find_at_least() {
+        run.stuck += 1
+      }
+    }
+    store::MaintStepped::Refused(why) => panic("chat_find_step_budget_test: refused " + why)
+    store::MaintStepped::Failed(kind) => panic("chat_find_step_budget_test: failed " + kind)
+  }
+  stepped
+}
+
+fn sb_size() -> store::MaintSize {
+  match store::maint_spec_of("chat.find") {
+    Some(sp) => store::MaintSize::new(sp)
+    None => panic("chat_find_step_budget_test: no chat.find")
+  }
+}
+
+fn sb_run() -> SbRun {
+  SbRun::{ steps: 0, outs: 0, stuck: 0, read_and_wrote: 0, reads: 0 }
+}
+
+/// Steps till none are left (at most `most`).
+fn sb_steps(core : ClientCore, s : sqlite_shell::SqliteShell, size : store::MaintSize, run : SbRun, most : Int) -> Bool {
+  while run.steps < most {
+    match sb_step(core, s, size, run, sb_budget()) {
+      store::MaintStepped::More(false) => return true
+      _ => ()
+    }
+  }
+  false
+}
+
+/// The rows planned and kept for the steps after, and how many of them are written.
+fn sb_planned(core : ClientCore) -> (Int, Int) {
+  match core.station_searches.find_planned {
+    Some(run) => (run.plans.length(), run.at)
+    None => (0, 0)
+  }
+}
+
+fn sb_left_keyed(core : ClientCore) -> Int {
+  cb_count(core.db, "SELECT count(*) FROM chat_find WHERE key <> '" + core.chat_find_key() + "'")
+}
+
+test "chat.find: a step whose reading and planning spent over half its time writes them in the next step, read once" {
+  let clock = sb_clock()
+  let (rt, s) = sb_shell(clock)
+  let whole = ck_whole(rt, s, "acct-sb-half-whole", fn(c : ClientCore) { ck_fill(c, 0, 40) })
+  let core = cb_core(rt, s, "acct-sb-half")
+  ck_fill(core, 0, 40)
+  clock.read_ms = 30L
+  let size = sb_size()
+  let run = sb_run()
+  let first = sb_step(core, s, size, run, sb_budget())
+  sb_must(first is store::MaintStepped::More(true), "more to do, not out of its budget")
+  sb_must(run.read_and_wrote == 0 && run.reads == 1, "read, nothing written: " + run.read_and_wrote.to_string())
+  sb_must(sb_planned(core) == (40, 0), "all 40 planned and kept: " + sb_planned(core).0.to_string())
+  sb_must(sb_left_keyed(core) == 40, "none written")
+  let done = sb_steps(core, s, size, run, 50)
+  sb_must(done, "all made")
+  sb_must(run.reads == 1 && run.read_and_wrote == 0, "never read again, nor read and written in one step: " + run.reads.to_string() + " reads, " + run.read_and_wrote.to_string())
+  sb_must(run.stuck == 0, "never stuck")
+  sb_must(core.station_searches.find_planned.is_none(), "the run let go of")
+  sb_must(sb_left_keyed(core) == 0 && !core.chat_find_left(), "none left")
+  sb_must(ck_check(core.db, "half") == 0, "no row in parts")
+  sb_must(cb_grams(core.db) == whole, "grams as made whole")
+  core.stop()
+  sb_done(clock, s)
+}
+
+test "chat.find: a step whose read spent all its time is out of its budget, its size halved, never stuck, and keeps what it planned" {
+  let clock = sb_clock()
+  let (rt, s) = sb_shell(clock)
+  let whole = ck_whole(rt, s, "acct-sb-out-whole", fn(c : ClientCore) { ck_fill(c, 1, 24) })
+  let core = cb_core(rt, s, "acct-sb-out")
+  ck_fill(core, 1, 24)
+  clock.read_ms = 60L
+  let size = sb_size()
+  let n0 = size.n
+  let run = sb_run()
+  let first = sb_step(core, s, size, run, sb_budget())
+  sb_must(first is store::MaintStepped::Out, "out of its budget")
+  sb_must(size.n == n0 / 2, "its size halved: " + size.n.to_string())
+  sb_must(!core.chat_find_at_least(), "not at its least: it kept what it did")
+  sb_must(run.read_and_wrote == 0, "nothing written in the step that read")
+  let (planned, _) = sb_planned(core)
+  let chunk = core.station_searches.find_chunk_run.is_some()
+  sb_must(planned == 1 || chunk, "one row planned (no time left to plan more) and kept")
+  // (the next step writes it, reading nothing)
+  let reads = run.reads
+  let _ = sb_step(core, s, size, run, sb_budget())
+  sb_must(run.reads == reads, "the step after reads nothing")
+  let done = sb_steps(core, s, size, run, 2000)
+  sb_must(done, "all made in " + run.steps.to_string() + " steps")
+  sb_must(run.stuck == 0, "never stuck: " + run.stuck.to_string())
+  sb_must(run.read_and_wrote == 0, "never read and written in one step")
+  sb_must(ck_check(core.db, "out") == 0, "no row in parts")
+  sb_must(cb_grams(core.db) == whole, "grams as made whole")
+  core.stop()
+  sb_done(clock, s)
+}
+
+test "chat.find: a quick read and plan are written in the same step under what is left of its time" {
+  let clock = sb_clock()
+  let (rt, s) = sb_shell(clock)
+  let whole = ck_whole(rt, s, "acct-sb-quick-whole", fn(c : ClientCore) { ck_fill(c, 0, 40) })
+  let core = cb_core(rt, s, "acct-sb-quick")
+  ck_fill(core, 0, 40)
+  clock.read_ms = 5L
+  let size = sb_size()
+  let run = sb_run()
+  let done = sb_steps(core, s, size, run, 50)
+  sb_must(done, "all made")
+  sb_must(run.read_and_wrote >= 1 && core.station_searches.find_planned.is_none(), "read and written in one step")
+  sb_must(cb_grams(core.db) == whole, "grams as made whole")
+  core.stop()
+  sb_done(clock, s)
+}
+
+/// A core on `name` with 40 rows read and planned by a step and kept for the next (`read_ms` 30 of 50).
+fn sb_kept(rt : effect::Runtime, s : sqlite_shell::SqliteShell, clock : SbClock, name : String) -> ClientCore {
+  let core = cb_core(rt, s, name)
+  ck_fill(core, 0, 40)
+  clock.read_ms = 30L
+  let size = sb_size()
+  let run = sb_run()
+  let _ = sb_step(core, s, size, run, sb_budget())
+  sb_must(sb_planned(core) == (40, 0), "kept")
+  core
+}
+
+fn sb_finish(core : ClientCore, s : sqlite_shell::SqliteShell) -> SbRun {
+  let size = sb_size()
+  let run = sb_run()
+  sb_must(sb_steps(core, s, size, run, 500), "all made")
+  sb_must(run.stuck == 0, "never stuck")
+  run
+}
+
+test "chat.find: rows kept for the next step are let go of as chat is written or deletes, and what is made is what is made whole" {
+  let clock = sb_clock()
+  let (rt, s) = sb_shell(clock)
+  let title2 = ck_letters(0x5000, 60)
+  // (a chat changed)
+  let changed = sb_kept(rt, s, clock, "acct-sb-changed")
+  ck_put(changed, 3, title2, "proj new")
+  let reads = clock.reads
+  let r1 = sb_finish(changed, s)
+  sb_must(r1.reads >= 1 && clock.reads > reads, "read again after the change")
+  sb_must(changed.station_searches.find_planned.is_none(), "let go of")
+  sb_must(ck_check(changed.db, "changed") == 0, "no row in parts")
+  sb_must(cb_grams(changed.db) == ck_whole(rt, s, "acct-sb-changed-whole", fn(c : ClientCore) {
+    ck_fill(c, 0, 40)
+    ck_put(c, 3, title2, "proj new")
+  }), "grams as made whole of the chat changed")
+  changed.stop()
+  // (a chat gone)
+  let gone = sb_kept(rt, s, clock, "acct-sb-gone")
+  let _ = gone.db.run("DELETE FROM chat WHERE station = ? AND id = ?", params=[base_codec::json_str(CB_STATION), base_codec::json_str("c-2")])
+  let _ = sb_finish(gone, s)
+  sb_must(ck_row(gone.db, 2).0 == -1, "its row gone")
+  sb_must(ck_check(gone.db, "gone") == 0, "no orphan gram, no row in parts")
+  sb_must(cb_grams(gone.db) == ck_whole(rt, s, "acct-sb-gone-whole", fn(c : ClientCore) {
+    ck_fill(c, 0, 40)
+    let _ = c.db.run("DELETE FROM chat WHERE station = ? AND id = ?", params=[base_codec::json_str(CB_STATION), base_codec::json_str("c-2")])
+  }), "grams as made whole without it")
+  gone.stop()
+  sb_done(clock, s)
+}
+
+test "chat.find: rows kept for the next step are let go of by a search's own make, the key changing and the account going" {
+  let clock = sb_clock()
+  let (rt, s) = sb_shell(clock)
+  let whole = ck_whole(rt, s, "acct-sb-inv-whole", fn(c : ClientCore) { ck_fill(c, 0, 40) })
+  // (a search makes the rows first)
+  let inline = sb_kept(rt, s, clock, "acct-sb-inline")
+  let mut turns = 0
+  while inline.chat_find_step(64) {
+    turns += 1
+    sb_must(turns < 20, "inline ends")
+  }
+  sb_must(inline.station_searches.find_planned.is_none(), "let go of by the search's make")
+  let r = sb_finish(inline, s)
+  sb_must(r.steps == 1, "none left for the register")
+  sb_must(cb_grams(inline.db) == whole, "grams as made whole")
+  inline.stop()
+  // (the language, and so the key, changes)
+  let lang = sb_kept(rt, s, clock, "acct-sb-lang")
+  lang.lang = if lang.lang == "en" { "zh" } else { "en" }
+  let _ = sb_finish(lang, s)
+  sb_must(lang.station_searches.find_planned.is_none(), "let go of")
+  sb_must(sb_left_keyed(lang) == 0, "every row made under the new key")
+  sb_must(ck_check(lang.db, "lang") == 0, "no row in parts, no orphan gram")
+  lang.stop()
+  // (the account goes)
+  let cleared = sb_kept(rt, s, clock, "acct-sb-clear")
+  cleared.station_searches.clear()
+  sb_must(cleared.station_searches.find_planned.is_none(), "let go of as the searches are")
+  let _ = sb_finish(cleared, s)
+  sb_must(cb_grams(cleared.db) == whole, "grams as made whole")
+  cleared.stop()
+  sb_done(clock, s)
+}
+
+test "chat.find: the read gives way to the app's messages under a budget that does, and its step is out of it with nothing written" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let core = cb_core(rt, s, "acct-sb-give")
+  cb_fill(core, 400)
+  let key = core.chat_find_key()
+  let _ = s.sh.ask("sql.meter", base_codec::json_obj([("waiting", base_codec::json_bool(true))]))
+  let give = sql::budget(steps=Some(store::MAINT_STEP_STEPS), ms=Some(store::MAINT_STEP_MS), give_way=true)
+  let read = store::chat_find_unmade_within(core.db, Some(give), key, 400)
+  sb_must(read is sql::Within::Out(_), "given way")
+  let from = s.ran.length()
+  let stepped = core.chat_find_maint_step(Some(give), 400)
+  sb_must(stepped is store::MaintStepped::Out, "the step out of its budget")
+  for i in from..<s.ran.length() {
+    sb_must(!sb_writes(s.ran[i]), "nothing written: " + s.ran[i])
+  }
+  sb_must(core.station_searches.find_planned.is_none(), "nothing kept")
+  let _ = s.sh.ask("sql.meter", base_codec::json_obj([("waiting", base_codec::json_bool(false))]))
+  let again = store::chat_find_unmade_within(core.db, Some(give), key, 400)
+  match again {
+    sql::Within::Done(rows) => sb_must(rows.length() == 400, "read whole once nothing waits: " + rows.length().to_string())
+    _ => panic("chat_find_step_budget_test: read once nothing waits")
+  }
+  core.stop()
+  s.dispose()
+}
+
+test "chat.find: the read is read whole where a shell runs no budget, or the budget is of steps alone" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let core = cb_core(rt, s, "acct-sb-none")
+  cb_fill(core, 30)
+  let key = core.chat_find_key()
+  core.stop()
+  let budgeted = [0]
+  let sh = shell::Shell::stood_in(
+    rt,
+    fn(_id : Int64, _op : String, _a : base_codec::Json, _b : Option[Bytes]) -> Unit { },
+    fn(op : String, args : base_codec::Json) -> shell::AskResult {
+      if (op == "sql.all" || op == "sql.all.bin") && base_codec::json_get(args, "budget").is_some() {
+        budgeted[0] += 1
+        return shell::AskResult::Err(shell::ShellError::{ message: shell::ASK_REFUSED + store::MAINT_NO_BUDGETS })
+      }
+      s.answer(op, args)
+    },
+    fn(n : Int) -> Bytes { Bytes::new(n) },
+  )
+  let db = match store::open_account_db(sh, "acct-sb-none") {
+    sql::SqlResult::Ok(h) => h.db
+    sql::SqlResult::Err(e) => panic("chat_find_step_budget_test: open: " + e.message)
+  }
+  let want = match store::chat_find_unmade(db, key, 64) {
+    sql::SqlResult::Ok(rs) => rs
+    sql::SqlResult::Err(e) => panic("chat_find_step_budget_test: unmade: " + e.message)
+  }
+  sb_must(want.length() == 30, "30 left")
+  let ids = fn(rs : Array[store::ChatFindRecord]) -> String {
+    let out = StringBuilder::new()
+    for r in rs { out.write_string(r.station + "/" + r.id + "/" + r.prev.cid.to_string() + "/" + r.json.unwrap_or("-").length().to_string() + ";") }
+    out.to_string()
+  }
+  match store::chat_find_unmade_within(db, Some(sb_budget()), key, 64) {
+    sql::Within::Done(rs) => sb_must(ids(rs) == ids(want), "the same records")
+    _ => panic("chat_find_step_budget_test: no_budgets read")
+  }
+  sb_must(budgeted[0] >= 1, "asked under its budget first")
+  let asked = budgeted[0]
+  // (a budget of steps alone, a test's: never asked under it)
+  match store::chat_find_unmade_within(db, Some(sql::budget(steps=Some(1000L))), key, 64) {
+    sql::Within::Done(rs) => sb_must(ids(rs) == ids(want), "the same records")
+    _ => panic("chat_find_step_budget_test: steps read")
+  }
+  sb_must(budgeted[0] == asked, "a budget of steps alone reads as with none")
+  db.close()
+  s.dispose()
+}
+
+test "chat.find: the budgeted read answers what the unbudgeted read answers, field for field" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let core = cb_core(rt, s, "acct-sb-same")
+  ck_fill(core, 1, 20)
+  ck_finish(core)
+  ck_put(core, 2, ck_letters(0x5100, 30), "p2")
+  ck_put(core, 5, ck_letters(0x5200, 30), "p5")
+  let _ = core.db.run("DELETE FROM chat WHERE station = ? AND id = ?", params=[base_codec::json_str(CB_STATION), base_codec::json_str("c-7")])
+  let key = core.chat_find_key()
+  let line = fn(r : store::ChatFindRecord) -> String {
+    r.station + "|" + r.id + "|" + (match r.thread { Some(t) => t.to_string(); None => "-" }) + "|" + r.last_active.to_string() + "|" +
+    r.json.unwrap_or("<none>") + "|" + r.prev.cid.to_string() + "|" + r.prev.gram_state.to_string() + "|" + r.prev.title + "|" + r.prev.rest
+  }
+  let a = match store::chat_find_unmade(core.db, key, 64) { sql::SqlResult::Ok(rs) => rs; sql::SqlResult::Err(e) => panic(e.message) }
+  let b = match store::chat_find_unmade_within(core.db, Some(sb_budget()), key, 64) {
+    sql::Within::Done(rs) => rs
+    _ => panic("chat_find_step_budget_test: budgeted read")
+  }
+  sb_must(a.length() == 3 && b.length() == a.length(), "three left: " + a.length().to_string() + " / " + b.length().to_string())
+  for i in 0..<a.length() {
+    sb_must(line(a[i]) == line(b[i]), "row " + i.to_string() + ": " + line(b[i]))
+  }
+  core.stop()
+  s.dispose()
+}
+
+test "chat.find: a row taken from those kept to be written in parts, refused, lets go of the rest kept behind it" {
+  let clock = sb_clock()
+  let (rt, s) = sb_shell(clock)
+  let core = sb_kept(rt, s, clock, "acct-sb-refused")
+  let kept = match core.station_searches.find_planned {
+    Some(r) => r
+    None => panic("chat_find_step_budget_test: nothing kept")
+  }
+  let _ = core.chat_find_planned_in_parts(Some(sb_budget()), kept, true, true)
+  let chunk = match core.station_searches.find_chunk_run {
+    Some(c) => c
+    None => panic("chat_find_step_budget_test: no row in parts")
+  }
+  sb_must(sb_planned(core) == (40, 1), "the rest kept behind it: " + sb_planned(core).1.to_string())
+  core.db.set_read_only(true)
+  let stepped = core.chat_find_chunk_step(Some(sb_budget()), chunk)
+  core.db.set_read_only(false)
+  sb_must(stepped is store::MaintStepped::Refused(_), "refused")
+  sb_must(core.station_searches.find_chunk_run.is_none(), "the row in parts let go of")
+  sb_must(core.station_searches.find_planned.is_none(), "the rows kept behind it let go of, never resumed past it")
+  let _ = sb_finish(core, s)
+  sb_must(ck_check(core.db, "refused") == 0, "no row in parts")
+  sb_must(cb_grams(core.db) == ck_whole(rt, s, "acct-sb-refused-whole", fn(c : ClientCore) { ck_fill(c, 0, 40) }), "grams as made whole")
+  core.stop()
+  sb_done(clock, s)
+}

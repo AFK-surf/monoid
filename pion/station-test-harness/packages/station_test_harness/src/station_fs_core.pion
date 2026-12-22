@@ -1,0 +1,753 @@
+// Real-disk contract tests for the station_sys filesystem primitives, run through the public Pion API.
+// Each group names the original Rust test it carries over. This file covers identity and randomness, locks,
+// metadata, positioned I/O, read-only streaming handles and copy-on-write clones. The rooted nofollow guards and the
+// POSIX-only groups are in `station_fs_nofollow.pion`.
+
+import "host_shim"
+import "station_sys"
+
+extern "C" fn sfh_umask(mask : Int) -> Int
+
+fn sf_ok(cond : Bool, what : String) -> Result[Unit, String] {
+  if cond { Ok(()) } else { Err(what) }
+}
+
+fn sf_code[T](r : Result[T, Int]) -> Int {
+  match r {
+    Ok(_) => 0
+    Err(e) => e
+  }
+}
+
+fn sf_code_is[T](r : Result[T, Int], want : Int, what : String) -> Result[Unit, String] {
+  let got = sf_code(r)
+  if got == want {
+    Ok(())
+  } else {
+    Err(what + ": want " + want.to_string() + ", got " + got.to_string())
+  }
+}
+
+fn sf_is_posix() -> Bool {
+  station_sys::os_name() != "win32"
+}
+
+fn sf_fill(n : Int, byte : Int) -> Bytes {
+  let b = Bytes::new(n)
+  for i in 0..<n {
+    b[i] = byte.to_byte()
+  }
+  b
+}
+
+fn sf_bytes_of(xs : Array[Int]) -> Bytes {
+  let b = Bytes::new(xs.length())
+  for i in 0..<xs.length() {
+    b[i] = xs[i].to_byte()
+  }
+  b
+}
+
+fn sf_all_byte(b : Bytes, byte : Int) -> Bool {
+  for i in 0..<b.length() {
+    if (b[i].to_int() & 0xFF) != byte {
+      return false
+    }
+  }
+  true
+}
+
+fn sf_bytes_eq(a : Bytes, b : Bytes) -> Bool {
+  if a.length() != b.length() {
+    return false
+  }
+  for i in 0..<a.length() {
+    if a[i] != b[i] {
+      return false
+    }
+  }
+  true
+}
+
+fn sf_repeat(s : String, n : Int) -> String {
+  let sb = StringBuilder::new()
+  for _ in 0..<n {
+    sb.write_string(s)
+  }
+  sb.to_string()
+}
+
+fn sf_parse_int(s : String) -> Option[Int] {
+  if s.length() == 0 {
+    return None
+  }
+  let mut acc = 0
+  for i in 0..<s.length() {
+    let c = s.code_unit_at(i)
+    if c < 48 || c > 57 {
+      return None
+    }
+    acc = acc * 10 + (c - 48)
+  }
+  Some(acc)
+}
+
+/// `kind|size|exec|mtime|dev|ino|mode|uid` as `lstat` (or `stat`, `follow`) gives it, split; empty when missing.
+fn sf_stat_fields(path : String, follow : Bool) -> Array[String] {
+  let raw = if follow { station_sys::stat_raw(path) } else { station_sys::lstat_raw(path) }
+  match raw {
+    Some(s) => s.split("|")
+    None => []
+  }
+}
+
+/// The permission bits (`& 0o7777`) of `path` itself, -1 when it cannot be looked at.
+fn sf_mode(path : String) -> Int {
+  let f = sf_stat_fields(path, false)
+  if f.length() < 8 {
+    return -1
+  }
+  match sf_parse_int(f[6]) {
+    Some(m) => m
+    None => -1
+  }
+}
+
+/// The kind column alone: Windows answers 6 columns (no mode or uid), POSIX 8.
+fn sf_kind(path : String) -> String {
+  let f = sf_stat_fields(path, false)
+  if f.length() > 0 { f[0] } else { "" }
+}
+
+fn sf_mode_is(path : String, want : Int, what : String) -> Result[Unit, String] {
+  let got = sf_mode(path)
+  if got == want {
+    Ok(())
+  } else {
+    Err(what + ": mode want " + want.to_string() + ", got " + got.to_string())
+  }
+}
+
+fn sf_text(path : String) -> String {
+  match station_sys::read_file_strict(path) {
+    Ok(b) => b.to_string()
+    Err(_) => "<unreadable>"
+  }
+}
+
+fn sf_text_is(path : String, want : String, what : String) -> Result[Unit, String] {
+  let got = sf_text(path)
+  if got == want { Ok(()) } else { Err(what + ": want '" + want + "', got '" + got + "'") }
+}
+
+fn sf_put(path : String, text : String, mode : Int) -> Result[Unit, String] {
+  sf_ok(station_sys::write_file_atomic(path, text.to_bytes(), mode~), "write_file_atomic " + path)
+}
+
+fn sf_mkdir(path : String) -> Result[Unit, String] {
+  sf_ok(station_sys::mkdir_p(path), "mkdir_p " + path)
+}
+
+/// A fresh directory of its own under the suite's root for one group.
+fn sf_group_dir(base : String, name : String) -> Result[String, String] {
+  let d = base + "/" + name
+  sf_mkdir(d)?
+  Ok(d)
+}
+
+/// Runs the whole `station_fs` contract suite in a unique directory under the system temp dir, removed afterwards
+/// whatever the outcome (anything left behind is reported). The umask is 022 for the whole run, set before the root is
+/// made (modes asserted below assume it) and put back on every path out.
+pub fn run_station_fs_suite() -> Result[Unit, String] {
+  let posix = sf_is_posix()
+  let old_mask = if posix { sfh_umask(18) } else { 0 }
+  let r = sf_run_in_root()
+  if posix {
+    let _ = sfh_umask(old_mask)
+  }
+  r
+}
+
+fn sf_run_in_root() -> Result[Unit, String] {
+  let tag = match station_sys::random_hex(6) {
+    Ok(h) => h
+    Err(e) => return Err("random_hex: " + e)
+  }
+  let tmp = match station_sys::realpath(tmp_root()) {
+    Some(p) => p
+    None => return Err("realpath of the temp dir " + tmp_root())
+  }
+  let base = tmp + "/sf-harness-fs-" + host_shim::pid().to_string() + "-" + tag
+  if !station_sys::mkdir_exclusive(base) {
+    return Err("mkdir_exclusive " + base)
+  }
+  let r = sf_run_groups(base)
+  remove_tree(base, 0)
+  let left = if station_sys::lstat_raw(base) is Some(_) { " (suite root left behind: " + base + ")" } else { "" }
+  match r {
+    Err(e) => Err(e + left)
+    Ok(_) => if left.length() == 0 { Ok(()) } else { Err("cleanup" + left) }
+  }
+}
+
+fn sf_run_groups(base : String) -> Result[Unit, String] {
+  let groups : Array[(String, (String) -> Result[Unit, String])] = [
+    ("random-and-ids", sf_random_and_ids),
+    ("flock-and-nofollow", sf_flock_and_nofollow),
+    ("basic-metadata", sf_basic_metadata),
+    ("positioned-io", sf_positioned_io),
+    ("ro-streaming", sf_ro_streaming),
+    ("nofollow-under-root", sf_nofollow_under_root),
+    ("nofollow-publish", sf_nofollow_publish),
+    ("nofollow-listing", sf_nofollow_listing),
+    ("posix-guards", sf_posix_guards),
+    ("clone", sf_clone),
+  ]
+  for i in 0..<groups.length() {
+    let (name, f) = groups[i]
+    match f(base) {
+      Ok(_) => ()
+      Err(e) => return Err(name + ": " + e)
+    }
+  }
+  Ok(())
+}
+
+// --- test_random_bytes_and_ids --------------------------------------------------------------------------------
+
+fn sf_random_and_ids(_base : String) -> Result[Unit, String] {
+  match station_sys::random_bytes(0) {
+    Ok(b) => sf_ok(b.length() == 0, "random_bytes(0) not empty")?
+    Err(e) => return Err("random_bytes(0): " + e)
+  }
+  sf_ok(station_sys::random_bytes(-1).is_err(), "random_bytes(-1) accepted")?
+  let a = match station_sys::random_bytes(24) {
+    Ok(b) => b
+    Err(e) => return Err("random_bytes(24): " + e)
+  }
+  let b = match station_sys::random_bytes(24) {
+    Ok(b) => b
+    Err(e) => return Err("random_bytes(24) again: " + e)
+  }
+  sf_ok(a.length() == 24 && b.length() == 24, "random_bytes length")?
+  sf_ok(!sf_bytes_eq(a, b), "two random_bytes draws are equal")?
+  sf_ok(!sf_all_byte(a, 0), "random_bytes is all zero")?
+  let h1 = station_sys::random_hex(16).unwrap_or("")
+  let h2 = station_sys::random_hex(16).unwrap_or("")
+  sf_ok(h1.length() == 32 && h2.length() == 32, "random_hex(16) length: " + h1)?
+  sf_ok(h1 != h2, "two random_hex draws are equal")?
+  for i in 0..<h1.length() {
+    let c = h1.code_unit_at(i)
+    sf_ok((c >= 48 && c <= 57) || (c >= 97 && c <= 102), "random_hex is not lower hex: " + h1)?
+  }
+  sf_ok(station_sys::hex_encode(sf_bytes_of([0, 255, 16])) == "00ff10", "hex_encode")?
+  if sf_is_posix() {
+    sf_ok(station_sys::getuid() >= 0 && station_sys::geteuid() >= 0, "getuid/geteuid negative on POSIX")?
+  } else {
+    sf_ok(station_sys::getuid() == -1 && station_sys::geteuid() == -1, "getuid/geteuid not -1 on Windows")?
+  }
+  match station_sys::getcwd() {
+    Some(cwd) => sf_ok(cwd.length() > 0, "getcwd empty")
+    None => Err("getcwd failed")
+  }
+}
+
+// --- test_flock_and_nofollow, test_flock_shared_and_exclusive_interop -----------------------------------------
+
+fn sf_flock_and_nofollow(base : String) -> Result[Unit, String] {
+  let dir = sf_group_dir(base, "flock")?
+  let lock = dir + "/lock.file"
+  let h1 = match station_sys::flock_try(lock) {
+    station_sys::FlockResult::Acquired(h) => h
+    _ => return Err("flock_try did not acquire a free lock")
+  }
+  match station_sys::flock_try(lock) {
+    station_sys::FlockResult::Busy => ()
+    _ => return Err("flock_try on a held lock is not Busy")
+  }
+  sf_ok(h1.unlock(), "unlock")?
+  sf_ok(!h1.unlock(), "second unlock of one handle succeeded")?
+  match station_sys::flock_try(lock) {
+    station_sys::FlockResult::Acquired(h) => sf_ok(h.unlock(), "unlock after reacquire")?
+    _ => return Err("flock_try after release did not acquire")
+  }
+  let missing = dir + "/missing.lock"
+  match station_sys::flock_try_nofollow(missing, false) {
+    station_sys::FlockTryResult::Missing => ()
+    _ => return Err("flock_try_nofollow(create=false) on a missing file is not Missing")
+  }
+  let h2 = match station_sys::flock_try_nofollow(missing, true) {
+    station_sys::FlockTryResult::Acquired(h) => h
+    _ => return Err("flock_try_nofollow(create=true) did not create and acquire")
+  }
+  match station_sys::flock_try_nofollow(missing, false) {
+    station_sys::FlockTryResult::Busy => ()
+    _ => return Err("flock_try_nofollow on a held lock is not Busy")
+  }
+  sf_ok(h2.unlock(), "unlock nofollow")?
+  if sf_is_posix() {
+    let sym = dir + "/sym.lock"
+    sf_ok(station_sys::symlink(lock, sym), "symlink sym.lock")?
+    for create in [false, true] {
+      match station_sys::flock_try_nofollow(sym, create) {
+        station_sys::FlockTryResult::Error => ()
+        _ => return Err("flock_try_nofollow followed a symlink (create=" + create.to_string() + ")")
+      }
+    }
+    sf_ok(sf_kind(sym) == "link", "flock_try_nofollow replaced the symlink")?
+    sf_ok(station_sys::unlink(sym), "unlink sym.lock")?
+  }
+  // Shared locks: many readers at once, none beside a writer.
+  let gen = dir + "/gen.lock"
+  sf_ok(station_sys::flock_shared_nofollow(gen).is_none(), "flock_shared_nofollow on a missing file")?
+  sf_put(gen, "", 420)?
+  let s1 = match station_sys::flock_shared_nofollow(gen) {
+    Some(h) => h
+    None => return Err("first shared lock")
+  }
+  let s2 = match station_sys::flock_shared_nofollow(gen) {
+    Some(h) => h
+    None => return Err("second shared lock beside the first")
+  }
+  sf_ok(s1.handle != s2.handle, "two shared locks share a handle")?
+  match station_sys::flock_try_nofollow(gen, false) {
+    station_sys::FlockTryResult::Busy => ()
+    _ => return Err("exclusive lock taken beside shared ones")
+  }
+  sf_ok(s1.unlock(), "unlock the first shared lock")?
+  match station_sys::flock_try_nofollow(gen, false) {
+    station_sys::FlockTryResult::Busy => ()
+    _ => return Err("exclusive lock taken while the second shared lock is held")
+  }
+  sf_ok(s2.unlock(), "unlock the second shared lock")?
+  let ex = match station_sys::flock_try_nofollow(gen, false) {
+    station_sys::FlockTryResult::Acquired(h) => h
+    _ => return Err("exclusive lock after shared ones were released")
+  }
+  sf_ok(station_sys::flock_shared_nofollow(gen).is_none(), "shared lock taken beside an exclusive one")?
+  sf_ok(ex.unlock(), "unlock exclusive")?
+  match station_sys::flock_shared_nofollow(gen) {
+    Some(h) => sf_ok(h.unlock(), "unlock shared again")
+    None => Err("shared lock after the exclusive one was released")
+  }
+}
+
+// --- test_basic_fs_stat_realpath_read_dir ---------------------------------------------------------------------
+
+fn sf_basic_metadata(base : String) -> Result[Unit, String] {
+  let posix = sf_is_posix()
+  let dir = sf_group_dir(base, "basic")?
+  let sub = dir + "/a/b"
+  sf_mkdir(sub)?
+  sf_ok(station_sys::mkdir_p(sub), "mkdir_p on an existing directory")?
+  if posix {
+    sf_mode_is(dir + "/a", 493, "mkdir_p parent")?
+    sf_mode_is(sub, 493, "mkdir_p leaf")?
+  }
+  let file = sub + "/data.log"
+  sf_ok(station_sys::write_file_mode(file, "0123456789ABCDEF".to_bytes(), mode=384), "write_file_mode")?
+  if posix {
+    sf_mode_is(file, 384, "write_file_mode 0600")?
+  }
+  match station_sys::read_range(file, 10L, 6L) {
+    Some(b) => sf_ok(b.to_string() == "ABCDEF", "read_range: " + b.to_string())?
+    None => return Err("read_range")
+  }
+  match station_sys::read_range(file, 12L, 100L) {
+    Some(b) => sf_ok(b.to_string() == "CDEF", "read_range short read: " + b.to_string())?
+    None => return Err("read_range short read")
+  }
+  sf_ok(station_sys::read_range(dir + "/nope", 0L, 4L).is_none(), "read_range of a missing file")?
+  sf_ok(station_sys::lstat_raw(file).unwrap_or("").starts_with("file|16|"), "lstat_raw size 16")?
+  sf_ok(station_sys::truncate_in_place(file, size=5L), "truncate_in_place 5")?
+  sf_text_is(file, "01234", "truncate_in_place 5")?
+  sf_ok(station_sys::truncate_in_place(file), "truncate_in_place 0")?
+  sf_ok(station_sys::lstat_raw(file).unwrap_or("").starts_with("file|0|"), "lstat_raw size 0")?
+  match station_sys::read_dir(sub) {
+    Some(names) => sf_ok(names.length() == 1 && names[0] == "data.log", "read_dir")?
+    None => return Err("read_dir")
+  }
+  sf_ok(station_sys::read_dir(dir + "/nope").is_none(), "read_dir of a missing directory")?
+  sf_ok(station_sys::chmod(file, 416), "chmod 0640")?
+  if posix {
+    sf_mode_is(file, 416, "chmod 0640")?
+  }
+  // rename moves, and the old name is gone.
+  let moved = sub + "/moved.log"
+  sf_ok(station_sys::rename(file, moved), "rename")?
+  sf_ok(station_sys::lstat_raw(file).is_none() && sf_kind(moved) == "file", "rename result")?
+  sf_ok(station_sys::rename(moved, file), "rename back")?
+  sf_ok(!station_sys::rename(dir + "/nope", dir + "/nope2"), "rename of a missing file")?
+  // mkdir_exclusive: 0700 once, then refused.
+  let excl = dir + "/excl"
+  sf_ok(station_sys::mkdir_exclusive(excl), "mkdir_exclusive")?
+  sf_ok(!station_sys::mkdir_exclusive(excl), "mkdir_exclusive on an existing directory")?
+  if posix {
+    sf_mode_is(excl, 448, "mkdir_exclusive")?
+  }
+  sf_ok(station_sys::rmdir(excl), "rmdir excl")?
+  // mkdir_mode: new, existing, missing parent (and refused, below).
+  let mdir = dir + "/mode_dir"
+  sf_ok(station_sys::mkdir_mode(mdir, mode=448) is station_sys::MkdirModeResult::Ok, "mkdir_mode new")?
+  if posix {
+    sf_mode_is(mdir, 448, "mkdir_mode 0700")?
+  }
+  sf_ok(station_sys::mkdir_mode(mdir, mode=448) is station_sys::MkdirModeResult::AlreadyExists, "mkdir_mode existing")?
+  sf_ok(station_sys::mkdir_mode(dir + "/no/parent", mode=448) is station_sys::MkdirModeResult::NotFound, "mkdir_mode with no parent")?
+  sf_ok(station_sys::rmdir(mdir), "rmdir mode_dir")?
+  // Errors keep their codes.
+  let miss = dir + "/nonexistent"
+  sf_code_is(station_sys::stat_raw_err(miss), -2, "stat_raw_err missing")?
+  sf_code_is(station_sys::lstat_raw_err(miss), -2, "lstat_raw_err missing")?
+  sf_code_is(station_sys::realpath_err(miss), -2, "realpath_err missing")?
+  sf_ok(station_sys::stat_raw_err(file).unwrap_or("").starts_with("file|"), "stat_raw_err of a file")?
+  if posix {
+    sf_basic_links(dir, sub)?
+    sf_basic_refused(dir)?
+  }
+  // unlink and rmdir: a directory with something in it stays.
+  sf_ok(!station_sys::rmdir(sub), "rmdir of a non-empty directory")?
+  sf_ok(station_sys::unlink(file), "unlink")?
+  sf_ok(!station_sys::unlink(file), "unlink of a missing file")?
+  sf_ok(station_sys::rmdir(sub), "rmdir of an empty directory")?
+  sf_ok(!station_sys::rmdir(sub), "rmdir of a missing directory")
+}
+
+fn sf_basic_links(dir : String, sub : String) -> Result[Unit, String] {
+  let link = dir + "/sym"
+  sf_ok(station_sys::symlink(sub, link), "symlink")?
+  sf_ok(!station_sys::is_dir_symlink(link), "is_dir_symlink on POSIX")?
+  sf_ok(station_sys::readlink(link) == Some(sub), "readlink")?
+  match station_sys::realpath(link) {
+    Some(rp) => sf_ok(rp.length() > 0 && rp.ends_with("/a/b"), "realpath through a link: " + rp)?
+    None => return Err("realpath through a link")
+  }
+  sf_ok(station_sys::realpath_err(link).is_ok(), "realpath_err through a link")?
+  sf_ok(station_sys::stat_raw_err(link).unwrap_or("").starts_with("dir|"), "stat_raw_err follows the link")?
+  sf_ok(station_sys::lstat_raw_err(link).unwrap_or("").starts_with("link|"), "lstat_raw_err does not follow")?
+  sf_ok(station_sys::lstat_uid(link) == Some(station_sys::getuid()), "lstat_uid is the owner")?
+  match station_sys::symlink_err(sub, link) {
+    Err(station_sys::SymlinkErr::AlreadyExists) => ()
+    _ => return Err("symlink_err over an existing link is not AlreadyExists")
+  }
+  match station_sys::symlink_err(sub, dir + "/no/parent/link") {
+    Err(station_sys::SymlinkErr::NotFound) => ()
+    _ => return Err("symlink_err with no parent is not NotFound")
+  }
+  let dangle = dir + "/dangle"
+  let target = dir + "/nonexistent_target"
+  sf_ok(station_sys::symlink_err(target, dangle).is_ok(), "symlink_err dangling")?
+  sf_ok(station_sys::readlink(dangle) == Some(target), "readlink dangling")?
+  sf_ok(station_sys::realpath(dangle).is_none(), "realpath of a dangling link")?
+  sf_code_is(station_sys::realpath_err(dangle), -2, "realpath_err dangling")?
+  sf_code_is(station_sys::stat_raw_err(dangle), -2, "stat_raw_err dangling")?
+  sf_ok(station_sys::lstat_raw_err(dangle).unwrap_or("").starts_with("link|"), "lstat_raw_err dangling")?
+  sf_ok(station_sys::unlink(dangle) && station_sys::unlink(link), "unlink links")?
+  sf_ok(sf_kind(sub) == "dir", "unlinking a link removed its target")
+}
+
+/// `EACCES` (-3) apart from `ENOENT` (-2); root reads everything, so it is skipped there.
+fn sf_basic_refused(dir : String) -> Result[Unit, String] {
+  if station_sys::geteuid() == 0 {
+    return Ok(())
+  }
+  let locked = dir + "/locked"
+  sf_mkdir(locked)?
+  let child = locked + "/secret.txt"
+  sf_put(child, "s", 384)?
+  sf_ok(station_sys::chmod(locked, 0), "chmod 000")?
+  let r = sf_refused_codes(locked, child)
+  let _ = station_sys::chmod(locked, 448)
+  r?
+  sf_text_is(child, "s", "readable again after chmod back")
+}
+
+fn sf_refused_codes(locked : String, child : String) -> Result[Unit, String] {
+  sf_code_is(station_sys::stat_raw_err(child), -3, "stat_raw_err in a 000 directory")?
+  sf_code_is(station_sys::lstat_raw_err(child), -3, "lstat_raw_err in a 000 directory")?
+  sf_code_is(station_sys::realpath_err(child), -3, "realpath_err in a 000 directory")?
+  sf_ok(station_sys::mkdir_mode(locked + "/x", mode=448) is station_sys::MkdirModeResult::PermissionDenied, "mkdir_mode refused")?
+  match station_sys::read_file_strict(child) {
+    Err(station_sys::StrictReadErr::PermissionDenied) => ()
+    _ => return Err("read_file_strict in a 000 directory is not PermissionDenied")
+  }
+  sf_code_is(station_sys::file_open_ro(child), -3, "file_open_ro in a 000 directory")?
+  sf_code_is(station_sys::stat_raw_err(locked + "/missing"), -3, "stat_raw_err of a missing name in a 000 directory")
+}
+
+// --- test_drive_positioned_io_and_strict_read_atomic_write ---------------------------------------------------
+
+fn sf_positioned_io(base : String) -> Result[Unit, String] {
+  let posix = sf_is_posix()
+  let dir = sf_group_dir(base, "drive")?
+  let io = dir + "/io.bin"
+  sf_code_is(station_sys::write_at(io, 0L, "abc".to_bytes(), false, None, None, false), -2, "write_at without create")?
+  match station_sys::write_at(io, 0L, "0123456789".to_bytes(), true, None, None, true) {
+    Ok((sz, short)) => sf_ok(sz == 10L && !short, "write_at create: size " + sz.to_string())?
+    Err(e) => return Err("write_at create: " + e.to_string())
+  }
+  if posix {
+    sf_mode_is(io, 420, "write_at creates 0644")?
+  }
+  // atLeast: the file is shorter than asked, so nothing is written.
+  match station_sys::write_at(io, 10L, "ZZ".to_bytes(), false, Some(20L), None, false) {
+    Ok((sz, short)) => sf_ok(sz == 10L && short, "write_at atLeast short")?
+    Err(e) => return Err("write_at atLeast: " + e.to_string())
+  }
+  sf_text_is(io, "0123456789", "write_at short wrote nothing")?
+  match station_sys::write_at(io, 4L, "ABCD".to_bytes(), false, Some(10L), Some(9L), true) {
+    Ok((sz, short)) => sf_ok(sz == 9L && !short, "write_at truncateTo: size " + sz.to_string())?
+    Err(e) => return Err("write_at truncateTo: " + e.to_string())
+  }
+  sf_text_is(io, "0123ABCD8", "write_at truncateTo")?
+  match station_sys::read_range(io, 3L, 5L) {
+    Some(b) => sf_ok(b.to_string() == "3ABCD", "read_range after write_at")?
+    None => return Err("read_range after write_at")
+  }
+  // A write past the end extends, the gap reading as zeros.
+  match station_sys::write_at(io, 12L, "E".to_bytes(), false, None, None, false) {
+    Ok((sz, _)) => sf_ok(sz == 13L, "write_at past the end")?
+    Err(e) => return Err("write_at past the end: " + e.to_string())
+  }
+  match station_sys::read_range(io, 9L, 4L) {
+    Some(b) => sf_ok(b.length() == 4 && sf_all_byte(b.slice(0, 3), 0) && b[3] == 69.to_byte(), "gap of zeros")?
+    None => return Err("read_range of the gap")
+  }
+  // POSIX says EISDIR (-4); Windows refuses a directory as no regular disk file (-5).
+  sf_code_is(station_sys::write_at(dir, 0L, "x".to_bytes(), false, None, None, false), if posix { -4 } else { -5 }, "write_at on a directory")?
+  sf_code_is(station_sys::write_at(io, 9223372036854775805L, "abc".to_bytes(), false, None, None, false), -6, "write_at overflow")?
+  sf_code_is(station_sys::write_at(io, -1L, "abc".to_bytes(), false, None, None, false), -6, "write_at negative offset")?
+  // write_file_mode: create with mode, append, truncate.
+  let wm = dir + "/wm.txt"
+  sf_ok(station_sys::write_file_mode(wm, "one".to_bytes(), mode=416), "write_file_mode create")?
+  sf_ok(station_sys::write_file_mode(wm, "+two".to_bytes(), mode=416, append=true), "write_file_mode append")?
+  sf_text_is(wm, "one+two", "write_file_mode append")?
+  sf_ok(station_sys::write_file_mode(wm, "3".to_bytes(), mode=416), "write_file_mode truncate")?
+  sf_text_is(wm, "3", "write_file_mode truncates")?
+  if posix {
+    sf_mode_is(wm, 416, "write_file_mode 0640")?
+  }
+  sf_strict_and_atomic(dir)
+}
+
+fn sf_strict_and_atomic(dir : String) -> Result[Unit, String] {
+  let posix = sf_is_posix()
+  let sec = dir + "/secret.bin"
+  let payload = sf_bytes_of([0, 255, 127, 128])
+  sf_ok(station_sys::write_file_atomic(sec, payload, mode=384), "write_file_atomic")?
+  if posix {
+    sf_mode_is(sec, 384, "write_file_atomic 0600")?
+  }
+  match station_sys::read_file_strict(sec) {
+    Ok(b) => sf_ok(sf_bytes_eq(b, payload), "read_file_strict bytes")?
+    Err(_) => return Err("read_file_strict")
+  }
+  match station_sys::read_file_strict_capped(sec, 4L) {
+    Ok(b) => sf_ok(sf_bytes_eq(b, payload), "read_file_strict_capped at the cap")?
+    Err(_) => return Err("read_file_strict_capped at the cap")
+  }
+  match station_sys::read_file_strict_capped(sec, 3L) {
+    Err(station_sys::StrictReadErr::TooLarge) => ()
+    _ => return Err("read_file_strict_capped over the cap is not TooLarge")
+  }
+  match station_sys::read_file_strict(dir + "/missing.bin") {
+    Err(station_sys::StrictReadErr::NotFound) => ()
+    _ => return Err("read_file_strict of a missing file is not NotFound")
+  }
+  match station_sys::read_file_strict(sec + "/under-a-file") {
+    Err(station_sys::StrictReadErr::NotFound) => ()
+    _ => return Err("read_file_strict under a file (ENOTDIR) is not NotFound")
+  }
+  // POSIX opens a directory and refuses it as no file; Windows cannot open one without backup semantics (denied).
+  match (station_sys::read_file_strict(dir), posix) {
+    (Err(station_sys::StrictReadErr::Other), true) => ()
+    (Err(station_sys::StrictReadErr::PermissionDenied), false) => ()
+    _ => return Err("read_file_strict of a directory is not refused as this platform refuses it")
+  }
+  // Replacing: the new bytes and mode, the old file gone, no temporary left beside it.
+  sf_ok(station_sys::write_file_atomic(sec, "replaced".to_bytes(), mode=420), "write_file_atomic replace")?
+  sf_text_is(sec, "replaced", "write_file_atomic replace")?
+  if posix {
+    sf_mode_is(sec, 420, "write_file_atomic replace 0644")?
+  }
+  match station_sys::read_dir(dir) {
+    Some(names) => {
+      for i in 0..<names.length() {
+        let n = names[i]
+        sf_ok(n == "io.bin" || n == "wm.txt" || n == "secret.bin", "temporary left behind: " + n)?
+      }
+    }
+    None => return Err("read_dir drive")
+  }
+  sf_ok(!station_sys::write_file_atomic(dir + "/no/parent.bin", payload), "write_file_atomic with no parent")?
+  sf_ok(!station_sys::write_file_atomic(dir, payload), "write_file_atomic over a directory")?
+  sf_ok(sf_kind(dir) == "dir", "write_file_atomic replaced a directory")
+}
+
+// --- test_ro_streaming_handles_tear_free_and_concurrent -------------------------------------------------------
+
+fn sf_ro_streaming(base : String) -> Result[Unit, String] {
+  let posix = sf_is_posix()
+  let dir = sf_group_dir(base, "ro")?
+  let fa = dir + "/a.bin"
+  let fb = dir + "/b.bin"
+  let size = 131072
+  sf_ok(station_sys::write_file_atomic(fa, sf_fill(size, 65), mode=420), "write a.bin")?
+  sf_ok(station_sys::write_file_atomic(fb, sf_fill(size, 66), mode=420), "write b.bin")?
+  sf_code_is(station_sys::file_open_ro(dir), -4, "file_open_ro of a directory")?
+  sf_code_is(station_sys::file_open_ro(dir + "/missing"), -2, "file_open_ro of a missing file")?
+  let fh = match station_sys::file_open_ro(fa) {
+    Ok(f) => f
+    Err(e) => return Err("file_open_ro: " + e.to_string())
+  }
+  sf_ok(fh.size == size.to_int64(), "file_open_ro size")?
+  // The open handle keeps reading what it opened across a rename over its path.
+  sf_ok(station_sys::rename(fb, fa), "rename b over a")?
+  if posix {
+    sf_read_all_as(fh, size, 65, "after rename")?
+  }
+  match fh.pread(size.to_int64(), 10L) {
+    Ok(b) => sf_ok(b.length() == 0, "pread at the end is not empty")?
+    Err(e) => return Err("pread at the end: " + e.to_string())
+  }
+  match fh.pread(0L, 0L) {
+    Ok(b) => sf_ok(b.length() == 0, "pread of nothing")?
+    Err(e) => return Err("pread of nothing: " + e.to_string())
+  }
+  sf_code_is(fh.pread(-1L, 4L), -6, "pread at a negative offset")?
+  sf_ok(fh.close(), "close")?
+  sf_ok(!fh.close(), "second close")?
+  sf_code_is(fh.pread(0L, 4L), -2, "pread after close")?
+  // ... and across write_file_atomic over its path.
+  let fh2 = match station_sys::file_open_ro(fa) {
+    Ok(f) => f
+    Err(e) => return Err("file_open_ro again: " + e.to_string())
+  }
+  sf_ok(station_sys::write_file_atomic(fa, sf_fill(size, 67), mode=420), "write_file_atomic over an open file")?
+  if posix {
+    sf_read_all_as(fh2, size, 66, "after write_file_atomic")?
+  }
+  sf_ok(fh2.close(), "close fh2")?
+  match station_sys::read_file_strict(fa) {
+    Ok(b) => sf_ok(b.length() == size && sf_all_byte(b, 67), "path reads the new file")?
+    Err(_) => return Err("read the new file")
+  }
+  // Many handles to one file at once, each closed on its own.
+  let handles : Array[station_sys::ReadOnlyFile] = []
+  for _ in 0..<16 {
+    match station_sys::file_open_ro(fa) {
+      Ok(f) => handles.push(f)
+      Err(e) => return Err("file_open_ro of many: " + e.to_string())
+    }
+  }
+  for i in 0..<handles.length() {
+    match handles[i].pread((i * 64).to_int64(), 64L) {
+      Ok(b) => sf_ok(b.length() == 64 && sf_all_byte(b, 67), "pread of many")?
+      Err(e) => return Err("pread of many: " + e.to_string())
+    }
+  }
+  for i in 0..<handles.length() {
+    sf_ok(handles[i].close(), "close of many")?
+  }
+  if posix {
+    let link = dir + "/link.bin"
+    sf_ok(station_sys::symlink(fa, link), "symlink to a.bin")?
+    sf_code_is(station_sys::file_open_ro(link), -5, "file_open_ro through a symlink")?
+    let dlink = dir + "/dlink"
+    sf_ok(station_sys::symlink(dir, dlink, is_dir=true), "symlink to a directory")?
+    sf_code_is(station_sys::file_open_ro(dlink), -5, "file_open_ro through a directory symlink")?
+  }
+  Ok(())
+}
+
+fn sf_read_all_as(f : station_sys::ReadOnlyFile, size : Int, byte : Int, what : String) -> Result[Unit, String] {
+  let mut off = 0L
+  while off < size.to_int64() {
+    match f.pread(off, 32768L) {
+      Ok(chunk) => {
+        sf_ok(chunk.length() > 0, "pread " + what + ": empty chunk at " + off.to_string())?
+        sf_ok(sf_all_byte(chunk, byte), "pread " + what + ": torn read at " + off.to_string())?
+        off = off + chunk.length().to_int64()
+      }
+      Err(e) => return Err("pread " + what + ": " + e.to_string())
+    }
+  }
+  sf_ok(off == size.to_int64(), "pread " + what + ": read " + off.to_string())
+}
+
+// --- test_clone_and_utimes_and_stale_tar_cleanup, test_posix_clone_tree_and_extents --------------------------
+
+fn sf_clone(base : String) -> Result[Unit, String] {
+  let posix = sf_is_posix()
+  let dir = sf_group_dir(base, "clone")?
+  let can = station_sys::same_cloneable_volume(dir, dir)
+  sf_ok(!station_sys::same_cloneable_volume(dir, dir + "/missing"), "same_cloneable_volume with a missing directory")?
+  let src = dir + "/src.bin"
+  let dst = dir + "/dst.bin"
+  let payload = sf_fill(65536, 90)
+  sf_ok(station_sys::write_file_mode(src, payload, mode=420), "write src")?
+  // Ok(true) is a clone, Ok(false) a plain copy where the volume cannot clone.
+  match station_sys::clone_file(src, dst, true) {
+    Ok(cloned) => sf_ok(cloned == can, "clone_file said cloned=" + cloned.to_string() + " on cloneable=" + can.to_string())?
+    Err(e) => return Err("clone_file: " + e.to_string())
+  }
+  sf_code_is(station_sys::clone_file(src, dst, true), -7, "clone_file excl over an existing file")?
+  match station_sys::clone_file(src, dst, false) {
+    Ok(cloned) => sf_ok(cloned == can, "clone_file replace")?
+    Err(e) => return Err("clone_file replace: " + e.to_string())
+  }
+  match station_sys::read_file_strict(dst) {
+    Ok(b) => sf_ok(sf_bytes_eq(b, payload), "cloned bytes")?
+    Err(_) => return Err("read clone")
+  }
+  sf_rewrite_leaves_source(dst, src, 90, "clone_file")?
+  sf_code_is(station_sys::clone_file(dir + "/missing", dir + "/m2", true), -2, "clone_file of a missing source")?
+  if posix {
+    let sym = dir + "/sym.bin"
+    sf_ok(station_sys::symlink(src, sym), "symlink src")?
+    sf_code_is(station_sys::clone_file(sym, dir + "/fromsym.bin", true), -5, "clone_file of a symlink")?
+    sf_ok(station_sys::lstat_raw(dir + "/fromsym.bin").is_none(), "clone_file of a symlink left a file")?
+  }
+  if !can {
+    return sf_code_is(station_sys::clone_tree(dir, dir + "/tdst"), -8, "clone_tree where nothing clones")
+  }
+  let tsrc = dir + "/tsrc"
+  let tro = tsrc + "/ro"
+  sf_mkdir(tro)?
+  sf_ok(station_sys::write_file_mode(tro + "/big.bin", sf_fill(131072, 90), mode=292), "write ro/big.bin")?
+  sf_ok(station_sys::symlink("ro/big.bin", tsrc + "/link"), "relative symlink in the tree")?
+  sf_ok(station_sys::chmod(tro, 365), "chmod ro 0555")?
+  for target in [dir + "/tdst", dir + "/deep1/deep2/tdst"] {
+    match station_sys::clone_tree(tsrc, target) {
+      Ok(_) => ()
+      Err(e) => return Err("clone_tree " + target + ": " + e.to_string())
+    }
+    sf_mode_is(target + "/ro", 365, "clone_tree keeps a directory's mode")?
+    sf_mode_is(target + "/ro/big.bin", 292, "clone_tree keeps a file's mode")?
+    sf_ok(sf_kind(target + "/link") == "link", "clone_tree keeps a symlink a symlink")?
+    sf_ok(station_sys::readlink(target + "/link") == Some("ro/big.bin"), "clone_tree keeps the link's target")?
+    match station_sys::read_file_strict(target + "/ro/big.bin") {
+      Ok(b) => sf_ok(b.length() == 131072 && sf_all_byte(b, 90), "clone_tree bytes")?
+      Err(_) => return Err("read cloned tree")
+    }
+    sf_ok(station_sys::chmod(target + "/ro/big.bin", 420), "chmod cloned big.bin 0644")?
+    sf_rewrite_leaves_source(target + "/ro/big.bin", tro + "/big.bin", 90, "clone_tree")?
+  }
+  Ok(())
+}
+
+/// A clone is a copy of its own, not a link: writing into it in place leaves the source as it was.
+fn sf_rewrite_leaves_source(clone : String, src : String, byte : Int, what : String) -> Result[Unit, String] {
+  match station_sys::write_at(clone, 0L, "Q".to_bytes(), false, None, None, true) {
+    Ok(_) => ()
+    Err(e) => return Err(what + ": rewrite the clone: " + e.to_string())
+  }
+  match station_sys::read_range(clone, 0L, 1L) {
+    Some(b) => sf_ok(b.to_string() == "Q", what + ": the clone was not rewritten")?
+    None => return Err(what + ": read the clone back")
+  }
+  match station_sys::read_file_strict(src) {
+    Ok(b) => sf_ok(b.length() > 0 && sf_all_byte(b, byte), what + ": writing the clone changed its source")
+    Err(_) => Err(what + ": read the source back")
+  }
+}

@@ -32,7 +32,9 @@ import { createHash } from "node:crypto";
 import { access, mkdir, readFile, readdir, rename, rm, writeFile } from "node:fs/promises";
 import { connect } from "node:net";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { Clock, Effect } from "effect";
+import { hookNode, shellQuote } from "../agents/repo-rules.ts";
 import { liveClock, wall } from "../ops/fibers.ts";
 import { endGroup, groupAlive, startTimeOf } from "../ops/group.ts";
 import { log } from "../ops/log.ts";
@@ -861,6 +863,11 @@ export class FarviewTabs {
   }
 }
 
+const FARVIEW_BROWSER_RUN = fileURLToPath(
+  import.meta.url.endsWith(".ts") ? new URL("../../assets/agents/browser-run.mjs", import.meta.url) : new URL("./browser-run.mjs", import.meta.url),
+);
+const FARVIEW_BROWSER_NODE = hookNode(FARVIEW_BROWSER_RUN);
+
 /// What the `browser` tool tells an agent of its chat's Farview: its tabs, each with the port it is driven on.
 export function farviewHowTo(config: FarviewConfig, tabs: FarviewTab[]): string {
   const first = tabs[0];
@@ -869,6 +876,7 @@ export function farviewHowTo(config: FarviewConfig, tabs: FarviewTab[]): string 
     "This chat's browser runs: Farview (a browser whose pages run on this station and draw on people's devices).",
     `Its tabs (\`browser\` action tabs lists them again):`,
     ...tabs.map((t) => `- ${t.id}${t.title ? ` ${JSON.stringify(t.title)}` : ""} ${t.url || FIRST_PAGE} — agent port ${t.agent}`),
+    `Fast Code-Act CLI (recommended, batch steps in one shell call): \`${shellQuote(FARVIEW_BROWSER_NODE)} ${shellQuote(FARVIEW_BROWSER_RUN)} --farview ${shellQuote(config.agent)} --port ${first?.agent ?? 0} <<'JS' ... JS\`.`,
     `Drive a tab with: \`${run(first?.agent ?? 0)} <step>...\` (that tab's agent port) — each step prints what the page says after it (its address, title and an outline of its content).`,
     "Steps: `look`, `go:<address>`, `click:<selector>`, `fill:<selector>=<words>`, `submit:<selector>`, `key:<key>` or `key:<key>@<selector>`, `back`, `forward`, `reload`, `wait:<ms>`, `shot:<file.png>`, `eval:<js>` (its result as JSON).",
     "Files: `upload:<selector>=<file>[,<file>...]` gives a file input those files of this machine, as if a person chose them (the page sees them chosen: its input and change events, input.files, a form's upload). What a page downloads is saved, not shown, in its tab's own `downloads/` directory; the step `downloads` lists each file saved there, its name, size and path.",
@@ -876,7 +884,7 @@ export function farviewHowTo(config: FarviewConfig, tabs: FarviewTab[]): string 
     "More tabs: `browser` action open (with `url`) opens one and gives its port; action close (with `tab`) closes one. A page that opens a new window (a link to _blank, window.open) gets a tab of its own: action tabs shows it.",
     "There is no DevTools address: Playwright and chrome-devtools-mcp do not drive it.",
     "Its tabs share one profile: cookies, storage and passkeys are this chat's alone and stay until the chat is archived. A site's sign-in: `sign_in` puts one the vault keeps into it, or asks a person on a card, as with Chrome. A site's passkey sign-in (or its \"add a passkey\") is done by Farview's own authenticator with no prompt, as Chrome's is.",
-    "A person can see and drive each tab from their app (the `screen` tool gives the link, by the tab's id); when they act on it, it is theirs: the agent is told \"the person took the tab back\" and waits until they say it is done.",
+    "A person can see and drive each tab from their app (the `screen` tool gives the link, by the tab's id); while they control it, agent input pauses (\"the person took the tab back\") until they finish or approve you taking control.",
     "`browser` with engine chrome gives this chat Chrome instead (Farview's tabs end; its profile stays).",
   ].join("\n");
 }

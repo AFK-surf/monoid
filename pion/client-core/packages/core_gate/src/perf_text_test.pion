@@ -1,0 +1,10 @@
+test "the store scanner distinguishes bare keywords from SQL after joining literals" {
+  let whole : Array[StoreStatement] = []
+  let parts = [0]
+  source_statements("example.pion", "\"delete\"\n\"select\"\n\"DELETE FROM chat\"\n\"DELETE\" + \" FROM chat\"\n\"SELECT \"\n\"SELECT(1)\"\n\"selection\"", whole, parts)
+  let found : Array[String] = []
+  for s in whole { found.push(s.sql) }
+  if found != ["DELETE FROM chat", "DELETE FROM chat", "SELECT ", "SELECT(1)"] || parts[0] != 0 {
+    panic("unexpected store statements " + found.join(" | "))
+  }
+}

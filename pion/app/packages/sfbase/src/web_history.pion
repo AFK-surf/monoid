@@ -6,7 +6,7 @@ import "signals"
 import "ui"
 
 // A browser's tab has a history and an address of its own: the app's history (app_history.pion) kept the same as it,
-// both ways, with the page (web/src/mbui/page-history.ts).
+// both ways, with the page (web/src/app/page-history.ts).
 //
 // - The app says where it is as its entry now changes (history_note): `stillfail.page.place`, `{kind, path, by}`.
 //   `push`: a person's act added an entry (the page's pushState); `replace`: the entry now is somewhere else, or was
@@ -23,7 +23,7 @@ import "ui"
 // So neither drives the other round: the page moves only for `push` and `go`, which the app says only of its own
 // acts, and the app moves only for the page's `go`, which the page says only of the person's.
 //
-// The other thing the page says there is of the desktop app (web/src/mbui/link-handoff.ts): a link opened in the
+// The other thing the page says there is of the desktop app (web/src/app/link-handoff.ts): a link opened in the
 // browser can be opened in it (`{"handoff": "offer"}`), or was handed to it as the person chose before
 // (`{"handoff": "opened"}`); each a saying with one button, whose press is told back (`stillfail.page.handoff`).
 

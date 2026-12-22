@@ -120,6 +120,13 @@ fn chat_of(session : String) -> Whose { Whose::{key:"chat:" + session,kind:"chat
 // names a chat's directory (`places`: each live chat's own directory, `args`: each process's command line), the
 // longest it names, from the top: a script and all it runs.
 pub fn whose_of(table : Array[WatchedProc], jobs : Array[(String, Int)], runners : Array[RunnerSeen], station : Array[Int], places : Array[(String, String)], args : Map[Int, String], arg_owners : Option[Map[String, String]] = None, is_app : (String) -> Bool = fn(_ : String) -> Bool { false }) -> Map[Int, Whose] {
+  whose_seed(table, jobs, runners, station, is_app=is_app).finish(table, places, args, arg_owners=arg_owners)
+}
+
+// `whose_of` as far as the jobs, runners, apps and the station: what needs no process's command line.
+pub struct WhoseSeed { by_pid : Map[Int, WatchedProc]; children : Map[Int, Array[Int]]; out : Map[Int, Whose] }
+
+pub fn whose_seed(table : Array[WatchedProc], jobs : Array[(String, Int)], runners : Array[RunnerSeen], station : Array[Int], is_app : (String) -> Bool = fn(_ : String) -> Bool { false }) -> WhoseSeed {
   let by_pid : Map[Int, WatchedProc] = Map::new()
   let children : Map[Int, Array[Int]] = Map::new()
   for p in table {
@@ -151,6 +158,34 @@ pub fn whose_of(table : Array[WatchedProc], jobs : Array[(String, Int)], runners
     give(out, by_pid, children, app_roots, Whose::{key:"app",kind:"app",session:None})
   }
   give(out, by_pid, children, station, Whose::{key:"station",kind:"station",session:None})
+  WhoseSeed::{ by_pid: by_pid, children: children, out: out }
+}
+
+// Whether `finish` may read `p`'s command line: neither it nor its parent is anyone's yet. Those it reads are among
+// these (what it gives on the way only takes more out), so these lines alone decide what it gives.
+pub fn WhoseSeed::open(self : WhoseSeed, p : WatchedProc) -> Bool {
+  !self.out.contains(p.pid) && !self.out.contains(p.ppid)
+}
+
+// The command lines of the open processes that name a directory (`/`), each once: all `finish` gives an owner by.
+pub fn WhoseSeed::open_lines(self : WhoseSeed, table : Array[WatchedProc], args : Map[Int, String]) -> Array[String] {
+  let lines : Array[String] = []
+  let taken : Map[String, Bool] = Map::new()
+  for p in table {
+    if !self.open(p) { continue }
+    match args.get(p.pid) {
+      Some(l) if l.contains("/") && !taken.contains(l) => { taken.set(l, true); lines.push(l) }
+      _ => ()
+    }
+  }
+  lines
+}
+
+// The rest of `whose_of`: what is left that names a chat's directory.
+pub fn WhoseSeed::finish(self : WhoseSeed, table : Array[WatchedProc], places : Array[(String, String)], args : Map[Int, String], arg_owners : Option[Map[String, String]] = None) -> Map[Int, Whose] {
+  let out = self.out
+  let by_pid = self.by_pid
+  let children = self.children
   match arg_owners {
     Some(owners) => {
       for p in table {

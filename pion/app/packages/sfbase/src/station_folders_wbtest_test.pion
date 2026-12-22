@@ -1,0 +1,25 @@
+import "core_bus"
+
+test "station folders preserve scope, drop stale members and return orphans in join order" {
+  let text = "{\"rows\":[" +
+  "{\"kind\":\"station_folder\",\"scope\":\"team\",\"id\":\"f\",\"rank\":\"b\",\"body\":{\"name\":\"Fleet\"}}," +
+  "{\"kind\":\"station_item\",\"scope\":\"personal\",\"id\":\"a\",\"rank\":\"c\",\"body\":{\"folderId\":\"f\",\"station\":\"a\"}}," +
+  "{\"kind\":\"station_item\",\"scope\":\"team\",\"id\":\"b\",\"rank\":\"b\",\"body\":{\"folderId\":\"f\",\"station\":\"b\"}}," +
+  "{\"kind\":\"station_item\",\"scope\":\"team\",\"id\":\"c\",\"rank\":\"a\",\"body\":{\"folderId\":\"f\",\"station\":\"c\"}}," +
+  "{\"kind\":\"station_item\",\"scope\":\"team\",\"id\":\"d\",\"rank\":\"d\",\"body\":{\"folderId\":\"f\",\"station\":\"gone\"}}]}"
+  let snap = core_bus::typed_station_records_from_base(tt_base(text))
+  let was = chats_typed_lookup.v
+  chats_typed_lookup.v = fn(_) { Some(core_bus::TypedView::StationRecords(snap)) }
+  let typed = station_records_of(Some(tt_codec("{}")))
+  chats_typed_lookup.v = was
+  let (fs, items) = station_records_of(Some(tt_codec(text)))
+  if typed != (fs, items) || items.length() != 3 { panic("typed and wire") }
+  let a = tt_codec("{\"address\":\"ws1/a\"}")
+  let b = tt_codec("{\"id\":\"b\",\"online\":true}")
+  let c = tt_codec("{\"id\":\"c\",\"reached\":false}")
+  let g = station_folder_groups(fs, items, [a,b], [c])
+  if g.stations != [a] || g.rigs != [] || g.team[0].online != 1 || g.team[0].members.length() != 2 || !g.team[0].members[0].rig { panic("membership") }
+  station_folder_fold("team", "f", true)
+  if !station_folder_folded("team", "f") || station_folder_folded("personal", "f") { panic("realm") }
+  station_folder_fold("team", "f", false)
+}

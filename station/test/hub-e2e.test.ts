@@ -380,8 +380,10 @@ for (const [pending, stop] of [[true, false], [true, true], [false, false]] as c
       await last.hub.takeUp();
       last.hub.recover();
       await writeFile(gate, "go");
-      const store = last.store;
-      await until(() => store.lastTurn(key)?.endedAt != null && !store.getSession(key)!.running && (stop || store.listTurns(key).length > 1), "the interrupted turn and any resumption ended");
+      const { store, hub } = last;
+      // The actor clears running before it writes the stop notice.
+      await until(() => store.lastTurn(key)?.endedAt != null && !store.getSession(key)!.running &&
+        (stop || store.listTurns(key).length > 1) && (hub.actors.get(key)?.settled() ?? true), "the interrupted turn and any resumption settled");
       assert.equal(requests("turn/interrupt"), 1);
       const turns = readFileSync(`${dump}.stdin`, "utf8").trim().split("\n").map((line) => JSON.parse(line))
         .filter((m) => m.method === "turn/start").map((m) => m.params);

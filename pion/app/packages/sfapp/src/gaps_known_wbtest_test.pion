@@ -1,8 +1,8 @@
 import "collections"
-import "halt"
+import "ui"
 import "utf16"
 
-// The spacing rules (mbui's Tester::gap_faults, gaps.mbt: 1 what lights up apart, 2 neighbours of a kind equally
+// The spacing rules (Invar's Tester::gap_faults, ui/gaps.pion: 1 what lights up apart, 2 neighbours of a kind equally
 // apart, 3 blocks never at 0 or over each other, 4 what a box with a ground holds in from its edges and as far from
 // both sides, 5 a column's blocks on one edge, 6 neighbours a step of the spacing scale apart, 7 a row that lights up
 // across what holds it the theme's lit_reach in from its edges, 8 the other words on a list card aligned with its rows)
@@ -112,7 +112,7 @@ fn gaps_wrong(lang : String, gaps : Array[String]) -> Option[String] {
         (if have < known {
           "fewer: its bar comes down in gaps_known_wbtest.mbt"
         } else {
-          "more than its bar: stand them apart (mbui's gaps.mbt says how)"
+          "more than its bar: stand them apart (Invar's ui/gaps.pion says how)"
         }) +
         ")")
     }
@@ -120,6 +120,6 @@ fn gaps_wrong(lang : String, gaps : Array[String]) -> Option[String] {
   if off.is_empty() {
     return Option::None
   }
-  halt::println((gaps.join("\n")).to_string())
+  ui::log((gaps.join("\n")).to_string())
   Some("the spacing rules off their bars:\n  " + off.join("\n  "))
 }

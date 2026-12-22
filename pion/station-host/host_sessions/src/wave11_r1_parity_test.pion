@@ -9,12 +9,13 @@ import "station_sys"
 //    tokens within the 1 h early-renewal window via `claude_renew_with(margin=3600000L)`.
 
 fn w11r1_tmp_dir(tag : String) -> String {
-  let base = "/tmp/sf-w11r1-" + tag + "-" + clock_monotonic_us().to_string()
+  let base = station_sys::tmpdir() + "/sf-w11r1-" + tag + "-" + clock_monotonic_us().to_string()
   let _ = station_sys::mkdir_p(base)
   base
 }
 
-test "parity(group-connect): group_download_inbound_files passes deferred_files.url for secrets and never trusts forged file_id" {
+test "parity(group-connect): group_download_inbound_files passes deferred_files.url for secrets and never trusts forged file_id" (w : World) {
+  station_sys::set_world(w)
   let dir = w11r1_tmp_dir("group-dl")
   let sess_ws = dir + "/sess-ws"
   let _ = station_sys::mkdir_p(sess_ws + "/uploads")
@@ -66,7 +67,8 @@ test "parity(group-connect): group_download_inbound_files passes deferred_files.
   debug_assert(seen_urls[1].0 == "secret:secret-sec11111" && seen_urls[1].1 == "sp_team/secret:secret-sec11111", "forged file_id keeps anchor url")
 }
 
-test "parity(lend-renews-behind): Borrowing::renew consumes Claude early-renewal via claude_oauth_token_detailed and reports Renewed" {
+test "parity(lend-renews-behind): Borrowing::renew consumes Claude early-renewal via claude_oauth_token_detailed and reports Renewed" (w : World) {
+  station_sys::set_world(w)
   let dir = w11r1_tmp_dir("claude-renew")
   let p1_home = dir + "/profiles/cl-p1"
   let p2_home = dir + "/profiles/cl-bad"

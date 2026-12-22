@@ -173,7 +173,8 @@ fn rm_vouch_rig(t : RmWorld) -> Unit {
   }
 }
 
-test "parity(rig-moved): waiting rig answers rig.added/rig.proof and lock sync methods only; whole station refuses rig.proof" {
+test "parity(rig-moved): waiting rig answers rig.added/rig.proof and lock sync methods only; whole station refuses rig.proof" (w : World) {
+  station_sys::set_world(w)
   let t = rm_setup("t1")
   match t.rig_store.chain(ws=None) {
     Some(ch) => match ch.state {
@@ -231,7 +232,8 @@ test "parity(rig-moved): waiting rig answers rig.added/rig.proof and lock sync m
   rm_cleanup_dir(t.s0_dir)
 }
 
-test "parity(rig-moved): station gives vouched rig all bodies and unvouched rig none" {
+test "parity(rig-moved): station gives vouched rig all bodies and unvouched rig none" (w : World) {
+  station_sys::set_world(w)
   let t = rm_setup("t2")
   let all_count = t.s0_store.bodies(ws=None).all_entries().length()
   debug_assert(all_count > 0, "station keeps bodies")
@@ -262,7 +264,8 @@ fn rm_turn_off(t : RmWorld) -> Unit {
   debug_assert(t.s0_store.locked(RM_SECS.to_double()) is None, "workspace is turned off")
 }
 
-test "parity(rig-moved): turned off workspace denies bodies and person-sync to unvouched and vouched rigs (turned off reads none)" {
+test "parity(rig-moved): turned off workspace denies bodies and person-sync to unvouched and vouched rigs (turned off reads none)" (w : World) {
+  station_sys::set_world(w)
   // Unvouched rig: after `off`, receives 0 bodies AND `sync_persons_look` creates 0 person-sync jobs (P1-1 regression).
   let t_unv = rm_setup("t3u")
   let all_before = t_unv.s0_store.bodies(ws=None).all_entries().length()
@@ -292,7 +295,8 @@ test "parity(rig-moved): turned off workspace denies bodies and person-sync to u
   rm_cleanup_dir(t_v.s0_dir)
 }
 
-test "parity(rig-moved): rig brought level by station syncs logs and bodies, clears waiting, and installs state in force" {
+test "parity(rig-moved): rig brought level by station syncs logs and bodies, clears waiting, and installs state in force" (w : World) {
+  station_sys::set_world(w)
   let t = rm_setup("t4")
   rm_vouch_rig(t)
   t.s0_plane.sync_persons_look(1000L, RM_SECS)
@@ -383,7 +387,8 @@ test "parity(rig-requests): on a moved lock a rig's add is revoked when bodies d
   debug_assert(!adds.holds(ws, rig_id, "carol"), "a viewer's rig is not held")
 }
 
-test "parity(safe-mode-rig-fanout): sync_locks_look and sync_persons_look cap concurrent rigs at 8 while keeping full peers unthrottled and draining all rigs" {
+test "parity(safe-mode-rig-fanout): sync_locks_look and sync_persons_look cap concurrent rigs at 8 while keeping full peers unthrottled and draining all rigs" (w : World) {
+  station_sys::set_world(w)
   let t = rm_setup("fanout")
   let st = match t.s0_store.state { Some(s) => s; None => panic("missing state") }
   // Pick the second station admitted by the workspace lock as `full_peer`, plus 12 vouched rigs (> RIG_SYNC_CONCURRENCY = 8).

@@ -1,0 +1,217 @@
+import "base_codec"
+import "crypto"
+import "effect"
+import "sql"
+import "sqlite_shell"
+import "wire"
+
+// Keep the benchmark runnable on the unsliced implementation too. Construct the
+// station reply before timing, and hash ordered SQLite columns after timing.
+fn sdb_case(n : Int, items : Int, width : Int) -> MssCase {
+  let title = om_repeat("x", width)
+  let opened : Array[base_codec::Json] = []
+  for i in 0..<items { opened.push(opb_item(i, title)) }
+  let truth = mss_rows(0, n, 2)
+  for i in 0..<n { truth[i] = j_set_field(truth[i], "opened", base_codec::json_arr(opened)) }
+  MssCase::{ before: [ses_shared_row(0)], truth, delta: true, selves: ["alice@example.com"] }
+}
+
+fn sdb_dump(db : sql::Sql) -> String {
+  let lines = [sds_dump(db)]
+  for row in mt_rows(db, "SELECT * FROM chat_opened ORDER BY station, archived, id") {
+    lines.push(base_codec::json_stringify(base_codec::json_arr(row)))
+  }
+  lines.join("\n")
+}
+
+fn sdb_scan(raw : String) -> RawSharedDelta {
+  match chat_shared_delta_scan(raw) { Some(d) => d; None => panic("expected raw delta") }
+}
+
+fn sdb_run(c : MssCase, mode : String, inject : Int = 0) -> Unit {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let ev = or_core(rt, sh, "byte-slice").events
+  b6c1_seed_baseline(ev, c.before)
+  let _ = pcb_ok(ev.db.flush_soon())
+  let n = c.truth.length()
+  let reply = b6c1_station_changed_reply("{\"held\":{}}".to_bytes(), c.truth, headers=[("etag", "fresh")])
+  let raw = bytes_to_str(reply.body)
+  let bench = mode == "bench"
+  let mut scan = 0L
+  if bench {
+    let t = clock_monotonic_us()
+    let d = sdb_scan(raw)
+    let rows = parse_raw_shared_rows(OpenedTexts::new(), raw, d.rows)
+    scan = clock_monotonic_us() - t
+    ses_must(rows is Some(xs) && xs.length() == n, "all rows parsed")
+  }
+  let tr = StationTransport::{
+    request_k: fn(m, p, _h, _b, k) {
+      ses_must(m == "POST" && p == "/changed/shared", "delta requested")
+      k(effect::Exit::Succeeded(reply))
+    },
+    stream_k: fn(_p, _h, _c, _k) -> Unit {},
+  }
+  let sy = SyncScheduler::new("ws", ev.station, ev, tr)
+  let cred = [1L]
+  let auth = AuthGenTracker::new()
+  sy.set_cred_epoch_getter(fn() -> Int64 { cred[0] })
+  sy.set_auth_tracker(auth)
+  let answers : Array[effect::Exit[Int]] = []
+  let _ = rt.fork_quiet_named("byte-slice", fn(done : (effect::Exit[Unit]) -> Unit) -> Unit {
+    sy.fetch_snapshot_k(effect::priority_shown(), fn(ex : effect::Exit[Int]) -> Unit {
+      answers.push(ex)
+      done(effect::Exit::Succeeded(()))
+    }, allow_cred_retry=false)
+  })
+  let at = sh.ran.length()
+  let seen = [0]
+  let slices = [0]
+  let yielded = [false]
+  let injected = [false]
+  let longest = [0L]
+  let start = clock_monotonic_us()
+  let last = [start]
+  let _ = rt.run_ready_while(fn() -> Bool {
+    let t = clock_monotonic_us()
+    if t - last[0] > longest[0] { longest[0] = t - last[0] }
+    last[0] = t
+    let now = ev.woke.shared_delta_projected
+    if now > seen[0] {
+      if !bench && mode != "small" { ses_must(now - seen[0] == 1, "one oversized row per turn") }
+      seen[0] = now
+      slices[0] += 1
+    }
+    if !bench && ev.woke.shared_slice_touched.is_some() && now == 0 {
+      yielded[0] = true
+      ses_must(fsl_writes(sh, at, sh.ran.length()) == 0 && ev.rd.hot_chats.texts.order.length() == 0, "yield before decode or write")
+    }
+    if !bench && !injected[0] && ev.woke.shared_slice_touched.is_some() && now == inject {
+      injected[0] = true
+      match mode {
+        "marks" => ev.marks_pending = true
+        "transport" => sy.transport_epoch += 1L
+        "cred" => cred[0] += 1L
+        "auth" => { let _ = auth.bump_workspace("ws") }
+        "fence" => ev.shared_epoch += 1L
+        "live" => {
+          let _ = pcb_ok(ev.apply_sse_batch([wire::Event::{ id: Some("live.1"), name: "chat-shared", data: base_codec::json_stringify(ses_shared_row(1, rev=3)) }]))
+        }
+        _ => ()
+      }
+    }
+    true
+  })
+  let end = clock_monotonic_us()
+  if end - last[0] > longest[0] { longest[0] = end - last[0] }
+  ses_must(answers.length() == 1 && ev.woke.shared_slice_touched.is_none(), "released exactly once")
+  if bench {
+    let mut writes = 0
+    for i in at..<sh.ran.length() {
+      let q = sh.ran[i]
+      if q.starts_with("INSERT ") || q.starts_with("UPDATE ") || q.starts_with("DELETE ") || q.starts_with("REPLACE ") { writes += 1 }
+    }
+    ses_must(answers[0] is effect::Exit::Succeeded(_) && seen[0] == n, "benchmark completed")
+    opb_say("SDB," + n.to_string() + "," + reply.body.length().to_string() + "," + scan.to_string() + "," + longest[0].to_string() + "," +
+      (end - start).to_string() + "," + slices[0].to_string() + "," + writes.to_string() + "," + crypto::sha256_hex(sdb_dump(ev.db).to_bytes()))
+  } else if mode == "whole" || mode == "small" {
+    ses_must(answers[0] is effect::Exit::Succeeded(_) && seen[0] == n && sy.completed_order.join(",") == "snapshot", "snapshot completed")
+    ses_must(yielded[0] == (mode == "whole") && slices[0] == (if mode == "small" { 1 } else { n }), "expected turns")
+    ses_must(sbs_count(sh, at, "COMMIT") == 0, "no extra commit")
+    let other = sqlite_shell::SqliteShell::new(rt)
+    let ref_ev = or_core(rt, other, "byte-reference").events
+    b6c1_seed_baseline(ref_ev, c.before)
+    let tag_scope = ev.shared_sync_scope("alice@example.com", c.selves)
+    let _ = pcb_ok(ref_ev.apply_shared_changed_delta(c.truth, [], shared_tag=Some(("fresh", tag_scope))))
+    ses_must(sdb_dump(ev.db) == sdb_dump(ref_ev.db), "matches one synchronous write")
+    other.dispose()
+  } else if mode == "live" {
+    ses_must(injected[0] && answers[0] is effect::Exit::Succeeded(_), "live delta")
+    let rows = mt_rows(ev.db, "SELECT digest FROM shared_sidecar WHERE id='sh-1'")
+    ses_must(rows.length() == 1 && sql::col_text(rows[0], 0) == "dig-1-3" && ev.read_sync_tag("shared").is_none(), "stream wins")
+  } else {
+    ses_must(injected[0] && answers[0] is effect::Exit::Failed(_) && seen[0] == inject, mode + " abort")
+    ses_must(fsl_writes(sh, at, sh.ran.length()) == inject && ev.read_sync_tag("shared").is_none(), mode + " no stale writes")
+  }
+  sh.dispose()
+}
+
+test "shared_delta_byte_slice bench" {
+  let p = cw_getenv(str_data_ptr("SHARED_DELTA_BYTE_SLICE_BENCH\u{0}"))
+  if !ptr_is_null(p) && cstr_to_str(p) == "1" {
+    sdb_run(sdb_case(6, 450, 544), "bench")
+    sdb_run(sdb_case(16, 16, 300), "bench")
+  }
+}
+
+test "shared_delta_byte_slice: opened bounds, summary, fallback and cache identity" {
+  let big = oct_opened(450)
+  let head = "{\"id\":\"c1\",\"digest\":\"d\",\"opened\":"
+  let escaped = "[{\"l\\u0065d\":true,\"active\":true}," + big.slice(1, big.length())
+  let prefix = "{\"order\":[\"c1\"],\"rows\":["
+  for row in [
+    head + big + ",\"last\":1}",
+    head + oct_opened(3) + "}",
+    head + big + ",\"opened\":[0]}",
+    head + "false}",
+    head + escaped + "}",
+    "{\"id\":\"c1\",\"opened\":" + big + "}",
+  ] {
+    let d = sdb_scan(prefix + row + "]}")
+    let span = d.rows[0]
+    let texts = OpenedTexts::new()
+    let got = match parse_raw_shared_row(texts, d.raw, span) { Some(j) => j; None => panic("valid row") }
+    let expected = match chat_shared_read(OpenedTexts::new(), row) { Some(j) => j; None => parse_lineage_json(row) }
+    ses_must(base_codec::json_stringify(got) == base_codec::json_stringify(expected), "original row reader")
+    if texts.by_id.contains("c1") {
+      ses_must(oct_same(Some(got), base_codec::json_parse(row)), "materialized bytes and counts")
+      let again = match parse_raw_shared_row(texts, d.raw, span) { Some(j) => j; None => panic("repeat") }
+      ses_must(physical_equal(oct_opened_of(got), oct_opened_of(again)), "same cached slice")
+    } else {
+      ses_must(base_codec::json_stringify(got) == base_codec::json_stringify(parse_lineage_json(row)), "ordinary row")
+    }
+    if row.contains("\"last\"") {
+      ses_must(span.opened_summary is Some((450, 0, 0)) && d.raw.view(span.opened_start, span.opened_end).eq_str(big) && texts.by_id.contains("c1"), "original span")
+    }
+    if row.contains("l\\u0065d") || row.contains(",\"opened\":[0]") || row == head + "false}" {
+      ses_must(span.opened_summary.is_none() && span.opened_start == -1 && span.opened_end == -1, "no ambiguous span")
+    }
+  }
+  let deep = prefix + head + sho_deep(base_codec::JSON_PARSE_MAX_DEPTH - 2) + "}]}"
+  ses_must(chat_shared_delta_scan(deep).is_none() && base_codec::json_parse(deep) is base_codec::JsonParseResult::Err(_), "depth includes envelope")
+}
+
+test "shared_delta_byte_slice: yield, progress, synchronous small package and marks handoff" {
+  let c = sdb_case(6, 450, 544)
+  sdb_run(c, "whole")
+  sdb_run(sdb_case(1, 450, 620), "whole")
+  sdb_run(sdb_case(16, 16, 180), "small")
+  let rt = effect::Runtime::new()
+  let (r, slices, answers) = mss_run("byte-marks", c, rt~, empty_marks=true)
+  ses_must(r.probe[0] == 0 && slices.length() == 6 && answers[0] is effect::Exit::Succeeded(_), "staged response")
+  for w in slices { ses_must(w == 1, "one staged row") }
+  mss_same(mss_dump(r.ev.db, true), mss_reference(rt, c, [], empty_marks=true), "staged rows")
+  r.sh.dispose()
+}
+
+test "shared_delta_byte_slice: newer live rows and ownership before and between slices" {
+  let c = sdb_case(2, 450, 544)
+  for at in [0, 1] {
+    for mode in ["live", "marks", "transport", "cred", "auth", "fence"] { sdb_run(c, mode, inject=at) }
+  }
+}
+
+test "shared_delta_byte_slice: row budget and response yield have independent boundaries" {
+  let row = "{\"id\":\"x\",\"pad\":\"\"}"
+  let one = "{\"order\":[\"x\"],\"rows\":[" + row + "]}"
+  for extra in [0, 1] {
+    let wide = row.slice(0, row.length() - 2) + om_repeat("a", 131072 - 2 * row.length() + extra) + "\"}"
+    let d = sdb_scan("{\"order\":[\"x\"],\"rows\":[" + wide + "," + row + "]}")
+    ses_must(shared_delta_needs_slice(Some((d.raw, d.rows)), 0, 0) == (extra == 1), "128 KiB of rows")
+    let padded = sdb_scan(one + om_repeat(" ", 262143 - one.length() + extra))
+    ses_must(shared_delta_needs_slice(Some((padded.raw, padded.rows)), 0, 0) == (extra == 1), "256 KiB reply")
+  }
+  let empty = sdb_scan("{\"order\":[],\"rows\":[]}" + om_repeat(" ", 262144))
+  ses_must(!shared_delta_needs_slice(Some((empty.raw, empty.rows)), 0, 0) && shared_delta_needs_slice(Some((empty.raw, empty.rows)), 0, 1), "only yield for pending work")
+}

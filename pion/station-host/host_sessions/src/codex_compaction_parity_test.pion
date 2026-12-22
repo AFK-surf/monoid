@@ -23,7 +23,7 @@ test "parity(codex-compaction): codex_handle_notification learns turn_id from tu
     credential: "",
     model: "",
     effort: "",
-    instructions: "", skills_dir: None,
+    instructions: "", skills_dir: None, ws: "", share: None,
     resume: "thr-1",
     sessions: sessions,
     inbox: inbox1,
@@ -33,7 +33,7 @@ test "parity(codex-compaction): codex_handle_notification learns turn_id from tu
     stop: stop1,
   }
   let req1 = CodexTurn::{ input: input1, options: "{\"config\":{\"model_context_window\":300000}}", prompt: user_line("/compact"), stop: stop1, service_tier: "" }
-  let turn1 = ThreadTurn::{ request: req1, turn_id: "", cancel_at: -1L, interrupt_sent: false, thread_id: "thr-1", restarting: false, fresh: false }
+  let turn1 = ThreadTurn::{ request: req1, turn_id: "", cancel_at: -1L, interrupt_sent: false, thread_id: "thr-1", restarting: false, fresh: false, started_ms: 0L, first_output_ms: -1L, last_event_ms: 0L, retry_count: 0, last_retry_error: "", overload_retries: 0, overload_first_ms: -1L, overload_notified: false, overload_aborted: false, overload_error: "", live: codex_live_new() }
   let state = CodexState::{
     profile: "cx",
     sessions: sessions,

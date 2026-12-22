@@ -1,3 +1,4 @@
+import "station_sys"
 import "base_codec"
 import "builders_core"
 import "reader_data"
@@ -35,7 +36,8 @@ fn acs_dcs(db : sql_db::Db, thread : Int64, n : Int64) -> base_codec::Json {
   }
 }
 
-test "parity(actor-card-state-reader): ended/pending/closed/legacy-options/invalid cards, zero merged SQL, missing ts, and real Reader" {
+test "parity(actor-card-state-reader): ended/pending/closed/legacy-options/invalid cards, zero merged SQL, missing ts, and real Reader" (w : World) {
+  station_sys::set_world(w)
   let card = "{\"type\":\"options\",\"options\":[{\"label\":\"yes\"}],\"assignee\":\"a@x.com\"}"
   let db = match sql_db::Db::create(":memory:") { Ok(d) => d; Err(e) => panic(e.message) }
   debug_assert(station_store::init_schema(db).is_ok(), "init_schema")

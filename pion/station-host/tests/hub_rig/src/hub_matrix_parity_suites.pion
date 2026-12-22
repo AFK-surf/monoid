@@ -520,7 +520,7 @@ fn suite_hub_warm_evict_real_proc_live(w : World) -> Unit {
   if station_sys::os_name() == "win32" { return }
   // Case A: maxWarmClaude=1, warmMinutes=0 -> 2nd idle session evicts 1st session's real OS child process!
   scope(w, fn(s : Scope) -> Unit {
-    let data = "/tmp/hr-wev-" + host_shim::pid().to_string() + "-" + host_shim::now_ms().to_string()
+    let data = station_sys::tmpdir() + "/hr-wev-" + host_shim::pid().to_string() + "-" + host_shim::now_ms().to_string()
     let state_dir = hm_init_dsh_dir(data, 1, 0.0, 0)
 
     let rig = HubTestRig::start_in_dir(w, s, data, real_runners=true)
@@ -547,7 +547,7 @@ fn suite_hub_warm_evict_real_proc_live(w : World) -> Unit {
 
   // Case B: maxWarmClaude=1, warmMinutes=0.05 (3000ms grace) -> real OS process evicted at grace deadline, not before.
   scope(w, fn(s : Scope) -> Unit {
-    let data = "/tmp/hr-wgr-" + host_shim::pid().to_string() + "-" + host_shim::now_ms().to_string()
+    let data = station_sys::tmpdir() + "/hr-wgr-" + host_shim::pid().to_string() + "-" + host_shim::now_ms().to_string()
     let state_dir = hm_init_dsh_dir(data, 1, 0.05, 0)
 
     let rig = HubTestRig::start_in_dir(w, s, data, real_runners=true)
@@ -569,7 +569,7 @@ fn suite_hub_warm_evict_real_proc_live(w : World) -> Unit {
 
   // Case C: maxWarmClaude=0, warmMinutes=0 -> running turn is NEVER evicted while active!
   scope(w, fn(s : Scope) -> Unit {
-    let data = "/tmp/hr-wrun-" + host_shim::pid().to_string() + "-" + host_shim::now_ms().to_string()
+    let data = station_sys::tmpdir() + "/hr-wrun-" + host_shim::pid().to_string() + "-" + host_shim::now_ms().to_string()
     let state_dir = hm_init_dsh_dir(data, 0, 0.0, 0)
 
     let rig = HubTestRig::start_in_dir(w, s, data, real_runners=true)
@@ -594,7 +594,7 @@ fn suite_hub_e2e_dsh_handover_crash_live(w : World) -> Unit {
   for crashed in [false, true] {
     scope(w, fn(s : Scope) -> Unit {
       let tag = if crashed { "crash" } else { "ho" }
-      let data = "/tmp/hr-dsh-" + tag + "-" + host_shim::pid().to_string() + "-" + host_shim::now_ms().to_string()
+      let data = station_sys::tmpdir() + "/hr-dsh-" + tag + "-" + host_shim::pid().to_string() + "-" + host_shim::now_ms().to_string()
       let state_dir = hm_init_dsh_dir(data, 4, 30.0, 1)
 
       let rig1 = HubTestRig::start_in_dir(w, s, data, real_runners=true)

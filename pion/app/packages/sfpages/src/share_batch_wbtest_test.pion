@@ -207,3 +207,59 @@ test "批量管理 a background wait releases its reader on the deadline and res
   settings::reset()
   sffixture::fixture_reset()
 }
+
+test "批量管理 deletions of one station all asked in one turn, each refused one said with its reason" {
+  settings::reset()
+  sffixture::fixture_reset()
+  let sent : Array[String] = []
+  let replies : Array[(Result[codec::Json, codec::Json]) -> Unit] = []
+  let base = sfbase::settings_core(sffixture::fixture("settings"), rig_workspace)
+  let core = settings::Core::{ ..base, call: fn(name, params, done) {
+    sent.push(settings::text(Some(params), "id") + " " + name)
+    replies.push(done)
+  } }
+  let requests : Array[(String, String, codec::Json)] = []
+  for id in ["a", "b", "c", "d", "e"] {
+    requests.push((id, "profile.delete", settings::obj([("station", settings::str("home")), ("id", settings::str(id))])))
+  }
+  // (a check of the same profile after its share still waits on the share's answer)
+  let f_params = settings::obj([("station", settings::str("home")), ("id", settings::str("f"))])
+  requests.push(("f", "profile.share", f_params))
+  requests.push(("f", "profile.check", f_params))
+  let results : Array[Array[(String, String)]] = []
+  batch_each(core, requests, fn(failures) { results.push(failures) })
+  for id in ["a", "b", "c", "d", "e"] {
+    if !sent.contains(id + " profile.delete") { panic(id + " asked in the turn confirmed, before any answer: " + sent.length().to_string()) }
+  }
+  if !sent.contains("f profile.share") || sent.contains("f profile.check") { panic("the check waits on its profile's share") }
+  for i in 0..<replies.length() {
+    if i == 2 {
+      (replies[i])(Err(settings::obj([("message", settings::str("still used by a chat"))])))
+    } else {
+      (replies[i])(Ok(settings::obj([])))
+    }
+  }
+  if !sent.contains("f profile.check") { panic("the check sent once its share is answered") }
+  (replies[replies.length() - 1])(Ok(settings::obj([])))
+  if results.length() != 1 || results[0].length() != 1 || results[0][0].1 != "still used by a chat" { panic("one failure, its reason kept: " + results.length().to_string()) }
+}
+
+test "批量管理 shares chosen among stations all asked in one turn; ones following the whitelist go three at a time" {
+  settings::reset()
+  sffixture::fixture_reset()
+  let sent : Array[String] = []
+  let base = sfbase::settings_core(sffixture::fixture("settings"), rig_workspace)
+  let core = settings::Core::{ ..base, call: fn(name, params, _done) { sent.push(settings::text(Some(params), "id") + " " + name) } }
+  let among = fn(id : String) -> (String, String, codec::Json) {
+    (id, "profile.share", settings::obj([("station", settings::str("ws1/st1")), ("id", settings::str(id)), ("on", codec::Json::True), ("among", codec::Json::Array([settings::str("st2")])), ("allow", codec::Json::Array([settings::str("st1")]))]))
+  }
+  let follow = fn(id : String) -> (String, String, codec::Json) {
+    (id, "profile.share", settings::obj([("station", settings::str("ws1/st1")), ("id", settings::str(id)), ("on", codec::Json::True), ("allowAuto", codec::Json::True)]))
+  }
+  let ids = ["a", "b", "c", "d", "e", "f", "g", "h"]
+  batch_each(core, collections::arr_map(ids, among), fn(_) { () })
+  if sent.length() != 8 { panic("chosen among: all asked in one turn: " + sent.length().to_string()) }
+  sent.clear()
+  batch_each(core, collections::arr_map(ids, follow), fn(_) { () })
+  if sent.length() != 3 { panic("following the whitelist: three at a time: " + sent.length().to_string()) }
+}

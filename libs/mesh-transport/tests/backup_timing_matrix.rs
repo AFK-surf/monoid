@@ -1,4 +1,4 @@
-//! S3 Blackhole & Failover Matrix verification for `Builder::backup_path_timing(5s, 15s)` paired with
+//! S3 Blackhole & Failover Matrix verification for `Builder::backup_path_timing(15s, 45s)` paired with
 //! `mesh_transport::selection::Selector` and `mesh_transport::backup_timing::backup_timing`.
 //!
 //! Run with:
@@ -25,8 +25,10 @@ use std::{
 use tokio::sync::mpsc;
 
 const ALPN: &[u8] = b"s3-matrix/1";
-const PATH_KEEP_ALIVE: Duration = Duration::from_secs(1);
+const PATH_KEEP_ALIVE: Duration = Duration::from_secs(2);
 const PATH_IDLE: Duration = Duration::from_secs(6);
+const BACKUP_KEEP_ALIVE_MS: u32 = 15_000;
+const BACKUP_IDLE_MS: u32 = 45_000;
 
 #[derive(Debug)]
 struct LinkCounters {
@@ -34,6 +36,10 @@ struct LinkCounters {
     tx_s2c: AtomicU64,
     rx_c2s: AtomicU64,
     rx_s2c: AtomicU64,
+    tx_bytes_c2s: AtomicU64,
+    tx_bytes_s2c: AtomicU64,
+    rx_bytes_c2s: AtomicU64,
+    rx_bytes_s2c: AtomicU64,
     drop_c2s: AtomicBool,
     drop_s2c: AtomicBool,
 }
@@ -45,6 +51,10 @@ impl LinkCounters {
             tx_s2c: AtomicU64::new(0),
             rx_c2s: AtomicU64::new(0),
             rx_s2c: AtomicU64::new(0),
+            tx_bytes_c2s: AtomicU64::new(0),
+            tx_bytes_s2c: AtomicU64::new(0),
+            rx_bytes_c2s: AtomicU64::new(0),
+            rx_bytes_s2c: AtomicU64::new(0),
             drop_c2s: AtomicBool::new(false),
             drop_s2c: AtomicBool::new(false),
         }
@@ -55,10 +65,26 @@ impl LinkCounters {
         self.tx_s2c.store(0, Ordering::Relaxed);
         self.rx_c2s.store(0, Ordering::Relaxed);
         self.rx_s2c.store(0, Ordering::Relaxed);
+        self.tx_bytes_c2s.store(0, Ordering::Relaxed);
+        self.tx_bytes_s2c.store(0, Ordering::Relaxed);
+        self.rx_bytes_c2s.store(0, Ordering::Relaxed);
+        self.rx_bytes_s2c.store(0, Ordering::Relaxed);
     }
 
     fn total_tx(&self) -> u64 {
         self.tx_c2s.load(Ordering::Relaxed) + self.tx_s2c.load(Ordering::Relaxed)
+    }
+
+    fn total_rx(&self) -> u64 {
+        self.rx_c2s.load(Ordering::Relaxed) + self.rx_s2c.load(Ordering::Relaxed)
+    }
+
+    fn total_tx_bytes(&self) -> u64 {
+        self.tx_bytes_c2s.load(Ordering::Relaxed) + self.tx_bytes_s2c.load(Ordering::Relaxed)
+    }
+
+    fn total_rx_bytes(&self) -> u64 {
+        self.rx_bytes_c2s.load(Ordering::Relaxed) + self.rx_bytes_s2c.load(Ordering::Relaxed)
     }
 }
 
@@ -100,13 +126,16 @@ impl CustomSender for PipeSender {
         }
         let from = src.cloned().unwrap_or_else(|| self.local.clone());
         for chunk in transmit.contents.chunks(size) {
+            let chunk_len = chunk.len() as u64;
             if self.is_client {
                 self.counters.tx_c2s.fetch_add(1, Ordering::Relaxed);
+                self.counters.tx_bytes_c2s.fetch_add(chunk_len, Ordering::Relaxed);
                 if self.counters.drop_c2s.load(Ordering::Relaxed) {
                     continue;
                 }
             } else {
                 self.counters.tx_s2c.fetch_add(1, Ordering::Relaxed);
+                self.counters.tx_bytes_s2c.fetch_add(chunk_len, Ordering::Relaxed);
                 if self.counters.drop_s2c.load(Ordering::Relaxed) {
                     continue;
                 }
@@ -132,8 +161,10 @@ impl CustomSender for PipeSender {
                 if !drop_now && peer_tx.send(pkt).is_ok() {
                     if is_client {
                         counters.rx_c2s.fetch_add(1, Ordering::Relaxed);
+                        counters.rx_bytes_c2s.fetch_add(chunk_len, Ordering::Relaxed);
                     } else {
                         counters.rx_s2c.fetch_add(1, Ordering::Relaxed);
+                        counters.rx_bytes_s2c.fetch_add(chunk_len, Ordering::Relaxed);
                     }
                 }
             });
@@ -273,19 +304,20 @@ struct MatrixPair {
     server_task: tokio::task::JoinHandle<()>,
 }
 
-fn prod_transport_config() -> QuicTransportConfig {
+fn transport_config_with(keep_alive: Duration, idle: Duration) -> QuicTransportConfig {
     QuicTransportConfig::builder()
-        .default_path_keep_alive_interval(PATH_KEEP_ALIVE)
-        .default_path_max_idle_timeout(PATH_IDLE)
+        .default_path_keep_alive_interval(keep_alive)
+        .default_path_max_idle_timeout(idle)
         .max_idle_timeout(Some(iroh::endpoint::VarInt::from_u32(10 * 60_000).into()))
         .build()
 }
 
-async fn bind_endpoint(
+async fn bind_endpoint_with_timing(
     seed: u8,
     t0: Arc<PipeTransport>,
     t1: Arc<PipeTransport>,
     t2: Arc<PipeTransport>,
+    primary_cfg: (Duration, Duration),
     backup_cfg: Option<(u32, u32)>,
 ) -> Endpoint {
     let hub = Arc::new(Hub::default());
@@ -303,7 +335,7 @@ async fn bind_endpoint(
         .add_custom_transport(t1)
         .add_custom_transport(t2)
         .path_selector(Arc::new(Selector::new(hub)))
-        .transport_config(prod_transport_config());
+        .transport_config(transport_config_with(primary_cfg.0, primary_cfg.1));
     if let Some((ka, idle)) = parsed_backup {
         builder = builder.backup_path_timing(ka, idle);
     }
@@ -316,6 +348,25 @@ async fn setup_pair(
     client_backup: Option<(u32, u32)>,
     server_backup: Option<(u32, u32)>,
 ) -> MatrixPair {
+    setup_pair_with_timing(
+        seed_base,
+        id_base,
+        (PATH_KEEP_ALIVE, PATH_IDLE),
+        client_backup,
+        (PATH_KEEP_ALIVE, PATH_IDLE),
+        server_backup,
+    )
+    .await
+}
+
+async fn setup_pair_with_timing(
+    seed_base: u8,
+    id_base: u64,
+    client_primary: (Duration, Duration),
+    client_backup: Option<(u32, u32)>,
+    server_primary: (Duration, Duration),
+    server_backup: Option<(u32, u32)>,
+) -> MatrixPair {
     let primary_id = id_base + 1;
     let standby_id = id_base + 2;
     let backup_id = id_base + 3;
@@ -325,8 +376,8 @@ async fn setup_pair(
     let (c_s, s_s, _ca_s, sa_s, standby) = PipeTransport::pair(standby_id, Duration::from_millis(25));
     let (c_b, s_b, _ca_b, sa_b, backup) = PipeTransport::pair(backup_id, Duration::from_millis(80));
 
-    let client = bind_endpoint(seed_base, c_p, c_s, c_b, client_backup).await;
-    let server = bind_endpoint(seed_base.wrapping_add(1), s_p, s_s, s_b, server_backup).await;
+    let client = bind_endpoint_with_timing(seed_base, c_p, c_s, c_b, client_primary, client_backup).await;
+    let server = bind_endpoint_with_timing(seed_base.wrapping_add(1), s_p, s_s, s_b, server_primary, server_backup).await;
 
     let server_clone = server.clone();
     let server_task = tokio::spawn(async move {
@@ -433,7 +484,7 @@ fn backup_timing_validation_unit() {
 #[ignore = "real sockets: S3 backup_timing matrix (Scenario 1 & 5: 60s steady-state packet reduction + off-switch baseline)"]
 async fn s3_matrix_1_and_5_steady_state_60s_and_off_switch() {
     let (on_pair, off_pair) = tokio::join!(
-        setup_pair(10, 0x5331_0000, Some((5000, 15000)), Some((5000, 15000))),
+        setup_pair(10, 0x5331_0000, Some((BACKUP_KEEP_ALIVE_MS, BACKUP_IDLE_MS)), Some((BACKUP_KEEP_ALIVE_MS, BACKUP_IDLE_MS))),
         setup_pair(20, 0x5335_0000, None, None),
     );
     echo_roundtrip(&on_pair.conn, b"steady-on").await;
@@ -477,14 +528,14 @@ async fn s3_matrix_1_and_5_steady_state_60s_and_off_switch() {
     );
 
     println!(
-        "S3_MATRIX Scenario 1 & 5 (60s idle):\n  5s/15s ON : primary c2s={on_p_c2s} total={on_p_tot} | standby c2s={on_s_c2s} total={on_s_tot} | backup c2s={on_b_c2s} total={on_b_tot}\n  1s/6s OFF : primary c2s={off_p_c2s} total={off_p_tot} | standby c2s={off_s_c2s} total={off_s_tot} | backup c2s={off_b_c2s} total={off_b_tot}"
+        "S3_MATRIX Scenario 1 & 5 (60s idle):\n  15s/45s ON : primary c2s={on_p_c2s} total={on_p_tot} | standby c2s={on_s_c2s} total={on_s_tot} | backup c2s={on_b_c2s} total={on_b_tot}\n  2s/6s OFF  : primary c2s={off_p_c2s} total={off_p_tot} | standby c2s={off_s_c2s} total={off_s_tot} | backup c2s={off_b_c2s} total={off_b_tot}"
     );
 
-    // Primary stays fast ~1s keep-alive in both modes.
-    assert!(on_p_c2s >= 40, "5s/15s primary keeps fast 1s cadence: {on_p_c2s}");
-    assert!(off_p_c2s >= 40, "1s/6s primary keeps fast 1s cadence: {off_p_c2s}");
+    // Primary stays on 2s keep-alive cadence (~30 local PINGs + ~30 ACKs to peer PINGs ≈ 60 c2s pkts / 60s) in both modes.
+    assert!((45..=75).contains(&on_p_c2s), "15s/45s primary keeps 2s PING+ACK cadence (expected 45..=75): {on_p_c2s}");
+    assert!((45..=75).contains(&off_p_c2s), "2s/6s primary keeps 2s PING+ACK cadence (expected 45..=75): {off_p_c2s}");
 
-    // Backup paths drop dramatically with 5s/15s enabled (both client & server slow -> ~12 one-way keep-alives / 60s vs ~60 / 60s).
+    // Backup paths drop ~7.5x with 15s/45s enabled (~8 c2s PING+ACK pkts / 60s vs ~60 / 60s).
     assert!(on_s_c2s * 2 < off_s_c2s, "standby c2s reduced cleanly: on={on_s_c2s} vs off={off_s_c2s}");
     assert!(on_b_c2s * 2 < off_b_c2s, "backup c2s reduced cleanly: on={on_b_c2s} vs off={off_b_c2s}");
     assert!(on_s_tot * 2 < off_s_tot, "standby total reduced cleanly: on={on_s_tot} vs off={off_s_tot}");
@@ -498,26 +549,40 @@ async fn s3_matrix_1_and_5_steady_state_60s_and_off_switch() {
 }
 
 #[tokio::test]
-#[ignore = "real sockets: S3 backup_timing matrix (Scenario 2: mixed 5s/15s <-> 1s/6s interop)"]
+#[ignore = "real sockets: S3 backup_timing matrix (Scenario 2: mixed 15s/45s <-> 1s/6s & 5s/15s interop)"]
 async fn s3_matrix_2_mixed_endpoints_interop() {
     let (c_on_s_off, c_off_s_on) = tokio::join!(
-        setup_pair(30, 0x5332_0000, Some((5000, 15000)), None),
-        setup_pair(40, 0x5332_1000, None, Some((5000, 15000))),
+        setup_pair_with_timing(
+            30,
+            0x5332_0000,
+            (PATH_KEEP_ALIVE, PATH_IDLE),
+            Some((BACKUP_KEEP_ALIVE_MS, BACKUP_IDLE_MS)),
+            (Duration::from_secs(1), Duration::from_secs(6)),
+            None,
+        ),
+        setup_pair_with_timing(
+            40,
+            0x5332_1000,
+            (Duration::from_secs(1), Duration::from_secs(6)),
+            None,
+            (PATH_KEEP_ALIVE, PATH_IDLE),
+            Some((BACKUP_KEEP_ALIVE_MS, BACKUP_IDLE_MS)),
+        ),
     );
 
-    for round in 0..4 {
+    for round in 0..9 {
         echo_roundtrip(&c_on_s_off.conn, format!("mixed-a-{round}").as_bytes()).await;
         echo_roundtrip(&c_off_s_on.conn, format!("mixed-b-{round}").as_bytes()).await;
         tokio::time::sleep(Duration::from_secs(6)).await;
     }
 
-    assert!(c_on_s_off.conn.close_reason().is_none(), "client=5/15 server=1/6 remained open");
-    assert!(c_off_s_on.conn.close_reason().is_none(), "client=1/6 server=5/15 remained open");
+    assert!(c_on_s_off.conn.close_reason().is_none(), "client=2/6+15/45 server=1/6 remained open");
+    assert!(c_off_s_on.conn.close_reason().is_none(), "client=1/6 server=2/6+15/45 remained open");
     assert_eq!(c_on_s_off.conn.paths().len(), 3, "all 3 paths kept on mixed pair A");
     assert_eq!(c_off_s_on.conn.paths().len(), 3, "all 3 paths kept on mixed pair B");
 
     println!(
-        "S3_MATRIX Scenario 2 (24s mixed interop): pairA(5/15<->1/6) paths={} standby_tot={} | pairB(1/6<->5/15) paths={} standby_tot={}",
+        "S3_MATRIX Scenario 2 (54s mixed interop): pairA(2/6+15/45<->1/6) paths={} standby_tot={} | pairB(1/6<->2/6+15/45) paths={} standby_tot={}",
         c_on_s_off.conn.paths().len(),
         c_on_s_off.standby.total_tx(),
         c_off_s_on.conn.paths().len(),
@@ -585,16 +650,16 @@ async fn measure_primary_failover(
 #[ignore = "real sockets: S3 backup_timing matrix (Scenario 3: one-way & two-way primary blackhole failover)"]
 async fn s3_matrix_3_primary_blackhole_one_way_and_two_way() {
     let (on_twoway, off_twoway) = tokio::join!(
-        measure_primary_failover(50, 0x5333_0000, Some((5000, 15000)), true, true, "5s/15s two-way"),
-        measure_primary_failover(54, 0x5333_1000, None, true, true, "1s/6s two-way"),
+        measure_primary_failover(50, 0x5333_0000, Some((BACKUP_KEEP_ALIVE_MS, BACKUP_IDLE_MS)), true, true, "2s/6s+15s/45s two-way"),
+        measure_primary_failover(54, 0x5333_1000, None, true, true, "2s/6s-only two-way"),
     );
     let (on_c2s, off_c2s) = tokio::join!(
-        measure_primary_failover(58, 0x5333_2000, Some((5000, 15000)), true, false, "5s/15s one-way-c2s"),
-        measure_primary_failover(62, 0x5333_3000, None, true, false, "1s/6s one-way-c2s"),
+        measure_primary_failover(58, 0x5333_2000, Some((BACKUP_KEEP_ALIVE_MS, BACKUP_IDLE_MS)), true, false, "2s/6s+15s/45s one-way-c2s"),
+        measure_primary_failover(62, 0x5333_3000, None, true, false, "2s/6s-only one-way-c2s"),
     );
     let (on_s2c, off_s2c) = tokio::join!(
-        measure_primary_failover(66, 0x5333_4000, Some((5000, 15000)), false, true, "5s/15s one-way-s2c"),
-        measure_primary_failover(70, 0x5333_5000, None, false, true, "1s/6s one-way-s2c"),
+        measure_primary_failover(66, 0x5333_4000, Some((BACKUP_KEEP_ALIVE_MS, BACKUP_IDLE_MS)), false, true, "2s/6s+15s/45s one-way-s2c"),
+        measure_primary_failover(70, 0x5333_5000, None, false, true, "2s/6s-only one-way-s2c"),
     );
 
     for (name, dur) in [
@@ -607,7 +672,6 @@ async fn s3_matrix_3_primary_blackhole_one_way_and_two_way() {
     ] {
         assert!(dur <= Duration::from_secs(8), "{name} failover exceeded 8s: {dur:?}");
     }
-    // Confirm no regression beyond jitter (+1.5s budget vs baseline 1s/6s).
     assert!(on_twoway <= off_twoway + Duration::from_millis(1500), "two-way regression: {on_twoway:?} vs {off_twoway:?}");
     assert!(on_c2s <= off_c2s + Duration::from_millis(1500), "one-way-c2s regression: {on_c2s:?} vs {off_c2s:?}");
     assert!(on_s2c <= off_s2c + Duration::from_millis(1500), "one-way-s2c regression: {on_s2c:?} vs {off_s2c:?}");
@@ -665,9 +729,147 @@ async fn measure_double_blackhole(
 #[ignore = "real sockets: S3 backup_timing matrix (Scenario 4: primary + standby both blackholed -> slow backup)"]
 async fn s3_matrix_4_primary_and_standby_both_blackholed_falls_back_to_slow_backup() {
     let (on_double, off_double) = tokio::join!(
-        measure_double_blackhole(80, 0x5334_0000, Some((5000, 15000)), "5s/15s double-blackhole"),
-        measure_double_blackhole(84, 0x5334_1000, None, "1s/6s double-blackhole"),
+        measure_double_blackhole(80, 0x5334_0000, Some((BACKUP_KEEP_ALIVE_MS, BACKUP_IDLE_MS)), "2s/6s+15s/45s double-blackhole"),
+        measure_double_blackhole(84, 0x5334_1000, None, "2s/6s-only double-blackhole"),
     );
-    println!("S3_MATRIX Scenario 4 summary: 5s/15s={on_double:?} | 1s/6s={off_double:?}");
-    assert!(on_double <= Duration::from_secs(13), "5s/15s double blackhole took too long: {on_double:?} (vs 1s/6s {off_double:?})");
+    println!("S3_MATRIX Scenario 4 summary: 15s/45s={on_double:?} | 2s/6s={off_double:?}");
+    assert!(on_double <= Duration::from_secs(13), "15s/45s double blackhole took too long: {on_double:?} (vs 2s/6s {off_double:?})");
+}
+
+#[tokio::test]
+#[ignore = "real sockets: Track E A/B 30s & 120s idle packets/bytes + active/idle blackhole failover"]
+async fn track_e_ab_idle_30s_120s_and_failover() {
+    let old_p = (Duration::from_secs(1), Duration::from_secs(6));
+    let new_p = (PATH_KEEP_ALIVE, PATH_IDLE);
+    let old_b = Some((5_000, 15_000));
+    let new_b = Some((BACKUP_KEEP_ALIVE_MS, BACKUP_IDLE_MS));
+
+    let (old_stable, old_beta, new_stable, new_beta) = tokio::join!(
+        setup_pair_with_timing(100, 0x5401_0000, old_p, None, old_p, None),
+        setup_pair_with_timing(104, 0x5402_0000, old_p, old_b, old_p, old_b),
+        setup_pair_with_timing(108, 0x5403_0000, new_p, None, new_p, None),
+        setup_pair_with_timing(112, 0x5404_0000, new_p, new_b, new_p, new_b),
+    );
+    tokio::join!(
+        echo_roundtrip(&old_stable.conn, b"warm"),
+        echo_roundtrip(&old_beta.conn, b"warm"),
+        echo_roundtrip(&new_stable.conn, b"warm"),
+        echo_roundtrip(&new_beta.conn, b"warm"),
+    );
+
+    // Let initial handshake + Backup downgrade settle before zeroing idle counters.
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    for pair in [&old_stable, &old_beta, &new_stable, &new_beta] {
+        pair.primary.reset_counts();
+        pair.standby.reset_counts();
+        pair.backup.reset_counts();
+    }
+
+    let snapshot = |label: &str, pair: &MatrixPair| -> (u64, u64, u64, u64) {
+        let tx_pkts = pair.primary.total_tx() + pair.standby.total_tx() + pair.backup.total_tx();
+        let rx_pkts = pair.primary.total_rx() + pair.standby.total_rx() + pair.backup.total_rx();
+        let tx_bytes = pair.primary.total_tx_bytes() + pair.standby.total_tx_bytes() + pair.backup.total_tx_bytes();
+        let rx_bytes = pair.primary.total_rx_bytes() + pair.standby.total_rx_bytes() + pair.backup.total_rx_bytes();
+        println!(
+            "  {label:18} | pkts tx={tx_pkts:4} rx={rx_pkts:4} (p={:3} s={:3} b={:3}) | bytes tx={tx_bytes:6} rx={rx_bytes:6} total={:6} ({:.1} KB)",
+            pair.primary.total_tx(),
+            pair.standby.total_tx(),
+            pair.backup.total_tx(),
+            tx_bytes + rx_bytes,
+            (tx_bytes + rx_bytes) as f64 / 1024.0,
+        );
+        (tx_pkts, rx_pkts, tx_bytes, rx_bytes)
+    };
+
+    tokio::time::sleep(Duration::from_secs(30)).await;
+    println!("TRACK_E_AB 30s IDLE (3 paths: primary + standby + backup):");
+    let (os30, _, os30_b, _) = snapshot("old_stable(1/6)", &old_stable);
+    let (ob30, _, ob30_b, _) = snapshot("old_beta(1/6+5/15)", &old_beta);
+    let (ns30, _, ns30_b, _) = snapshot("new_stable(2/6)", &new_stable);
+    let (nb30, _, nb30_b, _) = snapshot("new_beta(2/6+15/45)", &new_beta);
+
+    tokio::time::sleep(Duration::from_secs(90)).await;
+    println!("TRACK_E_AB 120s IDLE (3 paths: primary + standby + backup):");
+    let (os120, _, os120_b, _) = snapshot("old_stable(1/6)", &old_stable);
+    let (ob120, _, ob120_b, _) = snapshot("old_beta(1/6+5/15)", &old_beta);
+    let (ns120, _, ns120_b, _) = snapshot("new_stable(2/6)", &new_stable);
+    let (nb120, _, nb120_b, _) = snapshot("new_beta(2/6+15/45)", &new_beta);
+
+    for (name, pair) in [
+        ("old_stable", &old_stable),
+        ("old_beta", &old_beta),
+        ("new_stable", &new_stable),
+        ("new_beta", &new_beta),
+    ] {
+        assert!(pair.conn.close_reason().is_none(), "{name} stayed open after 120s idle");
+        assert_eq!(pair.conn.paths().len(), 3, "{name} kept all 3 paths alive after 120s idle");
+        echo_roundtrip(&pair.conn, b"post-120s").await;
+    }
+
+    // Verify large deterministic reductions at both 30s and 120s:
+    // new_stable (2s/6s) cuts >40% vs old_stable (1s/6s); new_beta (2s/6s+15s/45s) cuts >50% vs old_beta (1s/6s+5s/15s).
+    assert!(ns30 * 10 < os30 * 6 && ns30_b * 10 < os30_b * 6, "30s new_stable << old_stable");
+    assert!(nb30 * 2 < ob30 && nb30_b * 2 < ob30_b, "30s new_beta << old_beta");
+    assert!(ns120 * 10 < os120 * 6 && ns120_b * 10 < os120_b * 6, "120s new_stable << old_stable");
+    assert!(nb120 * 2 < ob120 && nb120_b * 2 < ob120_b, "120s new_beta << old_beta");
+
+    // Active-traffic failover comparison: old_beta (1/6+5/15) vs new_beta (2/6+15/45).
+    async fn failover_active(pair: &MatrixPair) -> Duration {
+        let (mut send, mut recv) = pair.conn.open_bi().await.unwrap();
+        send.write_all(b"ping").await.unwrap();
+        let mut buf = [0u8; 4];
+        recv.read_exact(&mut buf).await.unwrap();
+        let started = Instant::now();
+        pair.primary.drop_c2s.store(true, Ordering::Relaxed);
+        pair.primary.drop_s2c.store(true, Ordering::Relaxed);
+        send.write_all(b"fail").await.unwrap();
+        tokio::time::timeout(Duration::from_secs(12), recv.read_exact(&mut buf))
+            .await
+            .expect("active stream failed over")
+            .unwrap();
+        assert_eq!(&buf, b"fail");
+        while path_is_selected(&pair.conn, pair.primary_id) {
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        started.elapsed()
+    }
+
+    // Idle-connection failover on new_stable: inject blackhole with NO app data, wait for selector to switch.
+    async fn failover_idle(pair: &MatrixPair) -> Duration {
+        let started = Instant::now();
+        pair.primary.drop_c2s.store(true, Ordering::Relaxed);
+        pair.primary.drop_s2c.store(true, Ordering::Relaxed);
+        tokio::time::timeout(Duration::from_secs(12), async {
+            while path_is_selected(&pair.conn, pair.primary_id) {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        })
+        .await
+        .expect("idle connection detected dead primary and switched");
+        let switched = started.elapsed();
+        echo_roundtrip(&pair.conn, b"post-idle-failover").await;
+        switched
+    }
+
+    let (old_beta_active_fo, new_beta_active_fo, new_stable_idle_fo) = tokio::join!(
+        failover_active(&old_beta),
+        failover_active(&new_beta),
+        failover_idle(&new_stable),
+    );
+    println!(
+        "TRACK_E_AB FAILOVER:\n  active old_beta(1/6+5/15)  = {old_beta_active_fo:?}\n  active new_beta(2/6+15/45) = {new_beta_active_fo:?}\n  idle   new_stable(2/6)     = {new_stable_idle_fo:?}"
+    );
+    assert!(new_beta_active_fo <= Duration::from_secs(8), "new_beta active failover <= 8s: {new_beta_active_fo:?}");
+    assert!(
+        new_beta_active_fo <= old_beta_active_fo + Duration::from_millis(1500),
+        "zero-regression guard failed: new_beta={new_beta_active_fo:?} vs old_beta={old_beta_active_fo:?}"
+    );
+    assert!(new_stable_idle_fo <= Duration::from_secs(8), "new_stable idle failover <= 8s: {new_stable_idle_fo:?}");
+
+    tokio::join!(
+        old_stable.close(),
+        old_beta.close(),
+        new_stable.close(),
+        new_beta.close(),
+    );
 }

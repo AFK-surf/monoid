@@ -283,6 +283,8 @@ pub fn RemoteCtx::jobs_ends_map_k(
       unique.push(id)
     }
   }
+  // (asked in `job_ends`' key order across the batches; the answer is a map)
+  unique.sort()
   let out : Map[String, base_codec::Json] = Map::new()
   if unique.length() == 0 {
     k(effect::Exit::Succeeded(out))

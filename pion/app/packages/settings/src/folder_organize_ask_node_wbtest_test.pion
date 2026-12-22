@@ -1,0 +1,161 @@
+import "codec"
+import "collections"
+import "sf"
+import "signals"
+import "ui"
+import "view"
+
+///|
+fn fo_ask_test_words(key : String, args : Array[(String, String)]) -> String {
+  let arg = fn(k : String) {
+    for p in args {
+      if p.0 == k { return p.1 }
+    }
+    ""
+  }
+  match key {
+    "web-pages.folders.organizeAsk.title" => "Organize personal folders?"
+    "web-pages.folders.organizeAsk.note" => "Updates only your personal folders and pins."
+    "web-pages.folders.organizeAsk.createCount" => "+" + arg("n") + " new"
+    "web-pages.folders.organizeAsk.updateCount" => "Update " + arg("n")
+    "web-pages.folders.organizeAsk.deleteCount" => "Delete " + arg("n")
+    "web-pages.folders.organizeAsk.moveCount" => "Move " + arg("n") + " chats"
+    "web-pages.folders.organizeAsk.more" => "+" + arg("n") + " more"
+    "web-pages.folders.organizeAsk.viewersCannot" => "Viewers cannot apply folder organization proposals"
+    "web-pages.folders.organizeAsk.allow" => "Apply organization"
+    "web-pages.folders.organizeAsk.approved" => "Applied folder organization"
+    "web-pages.folders.organizeAsk.approvedBy" => "Applied folder organization · " + arg("by")
+    "web-pages.folders.organizeAsk.denied" => "Declined folder organization"
+    "web-pages.folders.organizeAsk.deniedBy" => "Declined folder organization · " + arg("by")
+    "web-pages.folders.organizeAsk.expired" => "Folder organization proposal expired"
+    "web-pages.folders.organizeAsk.withdrawn" => "Folder organization proposal was withdrawn"
+    "android-settings.vault.act.deny" => "Deny"
+    _ => key
+  }
+}
+
+///|
+fn fo_ask_test_core(role : signals::Signal[String], calls : Array[(String, codec::Json)]) -> Core {
+  enroll_ask_test_core(role, signals::signal(obj([])), calls)
+}
+
+///|
+fn fo_sample_card(status~ : String = "", by~ : String = "", mine~ : Bool = true) -> FolderOrganizeCard {
+  FolderOrganizeCard::{
+    request: "fo_ui_1",
+    ws: "ws1",
+    reason: "Group chats by product line instead of temporary troubleshooting topics.",
+    create_count: 2,
+    update_count: 1,
+    delete_count: 1,
+    move_count: 3,
+    creates: ["Comma", "Zan"],
+    updates: ["live2d-forge → Live2D Forge"],
+    deletes: ["Old Messy"],
+    moves: ["Comma Proactive → Comma", "📌 Family Network"],
+    mine,
+    who: if mine { Option::None } else { Some("Waiting on Alice") },
+    status,
+    by,
+    session: "sess-1",
+  }
+}
+
+///|
+test "folder_organize_viewer enforces owner assignee and non-viewer standing" {
+  let role = signals::signal("member")
+  let calls : Array[(String, codec::Json)] = []
+  let core = fo_ask_test_core(role, calls)
+  let base = fo_sample_card()
+
+  if folder_organize_viewer(core, "ws1/st1", base) != FolderOrganizeStanding::Approves { panic("member owner should approve") }
+  role.set("owner")
+  if folder_organize_viewer(core, "ws1/st1", base) != FolderOrganizeStanding::Approves { panic("workspace owner should approve") }
+  role.set("viewer")
+  if folder_organize_viewer(core, "ws1/st1", base) != FolderOrganizeStanding::Viewer { panic("viewer must be blocked") }
+  role.set("owner")
+  let other = fo_sample_card(mine=false)
+  if folder_organize_viewer(core, "ws1/st1", other) != FolderOrganizeStanding::NotAssignee { panic("non-assignee must see NotAssignee") }
+}
+
+///|
+test "folder_organize_card_node dispatches folders.decideOrganize, gates viewers, and passes both look audits" {
+  sf::presenters_reset()
+  sf::set_words(fo_ask_test_words)
+  let role = signals::signal("viewer")
+  let calls : Array[(String, codec::Json)] = []
+  let core = fo_ask_test_core(role, calls)
+  let card = fo_sample_card()
+
+  for comma in [false, true] {
+    vault_pending.remove("folderOrganize/fo_ui_1", loc="src/sfapp/settings/folder_organize_ask_node_wbtest_test.pion@stillfail")
+    calls.clear()
+    role.set("viewer")
+    let t = ui::Tester::new(fn(_c) { }, w=460.0, h=520.0, platform=0, loc="src/sfapp/settings/folder_organize_ask_node_wbtest_test.pion@stillfail")
+    sf::set_comma_look(comma)
+    ui::set_view_app(fn(root) {
+      ui::set_tree_theme(sf::ui_theme_now)
+      root.box(fn(b) {
+        b.padding(.Is((16.0, 16.0, 16.0, 16.0)), loc="src/sfapp/settings/folder_organize_ask_node_wbtest_test.pion@stillfail") |> ignore
+        folder_organize_card_node(b, Some(core), "ws1/st1", fn() { card })
+      }, loc="src/sfapp/settings/folder_organize_ask_node_wbtest_test.pion@stillfail")
+      |> ignore
+    })
+    let viewer_note = tr("web-pages.folders.organizeAsk.viewersCannot")
+    let allow_btn = tr("web-pages.folders.organizeAsk.allow")
+    t.draw()
+    let faults1 = t.audit()
+    if faults1 != [] { panic("audit viewer (comma=" + comma.to_string() + "): " + faults1.join("; ")) }
+    if !(t.rect_of(viewer_note) is Some(_)) { panic("expected viewer note: " + viewer_note) }
+    if !(t.rect_of(allow_btn) is Option::None) { panic("viewer must not see Apply button") }
+
+    // Switch to member: Apply button appears and dispatches folders.decideOrganize.
+    role.set("member")
+    t.draw()
+    let faults2 = t.audit()
+    if faults2 != [] { panic("audit member (comma=" + comma.to_string() + "): " + faults2.join("; ")) }
+    let (ax, ay, aw, ah) = match t.rect_of(allow_btn) {
+      Some(r) => r
+      Option::None => panic("missing allow_btn (comma=" + comma.to_string() + ")")
+    }
+    t.tap(ax + aw / 2.0, ay + ah / 2.0)
+    t.draw()
+    if calls.length() != 1 { panic("expected 1 call, got " + calls.length().to_string()) }
+    if calls[0].0 != "folders.decideOrganize" { panic("wrong call: " + calls[0].0) }
+    if text(Some(calls[0].1), "station") != "ws1/st1" { panic("wrong station") }
+    if text(Some(calls[0].1), "request") != "fo_ui_1" { panic("wrong request") }
+    if !flag(Some(calls[0].1), "allow") { panic("expected allow=true") }
+    if text(Some(calls[0].1), "session") != "sess-1" { panic("wrong session") }
+  }
+  sf::set_comma_look(false)
+  vault_pending.remove("folderOrganize/fo_ui_1", loc="src/sfapp/settings/folder_organize_ask_node_wbtest_test.pion@stillfail")
+}
+
+///|
+test "folder_organize_card_node renders settled outcome even before workspace topic loads" {
+  sf::presenters_reset()
+  sf::set_words(fo_ask_test_words)
+  let base = fo_ask_test_core(signals::signal(""), [])
+  let unloaded_core = Core::{
+    ..base,
+    topic: fn(_, _) {
+      signals::computed(fn(_) { Read::{ value: Option::None, error: Option::None, version: 0 } }, loc="src/sfapp/settings/folder_organize_ask_node_wbtest_test.pion@stillfail")
+    },
+  }
+  let settled = fo_sample_card(status="approved", by="alice@example.com")
+  if folder_organize_viewer(unloaded_core, "ws1/st1", settled) != FolderOrganizeStanding::Unknown { panic("expected Unknown standing before workspace loads") }
+  let t = ui::Tester::new(fn(_c) { }, w=460.0, h=420.0, platform=0, loc="src/sfapp/settings/folder_organize_ask_node_wbtest_test.pion@stillfail")
+  ui::set_view_app(fn(root) {
+    ui::set_tree_theme(sf::ui_theme_now)
+    root.box(fn(b) {
+      b.padding(.Is((16.0, 16.0, 16.0, 16.0)), loc="src/sfapp/settings/folder_organize_ask_node_wbtest_test.pion@stillfail") |> ignore
+      folder_organize_card_node(b, Some(unloaded_core), "ws1/st1", fn() { settled })
+    }, loc="src/sfapp/settings/folder_organize_ask_node_wbtest_test.pion@stillfail")
+    |> ignore
+  })
+  t.draw()
+  let faults = t.audit()
+  if faults != [] { panic("settled audit failed: " + faults.join("; ")) }
+  let want = folder_organize_outcome_words("approved", "alice@example.com")
+  if !(t.rect_of(want) is Some(_)) { panic("settled outcome missing while workspace topic unloaded: " + want) }
+}

@@ -1,0 +1,354 @@
+import "base_codec"
+import "host_connects"
+import "station_sys"
+
+// Live loopback CDP E2E for each local account's own Chrome (host_connects chrome_account.pion,
+// station/test/account-browser-profile.test.ts): a sign-in opens in a Chrome of its own on
+// `<home>/.stillfail-browser-profile`, in its default context, the tab it opened with never a screen; its siblings and
+// `open-url`/`reload`/`back`/`forward` stay in that Chrome; two accounts' Chromes naming a target alike are two screens;
+// its end is waited for (`close_login_page_and_wait`) and confirmed; the state kept before is moved in once; another
+// sign-in of the same home waits for the earlier one's end; a pool's sign-in is no member screen.
+fn account_fake_chrome(log_path : String) -> String {
+  "#!/usr/bin/env python3\n" +
+  "import base64, hashlib, json, os, socket, struct, sys, threading, time\n" +
+  "profile = ''\n" +
+  "for a in sys.argv[1:]:\n" +
+  "  if a.startswith('--user-data-dir='):\n" +
+  "    profile = a.split('=', 1)[1]\n" +
+  "log_path = " + base_codec::json_stringify(base_codec::json_str(log_path)) + "\n" +
+  "lock = threading.Lock()\n" +
+  "tid_n = 1\n" +
+  "auto_attach = False\n" +
+  "targets = {f'{1:032x}': {'targetId': f'{1:032x}', 'type': 'page', 'title': 'New Tab', 'url': 'chrome://newtab/', 'browserContextId': 'DEFAULTCTX'}}\n" +
+  "def log_call(m, p, sid=None):\n" +
+  "  with lock:\n" +
+  "    with open(log_path, 'a') as f:\n" +
+  "      f.write(json.dumps({'profile': profile, 'args': sys.argv[1:], 'method': m, 'params': p, 'sessionId': sid}) + '\\n')\n" +
+  "def ws_send(conn, obj):\n" +
+  "  data = json.dumps(obj).encode()\n" +
+  "  n = len(data)\n" +
+  "  if n < 126: hdr = bytes([0x81, n])\n" +
+  "  elif n < 65536: hdr = bytes([0x81, 126]) + struct.pack('!H', n)\n" +
+  "  else: hdr = bytes([0x81, 127]) + struct.pack('!Q', n)\n" +
+  "  conn.sendall(hdr + data)\n" +
+  "def ws_recv(conn):\n" +
+  "  def rx(k):\n" +
+  "    b = bytearray()\n" +
+  "    while len(b) < k:\n" +
+  "      c = conn.recv(k - len(b))\n" +
+  "      if not c: return None\n" +
+  "      b.extend(c)\n" +
+  "    return bytes(b)\n" +
+  "  h = rx(2)\n" +
+  "  if not h: return None\n" +
+  "  op = h[0] & 0x0f\n" +
+  "  if op == 8: return None\n" +
+  "  masked = (h[1] & 0x80) != 0\n" +
+  "  ln = h[1] & 0x7f\n" +
+  "  if ln == 126: ln = struct.unpack('!H', rx(2))[0]\n" +
+  "  elif ln == 127: ln = struct.unpack('!Q', rx(8))[0]\n" +
+  "  mk = rx(4) if masked else b''\n" +
+  "  pl = rx(ln) if ln > 0 else b''\n" +
+  "  if masked: pl = bytes(pl[i] ^ mk[i % 4] for i in range(ln))\n" +
+  "  if op == 9:\n" +
+  "    conn.sendall(bytes([0x8a, len(pl)]) + pl)\n" +
+  "    return ws_recv(conn)\n" +
+  "  return pl.decode('utf-8', 'replace')\n" +
+  "def handle(conn):\n" +
+  "  global tid_n, auto_attach\n" +
+  "  try:\n" +
+  "    buf = b''\n" +
+  "    while b'\\r\\n\\r\\n' not in buf:\n" +
+  "      c = conn.recv(4096)\n" +
+  "      if not c: return\n" +
+  "      buf += c\n" +
+  "    key = ''\n" +
+  "    for line in buf.decode('latin1').split('\\r\\n'):\n" +
+  "      if line.lower().startswith('sec-websocket-key:'):\n" +
+  "        key = line.split(':', 1)[1].strip()\n" +
+  "    if not key:\n" +
+  "      body = json.dumps({'webSocketDebuggerUrl': ws_url}).encode()\n" +
+  "      conn.sendall(b'HTTP/1.1 200 OK\\r\\nContent-Type: application/json\\r\\nContent-Length: ' + str(len(body)).encode() + b'\\r\\n\\r\\n' + body)\n" +
+  "      return\n" +
+  "    acc = base64.b64encode(hashlib.sha1((key + '258EAFA5-E914-47DA-95CA-C5AB0DC85B11').encode()).digest()).decode()\n" +
+  "    conn.sendall(('HTTP/1.1 101 Switching Protocols\\r\\nUpgrade: websocket\\r\\nConnection: Upgrade\\r\\nSec-WebSocket-Accept: ' + acc + '\\r\\n\\r\\n').encode())\n" +
+  "    while True:\n" +
+  "      raw = ws_recv(conn)\n" +
+  "      if raw is None: break\n" +
+  "      msg = json.loads(raw)\n" +
+  "      cid = msg.get('id')\n" +
+  "      m = msg.get('method', '')\n" +
+  "      p = msg.get('params') or {}\n" +
+  "      sid = msg.get('sessionId')\n" +
+  "      log_call(m, p, sid)\n" +
+  "      res = {}\n" +
+  "      if m == 'Target.getBrowserContexts':\n" +
+  "        if os.path.exists(os.path.join(profile, 'slow')): time.sleep(1.5)\n" +
+  "        if os.path.exists(os.path.join(profile, 'failctx')):\n" +
+  "          ws_send(conn, {'id': cid, 'error': {'code': -32000, 'message': 'no contexts'}})\n" +
+  "          continue\n" +
+  "        res = {'browserContextIds': [], 'defaultBrowserContextId': 'DEFAULTCTX'}\n" +
+  "      elif m == 'Target.setAutoAttach':\n" +
+  "        auto_attach = True\n" +
+  "      elif m == 'Target.createTarget':\n" +
+  "        with lock:\n" +
+  "          tid_n += 1\n" +
+  "          tid = f'{tid_n:032x}'\n" +
+  "          targets[tid] = {'targetId': tid, 'type': 'page', 'title': 'Login', 'url': p.get('url', ''), 'browserContextId': p.get('browserContextId', 'DEFAULTCTX')}\n" +
+  "          res = {'targetId': tid}\n" +
+  "        if auto_attach:\n" +
+  "          ws_send(conn, {'method': 'Target.attachedToTarget', 'params': {'sessionId': 'sid-' + tid, 'targetInfo': targets[tid], 'waitingForDebugger': True}})\n" +
+  "      elif m == 'Target.getTargets':\n" +
+  "        with lock:\n" +
+  "          res = {'targetInfos': list(targets.values())}\n" +
+  "      elif m == 'Target.attachToTarget':\n" +
+  "        res = {'sessionId': 'sid-' + p.get('targetId', '')}\n" +
+  "      elif m == 'WebAuthn.addVirtualAuthenticator':\n" +
+  "        res = {'authenticatorId': 'auth-1'}\n" +
+  "      elif m == 'Page.getNavigationHistory':\n" +
+  "        res = {'currentIndex': 1, 'entries': [{'id': 10, 'url': 'https://login.example.com/step1', 'title': 'Step 1'}, {'id': 11, 'url': 'https://login.example.com/step2', 'title': 'Step 2'}, {'id': 12, 'url': 'https://login.example.com/step3', 'title': 'Step 3'}]}\n" +
+  "      elif m == 'Target.closeTarget':\n" +
+  "        with lock:\n" +
+  "          targets.pop(p.get('targetId', ''), None)\n" +
+  "        res = {'success': True}\n" +
+  "      elif m == 'Storage.getCookies':\n" +
+  "        res = {'cookies': []}\n" +
+  "      elif m == 'Target.disposeBrowserContext':\n" +
+  "        res = None\n" +
+  "        ws_send(conn, {'id': cid, 'error': {'code': -32000, 'message': 'Cannot dispose default browser context.'}})\n" +
+  "        continue\n" +
+  "      reply = {'id': cid, 'result': res}\n" +
+  "      if sid: reply['sessionId'] = sid\n" +
+  "      ws_send(conn, reply)\n" +
+  "      if m == 'WebAuthn.addVirtualAuthenticator' and auto_attach and 'pooled' in profile:\n" +
+  "        ws_send(conn, {'method': 'WebAuthn.credentialAdded', 'sessionId': sid, 'params': {'authenticatorId': 'auth-1', 'credential': {'credentialId': 'UG9vbEtleQ', 'rpId': 'example.com', 'privateKey': 'a2V5', 'signCount': 1}}})\n" +
+  "      if m == 'Browser.close':\n" +
+  "        log_call('exited', {}, None)\n" +
+  "        os._exit(0)\n" +
+  "  except Exception:\n" +
+  "    pass\n" +
+  "  finally:\n" +
+  "    try: conn.close()\n" +
+  "    except Exception: pass\n" +
+  "srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)\n" +
+  "srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)\n" +
+  "srv.bind(('127.0.0.1', 0))\n" +
+  "port = srv.getsockname()[1]\n" +
+  "ws_path = '/devtools/browser/01234567-89ab-cdef-0123-456789abcdef'\n" +
+  "ws_url = f'ws://127.0.0.1:{port}{ws_path}'\n" +
+  "srv.listen(16)\n" +
+  "os.makedirs(profile, exist_ok=True)\n" +
+  "log_call('started', {}, None)\n" +
+  "if os.path.exists(os.path.join(profile, 'slowport')): time.sleep(1.5)\n" +
+  "with open(os.path.join(profile, 'DevToolsActivePort'), 'w') as f:\n" +
+  "  f.write(f'{port}\\n{ws_path}\\n')\n" +
+  "while True:\n" +
+  "  c, _ = srv.accept()\n" +
+  "  threading.Thread(target=handle, args=(c,), daemon=True).start()\n"
+}
+
+fn account_ask(id : String, generation : Int64, workspace : String, home : String, life : host_connects::LoginPageLife, pool : Bool) -> host_connects::LoginPageAsk {
+  host_connects::LoginPageAsk::{id, generation, workspace, home, url: "https://login.example.com/start", life, pool, pool_port: None, own: true, egress_source_ip: None, egress_dns: None, egress_proxy_url: None, egress_timezone: None, egress_lang: None, egress_expected_ip: None, egress_strict: false}
+}
+
+/// The log's lines of `method` from the Chrome whose profile is under `home`.
+fn account_lines(w : World, data : String, home : String, method : String) -> Int {
+  let mut n = 0
+  for line in fs_read(w, data + "/cdp_log.jsonl").unwrap_or("").split("\n") {
+    if line.contains(home + "/") && line.contains("\"method\": \"" + method + "\"") { n = n + 1 }
+  }
+  n
+}
+
+fn account_count(log : String, needle : String) -> Int {
+  let mut n = 0
+  for line in log.split("\n") { if line.contains(needle) { n = n + 1 } }
+  n
+}
+
+fn test_account_profile_e2e(w : World, base : String) -> Result[Unit, String] {
+  let data = base + "/account-profile-e2e"
+  for dir in [data + "/browser", data + "/homes/alice", data + "/homes/bob", data + "/homes/pooled"] {
+    if !station_sys::mkdir_p(dir) { return Err("mkdir " + dir) }
+  }
+  if fs_write(w, data + "/browser/contexts.json", "{\"ws\":\"\",\"contexts\":{}}\n").is_err() { return Err("write contexts.json") }
+  let alice = data + "/homes/alice"
+  let bob = data + "/homes/bob"
+  // The sign-in state alice's isolated context kept before: moved in once.
+  let legacy = "{\"cookies\":[{\"name\":\"sid\",\"value\":\"v\",\"domain\":\"login.example.com\",\"path\":\"/\",\"expires\":4102444800}],\"passkeys\":[{\"credentialId\":\"Y3JlZA\",\"rpId\":\"example.com\",\"privateKey\":\"a2V5\",\"signCount\":3}]}"
+  if fs_write(w, alice + "/.stillfail-login-state.json", legacy).is_err() { return Err("write legacy state") }
+  let log_path = data + "/cdp_log.jsonl"
+  let fake_chrome = data + "/fake_chrome_account.py"
+  if fs_write(w, fake_chrome, account_fake_chrome(log_path)).is_err() { return Err("write fake chrome") }
+  let _ = station_sys::chmod(fake_chrome, 493)
+  let cfg = base_codec::json_stringify(base_codec::json_obj([
+    ("browser", base_codec::json_obj([("engine", base_codec::json_str("chrome")), ("binary", base_codec::json_str(fake_chrome))])),
+  ]))
+  if fs_write(w, data + "/config.json", cfg + "\n").is_err() { return Err("write config.json") }
+
+  let mut err_msg : Option[String] = None
+  let wc_res = host_connects::with_connects(w, data, "", fn(h : host_connects::ConnectsHandle) -> Unit {
+    let run = fn() -> Result[Unit, String] {
+      // 1. Alice's sign-in in her own Chrome: its screen prefixed, the tab it opened with gone and never listed.
+      let life_a = host_connects::LoginPageLife::new()
+      let primary = h.open_login_page(account_ask("profile:alice", 1L, "ws1", alice, life_a, false))?
+      if !primary.starts_with("browser:acct-1-") { return Err("alice's screen is not her own Chrome's: " + primary) }
+      let listed = h.login_browser_screens("ws1")?
+      if listed.length() != 1 || listed[0].id != primary { return Err("only alice's sign-in tab is a screen, got " + listed.length().to_string()) }
+      if h.login_browser_screens("ws2")?.length() != 0 { return Err("another workspace sees none") }
+      if !fs_exists(w, alice + "/.stillfail-browser-profile/stillfail-migrated.json") { return Err("the move was not marked") }
+      if fs_exists(w, alice + "/.stillfail-login-state.json") { return Err("the state kept before is not kept to be read again") }
+      match fs_read(w, alice + "/.stillfail-browser-profile/stillfail-passkeys.json") {
+        Ok(s) => if !s.contains("Y3JlZA") { return Err("its passkey was not kept") }
+        Err(e) => return Err("passkeys: " + e)
+      }
+      // 2. A sibling in the same Chrome, its actions there; another workspace or an unknown account's refused.
+      let sibling = match h.open_login_sibling(primary, "ws1", "") { Ok(s) => s; Err((st, e)) => return Err("sibling (" + st.to_string() + "): " + e) }
+      if !sibling.starts_with("browser:acct-1-") || sibling == primary { return Err("the sibling is not in alice's Chrome: " + sibling) }
+      for action in ["open-url", "reload", "back", "forward"] {
+        if let Err((st, e)) = h.login_screen_action(sibling, "ws1", action, if action == "open-url" { "https://login.example.com/magic?token=abc" } else { "" }) {
+          return Err(action + " (" + st.to_string() + "): " + e)
+        }
+      }
+      match h.open_login_sibling(primary, "ws2", "") { Err((404, _)) => (); _ => return Err("another workspace's sibling must be refused") }
+      match h.login_screen_action(sibling, "ws2", "reload", "") { Err((404, _)) => (); _ => return Err("another workspace's action must be refused") }
+      match h.open_login_sibling("browser:acct-9-" + primary.slice(15, primary.length()), "ws1", "") { Err((404, _)) => (); _ => return Err("an unknown account's sibling must be refused") }
+      // 3. Bob's Chrome names its targets as alice's does: two screens all the same.
+      let life_b = host_connects::LoginPageLife::new()
+      let bob_screen = h.open_login_page(account_ask("profile:bob", 1L, "ws1", bob, life_b, false))?
+      if !bob_screen.starts_with("browser:acct-2-") { return Err("bob's screen: " + bob_screen) }
+      if bob_screen.slice(15, bob_screen.length()) != primary.slice(15, primary.length()) { return Err("expected the same target id in both Chromes") }
+      if h.login_browser_screens("ws1")?.length() != 3 { return Err("alice's two tabs and bob's one") }
+      // 4. Alice's sign-in ends: her Chrome ended, confirmed, before anyone moves her home; bob's stays.
+      h.close_login_page_and_wait(life_a, alice)?
+      let left = h.login_browser_screens("ws1")?
+      if left.length() != 1 || left[0].id != bob_screen { return Err("only bob's sign-in is left") }
+      // 5. Alice signs in again: the same profile, nothing moved in again; a newer sign-in waits for the older's end.
+      let life_a2 = host_connects::LoginPageLife::new()
+      let again = h.open_login_page(account_ask("profile:alice", 2L, "ws1", alice, life_a2, false))?
+      if !again.starts_with("browser:acct-3-") { return Err("alice's new Chrome: " + again) }
+      let life_a3 = host_connects::LoginPageLife::new()
+      let newer = h.open_login_page(account_ask("profile:alice", 3L, "ws1", alice, life_a3, false))?
+      if !newer.starts_with("browser:acct-4-") { return Err("the newer sign-in's Chrome: " + newer) }
+      life_a2.wait_browser_gone(1000L)?
+      h.close_login_page_and_wait(life_a3, alice)?
+      h.close_login_page_and_wait(life_b, bob)?
+      // 6. A pool's sign-in in its account's own Chrome: never a member screen.
+      let life_p = host_connects::LoginPageLife::new()
+      let pooled = h.open_login_page(account_ask("pool:pooled", 5L, "", data + "/homes/pooled", life_p, true))?
+      if life_p.pool_browser().is_none() { return Err("the pool's browser did not open") }
+      for row in h.login_browser_screens("")? { if row.id == pooled { return Err("a pool's sign-in is listed") } }
+      h.close_login_page_and_wait(life_p, data + "/homes/pooled")?
+      // 7. What the pool's worker kept (its one map with the account's) written once it stopped, put in again next time.
+      match fs_read(w, data + "/homes/pooled/.stillfail-browser-profile/stillfail-passkeys.json") {
+        Ok(s) => if !s.contains("UG9vbEtleQ") { return Err("the pool's new passkey was not kept: " + s) }
+        Err(e) => return Err("pool passkeys: " + e)
+      }
+      let life_p2 = host_connects::LoginPageLife::new()
+      let _ = h.open_login_page(account_ask("profile:pooled", 6L, "ws1", data + "/homes/pooled", life_p2, false))?
+      h.close_login_page_and_wait(life_p2, data + "/homes/pooled")?
+      // 8. A sign-in ended while its Chrome starts (before its tab is there): its end waits for that Chrome to have ended.
+      let slow = data + "/homes/slowpoke"
+      if !station_sys::mkdir_p(slow + "/.stillfail-browser-profile") { return Err("mkdir slowpoke") }
+      if fs_write(w, slow + "/.stillfail-browser-profile/slow", "1").is_err() { return Err("write slow marker") }
+      let life_s = host_connects::LoginPageLife::new()
+      let told : Channel[Result[Unit,String]] = Channel::new(1)
+      let mut opened : Result[String,String] = Err("not opened")
+      scope(w, fn(sc : Scope) -> Unit {
+        spawn(sc, fn() -> Unit {
+          let until = clock_monotonic_us() + 20000000L
+          // timer: the test waits for the browser actor to have started the Chrome (a claim it told nobody of).
+          while life_s.epoch.load() == 0 && clock_monotonic_us() < until { let _ = sleep_ms(w, 10) }
+          // (its sign-in ends now, while its Chrome is still starting: as the sessions actor's close_page)
+          life_s.mark_closed(slow)
+          let _ = told.send(life_s.wait_browser_gone(20000L))
+        })
+        opened = h.open_login_page(account_ask("profile:slowpoke", 1L, "ws1", slow, life_s, false))
+        // (the actor's next round ends it, as after any command)
+        let _ = h.login_browser_screens("ws1")
+      })
+      told.recv().unwrap_or(Err("no end told"))?
+      let log_now = fs_read(w, data + "/cdp_log.jsonl").unwrap_or("")
+      let mut slow_exited = 0
+      for line in log_now.split("\n") { if line.contains("homes/slowpoke") && line.contains("\"method\": \"exited\"") { slow_exited = slow_exited + 1 } }
+      if slow_exited != 1 { return Err("the end was told before the starting Chrome ended") }
+      match opened { Ok(s) => return Err("a sign-in closed while it opened gave a page: " + s); Err(_) => () }
+      // 9. A Chrome that fails before its passkeys were read: the account's file is never written over.
+      let failing = data + "/homes/failing"
+      if !station_sys::mkdir_p(failing + "/.stillfail-browser-profile") { return Err("mkdir failing") }
+      let kept_keys = "{\"version\":1,\"passkeys\":[{\"credentialId\":\"S2VwdA\",\"rpId\":\"example.com\",\"privateKey\":\"a2V5\",\"signCount\":2}]}\n"
+      if fs_write(w, failing + "/.stillfail-browser-profile/stillfail-passkeys.json", kept_keys).is_err() { return Err("write kept passkeys") }
+      if fs_write(w, failing + "/.stillfail-browser-profile/failctx", "1").is_err() { return Err("write failctx") }
+      let life_f = host_connects::LoginPageLife::new()
+      match h.open_login_page(account_ask("profile:failing", 1L, "ws1", failing, life_f, false)) { Ok(s) => return Err("a Chrome with no context gave a page: " + s); Err(_) => () }
+      let _ = h.login_browser_screens("ws1")
+      life_f.wait_browser_gone(20000L)?
+      if account_lines(w, data, "homes/failing", "exited") != 1 { return Err("the failed Chrome was not ended before its end was told") }
+      match fs_read(w, failing + "/.stillfail-browser-profile/stillfail-passkeys.json") {
+        Ok(now) => if now != kept_keys { return Err("the account's passkeys were written over: " + now) }
+        Err(e) => return Err("kept passkeys: " + e)
+      }
+      // 10. The same sign-in's page opened again after its tab was closed: the earlier Chrome's end is never read as
+      // the new one's, whether the sign-in ends before its new Chrome gave its port or after it opened.
+      let reopen = data + "/homes/reopen"
+      if !station_sys::mkdir_p(reopen + "/.stillfail-browser-profile") { return Err("mkdir reopen") }
+      let life_r = host_connects::LoginPageLife::new()
+      let first = h.open_login_page(account_ask("profile:reopen", 1L, "ws1", reopen, life_r, false))?
+      h.close_login_screen(first, "ws1")?
+      let _ = h.login_browser_screens("ws1")
+      life_r.wait_browser_gone(20000L)?
+      if account_lines(w, data, "homes/reopen", "exited") != 1 { return Err("the first Chrome's end") }
+      if fs_write(w, reopen + "/.stillfail-browser-profile/slowport", "1").is_err() { return Err("write slowport") }
+      // (a) it opens again and succeeds: while it starts and once open, nothing reads it as ended.
+      let seen : Channel[Bool] = Channel::new(1)
+      let mut again_r : Result[String,String] = Err("not opened")
+      scope(w, fn(sc : Scope) -> Unit {
+        spawn(sc, fn() -> Unit {
+          let until = clock_monotonic_us() + 20000000L
+          // timer: the test waits for the second Chrome to have started (before its port is there).
+          while account_lines(w, data, "homes/reopen", "started") < 2 && clock_monotonic_us() < until { let _ = sleep_ms(w, 10) }
+          let _ = seen.send(life_r.browser_gone_now().is_none())
+        })
+        again_r = h.open_login_page(account_ask("profile:reopen", 1L, "ws1", reopen, life_r, false))
+      })
+      if !seen.recv().unwrap_or(false) { return Err("the first Chrome's end was read while the second started") }
+      let second = again_r?
+      if life_r.browser_gone_now().is_some() { return Err("the open second Chrome was read as ended") }
+      h.close_login_screen(second, "ws1")?
+      let _ = h.login_browser_screens("ws1")
+      life_r.wait_browser_gone(20000L)?
+      if account_lines(w, data, "homes/reopen", "exited") != 2 { return Err("the second Chrome's end") }
+      // (b) it opens again and the sign-in ends before the new Chrome gave its port: its end waits for that Chrome.
+      let told_r : Channel[Result[Unit,String]] = Channel::new(1)
+      let mut third : Result[String,String] = Err("not opened")
+      scope(w, fn(sc : Scope) -> Unit {
+        spawn(sc, fn() -> Unit {
+          let until = clock_monotonic_us() + 20000000L
+          // timer: the test waits for the third Chrome to have started (before its port is there).
+          while account_lines(w, data, "homes/reopen", "started") < 3 && clock_monotonic_us() < until { let _ = sleep_ms(w, 10) }
+          life_r.mark_closed(reopen)
+          let end = life_r.wait_browser_gone(20000L)
+          let _ = told_r.send(if account_lines(w, data, "homes/reopen", "exited") == 3 { end } else { Err("told before the third Chrome ended") })
+        })
+        third = h.open_login_page(account_ask("profile:reopen", 1L, "ws1", reopen, life_r, false))
+        let _ = h.login_browser_screens("ws1")
+      })
+      told_r.recv().unwrap_or(Err("no end told"))?
+      match third { Ok(s) => return Err("a sign-in closed while it opened gave a page: " + s); Err(_) => () }
+      Ok(())
+    }
+    match run() { Ok(_) => (); Err(e) => err_msg = Some(e) }
+  })
+  if let Err(e) = wc_res { return Err("with_connects failed: " + e) }
+  if let Some(e) = err_msg { return Err(e) }
+  let log = match fs_read(w, log_path) { Ok(s) => s; Err(e) => return Err("read cdp log: " + e) }
+  if account_count(log, "\"method\": \"Target.createBrowserContext\"") != 0 { return Err("no isolated context is made for an account") }
+  if account_count(log, "\"method\": \"Target.disposeBrowserContext\"") != 0 { return Err("the default context is never disposed") }
+  if account_count(log, "\"method\": \"Storage.setCookies\"") != 1 { return Err("the state kept before is moved in exactly once") }
+  if !log.contains("\"method\": \"WebAuthn.addCredential\"") || !log.contains("UG9vbEtleQ") { return Err("the pool's passkey put in again") }
+  if account_count(log, "\"method\": \"exited\"") != 11 { return Err("every account's Chrome ended on Browser.close, got " + account_count(log, "\"method\": \"exited\"").to_string()) }
+  if account_count(log, "--disable-features=AsyncDns") == 0 || account_count(log, "--disk-cache-size=67108864") == 0 { return Err("account Chrome flags") }
+  if !log.contains("homes/alice/.stillfail-browser-profile") || !log.contains("homes/bob/.stillfail-browser-profile") { return Err("each account's own profile") }
+  if !log.contains("\"method\": \"Target.closeTarget\", \"params\": {\"targetId\": \"00000000000000000000000000000001\"}") { return Err("the tab Chrome opened with is closed") }
+  Ok(())
+}

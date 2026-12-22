@@ -1,0 +1,225 @@
+// The accounts a making of the workspace's kept accounts (`cc_pc_settle.pion` `pc_settle`) counts again, on real SQLite
+// (`sqlite_shell`): made whole, they are placed and counted once, as the last station is read, never again a turn as
+// each station comes; and a making that touched more than `PC_REGROUP_KEYS` counts the rest a slice a turn after,
+// what is kept said `stale` meanwhile, made as a making whole makes it however the turns between go: a station
+// written again, its deferred commit lost, what is held let go of, or the run ended.
+
+import "base_codec"
+import "effect"
+import "sql"
+import "sqlite_shell"
+import "store"
+
+/// Station `i`'s overview: its own subscription and a copy of each of `shares` shares station 1 lends (lent there,
+/// used elsewhere), each its quota at `used`, turned on or off (`enabled`).
+fn prs_overview(i : Int, shares : Int, used : Int, enabled : Bool = true) -> String {
+  let ps : Array[base_codec::Json] = [pcs_own(i)]
+  for j in 0..<shares {
+    let id = "team-" + j.to_string()
+    let share : Array[(String, base_codec::Json)] = [("id", base_codec::json_str(id)), ("role", base_codec::json_str(if i == 1 { "host" } else { "user" })), ("host", base_codec::json_str("st1"))]
+    if i == 1 {
+      share.push(("allow", base_codec::json_arr([base_codec::json_str("st2"), base_codec::json_str("st3")])))
+    }
+    let p = j_set_field(pcs_sub(id, "Team " + j.to_string(), id + "@example.com", enabled), "share", base_codec::json_obj(share))
+    ps.push(j_set_field(p, "quota", base_codec::json_obj([("used", base_codec::json_int(used)), ("limit", base_codec::json_int(100))])))
+  }
+  pcs_overview(ps, 0)
+}
+
+/// Station `i`'s overview written as its stream writes it (its row's trigger marks it), its making asked.
+fn prs_write(core : ClientCore, i : Int, overview : String) -> Unit {
+  match core.db.run("UPDATE station SET json = ? WHERE address = ? AND kind = 'overview'", params=[base_codec::json_str(overview), base_codec::json_str(pcs_address(i))]) {
+    sql::SqlResult::Err(e) => panic("pc regroup slices: write: " + e.message)
+    _ => ()
+  }
+  core.pc_station_written(OPS_WS)
+}
+
+/// The workspace's makings, a turn each, till nothing of it is marked or left: how many, and the most accounts one
+/// counted again. (then what they asked run, so nothing is left asked)
+fn prs_turns(core : ClientCore, rt : effect::Runtime) -> (Int, Int) {
+  let mut turns = 0
+  let mut most = 0
+  while turns < 400 && (pcs_int(core, "SELECT count(*) FROM pc_dirty") > 0 || core.pc.regroup_left.contains(OPS_WS)) {
+    let c0 = core.pc.counted
+    core.pc_settle(OPS_WS)
+    if core.pc.counted - c0 > most { most = core.pc.counted - c0 }
+    turns += 1
+  }
+  pcs_turns(rt)
+  (turns, most)
+}
+
+fn prs_roster(core : ClientCore) -> PcRoster {
+  match core.pc_roster(OPS_WS) {
+    Some(r) => r
+    None => panic("pc regroup slices: no roster")
+  }
+}
+
+fn prs_view_sig(core : ClientCore) -> String {
+  match store::pc_view_of(core.db, OPS_WS) {
+    sql::SqlResult::Ok(Some((_, sig))) => sig
+    sql::SqlResult::Ok(None) => ""
+    sql::SqlResult::Err(e) => panic("pc regroup slices: view: " + e.message)
+  }
+}
+
+/// A core on real SQLite over four stations, station 1 lending `shares` shares and station 2 a copy of each, all made
+/// and committed.
+fn prs_open(rt : effect::Runtime, shares : Int) -> (ClientCore, sqlite_shell::SqliteShell) {
+  let (core, s) = pcs_open(rt, 4)
+  prs_write(core, 1, prs_overview(1, shares, 1))
+  let _ = prs_turns(core, rt)
+  prs_write(core, 2, prs_overview(2, shares, 1))
+  let _ = prs_turns(core, rt)
+  pcs_must(pcs_int(core, "SELECT count(*) FROM pc_account WHERE members = 2 AND rep_pid LIKE 'team-%'") == shares, "each share of its host and its copy")
+  pcs_must(core.db.flush_soon() is sql::SqlResult::Ok(_), "committed")
+  (core, s)
+}
+
+test "pc regroup slices: made whole, every account is counted once as the last station is read, a slice a turn" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let st = FileStation::new()
+  let core = dk_open(rt, s, st)
+  let n = 6
+  let shares = 40
+  let stations : Array[base_codec::Json] = []
+  for i in 1..<(n + 1) {
+    stations.push(base_codec::json_obj([
+      ("id", base_codec::json_str("st" + i.to_string())), ("name", base_codec::json_str("Station " + i.to_string())),
+      ("online", base_codec::json_bool(true)), ("joined", base_codec::json_bool(true)),
+    ]))
+  }
+  let ws = base_codec::json_obj([
+    ("id", base_codec::json_str(OPS_WS)), ("name", base_codec::json_str("W")), ("rev", base_codec::json_int(1)), ("role", base_codec::json_str("owner")),
+    ("members", base_codec::json_arr([])), ("stations", base_codec::json_arr(stations)),
+  ])
+  let _ = store::upsert_workspace(core.db, OPS_WS, base_codec::json_stringify(ws), confirmed=Some(1000L))
+  for i in 1..<(n + 1) {
+    let a = pcs_address(i)
+    if a != DL_ST {
+      core.attach_station_transport(a, st.transport(), workspace=OPS_WS)
+    }
+    core.note_station_link(a, ConnectionState::Connected)
+    match core.db.run("INSERT INTO station (address, kind, json, confirmed) VALUES (?, 'overview', ?, 1)", params=[base_codec::json_str(a), base_codec::json_str(prs_overview(i, shares, 1))]) {
+      sql::SqlResult::Err(e) => panic("pc regroup slices: overview: " + e.message)
+      _ => ()
+    }
+  }
+  // (the stations read a turn each, nothing placed or counted till the last; not ready meanwhile)
+  let mut read = 0
+  while read < n - 1 {
+    let c0 = core.pc.counted
+    core.pc_settle(OPS_WS)
+    pcs_must(core.pc.counted == c0, "station " + (read + 1).to_string() + " read: nothing counted, " + (core.pc.counted - c0).to_string())
+    pcs_must(pcs_int(core, "SELECT count(*) FROM pc_account_member") == 0 && pcs_int(core, "SELECT count(*) FROM pc_account") == 0, "nothing placed")
+    pcs_must(core.pc_standing(OPS_WS, prs_roster(core)) == "notReady", "not ready")
+    read += 1
+  }
+  pcs_must(pcs_int(core, "SELECT count(*) FROM pc_dirty") == 1, "one station left")
+  let (turns, most) = prs_turns(core, rt)
+  let accounts = shares + n
+  pcs_must(core.pc.counted == accounts, "each account counted once: " + core.pc.counted.to_string() + " of " + accounts.to_string())
+  // (its shares placed, then its accounts counted, `PC_REGROUP_KEYS` of either a turn)
+  pcs_must(most <= PC_REGROUP_KEYS && turns >= (shares + accounts) / PC_REGROUP_KEYS, "a slice a turn: " + most.to_string() + " at most, " + turns.to_string() + " turns")
+  pcs_must(pcs_int(core, "SELECT count(*) FROM pc_account WHERE members = " + n.to_string() + " AND rep_pid LIKE 'team-%'") == shares, "every share an account of every station")
+  pcs_must(prs_view_sig(core) == prs_roster(core).sig && core.pc_standing(OPS_WS, prs_roster(core)) == "fresh", "whole")
+  pcs_must(!core.pc.regroup_left.contains(OPS_WS) && core.pc.building.get(OPS_WS).is_none(), "nothing left")
+  pcs_same_as_whole(core, rt, "made whole a slice a turn")
+  core.stop()
+}
+
+test "pc regroup slices: a host down counts its 40 accounts a slice a turn, stale till the last, then as whole" {
+  let rt = effect::Runtime::new()
+  let (core, _) = prs_open(rt, 40)
+  core.note_station_link(pcs_address(1), ConnectionState::Disconnected("gone"))
+  pcs_must(pcs_int(core, "SELECT count(*) FROM pc_dirty") == 1, "the host marked")
+  let c0 = core.pc.counted
+  core.pc_settle(OPS_WS)
+  pcs_must(core.pc.counted - c0 <= PC_REGROUP_KEYS && core.pc.regroup_left.contains(OPS_WS), "the first slice made, the rest left: " + (core.pc.counted - c0).to_string())
+  pcs_must(prs_view_sig(core) != prs_roster(core).sig, "its view of no roster meanwhile")
+  pcs_must(core.pc_standing(OPS_WS, prs_roster(core)) == "stale", "stale meanwhile")
+  let (_, most) = prs_turns(core, rt)
+  pcs_must(most <= PC_REGROUP_KEYS, "a slice a turn: " + most.to_string())
+  pcs_must(!core.pc.regroup_left.contains(OPS_WS) && core.pc_standing(OPS_WS, prs_roster(core)) == "fresh", "fresh once counted")
+  pcs_same_as_whole(core, rt, "host down")
+  core.note_station_link(pcs_address(1), ConnectionState::Connected)
+  let _ = prs_turns(core, rt)
+  pcs_same_as_whole(core, rt, "host up")
+  core.stop()
+}
+
+test "pc regroup slices: a station written while a making's accounts are left is read after them, made as whole" {
+  let rt = effect::Runtime::new()
+  let (core, _) = prs_open(rt, 40)
+  prs_write(core, 2, prs_overview(2, 40, 2))
+  core.pc_settle(OPS_WS)
+  pcs_must(core.pc.regroup_left.contains(OPS_WS), "accounts left")
+  // (written again, a share gone and the quota moved: marked, read once the accounts left are counted)
+  prs_write(core, 2, prs_overview(2, 30, 3))
+  prs_write(core, 3, prs_overview(3, 10, 3))
+  let (_, most) = prs_turns(core, rt)
+  pcs_must(most <= PC_REGROUP_KEYS, "a slice a turn: " + most.to_string())
+  pcs_must(pcs_int(core, "SELECT count(*) FROM pc_account WHERE members = 3 AND rep_pid LIKE 'team-%'") == 10, "ten of three")
+  pcs_same_as_whole(core, rt, "written between slices")
+  core.stop()
+}
+
+test "pc regroup slices: accounts left, its deferred commit lost: all made whole again" {
+  let rt = effect::Runtime::new()
+  let (core, s) = prs_open(rt, 40)
+  prs_write(core, 2, prs_overview(2, 40, 2))
+  core.pc_settle(OPS_WS)
+  pcs_must(core.pc.regroup_left.contains(OPS_WS), "accounts left")
+  s.fail_commits = 1
+  pcs_must(core.db.flush_soon() is sql::SqlResult::Err(_), "its deferred commit refused")
+  pcs_must(pcs_int(core, "SELECT count(*) FROM pc_dirty") == 1, "rolled back: its station marked again")
+  core.pc_station_written(OPS_WS)
+  pcs_must(!core.pc.regroup_left.contains(OPS_WS), "what was left let go of")
+  let _ = prs_turns(core, rt)
+  pcs_same_as_whole(core, rt, "commit lost between slices")
+  // (again, a slice of its accounts committed and the next lost: its view says no roster, so made whole. Its shares
+  // turned off on the host, so each slice counting their accounts writes)
+  prs_write(core, 1, prs_overview(1, 40, 1, enabled=false))
+  let c0 = core.pc.counted
+  let mut turns = 0
+  while core.pc.counted == c0 && turns < 10 {
+    core.pc_settle(OPS_WS)
+    turns += 1
+  }
+  pcs_must(core.pc.regroup_left.contains(OPS_WS), "accounts left after the first counted")
+  pcs_must(core.db.flush_soon() is sql::SqlResult::Ok(_), "the first slice committed")
+  core.pc_settle(OPS_WS)
+  pcs_must(core.pc.regroup_left.contains(OPS_WS), "accounts left after the second")
+  let at = s.ran.length()
+  s.fail_commits = 1
+  pcs_must(core.db.flush_soon() is sql::SqlResult::Err(_), "the second refused: " + (s.ran.length() - at).to_string() + " statements")
+  core.pc_station_written(OPS_WS)
+  pcs_must(!core.pc.regroup_left.contains(OPS_WS) && prs_view_sig(core) != prs_roster(core).sig, "left let go of, its view of no roster")
+  let _ = prs_turns(core, rt)
+  pcs_must(prs_view_sig(core) == prs_roster(core).sig, "made whole")
+  pcs_same_as_whole(core, rt, "second slice lost")
+  core.stop()
+}
+
+test "pc regroup slices: accounts left let go of (what is held of the workspace, or the account's all) is made whole again" {
+  for how in ["forget", "clear"] {
+    let rt = effect::Runtime::new()
+    let (core, _) = prs_open(rt, 40)
+    prs_write(core, 2, prs_overview(2, 40, 2))
+    core.pc_settle(OPS_WS)
+    pcs_must(core.pc.regroup_left.contains(OPS_WS), how + ": accounts left")
+    pcs_must(core.db.flush_soon() is sql::SqlResult::Ok(_), how + ": committed as it stands")
+    if how == "forget" { core.pc.forget_parsed(OPS_WS) } else { core.pc.clear() }
+    pcs_must(!core.pc.regroup_left.contains(OPS_WS) && core.pc.building.get(OPS_WS).is_none(), how + ": nothing left held")
+    pcs_must(core.pc_standing(OPS_WS, prs_roster(core)) == "stale", how + ": stale")
+    let c0 = core.pc.counted
+    let _ = prs_turns(core, rt)
+    pcs_must(core.pc.counted - c0 >= 40, how + ": every account counted again: " + (core.pc.counted - c0).to_string())
+    pcs_must(core.pc_standing(OPS_WS, prs_roster(core)) == "fresh", how + ": fresh")
+    pcs_same_as_whole(core, rt, how)
+    core.stop()
+  }
+}

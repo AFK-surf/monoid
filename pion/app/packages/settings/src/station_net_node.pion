@@ -448,7 +448,8 @@ pub fn summary_mark_card_node(parent : view::View, mark : (view::View) -> Unit, 
 
   // (a page's card, laid out by the page's arrangement, pressed whole: what it holds in one column of its own)
   sf::page_card_node(loc=loc, parent, fn(card) {
-    sf::rippled_node(card, press, sf::card_corner, name, loc="src/sfapp/settings/station_net_node.pion@stillfail")
+    // (its press round the card's corner; in Comma's look as it is drawn there, page_card_node's)
+    sf::rippled_node(card, press, if sf::comma_look_now() { sf::page_card_corner() } else { sf::card_corner }, name, loc="src/sfapp/settings/station_net_node.pion@stillfail")
     card.box(fn(col) {
       // (its head, then what is under it, 10 apart)
       sf::style_node(col, fn() { summary_col() }, loc="src/sfapp/settings/station_net_node.pion@stillfail")

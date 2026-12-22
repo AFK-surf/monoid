@@ -1,0 +1,268 @@
+// What a model's choice reads of a station's overview, made of what its stream holds (no statement, nothing parsed)
+// and read cold of its row cut by SQLite (`store::STATION_MODEL_OVERVIEW_SQL`): the same as made of the overview parsed
+// whole, whatever the row holds, and what an agent's card reads of it with its readings held over it.
+
+import "base_codec"
+import "present"
+import "store"
+
+/// `station`'s model overview made as it was before: of its row parsed whole, readings held over it, then projected.
+fn mc_whole(core : ClientCore, station : String) -> base_codec::Json {
+  core.overview_cache.clear_entries()
+  match core.overview_raw_cached(station) {
+    Some(full) => project_model_overview(full)
+    None => base_codec::Json::Null
+  }
+}
+
+/// `station`'s model overview read cold (no stream holding it, nothing kept).
+fn mc_cold(core : ClientCore, station : String) -> base_codec::Json {
+  ce_unwarm(core)
+  core.overview_cache.clear_entries()
+  core.choose_model_overview_or_null(station)
+}
+
+fn mc_set_row(core : ClientCore, station : String, json : String) -> Unit {
+  mt_run(core.db, "UPDATE station SET json = ? WHERE kind = 'overview' AND address = ?", params=[base_codec::json_str(json), base_codec::json_str(station)])
+}
+
+test "model overview: of the stream, no statement and nothing parsed, the same as cold and as parsed whole" {
+  let (core, dbs, _) = ns_open(3)
+  let warms : Array[base_codec::Json] = []
+  for i in 1..<4 {
+    let st = pcs_address(i)
+    core.overview_cache.clear_entries()
+    core.overview_cache.reset_counters()
+    let s0 = dbs.ran.length()
+    warms.push(core.choose_model_overview_or_null(st))
+    ch_must(ns_station_reads(dbs, s0) == 0 && core.overview_cache.overviews_read == 0 && core.overview_cache.model_slim_reads == 0, "of the stream: nothing read")
+    ch_must(core.overview_cache.model_overviews.contains(st) && core.overview_cache.model_text == 0, "kept, sharing what the stream holds")
+    ch_must(core.overview_cache.kept.length() == 0, "no overview parsed whole kept")
+  }
+  for i in 1..<4 {
+    let st = pcs_address(i)
+    core.overview_cache.reset_counters()
+    let s1 = dbs.ran.length()
+    let cold = mc_cold(core, st)
+    ch_must(ns_station_reads(dbs, s1) == 1 && core.overview_cache.overviews_read == 0 && core.overview_cache.model_slim_reads == 1, "cold: one read cut, none parsed whole")
+    let whole = mc_whole(core, st)
+    ch_must(present::cj_eq(warms[i - 1], cold) && present::cj_eq(cold, whole), "the same of the stream, cut and whole: " + i.to_string())
+    ch_must(present::cj_arr(cold, "profiles").length() == 15 && present::cj_true(cold, "schedulingEnforced"), "what a choice reads: " + base_codec::json_stringify(cold))
+    ch_must(present::cj_get(cold, "connects").is_none() && present::cj_get(cold, "counts").is_none() && present::cj_get(cold, "viewer").is_none(), "nothing else")
+    // (its fields in the order the row has them, as parsed whole)
+    match (cold, whole) {
+      (base_codec::Json::Obj(a), base_codec::Json::Obj(b)) => {
+        ch_must(a.length() == b.length(), "as many fields")
+        for j in 0..<a.length() {
+          ch_must(a[j].0 == b[j].0, "field order: " + a[j].0 + " vs " + b[j].0)
+        }
+      }
+      _ => panic("objects")
+    }
+  }
+  dbs.dispose()
+}
+
+test "model overview cut: a row not JSON, not an object, naming none of the fields, or gone" {
+  let (core, dbs, _) = ns_open(2)
+  let st = pcs_address(1)
+  let cases : Array[(String, String)] = [
+    ("not JSON", "{\"profiles\":[1,"),
+    ("an array", "[{\"profiles\":[]}]"),
+    ("a string", "\"profiles\""),
+    ("null", "null"),
+    ("a number", "12"),
+  ]
+  for c in cases {
+    mc_set_row(core, st, c.1)
+    let cold = mc_cold(core, st)
+    ch_must(cold is base_codec::Json::Null && core.choose_model_overview(st).is_none(), c.0 + ": none")
+    ch_must(present::cj_eq(cold, mc_whole(core, st)), c.0 + ": as parsed whole")
+  }
+  // (an object naming none: an empty one, as projected of it whole)
+  mc_set_row(core, st, "{\"notes\":\"x\",\"processes\":[1,2,3],\"machineLogins\":{\"a\":1}}")
+  let none_named = mc_cold(core, st)
+  ch_must(present::cj_eq(none_named, base_codec::json_obj([])), "an object naming none: {}: " + base_codec::json_stringify(none_named))
+  ch_must(present::cj_eq(none_named, mc_whole(core, st)), "as projected whole")
+  // (values of every kind kept as they were: booleans never numbers, nested JSON never strings, numbers as written)
+  mc_set_row(core, st, "{\"schedulingEnforced\":false,\"sharing\":true,\"modelMakers\":null,\"contextCaps\":{\"least\":200000,\"x\":1.5e3},\"updates\":[{\"id\":\"a\\u00e9\\\"b\"}],\"profiles\":[],\"other\":1}")
+  let kinds = mc_cold(core, st)
+  ch_must(present::cj_eq(kinds, mc_whole(core, st)), "every kind as parsed whole: " + base_codec::json_stringify(kinds))
+  ch_must(present::cj_false(kinds, "schedulingEnforced") && present::cj_true(kinds, "sharing"), "booleans: " + base_codec::json_stringify(kinds))
+  // (gone: none, and kept as none)
+  mt_run(core.db, "DELETE FROM station WHERE kind = 'overview' AND address = ?", params=[base_codec::json_str(st)])
+  ch_must(mc_cold(core, st) is base_codec::Json::Null, "gone: none")
+  let s0 = dbs.ran.length()
+  ch_must(core.choose_model_overview(st).is_none() && ns_station_reads(dbs, s0) == 0, "none kept as none")
+  dbs.dispose()
+}
+
+test "model overview cut: a failed read keeps nothing and is read again" {
+  let (core, dbs, _) = ns_open(2)
+  let st = pcs_address(1)
+  ce_unwarm(core)
+  core.overview_cache.clear_entries()
+  // (the table gone under it: the cut read fails)
+  mt_run(core.db, "ALTER TABLE station RENAME TO station_away")
+  ch_must(core.choose_model_overview(st).is_none(), "failed: none")
+  ch_must(core.overview_cache.model_overviews.length() == 0 && core.overview_cache.model_text == 0, "failed: nothing kept")
+  core.with_overview_read_scope(fn() -> Unit {
+    ch_must(core.choose_model_overview(st).is_none(), "scoped failed: none")
+    ch_must(core.overview_cache.model.length() == 0 && core.overview_cache.full.length() == 0, "scoped failed: nothing kept")
+  })
+  mt_run(core.db, "ALTER TABLE station_away RENAME TO station")
+  let back = core.choose_model_overview_or_null(st)
+  ch_must(present::cj_true(back, "schedulingEnforced") && core.overview_cache.model_overviews.contains(st), "read again: kept")
+  ch_must(present::cj_eq(back, mc_whole(core, st)), "read again: as parsed whole")
+  dbs.dispose()
+}
+
+test "model overview: the person's edits and puts shown over one read cut, never kept" {
+  let (core, dbs, _) = ns_open(2)
+  let addr = pcs_address(1)
+  let base_ov = mc_cold(core, addr)
+  core.profile_models.edits.set(pm_key(addr, "p5"), [dk_parse("{\"addModels\":[\"custom-overlay-model\"]}")])
+  let edited = core.choose_model_overview_or_null(addr)
+  ch_must(present::ch_has(present::ch_strings(present::cj_arr(ns_profile_by_id(edited, "p5"), "models")), "custom-overlay-model"), "edit shown")
+  core.profile_models.edits.remove(pm_key(addr, "p5"))
+  ch_must(present::cj_eq(core.choose_model_overview_or_null(addr), base_ov), "what is kept unchanged")
+  dbs.dispose()
+}
+
+test "agent overview: of the stream with its readings held over it, as of the row" {
+  let (core, dbs, _) = ns_open(2)
+  let st = pcs_address(1)
+  // (a disk told, written whole; then one within its step, held over the overview kept alone)
+  ce_send(core, st, "overview-patch", "{\"set\":{\"disk\":{\"free\":100000000000,\"total\":500000000000}}}")
+  ce_send(core, st, "overview-patch", "{\"set\":{\"disk\":{\"free\":100000000100,\"total\":500000000000}}}")
+  core.overview_cache.clear_entries()
+  core.overview_cache.reset_counters()
+  let s0 = dbs.ran.length()
+  let warm = core.choose_agent_overview_or_null(st)
+  ch_must(ns_station_reads(dbs, s0) == 0 && core.overview_cache.overviews_read == 0, "of the stream: nothing read")
+  ch_must(base_codec::json_stringify(present::cj_get(warm, "disk").unwrap_or(base_codec::Json::Null)) == "{\"free\":100000000100,\"total\":500000000000}", "its latest disk: " + base_codec::json_stringify(warm))
+  ce_unwarm(core)
+  core.overview_cache.clear_entries()
+  let s1 = dbs.ran.length()
+  let cold = core.choose_agent_overview_or_null(st)
+  ch_must(ns_station_reads(dbs, s1) == 1, "cold: its row read")
+  ch_must(present::cj_eq(warm, cold), "the same: " + base_codec::json_stringify(warm) + " vs " + base_codec::json_stringify(cold))
+  dbs.dispose()
+}
+
+test "model overview: read-only, unverified fits and another database read whole as before" {
+  let (core, dbs, _) = ns_open(2)
+  let st = pcs_address(1)
+  // (read-only: nothing of the stream, nothing kept)
+  core.db.set_read_only(true)
+  let s0 = dbs.ran.length()
+  let ro = core.choose_model_overview_or_null(st)
+  ch_must(ns_station_reads(dbs, s0) == 1 && core.overview_cache.model_overviews.length() == 0, "read-only: read, nothing kept")
+  core.db.set_read_only(false)
+  ch_must(present::cj_eq(ro, mc_whole(core, st)), "read-only: as parsed whole")
+  // (of the stream still where the fits are not verified: scoped alone; a toggle to read-only let go of what it held,
+  // so it is told again)
+  ce_send(core, st, "overview", ns_overview(1, 1))
+  core.db.verified_tables.remove("station_fit")
+  core.overview_cache.clear_entries()
+  core.with_overview_read_scope(fn() -> Unit {
+    let s1 = dbs.ran.length()
+    let _ = core.choose_model_overview_or_null(st)
+    ch_must(ns_station_reads(dbs, s1) == 0 && core.overview_cache.model.contains(st) && core.overview_cache.model_overviews.length() == 0, "unverified: scoped alone")
+  })
+  dbs.dispose()
+}
+
+test "model overview cut: of what is parsed whole where it is held, never read twice" {
+  let (core, dbs, _) = ns_open(2)
+  let st = pcs_address(1)
+  ce_unwarm(core)
+  core.overview_cache.clear_entries()
+  // (a page that read it whole keeps it: a model's choice after it takes it, no statement more)
+  let _ = core.overview_raw_cached(st)
+  let s0 = dbs.ran.length()
+  let read = core.overview_cache.overviews_read
+  let ov = core.choose_model_overview_or_null(st)
+  ch_must(ns_station_reads(dbs, s0) == 0 && core.overview_cache.overviews_read == read && core.overview_cache.model_slim_reads == 0, "of `kept` at its row's generation: no statement, nothing parsed")
+  ch_must(core.overview_cache.model_overviews.contains(st) && core.overview_cache.model_text == 0, "kept with what it is made of")
+  ch_must(present::cj_eq(ov, mc_whole(core, st)), "the same")
+  ch_must(store::STATION_MODEL_OVERVIEW_SQL.length() > 0, "statement")
+  dbs.dispose()
+}
+
+test "model overview cut: a field named twice is read whole, its last value as a parse takes it" {
+  let (core, dbs, _) = ns_open(2)
+  let st = pcs_address(1)
+  let cases : Array[(String, String)] = [
+    ("named twice", "{\"profiles\":[],\"schedulingEnforced\":true,\"schedulingEnforced\":false}"),
+    ("named twice, escaped", "{\"profiles\":[],\"schedulingEnforced\":true,\"scheduling\\u0045nforced\":false}"),
+  ]
+  for c in cases {
+    mc_set_row(core, st, c.1)
+    ce_unwarm(core)
+    core.overview_cache.clear_entries()
+    core.overview_cache.reset_counters()
+    let s0 = dbs.ran.length()
+    let cold = core.choose_model_overview_or_null(st)
+    let cut = pcs_asked(dbs, s0, dbs.ran.length(), store::STATION_MODEL_OVERVIEW_SQL)
+    let whole_reads = overview_reads(dbs, s0)
+    ch_must(cut == 1 && whole_reads == 1 && core.overview_cache.model_slim_reads == 0 && core.overview_cache.overviews_read == 1, c.0 + ": cut, then read whole: " + cut.to_string() + "/" + whole_reads.to_string())
+    ch_must(present::cj_eq(cold, mc_whole(core, st)), c.0 + ": as parsed whole: " + base_codec::json_stringify(cold))
+    ch_must(present::cj_false(cold, "schedulingEnforced"), c.0 + ": its last value: " + base_codec::json_stringify(cold))
+  }
+  dbs.dispose()
+}
+
+test "newChat: a station whose overview could not be read is read again by the page's next step" {
+  let (core, dbs, _) = ns_open(2)
+  let st = pcs_address(1)
+  let pm = dk_parse("{\"runtime\":\"codex\",\"model\":\"gpt-6-sol\"}")
+  ce_unwarm(core)
+  core.overview_cache.clear_entries()
+  // (as a page is made: each station decided once)
+  core.choose.runs_bound = Some(Map::new())
+  mt_run(core.db, "ALTER TABLE station RENAME TO station_away")
+  ch_must(!core.choose_runs_bound(st, pm), "unread: it runs none")
+  let kept = match core.choose.runs_bound { Some(m) => m.length(); None => -1 }
+  ch_must(kept == 0, "unread: nothing kept for the page: " + kept.to_string())
+  mt_run(core.db, "ALTER TABLE station_away RENAME TO station")
+  ch_must(core.choose_runs_bound(st, pm), "read again by the next step: it runs the bound model")
+  let kept_after = match core.choose.runs_bound { Some(m) => m.length(); None => -1 }
+  ch_must(kept_after == 1, "read: kept for the page")
+  let runs = core.choose.runs_bound_runs
+  ch_must(core.choose_runs_bound(st, pm) && core.choose.runs_bound_runs == runs, "then taken of what is kept")
+  core.choose.runs_bound = None
+  dbs.dispose()
+}
+
+test "model and connects overviews: the flags every station says read by none, cut and never a change" {
+  let gone = ["accountSubsets", "modelSpeeds", "claudeTui", "sessionRuntimeChange", "connectRuntimeChange"]
+  let raw = match base_codec::json_parse("{\"accountSubsets\":true,\"modelSpeeds\":true,\"claudeTui\":true,\"sessionRuntimeChange\":true,\"connectRuntimeChange\":true,\"sharing\":true,\"connects\":[],\"profiles\":[]}") {
+    base_codec::JsonParseResult::Ok(j) => j
+    base_codec::JsonParseResult::Err(_) => panic("bad json")
+  }
+  let model = project_model_overview(raw)
+  let connects = project_connects_overview(raw)
+  for k in gone {
+    ch_must(present::cj_get(model, k).is_none(), "model: " + k + ": " + base_codec::json_stringify(model))
+    ch_must(present::cj_get(connects, k).is_none(), "connects: " + k + ": " + base_codec::json_stringify(connects))
+  }
+  ch_must(present::cj_true(model, "sharing") && present::cj_get(connects, "connects").is_some(), "the rest kept")
+  // (only they moved: no model nor connects change)
+  let edits : Map[String, Option[base_codec::Json]] = Map::new()
+  for k in gone { edits.set(k, Some(base_codec::json_bool(false))) }
+  ch_must(!edits_touch_any(edits, MODEL_OVERVIEW_FIELDS) && !edits_touch_any(edits, CONNECTS_OVERVIEW_FIELDS), "edits of them alone touch neither")
+  let flipped = match base_codec::json_parse("{\"accountSubsets\":false,\"modelSpeeds\":false,\"claudeTui\":false,\"sessionRuntimeChange\":false,\"connectRuntimeChange\":false,\"sharing\":true,\"connects\":[],\"profiles\":[]}") {
+    base_codec::JsonParseResult::Ok(j) => j
+    base_codec::JsonParseResult::Err(_) => panic("bad json")
+  }
+  ch_must(present::cj_eq(project_model_overview(flipped), model) && present::cj_eq(project_connects_overview(flipped), connects), "the same projections")
+  // (cut by SQLite too: none of them read cold of the row)
+  let (core, dbs, _) = ns_open(2)
+  let st = pcs_address(1)
+  mc_set_row(core, st, base_codec::json_stringify(raw))
+  let cold = mc_cold(core, st)
+  for k in gone { ch_must(present::cj_get(cold, k).is_none(), "cold: " + k + ": " + base_codec::json_stringify(cold)) }
+  ch_must(present::cj_eq(cold, mc_whole(core, st)), "cold as parsed whole: " + base_codec::json_stringify(cold))
+  dbs.dispose()
+}

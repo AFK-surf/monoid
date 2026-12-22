@@ -1,0 +1,98 @@
+import "base_codec"
+import "effect"
+import "present"
+import "sql"
+import "store"
+
+test "split pace: old writers, station and workspace removal clear the side rows" {
+  let (core, _) = pow_open(effect::Runtime::new(), 2, 1)
+  let db = core.db
+  let a = pow_address(1)
+  let put = fn(st : String) -> Unit {
+    ppc_must(store::put_profile_pace_split(db, st, "", "", 0, 0, 0, "{\"compact\":1,\"split\":3}", 1L, Some("c"), Some("s")) is sql::SqlResult::Ok(_), "write")
+  }
+  let count = fn(st : String) -> Int {
+    match store::get_profile_pace_parts(db, st) { sql::SqlResult::Ok(m) => m.length(); _ => -1 }
+  }
+  ppc_must(count(a) == 0, "absent")
+  put(a)
+  ppc_must(count(a) == 2, "two parts")
+  let _ = store::put_profile_pace_split(db, a, "", "", 0, 0, 0, "{\"compact\":1,\"split\":1}", 1L, Some("cache"), None)
+  ppc_must(count(a) == 1, "speed removed")
+  let _ = store::put_profile_pace(db, a, "", "", 0, 0, 0, "{}", 2L)
+  ppc_must(count(a) == 0, "old insert")
+  put(a)
+  let _ = db.run("UPDATE profile_pace SET body = '{}'")
+  ppc_must(count(a) == 0, "old update")
+  put(a)
+  put(pow_address(2))
+  let _ = db.run("DELETE FROM station WHERE kind = 'overview' AND address = ?", params=[base_codec::json_str(a)])
+  ppc_must(count(a) == 0 && count(pow_address(2)) == 2, "overview drop")
+  let _ = store::delete_workspace_profile_pace(db, Some(OPS_WS))
+  ppc_must(count(pow_address(2)) == 0, "workspace drop")
+  core.stop()
+}
+
+test "split pace: full compact, prefix, cold overview and every cache span agree" {
+  let (core, _) = pow_open(effect::Runtime::new(), 1, 4)
+  let a = pow_address(1)
+  let c = encode_pace_compact(ppb_pace(1, 4))
+  let (fh, mh, mq) = pace_bounds(c)
+  let (body, cache, speed) = pace_documents(c, pace_empty_slices())
+  ppc_must(cache.is_some() && speed.is_none() && present::pace_raw(body).is_some(), "adaptive split")
+  let _ = store::put_profile_pace(core.db, a, "e", "r", fh, mh, mq, pcm_text(c), 1L)
+  ppc_forget(core)
+  let old = ppc_said(core)
+  ppc_must(core.pace_held(a).compact.is_none(), "old raw")
+  let _ = store::put_profile_pace_split(core.db, a, "e", "r", fh, mh, mq, body, 1L, cache, speed)
+  ppc_forget(core)
+  let _ = ppc_value(core, ppc_topic("modelCache"))
+  let split = ppc_said(core)
+  ppc_must(core.pace_held(a).compact.is_none(), "split raw")
+  let restored = pace_compact_of(core.pace_held(a)).unwrap_or(base_codec::Json::Null)
+  ppc_must(pcm_text(restored) == pcm_text(c), "full bytes")
+  ppc_must(pace_prefix_sha(restored, fh, mh, mq) == pace_prefix_sha(c, fh, mh, mq), "prefix")
+  ppc_forget(core)
+  core.profile_pace.set(a, pace_held_of(ppb_pace(1, 4), core.station_gen(a)))
+  let whole = ppc_said(core)
+  for i in 0..<whole.length() {
+    ppc_must(split[i] == whole[i] && old[i] == whole[i], "span " + i.to_string())
+  }
+  let _ = core.db.run("UPDATE profile_pace_part SET body = '[' WHERE kind = 'cache'")
+  ppc_forget(core)
+  ppc_must(core.profile_pace_value(a) is base_codec::Json::Null, "damaged part")
+  core.stop()
+}
+
+test "raw prefix matches the wire for complete, empty and clipped hours and rejects truncated or noncanonical text" {
+  for n in [0, 4, 12] {
+    let c = encode_pace_compact(ppb_pace(1, n))
+    let text = pcm_text(c)
+    let (fh, mh, mq) = pace_bounds(c)
+    for bounds in [(-192, mh, -2), (-192, mh + 1, 0), (fh, mh, mq), (fh, mh + 1, mq + 1), (fh, fh, (fh + 184) * 4), (fh + 3, mh - 1, mq - 1)] {
+      let (lo, hi, q) = bounds
+      ppc_must(pace_prefix_sha_from_raw(text, lo, hi, q) == Some(pace_prefix_sha(c, lo, hi, q)), "prefix " + n.to_string())
+    }
+    for bad in [text.slice(0, text.length() - 1), text.slice(0, text.length() / 2), " " + text, text + " "] {
+      ppc_must(pace_prefix_sha_from_raw(bad, fh, mh, mq).is_none(), "fallback")
+    }
+  }
+}
+
+test "the first split pace write keeps unrelated row and list cache generations" {
+  let (core, _) = pow_open(effect::Runtime::new(), 1, 4)
+  let db = core.db
+  let c = encode_pace_compact(ppb_pace(1, 4))
+  let (fh, mh, mq) = pace_bounds(c)
+  let (body, cache, speed) = pace_documents(c, pace_empty_slices())
+  ppc_must(cache.unwrap_or("").length() >= 16384, "large cache")
+  let gen = db.table_generation("list")
+  let rows : Map[String, (Option[Int64], String)] = Map::new()
+  rows.set("a", (None, "kept"))
+  db.row_caches.set("pace-test", (gen, rows))
+  db.list_caches.set("pace-test", (gen, [("a", None, "kept")]))
+  let result = store::put_profile_pace_split(db, pow_address(1), "e", "r", fh, mh, mq, body, 1L, cache, speed)
+  ppc_must(result is sql::SqlResult::Ok(_), "first split write")
+  ppc_must(db.table_generation("list") == gen && db.row_caches.contains("pace-test") && db.list_caches.contains("pace-test"), "unrelated cache invalidated")
+  core.stop()
+}

@@ -1,0 +1,472 @@
+import "collections"
+import "signals"
+import "ui"
+import "view"
+
+// In Comma's dark look a sidebar's band row and a question card's choice rows take the theme's hover and selected
+// grounds (lit_grounds), so they stand off what they lie on by hover_floor and chosen_floor as they are drawn; a choice
+// row's cursor says whether it may be pressed.
+
+///|
+/// A dark desktop window in Comma's look with what `make` makes in it, at rest.
+fn crg_window(make : (view::View) -> Unit) -> ui::Tester {
+  set_comma_look(true)
+  set_dark(Some(true))
+  let t = ui::Tester::new(fn(_c) { }, w=600.0, h=400.0, dark=true, platform=0, loc="src/controls/comma_row_grounds_wbtest_test.pion:1@ui")
+  t.check_looks(false)
+  ui::set_view_app(fn(root) {
+    set_comma_look(true)
+    set_dark(Some(true))
+    root.box(fn(page) {
+      page.grow(.Is(1.0), loc="src/controls/comma_row_grounds_wbtest_test.pion@ui").padding(.Is((24.0, 24.0, 24.0, 24.0)), loc="src/controls/comma_row_grounds_wbtest_test.pion@ui") |> ignore
+      make(page)
+    }, loc="src/controls/comma_row_grounds_wbtest_test.pion@ui")
+    |> ignore
+  }, theme=ui_theme_now)
+  t.draw()
+  t.run_for(ui::move_most_ms)
+  t
+}
+
+///|
+/// What is drawn at last over `base` where the box `r` is: `base` under every ground drawn on exactly `r`.
+fn crg_seen(t : ui::Tester, r : (Double, Double, Double, Double), base : Int64) -> Int64 {
+  let mut c = base
+  for d in t.drawn_rect_corners() {
+    if (d.0 - r.0).abs() < 0.5 && (d.1 - r.1).abs() < 0.5 && (d.2 - r.2).abs() < 0.5 && (d.3 - r.3).abs() < 0.5 && d.4 != 0L {
+      c = over(c, d.4)
+    }
+  }
+  c
+}
+
+///|
+test "Comma dark: a band row stands off the sidebar's and the page's ground by the floors, under the pointer and chosen" {
+  let faults : Array[String] = []
+  for ground_of in [("sidebar", fn() { theme().p.sidebar }), ("bg", fn() { theme().p.bg })] {
+    for chosen in [false, true] {
+      let row : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
+      let t = crg_window(fn(page) {
+        page.ground(.By(ground_of.1), loc="src/controls/comma_row_grounds_wbtest_test.pion@ui") |> ignore
+        page.box(fn(col) {
+          col.width(.Is(Some(240.0)), loc="src/controls/comma_row_grounds_wbtest_test.pion@ui") |> ignore
+          band_row_node(col, fn() { chosen }, fn() { "Row" }, fn() { }, ListAt::Side, fn(r) {
+            row.v = Some(r)
+            words_node(r, fn() { "Row" }, fn() { ui::text_style(size=.Ui) }, loc="src/controls/comma_row_grounds_wbtest_test.pion@ui") |> ignore
+          }, loc="src/controls/comma_row_grounds_wbtest_test.pion@ui")
+        }, loc="src/controls/comma_row_grounds_wbtest_test.pion@ui")
+        |> ignore
+      })
+      if !theme().dark {
+        faults.push("not dark")
+      }
+      let base = ground_of.1()
+      let r = collections::opt_unwrap(row.v).rect()
+      if chosen {
+        let ratio = ui::contrast_ratio(base, crg_seen(t, r, base))
+        if ratio < chosen_floor {
+          faults.push("\{ground_of.0} chosen: \{ratio}")
+        }
+      } else {
+        t.move_to(r.0 + 10.0, r.1 + r.3 / 2.0)
+        t.run_for(ui::move_most_ms)
+        let ratio = ui::contrast_ratio(base, crg_seen(t, r, base))
+        if ratio < hover_floor {
+          faults.push("\{ground_of.0} hovered: \{ratio}")
+        }
+      }
+      t.dispose()
+    }
+  }
+  set_comma_look(false)
+  set_dark(Option::None)
+  if !faults.is_empty() {
+    panic(faults.join(", "))
+  }
+}
+
+///|
+/// The two rows and the card of a question card in Comma's dark look (`chosen` picked, `busy` on its way, a
+/// `history`'s), at rest.
+fn crg_card(chosen : Array[Int], busy : Option[Int], history : Bool) -> (ui::Tester, Array[(Double, Double, Double, Double, Int64, (Double, Double, Double, Double))]) {
+  let t = crg_window(fn(page) {
+    options_card_node(page, fn() { [("One", "", false), ("Two", "", false)] }, fn() { true }, fn() { busy }, chosen=fn() { chosen }, history=history, on_pick=fn(_) { }, loc="src/controls/comma_row_grounds_wbtest_test.pion@ui") |> ignore
+  })
+  let rows = collections::arr_filter(t.drawn_rect_corners(), fn(d) { (d.5).0 == 8.0 && d.2 > 100.0 })
+  (t, rows)
+}
+
+///|
+/// The ground of the card the rows lie in, as drawn.
+fn crg_card_ground(t : ui::Tester) -> Int64 {
+  let cards = collections::arr_filter(t.drawn_rect_corners(), fn(d) { (d.5).0 == 16.0 && d.2 > 100.0 && (d.4 & 0xFFL) == 0xFFL })
+  if cards.length() == 0 {
+    panic("no card drawn")
+  }
+  cards[cards.length() - 1].4
+}
+
+///|
+/// Where the row named `name` is.
+fn crg_row(t : ui::Tester, name : String) -> (Double, Double, Double, Double) {
+  let (x, y, _, _) = collections::opt_unwrap(t.rect_of(name))
+  let mut out = (x, y, 0.0, 0.0)
+  for b in t.boxes_held() {
+    if b.radius == 8.0 && b.w > 100.0 && x >= b.x && x <= b.x + b.w && y >= b.y && y <= b.y + b.h {
+      out = (b.x, b.y, b.w, b.h)
+    }
+  }
+  out
+}
+
+///|
+test "Comma dark: a question card's row stands off the card by the floors, under the pointer and picked" {
+  let (t, _) = crg_card([], Option::None, false)
+  let card = crg_card_ground(t)
+  let r = crg_row(t, "Two")
+  t.move_to(r.0 + 10.0, r.1 + r.3 / 2.0)
+  t.run_for(ui::move_most_ms)
+  let hovered = ui::contrast_ratio(card, crg_seen(t, r, card))
+  t.dispose()
+  let (t2, _) = crg_card([0], Option::None, false)
+  let card2 = crg_card_ground(t2)
+  let picked = ui::contrast_ratio(card2, crg_seen(t2, crg_row(t2, "One"), card2))
+  t2.dispose()
+  set_comma_look(false)
+  set_dark(Option::None)
+  if hovered < hover_floor || picked < chosen_floor {
+    panic("hovered \{hovered}, picked \{picked}")
+  }
+}
+
+///|
+test "Comma: a question card's row says the plain pointer while free, not-allowed while one is on its way or none may be, the plain one in a history; faded only by there_of" {
+  let cursors : Array[view::Cursor] = []
+  let seen : Array[Bool] = []
+  for c in [(Option::None, false, true), (Some(1), false, true), (Option::None, true, true), (Option::None, false, false)] {
+    let card : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
+    let t = crg_window(fn(page) {
+      card.v = Some(options_card_node(page, fn() { [("One", "", false), ("Two", "", false)] }, fn() { c.2 }, fn() { c.0 }, history=c.1, on_pick=fn(_) { }, loc="src/controls/comma_row_grounds_wbtest_test.pion@ui"))
+    })
+    let r = crg_row(t, "One")
+    // (the shape the row says for the pointer over it: the innermost node on the row's box, the row itself)
+    let tree = collections::opt_unwrap(ui::view_tree())
+    let mut said = view::Cursor::Hand
+    let mut found = false
+    let walk : signals::Ref[Array[view::View]] = signals::ref_new([collections::opt_unwrap(card.v)])
+    while !walk.v.is_empty() {
+      let next : Array[view::View] = []
+      for v in walk.v {
+        let b = v.rect()
+        if (b.0 - r.0).abs() < 0.5 && (b.1 - r.1).abs() < 0.5 && (b.2 - r.2).abs() < 0.5 && (b.3 - r.3).abs() < 0.5 {
+          said = tree.cursor_of(v.id())
+          found = true
+        }
+        for k in v.kids() {
+          next.push(k)
+        }
+      }
+      walk.v = next
+    }
+    cursors.push(said)
+    // (half there only where none may be pressed (there_of), never the 0.6 of a disabled choice row: busy, whole)
+    seen.push(collections::arr_iter(t.drawn()).any(fn(d) { d.words == "One" && d.alpha < 0.75 && d.alpha > 0.25 }))
+    t.dispose()
+  }
+  set_comma_look(false)
+  set_dark(Option::None)
+  if cursors != [view::Cursor::Arrow, view::Cursor::NotAllowed, view::Cursor::Arrow, view::Cursor::NotAllowed] {
+    panic("cursors: \{collections::arr_map(cursors, crg_cursor).join(" ")}")
+  }
+  if seen != [false, false, false, true] {
+    panic("half there: \{seen[0]} \{seen[1]} \{seen[2]} \{seen[3]}")
+  }
+}
+
+///|
+fn crg_cursor(c : view::Cursor) -> String {
+  match c {
+    .Arrow => "arrow"
+    .Hand => "hand"
+    .NotAllowed => "not-allowed"
+    _ => "other"
+  }
+}
+
+///|
+/// The smallest rounded box held round the words `name`, wider than 100: its row.
+fn crg_row_box(t : ui::Tester, name : String) -> (Double, Double, Double, Double) {
+  let (x, y, _, _) = collections::opt_unwrap(t.rect_of(name))
+  let mut out = (x, y, 0.0, 0.0)
+  let mut least = 1.0e9
+  for b in t.boxes_held() {
+    if b.radius > 0.0 && b.w > 100.0 && b.h < 120.0 && x >= b.x && x <= b.x + b.w && y >= b.y && y <= b.y + b.h && b.w * b.h < least {
+      least = b.w * b.h
+      out = (b.x, b.y, b.w, b.h)
+    }
+  }
+  out
+}
+
+///|
+test "a question card's rows stand 4 apart in Comma's look (its QuestionCard's gap-xs), one or several chosen; none apart in still.fail's" {
+  let faults : Array[String] = []
+  for comma in [true, false] {
+    for multi in [false, true] {
+      set_comma_look(comma)
+      set_dark(Some(false))
+      let t = ui::Tester::new(fn(_c) { }, w=600.0, h=400.0, platform=0, loc="src/controls/comma_row_grounds_wbtest_test.pion:2@ui")
+      t.check_looks(false)
+      ui::set_view_app(fn(root) {
+        set_comma_look(comma)
+        root.box(fn(page) {
+          page.grow(.Is(1.0), loc="src/controls/comma_row_grounds_wbtest_test.pion@ui").padding(.Is((24.0, 24.0, 24.0, 24.0)), loc="src/controls/comma_row_grounds_wbtest_test.pion@ui") |> ignore
+          let options = fn() { [("One", "", false), ("Two", "", false)] }
+          if multi {
+            options_card_node(page, options, fn() { true }, fn() { Option::None }, picked=fn() { [0, 1] }, on_toggle=fn(_) { }, loc="src/controls/comma_row_grounds_wbtest_test.pion@ui") |> ignore
+          } else {
+            options_card_node(page, options, fn() { true }, fn() { Option::None }, chosen=fn() { [0] }, on_pick=fn(_) { }, loc="src/controls/comma_row_grounds_wbtest_test.pion@ui") |> ignore
+          }
+        }, loc="src/controls/comma_row_grounds_wbtest_test.pion@ui")
+        |> ignore
+      }, theme=ui_theme_now)
+      t.draw()
+      t.run_for(ui::move_most_ms)
+      let one = crg_row_box(t, "One")
+      let two = crg_row_box(t, "Two")
+      let apart = two.1 - (one.1 + one.3)
+      let want = if comma { 4.0 } else { 0.0 }
+      if (apart - want).abs() > 0.01 {
+        faults.push("comma=\{comma} multi=\{multi}: rows \{apart} apart, want \{want}")
+      }
+      t.dispose()
+    }
+  }
+  set_comma_look(false)
+  set_dark(Option::None)
+  if !faults.is_empty() {
+    panic(faults.join(", "))
+  }
+}
+
+///|
+/// The disc (its number's, or a checkbox) `d` square held in the row `row`.
+fn crg_disc_in(t : ui::Tester, row : (Double, Double, Double, Double), d : Double) -> (Double, Double, Double, Double) {
+  let mut out = (0.0, 0.0, 0.0, 0.0)
+  for b in t.boxes_held() {
+    if (b.w - d).abs() < 0.5 && (b.h - d).abs() < 0.5 && b.x >= row.0 && b.x + b.w <= row.0 + row.2 && b.y >= row.1 && b.y + b.h <= row.1 + row.3 {
+      out = (b.x, b.y, b.w, b.h)
+    }
+  }
+  out
+}
+
+///|
+test "a question card's row keeps its disc Comma's space-lg (12) in from its start and top and as far from its foot, on a desk and a phone, one or several; the glass row's own pads in still.fail's" {
+  let faults : Array[String] = []
+  for comma in [true, false] {
+    for platform in [0, 2] {
+      for multi in [false, true] {
+        set_comma_look(comma)
+        set_dark(Some(false))
+        let w = if platform == 2 { 390.0 } else { 600.0 }
+        let t = ui::Tester::new(fn(_c) { }, w=w, h=400.0, platform=platform, loc="src/controls/comma_row_grounds_wbtest_test.pion:3@ui")
+        t.check_looks(false)
+        ui::set_view_app(fn(root) {
+          set_comma_look(comma)
+          root.box(fn(page) {
+            page.grow(.Is(1.0), loc="src/controls/comma_row_grounds_wbtest_test.pion@ui").padding(.Is((16.0, 16.0, 16.0, 16.0)), loc="src/controls/comma_row_grounds_wbtest_test.pion@ui") |> ignore
+            let options = fn() { [("One", "", false), ("Two", "", false)] }
+            if multi {
+              options_card_node(page, options, fn() { true }, fn() { Option::None }, picked=fn() { [0] }, on_toggle=fn(_) { }, loc="src/controls/comma_row_grounds_wbtest_test.pion@ui") |> ignore
+            } else {
+              options_card_node(page, options, fn() { true }, fn() { Option::None }, chosen=fn() { [0] }, on_pick=fn(_) { }, loc="src/controls/comma_row_grounds_wbtest_test.pion@ui") |> ignore
+            }
+          }, loc="src/controls/comma_row_grounds_wbtest_test.pion@ui")
+          |> ignore
+        }, theme=ui_theme_now)
+        t.draw()
+        t.run_for(ui::move_most_ms)
+        let at = "comma=\{comma} platform=\{platform} multi=\{multi}"
+        let ot = option_type()
+        for name in ["One", "Two"] {
+          let row = crg_row_box(t, name)
+          let disc = crg_disc_in(t, row, ot.disc)
+          let start = disc.0 - row.0
+          let top = disc.1 - row.1
+          let foot = row.1 + row.3 - (disc.1 + disc.3)
+          let (want_start, want_top) = if comma { (12.0, 12.0) } else { (if multi { option_row_corner } else { ot.pad_in }, ot.pad_in) }
+          if disc.2 == 0.0 {
+            faults.push("\{at} \{name}: no disc")
+          } else if (start - want_start).abs() > 0.5 || (top - want_top).abs() > 0.5 || (comma && (foot - top).abs() > 0.5) {
+            faults.push("\{at} \{name}: start \{start} top \{top} foot \{foot}, want \{want_start} \{want_top}")
+          }
+        }
+        let corners = t.corner_faults()
+        if !corners.is_empty() {
+          faults.push("\{at}: corners \{corners.length()}")
+        }
+        t.dispose()
+      }
+    }
+  }
+  set_comma_look(false)
+  set_dark(Option::None)
+  if !faults.is_empty() {
+    panic(faults.join(", "))
+  }
+}
+
+///|
+/// A desktop window in the look `comma`, light or `dark`, on the ground `ground`, with what `make` makes in a column 240
+/// wide in it, at rest.
+fn crg_band_window(comma : Bool, dark : Bool, ground : () -> Int64, make : (view::View) -> Unit) -> ui::Tester {
+  set_comma_look(comma)
+  set_dark(Some(dark))
+  let t = ui::Tester::new(fn(_c) { }, w=600.0, h=400.0, dark=dark, platform=0, loc="src/controls/comma_row_grounds_wbtest_test.pion:4@ui")
+  t.check_looks(false)
+  ui::set_view_app(fn(root) {
+    set_comma_look(comma)
+    set_dark(Some(dark))
+    root.box(fn(page) {
+      page.grow(.Is(1.0), loc="src/controls/comma_row_grounds_wbtest_test.pion@ui").padding(.Is((24.0, 24.0, 24.0, 24.0)), loc="src/controls/comma_row_grounds_wbtest_test.pion@ui").ground(.By(ground), loc="src/controls/comma_row_grounds_wbtest_test.pion@ui") |> ignore
+      page.box(fn(col) {
+        col.width(.Is(Some(240.0)), loc="src/controls/comma_row_grounds_wbtest_test.pion@ui").row(.Is(true), loc="src/controls/comma_row_grounds_wbtest_test.pion@ui") |> ignore
+        make(col)
+      }, loc="src/controls/comma_row_grounds_wbtest_test.pion@ui")
+      |> ignore
+    }, loc="src/controls/comma_row_grounds_wbtest_test.pion@ui")
+    |> ignore
+  }, theme=ui_theme_now)
+  t.draw()
+  t.run_for(ui::move_most_ms)
+  t
+}
+
+///|
+/// The corner held of the box exactly at `r`, -1 for none.
+fn crg_corner_at(t : ui::Tester, r : (Double, Double, Double, Double)) -> Double {
+  let mut out = -1.0
+  for b in t.boxes_held() {
+    if (b.x - r.0).abs() < 0.5 && (b.y - r.1).abs() < 0.5 && (b.w - r.2).abs() < 0.5 && (b.h - r.3).abs() < 0.5 {
+      out = b.radius
+    }
+  }
+  out
+}
+
+///|
+/// A band row (新建对话's) in a 240-wide column, the hand on it while `hover`: the tester and the row.
+fn crg_band(comma : Bool, dark : Bool, ground : () -> Int64, hover : Bool) -> (ui::Tester, (Double, Double, Double, Double)) {
+  let row : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
+  let t = crg_band_window(comma, dark, ground, fn(col) {
+    band_row_node(col, fn() { false }, fn() { "Row" }, fn() { }, ListAt::Side, fn(r) {
+      row.v = Some(r)
+      words_node(r, fn() { "Row" }, fn() { ui::text_style(size=.Ui) }, loc="src/controls/comma_row_grounds_wbtest_test.pion@ui") |> ignore
+    }, loc="src/controls/comma_row_grounds_wbtest_test.pion@ui")
+  })
+  let r = collections::opt_unwrap(row.v).rect()
+  if hover {
+    t.move_to(r.0 + 10.0, r.1 + r.3 / 2.0)
+    t.run_for(ui::move_most_ms)
+  }
+  (t, r)
+}
+
+///|
+/// A plain icon key (搜索's) beside the band's row, `on` or not, the hand on it while `hover`: the tester and the key.
+fn crg_key(comma : Bool, dark : Bool, ground : () -> Int64, on : Bool, hover : Bool) -> (ui::Tester, (Double, Double, Double, Double)) {
+  let key : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
+  let t = crg_band_window(comma, dark, ground, fn(col) {
+    key.v = Some(icon_button_node(col, "search", fn() { "Search" }, fn() { }, size=icon_button_side, on=fn() { on }, loc="src/controls/comma_row_grounds_wbtest_test.pion@ui"))
+  })
+  let r = collections::opt_unwrap(key.v).rect()
+  if hover {
+    t.move_to(r.0 + r.2 / 2.0, r.1 + r.3 / 2.0)
+    t.run_for(ui::move_most_ms)
+  }
+  (t, r)
+}
+
+///|
+test "a band row's corner: in Comma's look a control's (8, as the 32-high keys beside it), a side row's in still.fail's" {
+  let faults : Array[String] = []
+  for comma in [true, false] {
+    let (t, r) = crg_band(comma, false, fn() { theme().p.sidebar }, false)
+    let want = if comma { comma_control_corner } else { ui::tree_theme().corner(side_row_radius) }
+    let got = crg_corner_at(t, r)
+    if comma && want != 8.0 {
+      faults.push("comma_control_corner \{want}")
+    }
+    if (got - want).abs() > 0.01 {
+      faults.push("comma=\{comma}: corner \{got}, want \{want}")
+    }
+    t.dispose()
+  }
+  set_comma_look(false)
+  set_dark(Option::None)
+  if !faults.is_empty() {
+    panic(faults.join(", "))
+  }
+}
+
+///|
+test "Comma: a plain icon key stands off the sidebar's and the page's ground by the floors in the dark, and in the light takes the band row's very hover ground" {
+  let faults : Array[String] = []
+  for ground_of in [("sidebar", fn() { theme().p.sidebar }), ("bg", fn() { theme().p.bg })] {
+    for on in [false, true] {
+      let (t, r) = crg_key(true, true, ground_of.1, on, !on)
+      let base = ground_of.1()
+      let ratio = ui::contrast_ratio(base, crg_seen(t, r, base))
+      let floor = if on { chosen_floor } else { hover_floor }
+      if ratio < floor {
+        faults.push("dark \{ground_of.0} on=\{on}: \{ratio} < \{floor}")
+      }
+      t.dispose()
+    }
+    let (tk, rk) = crg_key(true, false, ground_of.1, false, true)
+    let base = ground_of.1()
+    let key_seen = crg_seen(tk, rk, base)
+    tk.dispose()
+    let (tb, rb) = crg_band(true, false, ground_of.1, true)
+    let row_seen = crg_seen(tb, rb, base)
+    tb.dispose()
+    if key_seen != row_seen || key_seen == base {
+      faults.push("light \{ground_of.0}: key \{key_seen}, row \{row_seen}, ground \{base}")
+    }
+  }
+  set_comma_look(false)
+  set_dark(Option::None)
+  if !faults.is_empty() {
+    panic(faults.join(", "))
+  }
+}
+
+test "navigation hover permission clears a lit row immediately" {
+  for item in [false, true] {
+    let ok = signals::signal(true)
+    let allowed = fn() { ok.get() }
+    let t = crg_band_window(false, false, fn() { theme().p.bg }, fn(col) {
+      if item {
+        nav_item_node(col, .Side, fn() { false }, fn() { "Row" }, fn(_) { }, fn(_) { }, fn(v) { nav_title_node(v, fn() { "Row" }) }, hover_ok=allowed) |> ignore
+      } else {
+        col.box(fn(r) {
+          r.width(.Is(Some(160.0))).height(.Is(Some(30.0))).on_press(fn() { }) |> ignore
+          nav_ground_node(r, fn() { false }, hover_ok=allowed)
+          r.words(.Is("Row")) |> ignore
+        }) |> ignore
+      }
+    })
+    let word = collections::opt_unwrap(collections::arr_find_first(t.words(),fn(w){w.0 == "Row"}))
+    let (x,y) = (word.1+3.0,word.2+5.0)
+    let lit = fn() { collections::arr_any(t.drawn_rects(), fn(r) { r.4 == theme().p.hover && (!item && r.2 == 160.0 || item) }) }
+    t.move_to(x,y)
+    t.run_for(ui::move_most_ms)
+    if !lit() { panic("missing hover") }
+    ok.set(false)
+    t.draw()
+    if lit() { panic("residual hover") }
+    t.run_for(ui::move_most_ms)
+    if lit() { panic("hover returned while disabled") }
+  }
+}

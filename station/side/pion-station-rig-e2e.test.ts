@@ -28,7 +28,7 @@ import { after, test } from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { DatabaseSync } from "node:sqlite";
 import { zstdCompressSync } from "node:zlib";
-import { type GrantBody, type Kind, type Timeout, latest, signedBytes } from "../../client/core-ts/src/rig-form.ts";
+import { type GrantBody, type Kind, type Timeout, latest, signedBytes } from "../../shared/rig-form.ts";
 import { type Entry, entryHash, signedBytes as entryBytes } from "../../shared/lock.ts";
 import { loadMesh, type Endpoint } from "../src/mesh/native.ts";
 import { PEER_ALPN, PEER_BYTES_ALPN } from "../src/mesh/peer.ts";

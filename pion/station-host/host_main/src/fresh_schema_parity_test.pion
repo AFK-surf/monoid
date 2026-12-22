@@ -1,0 +1,74 @@
+import "sql_db"
+import "station_sys"
+
+fn sqlite_master_snapshot(db : sql_db::Db) -> String {
+  let rows = match db.all_rows(
+    "SELECT type, name, tbl_name, COALESCE(sql, '') FROM sqlite_master WHERE name NOT LIKE 'sqlite_%' ORDER BY type, name",
+    [],
+  ) {
+    Ok(r) => r
+    Err(e) => panic("sqlite_master query failed: " + e.message)
+  }
+  let lines : Array[String] = []
+  for r in rows {
+    lines.push(sql_db::stringify_json(base_codec::json_arr(r)))
+  }
+  lines.join("\n")
+}
+
+test "open_schema_db fresh_schema fast path matches full existing-DB schema identically" (w : World) {
+  station_sys::set_world(w)
+  let dir = station_sys::tmpdir() + "/sf-fresh-schema-parity-" + clock_monotonic_us().to_string()
+  if !station_sys::mkdir_p(dir) {
+    panic("mkdir parity dir")
+  }
+  let path = dir + "/stillfail.db"
+  let (warn1, fresh1) = match open_schema_db_detail(path, 1700000000000L) {
+    Ok(v) => v
+    Err(e) => panic("first open_schema_db_detail failed: " + e)
+  }
+  debug_assert(warn1.is_none(), "fresh open_schema_db should produce no read_indexes warning")
+  debug_assert(fresh1, "first open on empty DB must report fresh_schema=true")
+
+  let db1 = match sql_db::Db::attach(path, wait_ms=5000) {
+    Ok(d) => d
+    Err(e) => panic("attach db1: " + e.message)
+  }
+  let snap1 = sqlite_master_snapshot(db1)
+  let count_done = match db1.first("SELECT complete FROM session_count_meta WHERE id = 1", []) {
+    Ok(Some(row)) => row.get("complete")
+    _ => None
+  }
+  let remote_done = match db1.first("SELECT done FROM remote_run_progress WHERE id = 1", []) {
+    Ok(Some(row)) => row.get("done")
+    _ => None
+  }
+  db1.close()
+  let count_is_1 = match count_done {
+    Some(base_codec::Json::Num(v, _)) => v.to_int64() == 1L
+    _ => false
+  }
+  let remote_is_1 = match remote_done {
+    Some(base_codec::Json::Num(v, _)) => v.to_int64() == 1L
+    _ => false
+  }
+  debug_assert(count_is_1, "fresh DB must initialize session_count_meta complete=1")
+  debug_assert(remote_is_1, "fresh DB must initialize remote_run_progress done=1")
+
+  // Re-opening runs the full non-fresh (!fresh_schema) path; schema must be 100% identical.
+  let (warn2, fresh2) = match open_schema_db_detail(path, 1700000000000L) {
+    Ok(v) => v
+    Err(e) => panic("second open_schema_db_detail failed: " + e)
+  }
+  debug_assert(warn2.is_none(), "second open_schema_db should produce no warning")
+  debug_assert(!fresh2, "second open on existing DB must report fresh_schema=false")
+
+  let db2 = match sql_db::Db::attach(path, wait_ms=5000) {
+    Ok(d) => d
+    Err(e) => panic("attach db2: " + e.message)
+  }
+  let snap2 = sqlite_master_snapshot(db2)
+  db2.close()
+  let _ = host_upkeep::remove_tree_under_root(station_sys::tmpdir(), dir)
+  debug_assert(snap1 == snap2, "fresh_schema fast path sqlite_master must match full non-fresh path byte-for-byte")
+}

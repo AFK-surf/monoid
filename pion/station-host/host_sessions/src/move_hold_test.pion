@@ -5,8 +5,10 @@ import "station_jobs"
 import "station_store"
 import "station_sys"
 
-test "P1-1: restore_arrived_holds holds all stopped chats before Serving and releasing ready chat leaves still-waiting chat held" {
-  let dir = "/tmp/host-sessions-arrived-holds-" + station_sys::random_hex(6).unwrap_or(clock_monotonic_us().to_string())
+test "P1-1: restore_arrived_holds holds all stopped chats before Serving and releasing ready chat leaves still-waiting chat held" (w : World) {
+  station_sys::set_world(w)
+  let tmp = station_sys::tmpdir()
+  let dir = tmp + "/host-sessions-arrived-holds-" + station_sys::random_hex(6).unwrap_or(clock_monotonic_us().to_string())
   let db = wt_setup_db(dir)
   let room_a = dir + "/sessions/chat/a/workspace"
   let room_b = dir + "/sessions/chat/b/workspace"
@@ -41,7 +43,7 @@ test "P1-1: restore_arrived_holds holds all stopped chats before Serving and rel
 
   // Step 3 (R5 P1-1): concurrent move.arrived during re-migration NEVER clears the orthogonal move hold.
   // chat:b currently holds stopped; acquire orthogonal move hold (`counts = -1`) for hand_over.
-  debug_assert(hold_for_move(db, jobs, owner, "chat:b"), "orthogonal move hold succeeds while stopped")
+  debug_assert(hold_for_move(db, jobs, owner, "chat:b") is MoveHoldResult::Held, "orthogonal move hold succeeds while stopped")
   debug_assert(owner.rooms.held("chat:b"), "chat:b held by both stopped and move")
   // Account arrives mid-migration -> ReleaseStopped clears only `stopped`, NOT `counts = -1`.
   owner.rooms.end_stopped("chat:b")
@@ -52,18 +54,20 @@ test "P1-1: restore_arrived_holds holds all stopped chats before Serving and rel
 
   // Verify the symmetric case: move fails while stopped -> Release clears only move lock, stopped stays held.
   debug_assert(hold_for_stopped(db, jobs, owner, "chat:b"), "re-mark chat:b stopped")
-  debug_assert(hold_for_move(db, jobs, owner, "chat:b"), "acquire move hold on stopped chat:b")
+  debug_assert(hold_for_move(db, jobs, owner, "chat:b") is MoveHoldResult::Held, "acquire move hold on stopped chat:b")
   owner.rooms.end("chat:b")
   debug_assert(owner.rooms.held("chat:b"), "chat:b STILL held by stopped after move Release")
   owner.rooms.end_stopped("chat:b")
   debug_assert(!owner.rooms.held("chat:b"), "chat:b finally free after ReleaseStopped")
 
   db.close()
-  let _ = host_upkeep::remove_tree_under_root("/tmp", dir)
+  let _ = host_upkeep::remove_tree_under_root(tmp, dir)
 }
 
-test "R6: startup move.arrived for idle chat B leaves B unlocked for subsequent messages without stale re-hold" {
-  let dir = "/tmp/host-sessions-arrived-r6-" + station_sys::random_hex(6).unwrap_or(clock_monotonic_us().to_string())
+test "R6: startup move.arrived for idle chat B leaves B unlocked for subsequent messages without stale re-hold" (w : World) {
+  station_sys::set_world(w)
+  let tmp = station_sys::tmpdir()
+  let dir = tmp + "/host-sessions-arrived-r6-" + station_sys::random_hex(6).unwrap_or(clock_monotonic_us().to_string())
   let db = wt_setup_db(dir)
   let room_a = dir + "/sessions/chat/a/workspace"
   let room_b = dir + "/sessions/chat/b/workspace"
@@ -101,10 +105,11 @@ test "R6: startup move.arrived for idle chat B leaves B unlocked for subsequent 
   owner.rooms.end("chat:b")
 
   db.close()
-  let _ = host_upkeep::remove_tree_under_root("/tmp", dir)
+  let _ = host_upkeep::remove_tree_under_root(tmp, dir)
 }
 
-test "archive_chat_at succeeds during background restore hold and still rejects maintenance/move holds" {
+test "archive_chat_at succeeds during background restore hold and still rejects maintenance/move holds" (w : World) {
+  station_sys::set_world(w)
   let dir = scratch("archive-during-restore")
   let db = wt_setup_db(dir)
   let room_r = dir + "/sessions/chat/r/workspace"

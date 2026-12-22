@@ -37,7 +37,8 @@ fn cc_deep_conv_of(db : sql_db::Db, key : String) -> String {
   }
 }
 
-test "parity(chat-list-index): re-install skips transaction, unread page is Unprepared, and busy tx-start leaves index uninstalled" {
+test "parity(chat-list-index): re-install skips transaction, unread page is Unprepared, and busy tx-start leaves index uninstalled" (w : World) {
+  station_sys::set_world(w)
   let db = conv_db()
   mk_sess(db, "s1", "ember", 1L, sc="all")
   debug_assert(
@@ -87,7 +88,8 @@ test "parity(chat-list-index): re-install skips transaction, unread page is Unpr
   cc_deep_rm_dir(dir)
 }
 
-test "parity(conversation-review-fixes): production join paths keep Review #1 hot-path bounds, detect born across shares, skip settle on duplicate join, and dispatch session-backfill" {
+test "parity(conversation-review-fixes): production join paths keep Review #1 hot-path bounds, detect born across shares, skip settle on duplicate join, and dispatch session-backfill" (w : World) {
+  station_sys::set_world(w)
   let db = conv_db()
   mk_sess(db, "single-1", "cl", 100L, sc="all")
   mk_sess(db, "cl:C1:10.1", "cl", 100L, sc="thread")
@@ -226,7 +228,8 @@ test "parity(conversation-review-fixes): production join paths keep Review #1 ho
   cc_deep_rm_dir(dir)
 }
 
-test "parity(conversation-archive): manual archive_chat_at and automatic autoarchive_pass notify all sessionThreads, opened_chats leaders, and sessions" {
+test "parity(conversation-archive): manual archive_chat_at and automatic autoarchive_pass notify all sessionThreads, opened_chats leaders, and sessions" (w : World) {
+  station_sys::set_world(w)
   let dir = cc_deep_tmp_dir("conv-arch")
   let path = dir + "/stillfail.db"
   let db = br_open_file_db(path, true)
@@ -335,13 +338,14 @@ test "parity(conversation-archive): manual archive_chat_at and automatic autoarc
   told_threads.clear()
   told_sessions.clear()
   events.log.clear()
-  let _ = autoarchive_pass_core(db, jobs, owner, 1.0, false, 10L * 86400000L, fn() -> Unit {})
+  let _ = autoarchive_pass_core(db, jobs, owner, 1.0, 10L * 86400000L, fn() -> Unit {})
   check_archive_notifications("autoarchive")
   db.close()
   cc_deep_rm_dir(dir)
 }
 
-test "parity(conversation-extra): Step 6 multi-agent app chat uses cached connect botName + live botUserId without per-turn disk reads and falls back to another agent" {
+test "parity(conversation-extra): Step 6 multi-agent app chat uses cached connect botName + live botUserId without per-turn disk reads and falls back to another agent" (w : World) {
+  station_sys::set_world(w)
   let dir = cc_deep_tmp_dir("conv-extra-botname")
   // Real production config.json shape (connect_config.pion:901-915):
   // - cl has top-level display alias `name: "Team alias"` distinct from `slack.botName: "AlphaBot"`
@@ -437,7 +441,8 @@ test "parity(conversation-extra): Step 6 multi-agent app chat uses cached connec
   cc_deep_rm_dir(dir)
 }
 
-test "parity(chat-share-index): uncertain row falls back to full scan until deleted+drained, and due dirty overlay WAL snapshot" {
+test "parity(chat-share-index): uncertain row falls back to full scan until deleted+drained, and due dirty overlay WAL snapshot" (w : World) {
+  station_sys::set_world(w)
   let dir = cc_deep_tmp_dir("share-uncertain")
   let path = dir + "/stillfail.db"
   let db = br_open_file_db(path, true)
@@ -573,7 +578,8 @@ fn cc_expected_session_summary(key : String, ws : String) -> base_codec::Json {
   ])
 }
 
-test "parity(chat-list-index-reader): full-page deep JSON equality across global, workspace, and home against independently constructed expected pages" {
+test "parity(chat-list-index-reader): full-page deep JSON equality across global, workspace, and home against independently constructed expected pages" (w : World) {
+  station_sys::set_world(w)
   let db = conv_db()
   mk_sess(db, "here", "ember", 1L, sc="all", ws=Some("here"))
   mk_sess(db, "away", "ember", 1L, sc="all", ws=Some("away"))

@@ -1,0 +1,358 @@
+import "base_codec"
+import "host_http"
+import "host_mesh"
+import "sql_db"
+import "station_jobs"
+import "station_sys"
+
+test "Connect binding: only a routable unpinned binding may lack the runtime here" {
+  let owner = asker_as("owner","ws1","ws1")
+  let cfg = "{\"profiles\":[],\"connects\":[{\"id\":\"bot\",\"kind\":\"slack\",\"slack\":{\"appToken\":\"xapp-1\",\"botToken\":\"xoxb-1\"},\"bind\":{\"runtime\":\"claude\"},\"stations\":[\"a\",\"b\"]}]}"
+  let edit = fn(route : String, bind : String, enforced : Bool) -> Bool {
+    let input = sched_j("{" + route + "\"bind\":" + bind + "}")
+    put_connect_entry(fields_of(Some(sched_j(cfg))),owner,"bot",input,here="a",enforced~).is_ok()
+  }
+  let codex = "{\"runtime\":\"codex\",\"model\":\"remote\"}"
+  let agy = "{\"runtime\":\"agy\",\"model\":\"remote\",\"effort\":\"high\"}"
+  debug_assert(edit("",agy,false),"remote effort without a local catalog")
+  debug_assert(edit("","{\"auto\":{\"decisionModel\":\"jev-latest\",\"tiers\":{\"high\":" + agy + "}}}",false),"remote high tier")
+  debug_assert(!edit("\"mode\":\"single-session\",\"autoStation\":true,",codex,true),"single session stays local")
+  let comma = "{\"kind\":\"comma\",\"comma\":{\"server\":\"https://example.com\",\"token\":\"tok\"},\"bind\":{\"runtime\":\"claude\"},\"workerBind\":" + agy + "}"
+  let created : Array[(String,base_codec::Json)] = []
+  debug_assert(put_new_connect(created,owner,"c",sched_j(comma),here="a",enforced=true).is_ok(),"new worker on a remote runtime")
+  debug_assert(put_connect_entry(created,owner,"c",sched_j(comma),here="a",enforced=true).is_ok(),"updated remote worker")
+  let add = with_key(sched_j("{\"kind\":\"comma\",\"station\":\"b\"}"),"bind",sched_j(agy))
+  debug_assert(put_new_connect([],owner,"new",add,here="a").is_ok(),"new routed binding")
+  debug_assert(!put_new_connect([],owner,"new",with_key(add,"mode",base_codec::json_str("single-session")),here="a",enforced=true).is_ok(),"new single session")
+  let local = sched_j("{\"profiles\":[{\"id\":\"a\",\"runtime\":\"claude\",\"models\":[\"opus\"]}]}")
+  debug_assert(bind_of(local,owner.words,sched_j("{\"runtime\":\"claude\",\"model\":\"opus\",\"effort\":\"invalid\"}"),base_codec::json_null(),None,owner.profile_checks,remote=true).is_err(),"serving profile still checks effort")
+  debug_assert(edit("",codex,false),"kept list")
+  debug_assert(edit("\"autoStation\":true,",codex,false),"auto")
+  debug_assert(edit("\"stations\":[\"b\"],",codex,false),"one peer")
+  debug_assert(!edit("\"stations\":[\"a\"],",codex,false),"this station alone")
+  debug_assert(edit("\"stations\":null,",codex,true),"policy")
+  for b in ["{\"runtime\":\"typo\"}","{\"runtime\":\"acp\"}","{\"runtime\":\"codex\",\"profiles\":[\"missing\"]}","{\"runtime\":\"codex\",\"profile\":\"missing\"}"] {
+    debug_assert(!edit("",b,true),"invalid or pinned: " + b)
+  }
+}
+
+fn model_test_snapshot(db : sql_db::Db, key : String) -> String {
+  base_codec::json_stringify(handoff_row_to_json(hs_row(db,key)))
+}
+
+fn model_test_read(ch : Channel[host_http::Reply]) -> host_http::Reply {
+  match ch.try_recv() { Ok(Some(r)) => r; _ => panic("missing settings response") }
+}
+
+test "model change: no local write before a decision, scope, reject, queue, stay and exact target settings" (w : World) {
+  station_sys::set_world(w)
+  let dir = hs_dir("model-native")
+  hs_config(dir,false,false)
+  let store = hs_store(dir)
+  let db = store.db
+  let owner = hs_owner(dir)
+  let eng = r2_test_engine(dir,owner.events)
+  let pool = match owner.failover.handoff_pool { Some(p) => p; None => panic("pool") }
+  let key = "chat:c-settings"
+  let _ = csh_chat_seed_native(db,dir,key,"ws1",1)
+  let _ = db.run("UPDATE sessions SET profile='a',model='old' WHERE key=?1",[base_codec::json_str(key)])
+  ss_keep(db,key,SessionStations::{auto:false,stations:["st1","st2"]})
+  let peer = hs_dir("model-target")
+  hs_config(peer,false,false)
+  let target = hs_store(peer)
+  let taker = hs_owner(peer)
+  let args = sched_j("{\"runtime\":\"claude\",\"model\":\"opus\",\"effort\":\"high\",\"speed\":\"fast\",\"fast\":false,\"tui\":true,\"context\":164000}")
+  let before = model_test_snapshot(db,key)
+  let sp = handoff_test_plugins(dir)
+  scope(w,fn(s : Scope) -> Unit {
+    let ch : Channel[host_http::Reply] = Channel::new(1)
+    let dest = SettingsDestination::LocalSettings(host_http::Pending::waiting(ch))
+    let unsupported = sched_j("{\"runtime\":\"codex\",\"model\":\"remote\"}")
+    debug_assert(settings_submit(w,s,eng,db,owner,key,unsupported,"local",dest) is Some(r) && r.status == 400,"no policy: local error")
+    debug_assert(hs_take_job(owner).is_none(),"no policy never asks")
+    debug_assert(sched_policy_merge(db,"ws1",sched_kept(HANDOFF_ROUTER_POLICY)).is_ok(),"router policy")
+    for count in [0,1] {
+      let local_key = "chat:c-local-" + count.to_string()
+      let _ = csh_chat_seed_native(db,dir,local_key,"ws1",1)
+      let _ = db.run("UPDATE sessions SET profile='a',model='old' WHERE key=?1",[base_codec::json_str(local_key)])
+      if let Some(r) = settings_submit(w,s,eng,db,owner,local_key,args,"local",dest) { panic(r.body) }
+      let j = match pool.queue.try_recv() { Ok(Some(Job::HandoffWork(StartChat(j)))) => j; _ => panic("local job") }
+      let input = "{\"stations\":[{\"id\":\"st1\",\"here\":true}],\"accounts\":[{\"id\":\"a\",\"hostStationId\":\"st1\",\"runtime\":\"claude\",\"health\":{\"globalActiveSessions\":" + count.to_string() + ",\"maxConcurrentSessions\":1}}],\"fullAccountStations\":[\"st1\"]}"
+      let job = if count == 0 { j } else { NativeChatHandoffJob::{..j,local:HandoffLocal::{input,account:"a"}} }
+      let out = execute_native_chat_handoff_with(job,fn(_,_) { Err("unexpected probe") },plugins=Some(sp))
+      handle_native_chat_handoff_prepared(w,s,eng,db,owner,dir,None,out)
+      let answer = model_test_read(ch)
+      debug_assert(answer.status == 200 && (prop(sched_of(answer),"queued") is Bool(true)) == (count == 1),answer.body)
+      debug_assert(text_column(hs_row(db,local_key),"model") == "opus","local settings applied")
+    }
+    let unscoped = "chat:c-unscoped"
+    let _ = csh_chat_seed_native(db,dir,unscoped,"ws1",1)
+    debug_assert(ss_rows(db,unscoped) == 0L,"ordinary chat")
+    if let Some(r) = settings_submit(w,s,eng,db,owner,unscoped,args,"local",dest) { panic(r.body) }
+    let plain = match pool.queue.try_recv() { Ok(Some(Job::HandoffWork(StartChat(j)))) => j; _ => panic("unscoped job") }
+    let remote = NativeChatHandoffJob::{..plain,local:HandoffLocal::{input:"",account:""},candidates:ImmArray::from_array([("st2","Peer")])}
+    let moved = execute_native_chat_handoff_with(remote,fn(_,request) {
+      match field(request,"method") {
+        "describe" => Ok(handoff_test_peer())
+        "session.handoff.chat.prepare" => handoff_handle_chat_prepare(Some(w),target.db,taker,peer,parity_cloud("ws1","st2"),"st2","Peer","st1","ws1",request,plain.now_ms)
+        "session.handoff.chat.rows" => handoff_handle_chat_rows(target.db,taker,peer,"st1","ws1",request,plain.now_ms)
+        _ => Err("unexpected method")
+      }
+    },plugins=Some(sp))
+    handle_native_chat_handoff_prepared(w,s,eng,db,owner,dir,None,moved)
+    let result = model_test_read(ch)
+    debug_assert(result.status == 200 && field(sched_of(result),"to") == "st2",result.body)
+    debug_assert(pool.queue.try_recv() is Ok(Some(Job::HandoffWork(ActivateChat(_)))),"activate unscoped chat")
+    for action in ["reject","stay","queue","handoff"] {
+      let asked = if action == "stay" || action == "queue" { unsupported } else { args }
+      if let Some(r) = settings_submit(w,s,eng,db,owner,key,asked,"local",dest) { panic("deferred: " + action + " " + r.body) }
+      debug_assert(model_test_snapshot(db,key) == before,"source unchanged before decision")
+      debug_assert(settings_submit(w,s,eng,db,owner,key,args,"local",dest) is Some(busy) && busy.status == 409,"single flight")
+      let j = match pool.queue.try_recv() { Ok(Some(Job::HandoffWork(StartChat(j)))) => j; _ => panic("native job") }
+      debug_assert(j.reason == "model_change" && j.local.account == "a" && j.pending_reply.is_some(),"actor snapshot")
+      let job = NativeChatHandoffJob::{..j,local:HandoffLocal::{input:"",account:"a"},candidates:ImmArray::from_array([("outside","Outside"),("st2","Peer")])}
+      let out = execute_native_chat_handoff_with(job,fn(id,request) {
+        debug_assert(id == "st2","never probe outside scope")
+        match field(request,"method") {
+          "describe" => Ok(handoff_test_peer())
+          "session.handoff.chat.prepare" => handoff_handle_chat_prepare(Some(w),target.db,taker,peer,parity_cloud("ws1","st2"),"st2","Peer","st1","ws1",request,j.now_ms)
+          "session.handoff.chat.rows" => handoff_handle_chat_rows(target.db,taker,peer,"st1","ws1",request,j.now_ms)
+          _ => Err("unexpected method")
+        }
+      },plugins=if action == "reject" { None } else { Some(sp) })
+      // Exercise actor completion independently of the guest's local account choice.
+      let settled = match action {
+        "stay" => NativeChatHandoffOutcome::{..out,choice:Some(StayHere(""))}
+        "queue" => NativeChatHandoffOutcome::{..out,choice:Some(QueueHere(""))}
+        _ => out
+      }
+      handle_native_chat_handoff_prepared(w,s,eng,db,owner,dir,None,settled)
+      let answer = model_test_read(ch)
+      if action == "handoff" {
+        debug_assert(answer.status == 200 && prop(sched_of(answer),"handedOver") is Bool(true) && field(sched_of(answer),"toName") == "Peer",answer.body)
+        let r = hs_row(target.db,key)
+        debug_assert(int_column(r,"fast") == 1L && int_column(r,"tui") == 1L,"speed overrides fast, tui preserved")
+        debug_assert(text_column(r,"model") == "opus" && text_column(r,"effort") == "high" && text_column(r,"speed") == "fast" && int_column(r,"context") == 164000L,"prepared settings")
+      } else {
+        debug_assert(answer.status == 400 && model_test_snapshot(db,key) == before,action + ": " + answer.body)
+      }
+    }
+  })
+  debug_assert(sp.done().length() == 0,"router freed")
+  eng.close()
+  store.close()
+  target.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+  let _ = (station_jobs::sys_fs().remove_dir_all)(peer)
+}
+
+test "model change: mesh settings defer a missing runtime on Connect without replaying the last turn" (w : World) {
+  station_sys::set_world(w)
+  let dir = hs_dir("model-member")
+  hs_config(dir,false,false)
+  let store = hs_store(dir)
+  let db = store.db
+  let owner = hs_owner(dir)
+  let eng = r2_test_engine(dir,owner.events)
+  let pool = match owner.failover.handoff_pool { Some(p) => p; None => panic("pool") }
+  hs_seed_connect(db,"s","a","om1")
+  let before = model_test_snapshot(db,"s")
+  debug_assert(sched_policy_merge(db,"ws1",sched_kept("{\"version\":1,\"mode\":\"enforce\"}")).is_ok(),"policy")
+  scope(w,fn(s : Scope) -> Unit {
+    let body = "{\"runtime\":\"codex\",\"model\":\"remote\",\"context\":164000}"
+    let ask = host_mesh::MemberAsk::new(viewer_as("owner","ws1",true),"POST","/sessions/s/settings","{}",body,1L,host_mesh::PlaneInbox::new())
+    let response = member_route(w,s,eng,db,waiting_jobs(dir),owner,None,open_member_events(dir,db,None),ask,"/sessions/s/settings","")
+    debug_assert(is_later(response),response.body)
+    let j = match pool.queue.try_recv() { Ok(Some(Job::HandoffWork(Start(j)))) => j; _ => panic("Connect job") }
+    debug_assert(j.reason == "model_change" && j.runtime == "codex" && j.model == "remote" && j.context == "164000","target settings")
+    debug_assert(j.triggers.length() == 0 && j.pending_reply is Some(ModelChange(MemberSettings(_),_,_)),"deferred member")
+    debug_assert(model_test_snapshot(db,"s") == before,"source unchanged")
+  })
+  eng.close()
+  store.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
+
+test "model change: Connect prefers live stations and keeps flags on the prepared session" (w : World) {
+  station_sys::set_world(w)
+  let dir = csh_test_dir("model-source")
+  let peer = csh_test_dir("model-peer")
+  csh_write_config(peer,true)
+  let db = csh_test_db(peer)
+  let owner = wt_test_owner(peer)
+  let _ = db.run("INSERT INTO profile_status(profile, check_json, quota_json) VALUES('prof-1','{\"state\":\"ok\",\"models\":[\"claude-sonnet-4-6\"]}','{}')",[])
+  let sp = handoff_test_plugins(dir)
+  let now = 1700000000000L
+  let base = csh_make_job(dir,"model","model_change",[("old","Old"),("station-b","Peer")],now)
+  let old = with_key(sched_j(base.described_json),"stations",strs_json(["old"]))
+  let job = CrossStationHandoffJob::{..base,connect_host:base.here,policy_json:HANDOFF_ROUTER_POLICY,described_json:base_codec::json_stringify(old),fast:Some(true),tui:Some(false)}
+  debug_assert(handoff_connect_scope(job) == ["old"],"remote description")
+  let cfg = "{\"connects\":[{\"id\":\"feishu-1\",\"kind\":\"feishu\",\"workspace\":\"ws-1\",\"mode\":\"multi-session\",\"stations\":[\"station-b\"]}]}"
+  debug_assert(station_sys::write_file_mode(dir + "/config.json",cfg.to_bytes(),420,false),"live config")
+  let auto = cfg.replace("\"stations\":[\"station-b\"]","\"autoStation\":true")
+  debug_assert(station_sys::write_file_atomic(dir + "/config.json",auto.to_bytes(),mode=384),"switch to auto")
+  debug_assert(handoff_connect_scope(job).length() == 0,"host cleared the list, ignore stale description")
+  debug_assert(station_sys::write_file_atomic(dir + "/config.json",cfg.to_bytes(),mode=384),"set live list")
+  let out = execute_cross_station_handoff_with(job,fn(id,req) {
+    debug_assert(id == "station-b","live list replaces old description")
+    match field(req,"method") {
+      "describe" => Ok(handoff_test_peer())
+      "session.handoff" => handoff_handle_prepare(None,db,owner,peer,parity_cloud("ws-1",id),id,"Peer",job.here,"ws-1",req,now)
+      _ => Err("unexpected method")
+    }
+  },fn(_,_,_,_,_) { Ok(()) },plugins=Some(sp))
+  debug_assert(out.ok,out.error)
+  let row = hs_row(db,out.target_session)
+  debug_assert(json_flag(sql_db::row_val(row,"fast")) == Some(true) && json_flag(sql_db::row_val(row,"tui")) == Some(false),"prepared flags")
+  let other = handoff_target_settings(row,Some(sched_j("{\"runtime\":\"codex\",\"tui\":true}")))
+  debug_assert(prop(other,"fast") is Null && prop(other,"tui") is Null,"clear flags on switch")
+  let same = handoff_target_settings(row,Some(sched_j("{\"fast\":false,\"tui\":true}")))
+  debug_assert(prop(same,"fast") is Bool(false) && prop(same,"tui") is Bool(true) && prop(same,"speed") is Null,"explicit flags")
+  debug_assert(sp.done().length() == 0,"router freed")
+  db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+  let _ = (station_jobs::sys_fs().remove_dir_all)(peer)
+}
+
+test "model change: strict target admission ignores both caps but rejects exhausted and logged out accounts" (w : World) {
+  station_sys::set_world(w)
+  let dir = hs_dir("exact")
+  let store = hs_store(dir)
+  let db = store.db
+  let owner = hs_owner(dir)
+  let cfg = sched_j("{\"scheduling\":{\"maxSessions\":1},\"profiles\":[{\"id\":\"a\",\"home\":\"homes/a\",\"runtime\":\"claude\",\"maxConcurrentSessions\":1,\"models\":[\"opus\"]}]}")
+  hs_seed_connect(db,"s","a","om1")
+  owner.active.set("s",r2_make_run("a","t",["a"]))
+  let admit = fn(exact : Bool) -> Bool {
+    handoff_admit_local(Some(w),db,owner,cfg,Some("ws1"),1800000000000L,"claude",Some("opus"),"ws1",exact~).is_ok()
+  }
+  debug_assert(!admit(false) && admit(true),"only an exact model change queues")
+  fo_set_status(db,"a","{\"state\":\"ok\"}","{\"state\":\"ok\",\"windows\":[{\"usedPercent\":100}]}")
+  debug_assert(!admit(true),"quota")
+  fo_set_status(db,"a","{\"state\":\"login\"}","{}")
+  debug_assert(!admit(true),"login")
+  store.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
+
+test "model change: declarative policy spills exhausted and open accounts but keeps a full one" (w : World) {
+  station_sys::set_world(w)
+  for state in ["full","spent","quota"] {
+    let dir = hs_dir("local-" + state)
+    hs_config(dir,false,false)
+    let cfg = base_codec::json_obj(read_config_obj(w,dir))
+    let prof = with_key(values(prop(cfg,"profiles"))[0],"maxConcurrentSessions",base_codec::json_int(1))
+    debug_assert(station_sys::write_file_atomic(dir + "/config.json",base_codec::json_stringify(with_key(cfg,"profiles",base_codec::json_arr([prof]))).to_bytes(),mode=384),"cap")
+    let store = hs_store(dir)
+    let db = store.db
+    let owner = hs_owner(dir)
+    let eng = r2_test_engine(dir,owner.events)
+    hs_seed_connect(db,"s","a","om1")
+    hs_seed_connect(db,"other","a","om2")
+    owner.active.set("other",r2_make_run("a","t",["a"]))
+    let _ = db.run("UPDATE sessions SET model='old' WHERE key='s'",[])
+    debug_assert(sched_policy_merge(db,"ws1",sched_kept("{\"version\":1,\"mode\":\"enforce\"}")).is_ok(),"policy")
+    if state == "spent" { hs_spend(db,owner,dir,"a",clock_now_ms(w)) }
+    if state == "quota" { fo_set_status(db,"a","{\"state\":\"ok\"}","{\"state\":\"ok\",\"windows\":[{\"usedPercent\":100}]}") }
+    scope(w,fn(s : Scope) -> Unit {
+      let ch : Channel[host_http::Reply] = Channel::new(1)
+      let r = settings_submit(w,s,eng,db,owner,"s",sched_j("{\"model\":\"opus\"}"),"local",LocalSettings(host_http::Pending::waiting(ch)))
+      if state == "full" {
+        debug_assert(r is Some(ans) && ans.status == 200 && hs_take_job(owner).is_none(),"queue here")
+      } else {
+        debug_assert(r.is_none() && hs_take_job(owner) is Some(("model_change",false,false)),state)
+        debug_assert(text_column(hs_row(db,"s"),"model") == "old","unchanged")
+      }
+    })
+    eng.close()
+    store.close()
+    let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+  }
+}
+
+test "model change: active app applies the selected account without pinning or contacting peers" (w : World) {
+  station_sys::set_world(w)
+  let dir = hs_dir("hot")
+  let cfg = "{\"profiles\":[{\"id\":\"a\",\"runtime\":\"claude\",\"home\":\"homes/a\",\"models\":[\"old\"]},{\"id\":\"acct-2\",\"runtime\":\"claude\",\"home\":\"homes/b\",\"models\":[\"opus\"]}]}"
+  debug_assert(station_sys::write_file_mode(dir + "/config.json",cfg.to_bytes(),384,false),"config")
+  let store = hs_store(dir)
+  let db = store.db
+  let owner = hs_owner(dir)
+  let eng = r2_test_engine(dir,owner.events)
+  let pool = match owner.failover.handoff_pool { Some(p) => p; None => panic("pool") }
+  let sp = handoff_test_plugins(dir)
+  fo_set_status(db,"acct-2","{\"state\":\"ok\"}","{}")
+  debug_assert(sched_policy_merge(db,"ws1",sched_kept(HANDOFF_ROUTER_POLICY)).is_ok(),"policy")
+  scope(w,fn(s : Scope) -> Unit {
+    // Both accounts serve the model. The normal picker would keep the current one.
+    let both = cfg.replace("[\"old\"]","[\"old\",\"opus\"]")
+    debug_assert(station_sys::write_file_atomic(dir + "/config.json",both.to_bytes(),mode=384),"both accounts")
+    for action in [HandoffChoice::StayHere("acct-2"),QueueHere("acct-2")] {
+      let key = if action is StayHere(_) { "chat:c-stay" } else { "chat:c-queue" }
+      let _ = csh_chat_seed_native(db,dir,key,"ws1",1)
+      let _ = db.run("UPDATE sessions SET profile='a',model='old' WHERE key=?1",[base_codec::json_str(key)])
+      let ch : Channel[host_http::Reply] = Channel::new(1)
+      let pending = HandoffReply::ModelChange(LocalSettings(host_http::Pending::waiting(ch)),"{\"model\":\"opus\"}","local")
+      let r = handoff_unmoved(w,s,eng,db,owner,key,pending,Some(action),"")
+      let row = hs_row(db,key)
+      debug_assert(r.status == 200 && text_column(row,"profile") == "acct-2" && int_column(row,"profile_pinned") == 0L,r.body)
+    }
+    debug_assert(station_sys::write_file_atomic(dir + "/config.json",cfg.to_bytes(),mode=384),"one account")
+    for m in ["remote","opus"] {
+      let key = "chat:c-" + m
+      let _ = csh_chat_seed_native(db,dir,key,"ws1",1)
+      let _ = db.run("UPDATE sessions SET profile='a',model='old' WHERE key=?1",[base_codec::json_str(key)])
+      owner.active.set(key,r2_make_run("a","t",["a"]))
+      let ch : Channel[host_http::Reply] = Channel::new(1)
+      let args = base_codec::json_obj([("model",base_codec::json_str(m))])
+      if let Some(r) = settings_submit(w,s,eng,db,owner,key,args,"local",LocalSettings(host_http::Pending::waiting(ch))) { panic(r.body) }
+      let j = match pool.queue.try_recv() { Ok(Some(Job::HandoffWork(StartChat(j)))) => j; _ => panic("job") }
+      debug_assert(j.active_turn,"active")
+      let out = execute_native_chat_handoff_with(NativeChatHandoffJob::{..j,candidates:[("st2","Peer")]},fn(_,_) { panic("active peer probe") },plugins=Some(sp))
+      handle_native_chat_handoff_prepared(w,s,eng,db,owner,dir,None,out)
+      let r = model_test_read(ch)
+      let row = hs_row(db,key)
+      if m == "remote" {
+        debug_assert(r.status == 409 && r.body.contains("currently running") && text_column(row,"model") == "old",r.body)
+        debug_assert(!owner.switching.contains(key),"refused change leaves turn running")
+      } else {
+        debug_assert(out.choice is Some(StayHere("acct-2")) && r.status == 200,r.body)
+        debug_assert(owner.switching.get(key) == Some("t"),"turn switches now")
+        debug_assert(text_column(row,"profile") == "acct-2" && int_column(row,"profile_pinned") == 0L && text_column(row,"model") == m,"selected account")
+      }
+    }
+  })
+  debug_assert(sp.done().length() == 0,"plugin")
+  eng.close()
+  store.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
+
+test "model change: repeated prepares refresh the remote route and keep capabilities" (w : World) {
+  station_sys::set_world(w)
+  let dir = hs_dir("refresh")
+  hs_config(dir,false,false)
+  let store = hs_store(dir)
+  let owner = hs_owner(dir)
+  let cid = connect_local_of("remote","orig","st1")
+  let base = sched_j("{\"kind\":\"feishu\",\"workspace\":\"ws1\",\"mode\":\"multi-session\"}")
+  for i in 0..<3 {
+    let desc = if i == 0 {
+      with_key(with_key(base,"has",strs_json(["cards"])),"station",base_codec::json_str("st1"))
+    } else if i == 1 { with_key(base,"stations",strs_json(["st1","st2"])) } else { base }
+    let session = with_key(sched_j("{\"connect\":\"remote\",\"connectHost\":\"orig\",\"knownConnect\":{\"id\":\"remote\",\"origin\":\"orig\"},\"runtime\":\"claude\",\"model\":\"opus\"}"),"described",desc)
+    let thread = with_key(sched_j("{\"channel\":\"ch\",\"surface\":\"feishu:remote\"}"),"threadTs",base_codec::json_str("ts" + i.to_string()))
+    let req = base_codec::json_obj([("session",session),("threads",base_codec::json_arr([thread])),("handoffId",base_codec::json_str("hop" + i.to_string())),("reason",base_codec::json_str("model_change"))])
+    match handoff_handle_prepare(Some(w),store.db,owner,dir,parity_cloud("ws1","st1"),"st1","One","orig","ws1",req,1800000000000L) {
+      Ok(_) => ()
+      Err(e) => panic(e)
+    }
+    let kept = match remote_connect_of(dir,cid) { Some((_,d)) => d; None => panic("missing remote connect") }
+    debug_assert(base_codec::json_stringify(prop(kept,"has")) == "[\"cards\"]","preserved")
+    for key in ["stations","station","autoStation","mode"] {
+      debug_assert(base_codec::json_stringify(prop(kept,key)) == base_codec::json_stringify(prop(desc,key)),key)
+    }
+  }
+  store.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}

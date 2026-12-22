@@ -81,9 +81,11 @@ fn ms_seed(core : ClientCore, corpus : String) -> Unit {
     entries.push(ms_entry(k + 1, texts[k].0, texts[k].1, 1_790_000_000_000L + k.to_int64() * 1000L))
   }
   let _ = core.events.apply_thread_entries(7, base_codec::json_obj([("last", base_codec::json_int(texts.length())), ("entries", base_codec::json_arr(entries))]))
+  let _ = core.db.flush_soon()
 }
 
 fn ms_core(rt : effect::Runtime, s : sqlite_shell::SqliteShell, name : String) -> ClientCore {
+  seed_empty_account(s, name)
   let h = match store::open_account_db(s.sh, name) {
     sql::SqlResult::Ok(h) => h
     sql::SqlResult::Err(e) => panic("md states: open: " + e.message)

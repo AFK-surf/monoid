@@ -1,7 +1,8 @@
-// What a command run with a secret says, with the secret hidden: the value
-// and the ways it is commonly written out (base64, base64url, URL-encoded, JSON-escaped) are each replaced with a mark,
-// also when a chunk of output ends partway through one. Exact values, not shapes: unlike publish/redact.ts, nothing is
-// guessed. A net for output only: a command that sends the value somewhere itself is not stopped here.
+// Best-effort output hygiene for commands run with a secret: exact known secret values and their common encodings
+// (base64, base64url, URL-encoded, JSON-escaped) are replaced with a mark, including across chunk boundaries.
+// This prevents accidental log leakage only — it is NOT a containment or isolation boundary (in `env`/`file` modes the
+// child receives the raw secret and can exfiltrate or re-encode it; the real containment boundary is `proxy` mode in
+// `secret-run/proxy.ts`, which keeps the secret out of the child process).
 
 /// What a hidden value reads as.
 export const HIDDEN = "[已隐藏]";

@@ -14,7 +14,8 @@ test "a Task is handed only to another station of its workspace, and a relayed c
   debug_assert(relayed_of("cm").is_none() && relayed_of("@st").is_none() && relayed_of("cm@").is_none(), "not relayed")
 }
 
-test "comma-relay: unreachable target preserves local task.leave, formats task.status error, enforces answerBack refusal matrix, and persists relayed tasks across reload" {
+test "comma-relay: unreachable target preserves local task.leave, formats task.status error, enforces answerBack refusal matrix, and persists relayed tasks across reload" (w : World) {
+  station_sys::set_world(w)
   // 1) Unreachable target station error wording & local task.leave preservation.
   debug_assert(comma_relay_error_reply("task.leave", "not reachable") == Ok("{}"), "task.leave succeeds locally when target unreachable")
   match comma_relay_error_reply("task.status", "not reachable") {

@@ -1,0 +1,257 @@
+import "collections"
+import "sf"
+import "sfbase"
+import "sfdesk"
+import "signals"
+import "ui"
+
+///| A desk's sidebars' lists in Comma's look, as they are laid out: each row found by its own words (never by what it
+///| should measure), then held to sf's scale: 8 in from both sides of what holds it (sf::list_line_in), 2 under the row
+///| over it (sf::list_more), round 12 (a row of two lines: Comma's sidebar items) or 10 (one line: its lists); nothing
+///| off its corner's ladder, out of its corner or squeezed, in 收件箱's floating drawer too.
+
+///|
+/// Where words `w` stand between `x0` and `x1` (their top-left), the topmost of them.
+fn sl_word(t : ui::Tester, w : String, x0 : Double, x1 : Double) -> (Double, Double, Double, Double) {
+  let found = collections::arr_filter(t.words(), fn(x) { x.0 == w && x.5 > 0.5 && x.1 >= x0 && x.1 < x1 })
+  if found.is_empty() { panic("side lists: no 「\{w}」 between \{x0} and \{x1}") }
+  let mut best = found[0]
+  for f in found {
+    if f.2 < best.2 { best = f }
+  }
+  (best.1, best.2, best.3, best.4)
+}
+
+///|
+/// The row holding words `w` between `x0` and `x1`: the least rounded box (a ground or what cuts one) under their
+/// middle, at least 120 wide.
+fn sl_row(t : ui::Tester, w : String, x0 : Double, x1 : Double) -> ui::Laid {
+  let (wx, wy, ww, wh) = sl_word(t, w, x0, x1)
+  let cx = wx + ww / 2.0
+  let cy = wy + wh / 2.0
+  let under = collections::arr_filter(t.boxes_held(), fn(b) {
+    b.kind != "text" && b.radius > 0.0 && b.w >= 120.0 && b.x <= cx && cx <= b.x + b.w && b.y <= cy && cy <= b.y + b.h
+  })
+  if under.is_empty() {
+    let all = collections::arr_filter(t.boxes_held(), fn(b) { b.kind != "text" && b.x <= cx && cx <= b.x + b.w && b.y <= cy && cy <= b.y + b.h })
+    panic("side lists: no rounded row under 「\{w}」 at \{cx},\{cy}: " + collections::arr_map(all, fn(b) { "\{b.kind} \{b.x},\{b.y} \{b.w}x\{b.h} r\{b.radius} draws=\{b.draws}" }).join(" | "))
+  }
+  let mut best = under[0]
+  for b in under {
+    if b.w * b.h < best.w * best.h { best = b }
+  }
+  best
+}
+
+///|
+/// What holds row `r`: its nearest box past it on both sides.
+fn sl_holder(t : ui::Tester, r : ui::Laid) -> ui::Laid {
+  let laid = t.boxes_held()
+  let mut p = r.parent
+  while p >= 0 && p < laid.length() {
+    let b = laid[p]
+    if b.x < r.x - 0.5 && b.x + b.w > r.x + r.w + 0.5 {
+      return b
+    }
+    p = b.parent
+  }
+  panic("side lists: nothing holds the row at \{r.x},\{r.y}")
+}
+
+///|
+/// The rows of `words` (one under another, in that order) in list `what` between `x0` and `x1`: each round `corner`,
+/// each 2 under the one over it; with `sides`, each 8 in from both sides of what holds it.
+fn sl_rows_at(t : ui::Tester, what : String, words : Array[String], x0 : Double, x1 : Double, corner : Double, sides? : Bool) -> Unit {
+  let rows = collections::arr_map(words, fn(w) { sl_row(t, w, x0, x1) })
+  for i, r in rows {
+    if (r.radius - corner).abs() > 0.01 { panic("\{what}: 「\{words[i]}」 round \{r.radius}, not \{corner} (\{r.x},\{r.y} \{r.w}x\{r.h} \{r.kind} \{r.name})") }
+    if sides == Some(true) {
+      let h = sl_holder(t, r)
+      let l = r.x - h.x
+      let rr = h.x + h.w - (r.x + r.w)
+      let want = sf::list_line_in(.Side)
+      if (l - want).abs() > 0.01 || (rr - want).abs() > 0.01 { panic("\{what}: 「\{words[i]}」 \{l} in from its holder's left and \{rr} from its right, not \{want}") }
+    }
+    if i > 0 {
+      let gap = r.y - (rows[i - 1].y + rows[i - 1].h)
+      if (gap - sf::lit_apart).abs() > 0.01 { panic("\{what}: 「\{words[i - 1]}」 and 「\{words[i]}」 \{gap} apart, not \{sf::lit_apart}") }
+    }
+  }
+}
+
+///|
+fn sl_clean(t : ui::Tester, what : String, faults : Array[String]) -> Unit {
+  if faults != [] { panic("\{what} audit: " + faults.join("; ")) }
+  if t.corner_faults() != [] { panic("\{what} corners: " + t.corner_faults().join("; ")) }
+  if t.squeeze_faults() != [] { panic("\{what} squeezed: " + t.squeeze_faults().join("; ")) }
+}
+
+///|
+/// What the audit finds, less the rail's column reaching 4 over the sidebar's edge (its places' grounds over the
+/// sidebar's first 8, side_into_rail's, as main lays them out: not a list's).
+fn sl_audit(t : ui::Tester) -> Array[String] {
+  collections::arr_filter(t.audit(), fn(f) { !f.starts_with("info:") && !f.contains("edge_node.mbt") && !(f.starts_with("apart:") && f.contains("sfdesk/rail_node.pion") && f.contains("by 4×")) })
+}
+
+///|
+fn sl_press(t : ui::Tester, label : String) -> Unit {
+  let (x, y, w, h) = collections::opt_unwrap(t.query(.Button, label=label)).rect
+  t.tap(x + w / 2.0, y + h / 2.0)
+  t.run_for(ui::move_most_ms)
+}
+
+///|
+/// Fixture `mode`'s source, made once the Tester's env is in (STILLFAIL_LOOK is read as a fixture is made: Comma's look
+/// from its first frame), opened as fixture_app opens it.
+fn sl_source(mode : String) -> () -> sfbase::Source {
+  let kept : signals::Ref[Option[sfbase::Source]] = signals::ref_new(Option::None)
+  fn() {
+    match kept.v {
+      Some(s) => s
+      Option::None => {
+        (sfbase::made().projects)(mode)
+        let s = (sfbase::made().fixture)(mode)
+        open_fixture_over(mode, s)
+        kept.v = Some(s)
+        s
+      }
+    }
+  }
+}
+
+///|
+/// A wide window of fixture `mode` in Comma's look, with a mouse.
+fn sl_desk(mode : String, windows? : Bool) -> ui::Tester {
+  new_run()
+  let made = sl_source(mode)
+  let t = ui::Tester::new(fn(c) { view(c, made()) }, tree=fn(root) { app_tree(made())(root) }, w=1280.0, h=820.0, platform=0, windows_beside=windows == Some(true), env=[("STILLFAIL_LOOK", "comma")], loc="src/sfapp/side_lists_comma_wbtest_test.pion:1@stillfail")
+  t.host_says_finger(Some(false))
+  t.run_for(first_page_ms + ui::move_most_ms)
+  if !sf::comma_look_now() { panic("side lists: not drawn in Comma's look") }
+  t
+}
+
+///|
+test "side lists in Comma's look: 收件箱's, the chats', the files' and the settings' rows 8 in from both sides, 2 apart, round 12 (two lines) or 10 (one); ⌘K's lines 2 apart round 10; its floating drawer the same; no audit, corner or squeeze fault" {
+  let t = sl_desk("triage-linear")
+  let two = sf::side_item_corner()
+  let one = sf::side_compact_corner()
+  if two != 12.0 || one != 10.0 { panic("Comma's corners \{two} and \{one}") }
+  // 收件箱 (the fixture opens on it)
+  let inbox = ["整理发布清单", "新设备配对", "lin 的 iPad 等你批准"]
+  sl_rows_at(t, "inbox", inbox, 40.0, 380.0, two, sides=true)
+  sl_clean(t, "inbox", sl_audit(t))
+  // its floating drawer (folded, the bell pointed at): the same rows; what it covers of the page under it is under it
+  // by design, all else of the audit holds
+  sl_press(t, "收件箱")
+  let (bx, by, bw, bh) = collections::opt_unwrap(t.query(.Button, label="收件箱")).rect
+  t.move_to(bx + bw / 2.0, by + bh / 2.0)
+  t.run_for(ui::move_most_ms)
+  sl_rows_at(t, "inbox drawer", inbox, 0.0, 380.0, two, sides=true)
+  sl_clean(t, "inbox drawer", collections::arr_filter(sl_audit(t), fn(f) { !(f.starts_with("apart:") && f.contains("sfdesk/attention") && f.contains("sfpages/")) }))
+  t.move_to(900.0, 400.0)
+  t.run_for(ui::move_most_ms)
+  sl_press(t, "收件箱")
+  // the chats'
+  sl_press(t, "对话")
+  sl_rows_at(t, "chats", ["首页的列表改成按天分组", "夜里的构建又失败了", "给设置页加一个深色模式开关"], 40.0, 290.0, two, sides=true)
+  sl_clean(t, "chats", sl_audit(t))
+  // the files' (one line each)
+  sl_press(t, "文件")
+  sl_rows_at(t, "files", ["文档", "备份盘", "照片"], 40.0, 200.0, one, sides=true)
+  sl_clean(t, "files", sl_audit(t))
+  // the settings' (one line each)
+  sl_press(t, "设置")
+  sl_rows_at(t, "settings", ["林", "星火工作室"], 40.0, 200.0, one, sides=true)
+  sl_rows_at(t, "settings", ["Station", "连接", "Profile"], 40.0, 200.0, one, sides=true)
+  sl_clean(t, "settings", sl_audit(t))
+  sl_press(t, "对话")
+  // ⌘K's lines to choose (one line each: what can be done, with nothing typed), in its panel
+  sfdesk::switcher_toggle(fn() { })
+  t.run_for(ui::move_most_ms)
+  if !sfdesk::switcher_open() { panic("⌘K not open") }
+  let list = switcher_lists(t, switcher_panel_rect(t))[0]
+  t.wheel(list.x + 80.0, list.y + 30.0, 500.0)
+  t.run_for(ui::move_most_ms)
+  sl_rows_at(t, "⌘K", ["新建对话", "收起/展开侧边栏", "设置", "快捷键一览"], 380.0, 1280.0, one)
+  sl_clean(t, "⌘K", sl_audit(t))
+  t.key(ui::key_escape)
+  t.run_for(ui::move_most_ms)
+}
+
+///|
+test "side lists in Comma's look: 远程's tabs one line each, 8 in from both sides, 2 apart, round as the Arc sidebar's chats' lines (a control's corner); no audit, corner or squeeze fault" {
+  let t = sl_desk("place-remote-home", windows=true)
+  sfbase::accounts_subs_sync(["acct-a"])
+  sfbase::workspace_owner_set("ws1", "acct-a")
+  t.run_for(ui::move_most_ms)
+  sl_press(t, "远程")
+  let term = sfbase::Page::Terminal(sfbase::TerminalAt::{ station: "ws1/st1", terminal: "term-2", watch: false, cwd: "~/still.fail" })
+  let desk = sfbase::Page::Screen(sfbase::ScreenAt::{ station: "ws1/st1", screen: "desktop", title: "Willow 的桌面", until_gone: false })
+  let a = sfbase::remote_space_open("ws1", term)
+  sfbase::remote_space_open("ws1", desk) |> ignore
+  sfbase::remote_space_select("ws1", a)
+  t.run_for(ui::move_most_ms)
+  // (a line each as the Arc sidebar's chats' compact lines are: sfpages' compact_side_corners, a control's corner)
+  sl_rows_at(t, "remote", [sfbase::remote_page_title(term), sfbase::remote_page_title(desk)], 40.0, 440.0, sf::comma_control_corner, sides=true)
+  // (what the audit says of a terminal's bar, as main has it, is not the list's: the rest holds)
+  sl_clean(t, "remote", collections::arr_filter(sl_audit(t), fn(f) { !(f.starts_with("rule 4:") && f.contains("~/still.fail/station")) }))
+}
+
+///|
+/// The rounded box drawn at the button `label` names (or whose name `has`), the roundest there.
+fn sl_key(t : ui::Tester, label? : String, has? : String) -> ui::Laid {
+  let found = match (label, has) {
+    (Some(l), _) => t.query(.Button, label=l)
+    (_, Some(h)) => t.query(.Button, has=h)
+    _ => Option::None
+  }
+  let what = label.unwrap_or(has.unwrap_or(""))
+  guard found is Some(b) else { panic("band: no button 「\{what}」") }
+  let (x, y, w, h) = b.rect
+  let at = collections::arr_filter(t.boxes_held(), fn(l) { (l.x - x).abs() < 0.5 && (l.y - y).abs() < 0.5 && (l.w - w).abs() < 0.5 && (l.h - h).abs() < 0.5 })
+  if at.is_empty() { panic("band: nothing drawn at 「\{what}」 \{x},\{y} \{w}x\{h}") }
+  let mut best = at[0]
+  for l in at {
+    if l.radius > best.radius { best = l }
+  }
+  best
+}
+
+///|
+fn sl_key_said(b : ui::Laid) -> String {
+  "\{b.x},\{b.y} \{b.w}x\{b.h} r\{b.radius}"
+}
+
+///|
+test "the band in Comma's look: 新建对话, 搜索 and 筛选 one row 32 high, each round 8 (a control's), 6 in the closed bar; 设置's 返回会话 and 搜索设置 round 8, 4 apart, where 新建对话 and 搜索 stood" {
+  let t = sl_desk("triage-linear")
+  sl_press(t, "对话")
+  let faults : Array[String] = []
+  let new_chat = sl_key(t, label="新建对话")
+  let search = sl_key(t, label="搜索全部内容和操作")
+  let filter = sl_key(t, has="筛选会话")
+  for k in [new_chat, search, filter] {
+    if k.radius != sf::comma_control_corner || k.h != 32.0 || k.y != new_chat.y { faults.push("open: " + sl_key_said(k)) }
+  }
+  if search.x - (new_chat.x + new_chat.w) != 4.0 { faults.push("新建对话 to 搜索 \{search.x - (new_chat.x + new_chat.w)}") }
+  sl_clean(t, "band", sl_audit(t))
+  // the closed bar: its filter concentric with the bar's corner
+  sfdesk::sidebar_toggle()
+  t.run_for(ui::move_most_ms)
+  let closed = sl_key(t, has="筛选会话")
+  if closed.radius != sf::comma_menu_row_corner { faults.push("closed: " + sl_key_said(closed)) }
+  sfdesk::sidebar_toggle()
+  t.run_for(ui::move_most_ms)
+  // 设置's band: 返回会话 beside 搜索设置, on the chats' band's line
+  sl_press(t, "设置")
+  let back = sl_key(t, label="返回会话")
+  let find = sl_key(t, label="搜索设置")
+  for k in [back, find] {
+    if k.radius != sf::comma_control_corner || k.h != 32.0 || k.y != new_chat.y { faults.push("settings: " + sl_key_said(k)) }
+  }
+  if find.x - (back.x + back.w) != 4.0 { faults.push("返回会话 to 搜索设置 \{find.x - (back.x + back.w)}") }
+  sl_clean(t, "settings band", sl_audit(t))
+  sl_press(t, "对话")
+  if faults != [] { panic(faults.join("; ")) }
+}

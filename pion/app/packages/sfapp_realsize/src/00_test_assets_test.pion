@@ -2,10 +2,14 @@
 
 import "sf_assets_native"
 import "sfapp_assets_native"
+import "sfdesk"
+import "sfpages"
 
 fn register_realsize_test_assets() -> Int {
   sf_assets_native::install_native_assets()
   sfapp_assets_native::register_all()
+  sfdesk::register_settings_fixture()
+  sfpages::register_screen_fixture()
   1
 }
 

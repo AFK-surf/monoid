@@ -15,10 +15,19 @@ import "view"
 /// `corner_w` wide (a chat's people and agents), in a side column aside_end in from the row's end and, `high`, in the
 /// middle of its second line (else aside_end over its foot), its room kept at the end of the lines under the first;
 /// `end_slot`: how wide what stands at its first line's end is, in one column with the last of what stands in its corner (`corner_end` is twice the distance
-/// from that part's centre to the end of the corner; a face's width where it says none). The caller has the row before
-/// these bindings run, so they can read its state directly.
+/// from that part's centre to the end of the corner; a face's width where it says none). `compact`: its first line
+/// alone, in the middle of a row as high as list_row_compact_h (no lines under it, nothing in its corner). The caller
+/// has the row before these bindings run, so they can read its state directly. `indent`: its words further in than its
+/// list's rows' by as much (its ground as wide).
 
-pub fn list_row_node(row : view::View, at : ListAt, head : (view::View) -> Unit, under : (view::View) -> Unit, ground? : () -> Int64, mark? : (view::View) -> Unit, high? : Bool, end_room? : () -> Double, corner? : (view::View) -> Unit, corner_shown? : () -> Bool, corner_w? : () -> Double, after? : (view::View) -> Unit, slotted? : Bool, end_slot? : Double, corner_end? : () -> Double, loc~ : String = "") -> Unit {
+/// size the last mark is; a row with a mark: the mark beside its first line
+/// only, never across the middle of its lines however high the row is, the lines under it from the mark's edge, as
+/// the old view's list_row puts them: the user, 2026-11-10)
+/// `one_line`: single-line row corner radius in Comma look; defaults to `compact`.
+
+pub fn list_row_node(row : view::View, at : ListAt, head : (view::View) -> Unit, under : (view::View) -> Unit, ground? : () -> Int64, mark? : (view::View) -> Unit, high? : Bool, end_room? : () -> Double, corner? : (view::View) -> Unit, corner_shown? : () -> Bool, corner_w? : () -> Double, after? : (view::View) -> Unit, slotted? : Bool, end_slot? : Double, corner_end? : () -> Double, compact? : Bool, indent? : () -> Double, one_line? : Bool, loc~ : String = "") -> Unit {
+  let compact = compact.unwrap_or(false)
+  let one_line = one_line.unwrap_or(compact)
   let ground = match ground { Some(v) => v, None => fn() { 0L } }
   let high = match high { Some(v) => v, None => false }
   let end_room = match end_room { Some(v) => v, None => fn() { 0.0 } }
@@ -30,7 +39,15 @@ pub fn list_row_node(row : view::View, at : ListAt, head : (view::View) -> Unit,
 
   style_node(row, fn() {
     // (a chat's as high as its lines are at the system's size of words: list_looks)
-    let look = (if high { list_looks(row).row } else { theme().chat_list.item }).then(list_row_in(at))
+    let look = if compact {
+      ui::style(row=true, w=.Full, h=.Fixed(list_row_compact_h(row)), gap=.S2, align=.ACenter).then(list_row_in(at, one_line=one_line))
+    } else {
+      (if high { list_looks(row).row } else { theme().chat_list.item }).then(list_row_in(at, one_line=one_line))
+    }
+    let look = match indent {
+      Some(more) => look.then(ui::style(pl=room(list_row_start(at) + more())))
+      Option::None => look
+    }
     if slotted {
       look.then(list_row_square())
     } else {
@@ -52,7 +69,8 @@ pub fn list_row_node(row : view::View, at : ListAt, head : (view::View) -> Unit,
         let reach = fn() {
           if end_slot > 0.0 {
             let inset = if at == ListAt::Whole { phone_row_in.px() } else { band_pad_in(at) }
-            inset + end_slot / 2.0 - list_end_column(at)
+            let column = if compact { list_end_column_compact(row, at) } else { list_end_column(at) }
+            inset + end_slot / 2.0 - column
           } else {
             0.0
           }
@@ -87,6 +105,7 @@ pub fn list_row_node(row : view::View, at : ListAt, head : (view::View) -> Unit,
       Option::None => head_box(text)
     }
     match (corner, at) {
+      _ if compact => ()
       // (the room what stands in the corner keeps at the end of the lines under the first)
       (Some(_), Side) | (Some(_), ListAt::Tape) =>
       text.box(fn(line) {
@@ -106,6 +125,7 @@ pub fn list_row_node(row : view::View, at : ListAt, head : (view::View) -> Unit,
   // (in its foot's end corner, aside_end in from its end; in a chat's row, its middle the second line's, as anything
   // else beside that line, whatever is in it and however high: the user, 2026-11-26, 图标和项目名没有居中)
   match (corner, at) {
+    _ if compact => ()
     (Some(k), Side) | (Some(k), ListAt::Tape) =>
     row.show(corner_shown, fn(o) {
       o
@@ -123,8 +143,7 @@ pub fn list_row_node(row : view::View, at : ListAt, head : (view::View) -> Unit,
           let right = if end_slot > 0.0 { l.aside_end + (l.face_d - last) / 2.0 } else { l.aside_end }
           if high {
             let looks = list_looks(b)
-            let row_h = l.row_h + (looks.head_h - l.head_h) + (looks.meta_h - l.meta_h)
-            let up = l.meta_foot + looks.meta_h / 2.0 - row_h / 2.0
+            let up = l.meta_foot + looks.meta_h / 2.0 - looks.row_h / 2.0
             (0.0, dmax(0.0, -2.0 * up), right, dmax(0.0, 2.0 * up))
           } else {
             (0.0, 0.0, right, l.aside_end)
@@ -144,14 +163,30 @@ pub fn list_row_node(row : view::View, at : ListAt, head : (view::View) -> Unit,
 }
 
 ///|
-/// A row's looks at a size of words (list_looks_at): a chat's row's, its first line's and the lines' under it, and its
-/// first line's height and theirs.
+/// How far in a list's row's words start where it stands (`at`: list_row_in's).
+pub fn list_row_start(at : ListAt) -> Double {
+  match at {
+    .Side | ListAt::Tape => band_pad_in(at)
+    ListAt::Whole => phone_row_in.px()
+  }
+}
+
+///|
+/// How high a row of its first line alone is in `v`'s tree (list_row_node's `compact`): that line's height at the
+/// system's size of words there and room round it, a finger's (44 at the default size) more than a pointer's (28).
+pub fn list_row_compact_h(v : view::View) -> Double {
+  list_looks(v).head_h + (if pointer_rests() { 8.0 } else { 22.0 })
+}
+
+///|
+/// Styles and heights of a chat row and its two lines at the current font scale.
 struct ListLooks {
   row : ui::Style
   head : ui::Style
   meta : ui::Style
   head_h : Double
   meta_h : Double
+  row_h : Double
 }
 
 ///|
@@ -186,18 +221,30 @@ fn list_looks_at(l : ChatList, scale : Double) -> ListLooks {
   let meta_h = dmax(l.meta_h, line(l.last))
   let grown = head_h - l.head_h + (meta_h - l.meta_h)
   let looks = if grown > 0.0 {
+    let row_h = l.row_h + grown
     ListLooks::{
-      row: l.row.then(ui::style(h=.Fixed(l.row_h + grown))),
+      row: l.row.then(ui::style(h=.Fixed(row_h))),
       head: l.head.then(ui::style(h=.Fixed(head_h))),
       meta: l.meta.then(ui::style(h=.Fixed(meta_h))),
       head_h: head_h,
       meta_h: meta_h,
+      row_h: row_h,
     }
   } else {
-    ListLooks::{ row: l.row, head: l.head, meta: l.meta, head_h: l.head_h, meta_h: l.meta_h }
+    ListLooks::{ row: l.row, head: l.head, meta: l.meta, head_h: l.head_h, meta_h: l.meta_h, row_h: l.row_h }
   }
   list_looks_kept.v = Some((l, tree_theme, scale, looks))
   looks
+}
+
+///|
+/// Distance between the tops of two consecutive chat rows, including the gap under the first row.
+pub fn list_row_step(v : view::View, at : ListAt) -> Double {
+  let gap = match list_more(at).base.pb {
+    Some(pb) => pb.px()
+    Option::None => 0.0
+  }
+  list_looks(v).row_h + gap
 }
 
 ///|

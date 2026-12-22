@@ -1,5 +1,5 @@
 /* Where the Pion core keeps its files on Windows (stillfail_host_win_dir.h), held to client/hermes-host/win_core.c
- * `mb_core_data_dir`'s places for every variant of scripts/win.sh (pion/app/mbui.json) and its edges. Pure C, run on
+ * `mb_core_data_dir`'s places for every variant of scripts/win.sh (pion/app/variants.json) and its edges. Pure C, run on
  * any platform:
  *   cc -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined \
  *     pion/app/packages/stillfail_host/native/stillfail_host_win_dir_test.c -o /tmp/win_dir_test && /tmp/win_dir_test */
@@ -33,7 +33,7 @@ static void expect(const sf_win_dir_parts *p, const char *want) {
 }
 
 int main(void) {
-  /* The variants as win.sh builds them (mbui.json): preview beside the desktop app, the others in its place. */
+  /* The variants as win.sh builds them (variants.json): preview beside the desktop app, the others in its place. */
   sf_win_dir_parts preview = {NULL, NULL, "still.fail preview", "fail.still.mbui", ROAMING, LOCAL};
   expect(&preview, "C:\\Users\\林\\AppData\\Local\\fail.still.mbui\\core");
   sf_win_dir_parts stable = {NULL, "1", "still.fail", "fail.still.desktop", ROAMING, LOCAL};
@@ -45,7 +45,7 @@ int main(void) {
   sf_win_dir_parts monoid_beta = {NULL, "1", "monoid.zone", "build.monoid.desktop.beta", ROAMING, LOCAL};
   expect(&monoid_beta, "C:\\Users\\林\\AppData\\Roaming\\monoid.zone\\core");
 
-  /* $MBUI_CORE_DATA before everything, the desktop app's place too. */
+  /* $STILLFAIL_CORE_DATA before everything, the desktop app's place too. */
   sf_win_dir_parts data = {"D:\\cores\\一", "1", "still.fail", "fail.still.desktop", ROAMING, LOCAL};
   expect(&data, "D:\\cores\\一");
   sf_win_dir_parts data_preview = {"D:\\cores\\two", NULL, NULL, NULL, NULL, NULL};
@@ -60,7 +60,7 @@ int main(void) {
   sf_win_dir_parts empty_id = {NULL, NULL, NULL, "", ROAMING, LOCAL};
   expect(&empty_id, "C:\\Users\\林\\AppData\\Local\\fail.still.mbui\\core");
 
-  /* MBUI_OWN only as "1", with a name and a roaming folder; else the app's own place, as win_core.c falls back. */
+  /* INVAR_OWN only as "1", with a name and a roaming folder; else the app's own place, as win_core.c falls back. */
   const char *not_own[] = {"0", "", "true", "11", " 1"};
   for (size_t i = 0; i < sizeof not_own / sizeof not_own[0]; i++) {
     sf_win_dir_parts p = {NULL, not_own[i], "still.fail", "fail.still.desktop", ROAMING, LOCAL};

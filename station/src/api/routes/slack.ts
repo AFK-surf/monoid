@@ -416,9 +416,10 @@ export const routes = (deps: SlackRoutesDeps): Route[] => {
       return given !== undefined && given !== "" ? given : (kept ?? "");
     };
     const appToken = pick("appToken", stored?.appToken);
-    const install = str(i.install);
-    const fromInstall = install !== undefined ? madeApp(install)?.oauth?.botToken : undefined;
-    const botToken = fromInstall ?? pick("botToken", stored?.botToken);
+    const install = str(i.install)?.trim();
+    const hasInstall = install !== undefined && install !== "";
+    const fromInstall = hasInstall ? madeApp(install)?.oauth?.botToken : undefined;
+    const botToken = hasInstall ? (fromInstall ?? null) : pick("botToken", stored?.botToken);
     const [identity, errors] = await apps.verifyTokens(appToken, botToken, r.lang);
     return ok({ identity: identity === null ? null : shownIdentity(identity), errors });
   };

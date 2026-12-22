@@ -1,0 +1,767 @@
+// Cold opens share only SQLite and device storage across runtime sessions. Measure each
+// request before the next explicit wake, using the actual emitted lines for wire sizes.
+import "base_codec"
+import "effect"
+import "protocol"
+import "shell"
+import "sql"
+import "sqlite_shell"
+import "store"
+import "sync"
+import "wire"
+
+let COLD_NOW : Int64 = 1795460000000L
+let COLD_ST : String = "ws/maple"
+let COLD_AGENT : String = "chat:c-0123456789abcdef0123456789abcdef"
+
+fn cold_check(ok : Bool, why : String) -> Unit { if !ok { panic(why) } }
+fn cj(s : String) -> base_codec::Json { match base_codec::json_parse(s) { base_codec::JsonParseResult::Ok(v) => v; _ => panic(s) } }
+fn cs(s : String) -> base_codec::Json { base_codec::json_str(s) }
+fn ci(n : Int) -> base_codec::Json { base_codec::json_int(n) }
+fn cq(s : String) -> String { base_codec::json_stringify(cs(s)) }
+fn cg(j : base_codec::Json, key : String) -> base_codec::Json { match base_codec::json_get(j,key) { Some(v) => v; None => panic("missing " + key + " in " + base_codec::json_stringify(j)) } }
+fn cn(j : base_codec::Json, key : String) -> Int { match base_codec::json_get(j,key) { Some(base_codec::Json::Num(n,_)) => n.to_int(); _ => -1 } }
+fn ca(j : base_codec::Json, key : String) -> Array[base_codec::Json] { match cg(j,key) { base_codec::Json::Arr(a) => a; _ => panic(key) } }
+fn cold_eq(j : base_codec::Json, key : String, v : base_codec::Json) -> Unit { cold_check(base_codec::json_eq(cg(j,key),v), key + " mismatch") }
+
+struct ColdFrame {
+  index : Int
+  value : base_codec::Json
+  size : Int
+}
+struct ColdRun {
+  opens : Array[String]
+  reads : Array[String]
+  writes : Array[(String,String)]
+  frames : Array[ColdFrame]
+  mut entry_rows : Int
+  mut made : Int
+  mut index : Int
+  mut startup : Int64
+  mut startup_reads : Int
+  mut lookups : Int
+  mut first_ms : Int64
+}
+
+fn cold_word(c : Int) -> Bool {
+  (c >= 97 && c <= 122) || (c >= 48 && c <= 57) || c == 95
+}
+
+fn cold_write(sql : String) -> Bool {
+  let lower = ascii_lower_cred(sql)
+  let mut start = 0
+  for i in 0..<(lower.length()+1) {
+    if i == lower.length() || !cold_word(lower.code_unit_at(i)) {
+      if i > start && ["begin","commit","create","alter","drop","insert","update","delete"].contains(lower.slice(start,i)) { return true }
+      start = i+1
+    }
+  }
+  false
+}
+
+fn cold_print(value : base_codec::Json) -> Unit {
+  let p = queue_getenv(str_data_ptr("CORE_PERF_PRINT\u{0}"))
+  if !ptr_is_null(p) && cstr_to_str(p) != "" {
+    let line = base_codec::json_stringify(value).to_bytes()
+    pion_rt_test_say(bytes_data_ptr(line),line.length().to_int64())
+  }
+}
+
+fn ColdRun::sql(self : ColdRun, s : sqlite_shell::SqliteShell, names : Map[Int,String], op : String, a : base_codec::Json) -> shell::AskResult {
+  let result = s.answer(op,a)
+  let q = opt_str_param(a,"sql").unwrap_or("")
+  if op == "sql.open" {
+    let name = opt_str_param(a,"name").unwrap_or("")
+    cold_check(["account-s1","account-s2","account-s3","drive-kept",":memory:"].contains(name), "unexpected database " + name)
+    self.opens.push(name)
+    match result { shell::AskResult::Ok(v) => names.set(cn(v,"id"),name); _ => panic(name) }
+  } else if op == "sql.all" {
+    self.reads.push(q)
+    if ascii_lower_cred(q).starts_with("select n, json from entry where") {
+      match result { shell::AskResult::Ok(base_codec::Json::Arr(rows)) => self.entry_rows += rows.length(); _ => panic(q) }
+    }
+  } else {
+    let write = op == "sql.run" || op == "sql.begin" || op == "sql.end" || (op == "sql.exec" && cold_write(q))
+    if write { self.writes.push((names.get(cn(a,"id")).unwrap_or(""),q)) }
+  }
+  result
+}
+
+fn cold_account(s : sqlite_shell::SqliteShell, sub : String = "s1") -> sql::Sql {
+  s.seed_empty_account("account-" + sub)
+  match store::open_account_db(s.sh,"account-" + sub, slack_read=Some(sync::slack_read_item)) {
+    sql::SqlResult::Ok(h) => h.db
+    sql::SqlResult::Err(e) => panic(e.message)
+  }
+}
+fn cold_put(db : sql::Sql, q : String, params : Array[base_codec::Json]) -> Unit {
+  match db.run(q, params) { sql::SqlResult::Ok(_) => (); sql::SqlResult::Err(e) => panic(q + e.message) }
+}
+fn cold_seed(s : sqlite_shell::SqliteShell) -> sql::Sql {
+  let db = cold_account(s)
+  cold_put(db,"INSERT INTO account_doc(name,json) VALUES ('me',?)",[cs("{\"user\":{\"sub\":\"s1\",\"email\":\"lin@example.com\"},\"workspaces\":[{\"id\":\"ws\",\"role\":\"owner\"}]}")])
+  cold_put(db,"INSERT INTO workspace(id,json) VALUES ('ws',?)",[cs("{\"id\":\"ws\",\"stations\":[{\"id\":\"maple\",\"name\":\"Maple\"}]}")])
+  db
+}
+fn cold_entry(db : sql::Sql, th : Int, n : Int, body : String) -> Unit {
+  cold_put(db,"INSERT INTO entry(station,thread,n,json) VALUES (?,?,?,?)",[cs(COLD_ST),ci(th),ci(n),cs(body)])
+}
+
+fn cold_wake() -> Unit {
+  for _i in 0..<100 { if pion_core_runtime_on_wake() != 0L { break } }
+}
+fn ColdRun::event(self : ColdRun, sess : RuntimeSession, data : String) -> Unit {
+  let obj = cj(data)
+  let st = opt_str_param(obj,"station").unwrap_or("")
+  let th = cn(obj,"id")
+  if sess.core.station_events(st).is_none() { sess.core.attach_station_transport(st,sess.core.events.transport,workspace=st.split("/")[0]) }
+  let events = match sess.core.station_events(st) { Some(v) => v; None => panic("station missing") }
+  if th <= 0 { return }
+  let before = sess.core.chat_messages_made(st,th)
+  match events.apply_sse_batch([wire::Event::{ id: None, name: "thread", data }]) {
+    sql::SqlResult::Ok(1) => ()
+    _ => panic("station event was not applied")
+  }
+  let _ = drain_and_emit(sess)
+  self.made += sess.core.chat_messages_made(st,th) - before
+}
+
+fn ColdRun::collect(self : ColdRun) -> Unit {
+  for line in emitted_text().split("\n") {
+    if line != "" { self.frames.push(ColdFrame::{index:self.index, value:cj(line),size:line.to_bytes().length()}) }
+  }
+  pion_rt_test_emitted_clear()
+}
+fn ColdRun::send(self : ColdRun, msg : String) -> Unit {
+  self.index += 1
+  let sess = match current_session() { Some(x) => x; None => panic("session") }
+  if msg == "wake" { cold_wake() }
+  else if msg.starts_with("{\"station\":") { self.event(sess,msg) }
+  else {
+    let b = msg.to_bytes()
+    let none = Bytes::new(0)
+    pion_core_runtime_send(bytes_data_ptr(b),b.length().to_int64(),bytes_data_ptr(none),0L)
+    let _ = b.length()
+  }
+  if self.index == 0 { self.first_ms = sess.sh.rt.now() - COLD_NOW }
+  self.collect()
+}
+fn ColdRun::frame(self : ColdRun, id : Int, index : Int = -1) -> base_codec::Json {
+  for f in self.frames { if cn(f.value,"id") == id && (index < 0 || f.index == index) { return f.value } }
+  panic("missing frame " + id.to_string())
+}
+fn ColdRun::value(self : ColdRun, id : Int) -> base_codec::Json {
+  for f in self.frames { if cn(f.value,"id") == id && base_codec::json_get(f.value,"value").is_some() { return cg(f.value,"value") } }
+  panic("missing value " + id.to_string())
+}
+
+fn cold_run(s : sqlite_shell::SqliteShell, drive : (ColdRun) -> Unit, storage : Map[String,Bytes] = Map::new(), multi : Bool = false, slow : Bool = false, push_only : Bool = false) -> ColdRun {
+  let r = ColdRun::{opens:[],reads:[],writes:[],frames:[],entry_rows:0,made:0,index:-1,startup:0L,startup_reads:0,lookups:0,first_ms:0L}
+  let rt = effect::Runtime::new_at(None,COLD_NOW)
+  pion_rt_test_set_now_ms(COLD_NOW)
+  pion_rt_test_emitted_clear()
+  let names : Map[Int,String] = Map::new()
+  let host : Array[shell::Shell] = []
+  let sh = shell::Shell::stood_in(rt,fn(id : Int64, op : String, a : base_codec::Json, b : Option[Bytes]) -> Unit {
+    let key = opt_str_param(a,"key").unwrap_or("")
+    if op == "storage.set" {
+      match b { Some(v) => storage.set(key,v); None => panic(key) }
+      host[0].answer(id,base_codec::json_obj([]))
+    } else if op == "storage.get" {
+      let data = storage.get(key)
+      let reply = fn() -> Unit {
+        match data {
+          Some(v) => host[0].answer(id,base_codec::json_obj([]),bytes=Some(v))
+          None => host[0].answer(id,cj("{\"none\":true}"))
+        }
+      }
+      if slow && (key.starts_with("device/") || key.starts_with("personal-") || key == "notify") {
+        let _ = rt.fork_quiet(fn(done : (effect::Exit[Unit]) -> Unit) -> Unit {
+          effect::sleep_k(200,fn(ex : effect::Exit[Unit]) -> Unit { reply(); done(ex) })
+        })
+      } else { reply() }
+    }
+  },fn(op : String,a : base_codec::Json) -> shell::AskResult { r.sql(s,names,op,a) },fn(n : Int) -> Bytes { Bytes::new(n) })
+  host.push(sh)
+  let accounts : Array[base_codec::Json] = []
+  for sub in if multi { ["s2","s1","s3"] } else { ["s1"] } {
+    let suffix = if multi { "-" + sub } else { "" }
+    accounts.push(base_codec::json_obj([("sub",cs(sub)),("email",cs(if multi { sub + "@example.com" } else { "lin@example.com" })),("name",cs(if multi { sub } else { "Lin" })),("picture",cs("")),("access",cs(if multi { "test-" + sub } else { "test-access" })),("refresh",cs("test-refresh" + suffix)),("access_expires",ci(2000000000)),("session",cs("test-session" + suffix))]))
+  }
+  set_accounts_file(base_codec::json_stringify(base_codec::json_arr(accounts)))
+  let drain = fn(done : () -> Bool, ms : Int64) -> Bool {
+    let end = rt.now() + ms
+    let _ = rt.run_ready()
+    while !done() && rt.now() < end {
+      pion_rt_test_set_now_ms(rt.now() + 1L)
+      rt.advance(1)
+    }
+    done()
+  }
+  let started = start_runtime_on_shell("/cold",if push_only { IT_ORIGIN } else { "" },false,None,COLD_NOW,acquire_dir_owner_lock("/cold"),rt,sh,drain,fn() -> Unit {},push_only=push_only)
+  cold_check(started == 1,emitted_text())
+  r.startup = rt.now() - COLD_NOW
+  r.startup_reads = r.reads.length()
+  drive(r)
+  cold_wake()
+  r.collect()
+  let sess = match current_session() { Some(v) => v; None => panic("no session") }
+  stop_runtime_session(sess)
+  set_current_session(None)
+  host.clear()
+  pion_rt_test_emitted_clear()
+  pion_rt_test_set_now_ms(1796000000000L)
+  r
+}
+
+test "b6d2: load.cold_start_multi_account opens only the active database and serves its cached chats" {
+  let s = sqlite_shell::SqliteShell::new(effect::Runtime::new())
+  for i in 1..<4 {
+    let sub = "s" + i.to_string()
+    let ws = "ws" + i.to_string()
+    let db = cold_account(s,sub=sub)
+    cold_put(db,"INSERT INTO account_doc(name,json) VALUES ('me',?)",[cs("{\"user\":{\"sub\":\"" + sub + "\",\"email\":\"" + sub + "@example.com\"},\"workspaces\":[{\"id\":\"" + ws + "\",\"name\":\"" + ws + "\",\"role\":\"owner\"}]}")])
+    cold_put(db,"INSERT INTO workspace(id,json) VALUES (?,?)",[cs(ws),cs("{\"id\":\"" + ws + "\",\"name\":\"" + ws + "\",\"members\":[],\"stations\":[{\"id\":\"st\",\"name\":\"Station\"}]}")])
+    if i == 2 {
+      for k in 0..<50 {
+        let id = "c" + k.to_string()
+        let title = "Cached Chat " + k.to_string()
+        cold_put(db,"INSERT INTO chat(station,archived,id,ord,session,title,json) VALUES ('ws2/st',0,?,?,?,?,?)",[cs(id),ci(k),cs(id),cs(title),cs("{\"id\":\"" + id + "\",\"title\":\"" + title + "\",\"session\":\"" + id + "\",\"agents\":[]}")])
+      }
+    }
+    db.close()
+  }
+  let storage : Map[String,Bytes] = Map::new()
+  storage.set("device/prefs","{\"device\":{\"workspace\":\"ws2\"}}".to_bytes())
+  let request = "{\"id\":81,\"call\":\"chats.window\",\"params\":{\"stations\":[\"ws2/st\"],\"limit\":50}}"
+  let _ = cold_run(s,fn(r : ColdRun) -> Unit { r.send(request) },storage=storage,multi=true)
+  let db = match sql::Sql::open(s.sh,"account-s2") { sql::SqlResult::Ok(d) => d; _ => panic("open") }
+  let _ = store::ensure_chat_indexes_later(db,fn(_name : String) -> Bool { true })
+  let mut pos = 0
+  while true { match store::ensure_chat_later_step(db,pos) { Some((next,_)) => pos = next; None => break } }
+  pos = 0
+  while true { match store::ensure_log_number_step(db,pos) { Some(next) => pos = next; None => break } }
+  while store::slack_said_backfill_step(db,sync::slack_read_item).is_some() {}
+  db.close()
+  let r = cold_run(s,fn(run : ColdRun) -> Unit {
+    cold_only_active(run)
+    let sess = match current_session() { Some(v) => v; None => panic("session") }
+    for id in ["c0","c49"] {
+      let before = run.reads.length()
+      match store::get_chat_by_key(sess.core.db,"ws2/st",0,id) {
+        sql::SqlResult::Ok(Some(row)) => cold_check(row.id == id,id)
+        _ => panic(id)
+      }
+      run.lookups += run.reads.length() - before
+    }
+    run.send(request)
+  },storage=storage,multi=true,slow=true)
+  cold_only_active(r)
+  cold_check(r.startup >= 200L && r.startup <= 250L && r.first_ms <= 300L,"startup " + r.startup.to_string() + " window " + r.first_ms.to_string())
+  for w in r.writes { let (name,q) = w; cold_check(!name.starts_with("account-"),q) }
+  cold_check(r.writes.length() <= 4 && r.startup_reads + r.lookups <= 60,"reads " + r.startup_reads.to_string() + " writes " + r.writes.length().to_string())
+  let opened : Array[base_codec::Json] = []
+  for name in r.opens { opened.push(cs(name)) }
+  cold_print(base_codec::json_obj([("coldStart",base_codec::json_obj([
+    ("opens",base_codec::json_arr(opened)),("startupMs",base_codec::json_int64(r.startup)),
+    ("firstWindowMs",base_codec::json_int64(r.first_ms)),("readsToReady",ci(r.startup_reads+r.lookups)),
+    ("startupReads",ci(r.startup_reads)),("lookupReads",ci(r.lookups)),
+    ("wireReads",ci(r.reads.length()-r.startup_reads-r.lookups)),("accountWrites",ci(0)),
+    ("writes",ci(r.writes.length())),("page",base_codec::json_get(r.frames[r.frames.length()-1].value,"id").unwrap_or(base_codec::Json::Null))
+  ]))]))
+  let ids : Map[String,Bool] = Map::new()
+  for row in ca(cg(r.frame(81),"ok"),"rows") { ids.set(opt_str_param(row,"id").unwrap_or(""),true) }
+  cold_check(ids.keys().length() == 50,"50 cached chats")
+  for i in 0..<50 { cold_check(ids.contains("c" + i.to_string()),"cached chat") }
+  s.dispose()
+}
+
+fn cold_only_active(r : ColdRun) -> Unit {
+  let mut count = 0
+  for name in r.opens { if name.starts_with("account-") { cold_check(name == "account-s2",name); count += 1 } }
+  cold_check(count == 1,"expected only s2")
+}
+
+fn cold_sub(id : Int, th : Int, extra : String = "") -> String {
+  "{\"id\":" + id.to_string() + ",\"subscribe\":{\"topic\":\"chat\",\"station\":\"ws/maple\",\"thread\":" + th.to_string() + extra + "}}"
+}
+fn cold_call(id : Int, th : Int, name : String, extra : String = "") -> String {
+  "{\"id\":" + id.to_string() + ",\"call\":\"chat." + name + "\",\"params\":{\"station\":\"ws/maple\",\"thread\":" + th.to_string() + extra + "}}"
+}
+fn cold_window(v : base_codec::Json, first : Int, last : Int, newer : Bool) -> Unit {
+  let rows = ca(v,"messages")
+  cold_check(rows.length() == last-first+1,"window " + first.to_string())
+  for i in 0..<rows.length() { cold_eq(rows[i],"seq",ci(first+i)) }
+  cold_eq(v,"newer",base_codec::json_bool(newer))
+}
+
+test "b6d2: a native wake flushes Markdown before older grows from the shown boundary and caps the opposite end" {
+  let s = sqlite_shell::SqliteShell::new(effect::Runtime::new())
+  let db = cold_seed(s)
+  mg_exec(db,"INSERT INTO thread(station,id,listed,last,json) VALUES ('ws/maple',7,1,400,'{\"id\":7,\"last\":400}')")
+  mg_exec(db,"BEGIN")
+  for n in 1..<401 {
+    let mut text = "**Short** "
+    if n <= 370 { text = ""; for _i in 0..<12 { text += "Long line\n" } }
+    cold_entry(db,7,n,"{\"n\":" + n.to_string() + ",\"kind\":\"message\",\"authorKind\":\"agent\",\"author\":\"bot\",\"text\":" + cq(text + n.to_string()) + ",\"ts\":\"" + n.to_string() + "\"}")
+  }
+  mg_exec(db,"COMMIT")
+  db.close()
+  let r = cold_run(s,fn(run : ColdRun) -> Unit {
+    run.send(cold_call(1,7,"window",extra=",\"rows\":30"))
+    run.send(cold_sub(2,7))
+    let at = run.writes.length()
+    run.send("wake")
+    for table in ["log_use","md_kept"] {
+      let mut found = false
+      for i in at..<run.writes.length() {
+        let (_,q) = run.writes[i]
+        if q.contains("INTO " + table) { found = true }
+      }
+      cold_check(found,table)
+    }
+    let start = run.reads.length()
+    run.send(cold_call(3,7,"older",extra=",\"rows\":20"))
+    run.send(cold_sub(4,7))
+    let mut body = 0
+    for i in start..<run.reads.length() {
+      if ascii_lower_cred(run.reads[i]).starts_with("select n, json from entry where") { body += 1 }
+    }
+    cold_check(body == 1,"one body read")
+    for id in 5..<8 { run.send(cold_call(id,7,"older")) }
+    run.send(cold_sub(8,7))
+    run.send(cold_call(9,7,"newer"))
+    run.send(cold_sub(10,7))
+  })
+  cold_window(r.value(2),371,400,false)
+  cold_window(r.value(4),351,400,false)
+  cold_window(r.value(8),201,350,true)
+  cold_window(r.value(10),251,400,false)
+  s.dispose()
+}
+
+test "b6d2: an offline native chat jumps to its locally complete latest page" {
+  let s = sqlite_shell::SqliteShell::new(effect::Runtime::new())
+  let db = cold_seed(s)
+  let core = sync::ClientCore::new("ws",COLD_ST,s.sh.rt,db,offline_transport(),fn() -> Unit {})
+  let entries : Array[base_codec::Json] = []
+  for n in 260..<401 {
+    if n > 319 && n < 351 { continue }
+    entries.push(cj("{\"station\":\"ws/maple\",\"thread\":483,\"n\":" + n.to_string() + ",\"kind\":\"message\",\"text\":\"Line " + n.to_string() + "\"}"))
+  }
+  let args = base_codec::json_obj([("station",cs(COLD_ST)),("thread",ci(483)),("last",ci(400)),("entries",base_codec::json_arr(entries))])
+  match core.events.apply_thread_entries(483,args,quiet=true) { sql::SqlResult::Ok(110) => (); _ => panic("entries") }
+  db.close()
+  let r = cold_run(s,fn(run : ColdRun) -> Unit {
+    run.send(cold_call(1,483,"place",extra=",\"seq\":310,\"offset\":2"))
+    run.send(cold_sub(2,483))
+    run.send(cold_call(3,483,"latest"))
+    run.send(cold_sub(4,483))
+  })
+  cold_eq(r.value(2),"at",ci(310))
+  cold_window(r.value(2),260,319,true)
+  cold_eq(r.frame(3),"ok",base_codec::Json::Null)
+  cold_window(r.value(4),351,400,false)
+  s.dispose()
+}
+
+test "b6d2: the first settings subscriptions answer before cache.usage on a device holding chat logs" {
+  let s = sqlite_shell::SqliteShell::new(effect::Runtime::new())
+  let db = cold_seed(s)
+  mg_exec(db,"UPDATE workspace SET json='{\"id\":\"ws\",\"name\":\"Example\",\"members\":[],\"stations\":[{\"id\":\"maple\",\"name\":\"Maple\"}]}'; UPDATE account_doc SET json='{\"user\":{\"sub\":\"s1\",\"email\":\"lin@example.com\"},\"workspaces\":[{\"id\":\"ws\",\"name\":\"Example\",\"role\":\"owner\"}]}' WHERE name='me'")
+  mg_exec(db,"BEGIN")
+  let mut text = ""
+  for _i in 0..<200 { text += "x" }
+  for th in 100..<140 {
+    let id = th.to_string()
+    cold_put(db,"INSERT INTO thread(station,id,listed,last,json) VALUES (?, ?,1,10,?)",[cs(COLD_ST),ci(th),cs("{\"id\":" + id + ",\"title\":\"Chat " + id + "\",\"sessions\":[{\"session\":\"s" + id + "\"}]}")])
+    for n in 1..<11 { cold_entry(db,th,n,"{\"kind\":\"message\",\"n\":" + n.to_string() + ",\"text\":\"" + text + "\"}") }
+  }
+  mg_exec(db,"COMMIT")
+  db.close()
+  let storage : Map[String,Bytes] = Map::new()
+  let r = cold_run(s,fn(run : ColdRun) -> Unit {
+    run.send("{\"id\":20,\"call\":\"cache.usage\",\"params\":{}}")
+    run.send("{\"id\":21,\"subscribe\":{\"topic\":\"workspace\",\"workspace\":\"ws\"}}")
+    run.send("{\"id\":22,\"subscribe\":{\"topic\":\"stations\",\"scope\":\"ws\"}}")
+    run.send("{\"id\":23,\"subscribe\":{\"topic\":\"connects\",\"scope\":\"ws\",\"mine\":false}}")
+    run.send("{\"id\":24,\"subscribe\":{\"topic\":\"vaults\",\"workspace\":\"ws\"}}")
+    run.send("{\"id\":25,\"subscribe\":{\"topic\":\"profiles\",\"scope\":\"ws\"}}")
+  },storage=storage)
+  let answered : Map[Int,base_codec::Json] = Map::new()
+  let mut last = 0
+  for f in r.frames {
+    let j = f.value
+    let id = cn(j,"id")
+    if id >= 20 && id <= 25 && !answered.contains(id) {
+      cold_check(base_codec::json_get(j,"error").is_none(),base_codec::json_stringify(j))
+      if base_codec::json_get(j,"value").is_some() || base_codec::json_get(j,"ok").is_some() { answered.set(id,j); last = id }
+    }
+  }
+  cold_check(answered.keys().length() == 6 && last == 20,"settings before usage")
+  let usage = cg(answered.get(20).unwrap_or(base_codec::Json::Null),"ok")
+  cold_check(cn(usage,"count") >= 40 && ca(usage,"chats").length() == 8,"first eight")
+  let switched = cold_run(s,fn(run : ColdRun) -> Unit {
+    run.send(cold_sub(31,100))
+    let from = run.reads.length()
+    run.send("{\"id\":32,\"call\":\"prefs.set\",\"params\":{\"workspace\":\"w2\",\"appearance\":\"dark\"}}")
+    let after = run.reads.length()
+    run.send("{\"id\":33,\"call\":\"client.focus\",\"params\":{\"visible\":true,\"focused\":true,\"workspace\":\"ws\"}}")
+    run.send("{\"id\":34,\"subscribe\":{\"topic\":\"chatJobs\",\"station\":\"ws/maple\",\"session\":\"s100\",\"summary\":true,\"compact\":true}}")
+    run.send(cold_call(35,100,"place"))
+    run.send("{\"id\":36,\"call\":\"client.focus\",\"params\":{\"chat\":{\"station\":\"ws/maple\",\"thread\":100,\"session\":\"s100\",\"end\":true,\"seen\":10}}}")
+    let tabs = run.reads.length()
+    run.send("{\"id\":37,\"call\":\"prefs.set\",\"params\":{\"chatTabs\":{\"ws/maple:100\":{\"tabs\":[\"jobs\"],\"active\":\"jobs\"}}}}")
+    let mut looked = false
+    for i in from..<run.reads.length() {
+      let q = ascii_lower_cred(run.reads[i])
+      cold_check(!q.starts_with("select n, json from entry"),q)
+      for part in ["","archived = 0 and ","archived = 1 and "] {
+        if q.contains("from chat where station = ? and " + part + "thread = ?") {
+          cold_check(i >= after,q)
+          if i >= tabs { looked = true }
+        }
+      }
+    }
+    cold_check(looked,"chatTabs evaluates the subscribed chat")
+    run.send("wake")
+  },storage=storage)
+  cold_eq(switched.frame(32),"ok",base_codec::Json::Null)
+  cold_check(base_codec::json_get(switched.frame(32),"error").is_none(),"prefs")
+  let frames : Array[base_codec::Json] = []
+  for f in switched.frames { if cn(f.value,"id") == 31 { frames.push(f.value) } }
+  cold_check(frames.length() == 2 && ca(cg(frames[0],"value"),"messages").length() == 10 && base_codec::json_stringify(frames[1]).contains("jobs"),"chat frames")
+  s.dispose()
+}
+
+test "b6d2: the cold chat screen writes after its four values and costs the same at five times the chats" {
+  let work : Array[Int] = []
+  for count in [8,40] {
+    let s = sqlite_shell::SqliteShell::new(effect::Runtime::new())
+    let db = cold_seed(s)
+    mg_exec(db,"UPDATE workspace SET json='{\"id\":\"ws\",\"name\":\"Example\",\"stations\":[{\"id\":\"maple\",\"name\":\"Maple\"}]}'; UPDATE account_doc SET json='{\"user\":{\"sub\":\"s1\",\"email\":\"lin@example.com\"},\"workspaces\":[{\"id\":\"ws\",\"name\":\"Example\",\"role\":\"owner\"}]}' WHERE name='me'")
+    mg_exec(db,"BEGIN")
+    for id in 0..<count {
+      let key = "k" + id.to_string()
+      let session = if id == 7 { "k" } else { key }
+      let title = "Chat " + id.to_string()
+      let row = "{\"id\":\"" + key + "\",\"session\":\"" + session + "\",\"title\":\"" + title + "\",\"thread\":" + id.to_string() + "}"
+      cold_put(db,"INSERT INTO chat(station,archived,id,session,thread,title,json,ord) VALUES (?,0,?,?,?,?,?,?)",[cs(COLD_ST),cs(key),cs(session),ci(id),cs(title),cs(row),ci(id)])
+      cold_put(db,"INSERT INTO thread(station,id,listed,last,json) VALUES (?,?,1,6,?)",[cs(COLD_ST),ci(id),cs("{\"id\":" + id.to_string() + ",\"last\":6,\"sessions\":[{\"session\":\"" + session + "\"}]}")])
+      for n in 1..<7 { cold_entry(db,id,n,"{\"n\":" + n.to_string() + ",\"thread\":" + id.to_string() + ",\"kind\":\"message\",\"authorKind\":\"agent\",\"author\":\"" + session + "\",\"text\":\"**Line** " + n.to_string() + "\"}") }
+    }
+    mg_exec(db,"COMMIT")
+    let storage : Map[String,Bytes] = Map::new()
+    for warm in [false,true] {
+      let r = cold_run(s,fn(run : ColdRun) -> Unit {
+        let writes = run.writes.length()
+        let reads = run.reads.length()
+        run.send(cold_call(42,7,"window",extra=",\"rows\":30"))
+        run.send(cold_sub(43,7))
+        run.send("{\"id\":44,\"subscribe\":{\"topic\":\"draft\",\"station\":\"ws/maple\",\"chat\":\"k\"}}")
+        run.send("{\"id\":45,\"subscribe\":{\"topic\":\"stations\",\"scope\":\"ws\"}}")
+        run.send("{\"id\":46,\"subscribe\":{\"topic\":\"chatJobs\",\"station\":\"ws/maple\",\"session\":\"k\",\"summary\":true,\"compact\":true}}")
+        cold_check(run.writes.length() == writes,"write before first four values")
+        let mut md = 0
+        for i in reads..<run.reads.length() { if ascii_lower_cred(run.reads[i]).contains("from md_kept") { md += 1 } }
+        cold_check(!warm || md <= 1,"warm markdown")
+        work.push(run.reads.length() - reads)
+        run.send("{\"id\":47,\"call\":\"prefs.get\",\"params\":{}}")
+      },storage=storage)
+      for id in 43..<47 { let _ = r.value(id) }
+      cold_check(ca(r.value(43),"messages").length() == 6,"six messages")
+      cold_check(mg_count(db,"SELECT count(*) FROM md_kept") > 0,"markdown kept")
+    }
+    db.close()
+    s.dispose()
+  }
+  cold_check(work[0] == work[2] && work[1] == work[3],"constant reads")
+}
+
+fn cold_connect(run : ColdRun, id : Int, th : Int, compact : Bool = false) -> Unit {
+  run.send("{\"id\":" + id.to_string() + ",\"call\":\"station.connect\",\"params\":{\"workspace\":\"ws\",\"station\":\"ws/maple\"}}")
+  run.send("{\"station\":\"ws/maple\"}")
+  run.send("{\"id\":" + (id+1).to_string() + ",\"subscribe\":{\"topic\":\"chat\",\"station\":\"ws/maple\",\"thread\":" + th.to_string() + (if compact { ",\"compact\":true" } else { "" }) + "},\"keyed\":true}")
+}
+fn cold_batch(th : Int, entries : Array[base_codec::Json]) -> String {
+  base_codec::json_stringify(base_codec::json_obj([("station",cs(COLD_ST)),("id",ci(th)),("entries",base_codec::json_arr(entries))]))
+}
+fn cold_arrival(th : Int, n : Int) -> base_codec::Json {
+  let person = n % 2 == 1
+  base_codec::json_obj([("station",cs(COLD_ST)),("thread",ci(th)),("n",ci(n)),("kind",cs("message")),("authorKind",cs(if person { "person" } else { "agent" })),("author",cs(if person { "lin@example.com" } else { COLD_AGENT })),("text",cs(if person { "Next " + n.to_string() } else { "## Step " + n.to_string() + "\n\n- one\n- two" })),("ts",cs(n.to_string())),("at",ci(n))])
+}
+fn cold_arriving(total : Int, back : Int, th : Int) -> Array[Int] {
+  let s = sqlite_shell::SqliteShell::new(effect::Runtime::new())
+  let db = cold_seed(s)
+  cold_put(db,"INSERT INTO thread(station,id,listed,last,json) VALUES (?,?,1,?,?)",[cs(COLD_ST),ci(th),ci(total),cs("{\"id\":" + th.to_string() + ",\"surface\":\"chat\",\"last\":" + total.to_string() + ",\"read\":" + total.to_string() + "}")])
+  mg_exec(db,"BEGIN")
+  for i in 0..<total { cold_entry(db,th,i+1,base_codec::json_stringify(cold_arrival(th,i+1))) }
+  mg_exec(db,"COMMIT")
+  db.close()
+  let start = 4 + back*2
+  let result : Array[Int] = []
+  let r = cold_run(s,fn(run : ColdRun) -> Unit {
+    cold_connect(run,200,th,compact=true)
+    run.send("wake")
+    for i in 0..<back { run.send(cold_call(220+i,th,"older")); run.send("wake") }
+    // Paging older messages can leave a batch open. Start every arrival sample with it settled.
+    cold_check((match current_session() { Some(s) => s; None => panic("session") }).core.db.flush_soon() is sql::SqlResult::Ok(_), "settle setup")
+    let from = run.reads.length()
+    let writes = run.writes.length()
+    let rows = run.entry_rows
+    for k in 1..<11 { run.send(cold_batch(th,[cold_arrival(th,total+k)])) }
+    let mut reads = 0
+    for i in from..<run.reads.length() { if ascii_lower_cred(run.reads[i]).starts_with("select n, json from entry where") { reads += 1 } }
+    result.push(reads)
+    result.push(run.entry_rows-rows)
+    result.push(run.made)
+    result.push(run.reads.length()-from+run.writes.length()-writes)
+    run.send("wake")
+  })
+  let mut view = base_codec::Json::Null
+  let mut received = 0
+  let mut bytes = 0
+  for f in r.frames {
+    if cn(f.value,"id") != 201 { continue }
+    if view is base_codec::Json::Null {
+      view = cg(f.value,"value")
+      cold_check(ca(view,"messages").length() == 50,"initial page")
+      continue
+    }
+    let previous = view
+    view = protocol::apply_keyed(previous,ca(f.value,"delta"))
+    if f.index < start { continue }
+    cold_check(f.index == start + received,"arrival order")
+    cold_check(ca(previous,"messages").length() == 50+back*50+received,"previous size")
+    received += 1
+    let messages = ca(view,"messages")
+    cold_eq(messages[messages.length()-1],"seq",ci(total+received))
+    bytes += f.size
+  }
+  cold_check(received == 10,"ten arrivals")
+  result.push(bytes)
+  s.dispose()
+  result
+}
+fn cold_metrics(m : Array[Int]) -> base_codec::Json {
+  base_codec::json_obj([("reads",ci(m[0])),("rowsRead",ci(m[1])),("made",ci(m[2])),("statements",ci(m[3])),("bytes",ci(m[4]))])
+}
+
+test "b6d2: ten arriving messages read only their entries at 1000 or 2000 held and 50 or 150 shown" {
+  let small = cold_arriving(1000,0,6501)
+  let large = cold_arriving(2000,0,6502)
+  let expanded = cold_arriving(1000,2,6503)
+  cold_print(base_codec::json_obj([("small",cold_metrics(small)),("large",cold_metrics(large)),("expanded",cold_metrics(expanded))]))
+  for i in 0..<5 {
+    cold_check(large[i] == small[i] && expanded[i] == small[i],"arrival metric " + i.to_string())
+    if i < 3 { cold_check(small[i] == 10,"reads, rows, made") }
+  }
+}
+
+fn cold_list(s : sqlite_shell::SqliteShell, letters : Bool) -> Unit {
+  let db = cold_seed(s)
+  mg_exec(db,"UPDATE workspace SET json='{\"id\":\"ws\",\"role\":\"owner\",\"stations\":[{\"id\":\"maple\",\"name\":\"maple\"}]}'")
+  mg_exec(db,"INSERT INTO chat(station,archived,id,ord,thread,session,title,last_active,json) VALUES ('ws/maple',0,'maple-0',0,1,'maple-0','Chat 0',1795460000000,'{\"id\":\"maple-0\",\"thread\":1,\"session\":\"maple-0\",\"title\":\"Chat 0\",\"mine\":false,\"unread\":false,\"agents\":[{\"key\":\"maple-0\",\"runtime\":\"claude\",\"process\":\"cold\",\"pending\":0}],\"lastActiveAt\":1795460000000}')")
+  mg_exec(db,"INSERT INTO list(station,list,confirmed) VALUES ('ws/maple','archived',1795460000000)")
+  let last = if letters { 50 } else { 60 }
+  let surface = if letters { "chat" } else { "ember" }
+  let doc = if letters { "{\"id\":1,\"title\":\"Chat 0\",\"surface\":\"chat\",\"sessions\":[{\"session\":\"maple-0\"}],\"last\":50}" } else { "{\"id\":1,\"title\":\"修构建\",\"surface\":\"ember\",\"sessions\":[{\"session\":\"maple-0\"}],\"last\":60,\"people\":[{\"name\":\"Workspace member\",\"email\":\"member@example.com\"}],\"read\":60}" }
+  cold_put(db,"INSERT INTO thread(station,id,listed,last,surface,first_member,json) VALUES ('ws/maple',1,1,?,?,'maple-0',?)",[ci(last),cs(surface),cs(doc)])
+  for i in 0..<last { cold_entry(db,1,i+1,base_codec::json_stringify(cold_message(i+1,letters))) }
+  db.close()
+}
+fn cold_message(n : Int, letters : Bool) -> base_codec::Json {
+  let at = (COLD_NOW+n.to_int64()).to_string()
+  let num = n.to_string()
+  if letters {
+    return cj("{\"kind\":\"message\",\"thread\":1,\"n\":" + num + ",\"at\":" + at + ",\"authorKind\":\"agent\",\"author\":\"remote-agent\",\"ts\":\"" + num + "\",\"text\":\"来自 [Other](https://example.com/o/ws/maple/other)：\\n\\nUpdate " + num + "\"}")
+  }
+  let text = if n == 61 { "新的" } else { "第 " + num + " 条" }
+  cj("{\"thread\":1,\"n\":" + num + ",\"kind\":\"message\",\"authorKind\":\"person\",\"author\":\"member@example.com\",\"at\":" + at + ",\"text\":\"" + text + "\"}")
+}
+fn cold_update(view : base_codec::Json, frame : base_codec::Json) -> base_codec::Json {
+  match base_codec::json_get(frame,"value") { Some(v) => v; None => protocol::apply_keyed(view,ca(frame,"delta")) }
+}
+test "b6d2: legacy letters advance the chat's entry cursors without appearing as messages" {
+  let s = sqlite_shell::SqliteShell::new(effect::Runtime::new())
+  cold_list(s,true)
+  let r = cold_run(s,fn(run : ColdRun) -> Unit {
+    cold_connect(run,420,1)
+    for first in [51,101] {
+      let batch : Array[base_codec::Json] = []
+      for i in 0..<50 { batch.push(cold_message(first+i,true)) }
+      run.send(cold_batch(1,batch))
+      run.send("wake")
+    }
+    run.send("{\"id\":422,\"subscribe\":{\"topic\":\"chatLetters\",\"station\":\"ws/maple\",\"thread\":1}}")
+  })
+  let mut view = base_codec::Json::Null
+  let mut count = 0
+  for f in r.frames {
+    if cn(f.value,"id") != 421 || (base_codec::json_get(f.value,"value").is_none() && base_codec::json_get(f.value,"delta").is_none()) { continue }
+    view = cold_update(view,f.value)
+    cold_check(ca(view,"messages").length() == 0,"hidden letters")
+    count += 1
+    cold_eq(view,"firstEntry",ci(1))
+    cold_eq(view,"lastEntry",ci(50*count))
+  }
+  cold_check(count == 3,"three cursor ranges")
+  let chat = ca(r.value(422),"chats")[0]
+  cold_eq(chat,"link",cs("https://example.com/o/ws/maple/other"))
+  cold_check(ca(chat,"letters").length() == 150,"locally held tail")
+  s.dispose()
+}
+test "b6d2: a chat subscription appends a new message and patches the same message after an edit" {
+  let s = sqlite_shell::SqliteShell::new(effect::Runtime::new())
+  cold_list(s,false)
+  let r = cold_run(s,fn(run : ColdRun) -> Unit {
+    cold_connect(run,550,1)
+    run.send(cold_batch(1,[cold_message(61,false)]))
+    run.send(cold_batch(1,[cj("{\"thread\":1,\"n\":62,\"kind\":\"edit\",\"target\":61,\"text\":\"新的（改）\",\"at\":1795460000062,\"attachments\":[],\"quotes\":[]}")]))
+    run.send(cold_call(552,1,"older"))
+    run.send("wake")
+  })
+  let loaded = cg(r.frame(551),"value")
+  cold_eq(cg(loaded,"thread"),"id",ci(1))
+  cold_eq(cg(loaded,"thread"),"surface",cs("ember"))
+  cold_eq(loaded,"more",base_codec::json_bool(true))
+  cold_check(ca(loaded,"messages").length() == 50 && ca(loaded,"agents").length() == 1,"initial page")
+  let agent = ca(loaded,"agents")[0]
+  cold_eq(cg(agent,"session"),"key",cs("maple-0"))
+  cold_check(base_codec::json_get(agent,"turns").is_none() && base_codec::json_get(agent,"threads").is_none(),"agent fields")
+  let arrival = ca(r.frame(551,index=3),"delta")
+  let mut put = false
+  for op in arrival {
+    let path = ca(op,"path")
+    if path.length() > 0 && base_codec::json_eq(path[0],cs("messages")) && base_codec::json_get(op,"put") is Some(row) && cn(row,"seq") == 61 && base_codec::json_get(op,"before") is Some(base_codec::Json::Null) { put = true }
+  }
+  cold_check(put,"append at end")
+  let next = protocol::apply_keyed(loaded,arrival)
+  let edit = ca(r.frame(551,index=4),"delta")
+  let mut patch = false
+  for op in edit {
+    let path = ca(op,"path")
+    if path.length() > 0 && base_codec::json_eq(path[0],cs("messages")) && base_codec::json_get(op,"patch") is Some(base_codec::Json::Arr(p)) && p.length() > 0 && base_codec::json_eq(p[0],ci(61)) { patch = true }
+  }
+  cold_check(patch,"patch same message")
+  let edited = protocol::apply_keyed(next,edit)
+  cold_eq(edited,"lastEntry",ci(62))
+  let messages = ca(edited,"messages")
+  cold_check(messages.length() == 51,"no added row")
+  cold_eq(messages[50],"seq",ci(61))
+  cold_eq(messages[50],"text",cs("新的（改）"))
+  cold_check(base_codec::json_get(messages[50],"editedAt").is_none(),"no editedAt")
+  let mut expanded = edited
+  for f in r.frames { if cn(f.value,"id") == 551 && f.index >= 5 { expanded = cold_update(expanded,f.value) } }
+  cold_eq(ca(expanded,"messages")[0],"seq",ci(1))
+  cold_check(ca(expanded,"messages").length() == 61,"expanded")
+  cold_eq(expanded,"more",base_codec::json_bool(false))
+  s.dispose()
+}
+
+fn push_seed(s : sqlite_shell::SqliteShell, sub : String, ws : String) -> Unit {
+  let db = cold_account(s, sub=sub)
+  cold_put(db, "INSERT INTO account_doc(name,json) VALUES ('me',?)", [cs(me_json(sub, [ws]))])
+  cold_put(db, "INSERT INTO workspace(id,json) VALUES (?,?)", [cs(ws), cs(workspace_json(ws, [IT_ST1, IT_ST2]))])
+  let st = ws + "/" + IT_ST1
+  cold_put(db, "INSERT INTO thread(station,id,listed,last,first_member,surface,json) VALUES (?,7,1,1,'s-1','chat',?)",
+    [cs(st), cs("{\"id\":7,\"last\":1,\"sessions\":[{\"session\":\"s-1\"}]}")])
+  cold_put(db, "INSERT INTO entry(station,thread,n,json) VALUES (?,7,1,?)", [cs(st), cs("{\"kind\":\"message\",\"n\":1,\"text\":\"old\"}")])
+  db.close()
+}
+
+test "push only: cold wake attaches one transport, bring persists the entry before takeover" {
+  let s = sqlite_shell::SqliteShell::new(effect::Runtime::new())
+  push_seed(s, "s1", IT_WS1)
+  let address = IT_WS1 + "/" + IT_ST1
+  let _ = cold_run(s, fn(run : ColdRun) -> Unit {
+    let sess = match current_session() { Some(v) => v; None => panic("no session") }
+    let cloud = match sess.cloud { Some(v) => v; None => panic("no cloud") }
+    cold_wake()
+    cold_check(sess.autodial_runs == 0 && sess.autodial_wait_turn == 0 && sess.mesh_transports.length() == 0 && !cloud.is_events_ws_running(), "no background startup")
+    run.send("{\"id\":61,\"call\":\"client.wake\",\"params\":{\"station\":\"" + address + "\",\"away\":600000}}")
+    cold_wake()
+    cold_check(sess.mesh_transports.keys() == [address] && !sess.live_sync_enabled, "only target attached")
+    cold_check(sess.core.station_events(address) is Some(ev) && !ev.is_running(), "no event stream")
+    // Stand in only for the target's wire. The runtime still sees the station as offline.
+    let st = RgnStation::{ asked: [], answered: [] }
+    sess.core.attach_station_transport(address, st.transport(), workspace=IT_WS1)
+    run.send("{\"id\":62,\"call\":\"notice.bring\",\"params\":{\"station\":\"" + address + "\",\"session\":\"s-1\",\"seq\":2}}")
+    cold_wake()
+    let path = "/threads/7/entries?after=1&limit=50"
+    cold_check(st.asked.length() == 1 && st.count("GET", path) == 1, "only requested page " + if st.asked.length() > 0 { st.asked[0].1 } else { "missing" })
+    let _ = st.answer("GET", path, 200, "{\"last\":2,\"entries\":[{\"thread\":7,\"kind\":\"message\",\"n\":2,\"text\":\"new\",\"at\":2}]}")
+    cold_wake()
+    cold_check(store::get_entry_json(sess.db, address, 7, 2) is sql::SqlResult::Ok(Some(_)), "saved new message")
+    cold_check(emitted("\"id\":62,\"ok\":null") == 1 && st.asked.length() == 1 && !cloud.is_events_ws_running(), "completed without live sync")
+    run.send("{\"id\":0,\"call\":\"client.syncAuth\",\"params\":{}}")
+    cold_wake()
+    cold_check(sess.live_sync_enabled && sess.mesh_transports.length() == 2 && cloud.is_events_ws_running(), "full sync after takeover")
+    let runs = sess.autodial_runs
+    run.send("{\"id\":0,\"call\":\"client.syncAuth\",\"params\":{}}")
+    cold_check(sess.autodial_runs == runs, "promote once")
+  }, push_only=true)
+  s.dispose()
+}
+
+test "push only: only the cached owner opens for notice.bring without a wake" {
+  let s = sqlite_shell::SqliteShell::new(effect::Runtime::new())
+  push_seed(s, "s2", IT_WS2)
+  push_seed(s, "s1", IT_WS1)
+  let storage : Map[String,Bytes] = Map::new()
+  storage.set("device/prefs", ("{\"device\":{\"workspace\":\"" + IT_WS2 + "\"}}").to_bytes())
+  storage.set("device/choice", ("{\"workspaceOwners\":{\"" + IT_WS1 + "\":\"s1\",\"" + IT_WS2 + "\":\"s2\"}}").to_bytes())
+  let address = IT_WS1 + "/" + IT_ST1
+  let _ = cold_run(s, fn(run : ColdRun) -> Unit {
+    let dev = match current_session() { Some(v) => v; None => panic("no session") }
+    dev.sh.rt.advance(2000)
+    cold_wake()
+    cold_check(slot_sub(dev) == "s2" && all_slots(dev).length() == 1 && !run.opens.contains("account-s1") && !run.opens.contains("account-s3"), "no deferred accounts")
+    run.send("{\"id\":63,\"call\":\"notice.bring\",\"params\":{\"station\":\"" + address + "\",\"session\":\"s-1\",\"seq\":1}}")
+    dev.sh.rt.advance(2000)
+    cold_wake()
+    let owner = match slot_of(dev, "s1") { Some(v) => v; None => panic("missing owner " + run.opens.join(",")) }
+    cold_check(owner.mesh_transports.keys() == [address] && dev.mesh_transports.length() == 0 && !run.opens.contains("account-s3"), "only owner and target " + run.opens.join(","))
+    cold_check(!owner.live_sync_enabled && owner.cloud is Some(c) && !c.is_events_ws_running(), "no live sync in secondary")
+  }, storage=storage, multi=true, push_only=true)
+  s.dispose()
+}
+
+test "push only: subscribe and explicit show also take over" {
+  for msg in ["{\"id\":20,\"subscribe\":{\"topic\":\"prefs\"}}", "{\"id\":21,\"call\":\"client.focus\",\"params\":{\"visible\":true}}"] {
+    let s = sqlite_shell::SqliteShell::new(effect::Runtime::new())
+    push_seed(s, "s1", IT_WS1)
+    let _ = cold_run(s, fn(run : ColdRun) -> Unit {
+      let dev = match current_session() { Some(v) => v; None => panic("no session") }
+      run.send("{\"id\":19,\"call\":\"client.focus\",\"params\":{\"visible\":false}}")
+      cold_check(dev.autodial_runs == 0, "hide preserves push mode")
+      run.send(msg)
+      cold_check(dev.live_sync_enabled && dev.mesh_transports.length() == 2, "takeover " + msg)
+    }, push_only=true)
+    s.dispose()
+  }
+}
+
+test "push only: notice.pushed routes by workspace and answers an unknown workspace without waiting" {
+  let s = sqlite_shell::SqliteShell::new(effect::Runtime::new())
+  push_seed(s, "s2", IT_WS2)
+  push_seed(s, "s1", IT_WS1)
+  let storage : Map[String,Bytes] = Map::new()
+  storage.set("device/prefs", ("{\"device\":{\"workspace\":\"" + IT_WS2 + "\"}}").to_bytes())
+  storage.set("device/choice", ("{\"workspaceOwners\":{\"" + IT_WS1 + "\":\"s1\",\"" + IT_WS2 + "\":\"s2\"}}").to_bytes())
+  let _ = cold_run(s, fn(run : ColdRun) -> Unit {
+    let dev = match current_session() { Some(v) => v; None => panic("no session") }
+    dev.sh.rt.advance(2000)
+    cold_wake()
+    cold_check(slot_sub(dev) == "s2" && all_slots(dev).length() == 1 && !run.opens.contains("account-s1") && !run.opens.contains("account-s3"), "no deferred accounts")
+    run.send("{\"id\":64,\"call\":\"notice.pushed\",\"params\":{\"workspace\":\"" + IT_WS1 + "\"}}")
+    cold_wake()
+    let owner = match slot_of(dev, "s1") { Some(v) => v; None => panic("push missed the cached owner") }
+    run.collect()
+    cold_check(base_codec::json_get(run.frame(64), "ok").is_some() && slots_multi(dev) && !run.opens.contains("account-s3"), "owner answered")
+    run.send("{\"id\":65,\"call\":\"notice.pushed\",\"params\":{\"workspace\":\"unknown\"}}")
+    cold_check(base_codec::json_get(run.frame(65), "ok").is_some() && !run.opens.contains("account-s3"), "unknown workspace answered immediately")
+    cold_check(dev.mesh_transports.length() == 0 && owner.mesh_transports.length() == 0, "no station for notice.pushed")
+  }, storage=storage, multi=true, push_only=true)
+  s.dispose()
+}

@@ -1,0 +1,371 @@
+import "base_codec"
+import "host_runtime"
+import "host_shim"
+import "station_common"
+import "station_mesh"
+
+// Full-duplex `duplex-v1` bridge attached to a `HubMember` stream.
+struct HubDuplexState {
+  in_box : host_runtime::Mailbox[DuplexIn]
+  plane_done : Channel[Bool]
+  in_wait : station_common::FifoQueue[Bytes]
+  in_chunk_lens : station_common::FifoQueue[Int]
+  mut in_inflight : Int
+  mut in_eof : Bool
+  mut in_fin_sent : Bool
+  mut head_buf : Bytes
+  mut head_sent : Bool
+  out_acks : station_common::FifoQueue[Int64]
+  mut out_queued_bytes : Int64
+  mut out_sent_bytes : Int64
+  mut fin_waiting_ack : Bool
+  mut out_wire_fin_sent : Bool
+  mut app_released : Bool
+  mut closed : Bool
+}
+
+fn hub_duplex_merge_head(meta : station_mesh::HubOpenMeta, headers : base_codec::Json) -> base_codec::Json {
+  let out : Array[(String, base_codec::Json)] = []
+  match meta.raw {
+    Obj(fields) => {
+      for kv in fields {
+        if kv.0 != "method" && kv.0 != "path" && kv.0 != "headers" && kv.0 != "credential" && kv.0 != "sse" && kv.0 != "duplex" {
+          out.push(kv)
+        }
+      }
+    }
+    _ => ()
+  }
+  out.push(("method", base_codec::json_str(meta.method)))
+  out.push(("path", base_codec::json_str(meta.path)))
+  out.push(("headers", headers))
+  base_codec::json_obj(out)
+}
+
+fn hub_duplex_parse_head(line : Bytes) -> Result[station_mesh::HubResMeta, String] {
+  if host_shim::first_invalid_utf8_offset(line) >= 0 {
+    return Err("invalid UTF-8 in duplex response head")
+  }
+  let j = match base_codec::json_parse(line.to_string()) {
+    Ok(v) => v
+    Err(_) => return Err("invalid duplex response head JSON")
+  }
+  let status = match base_codec::json_get(j, "status") {
+    Some(Num(n, _)) if n >= 100.0 && n < 600.0 && n.to_int().to_double() == n => n.to_int()
+    _ => return Err("invalid duplex response status")
+  }
+  let headers : Array[(String, String)] = []
+  match base_codec::json_get(j, "headers") {
+    Some(Obj(fields)) => {
+      for kv in fields {
+        match kv.1 {
+          Str(v) => headers.push((kv.0, v))
+          _ => return Err("invalid duplex response header")
+        }
+      }
+    }
+    Some(Arr(items)) => {
+      for item in items {
+        match item {
+          Arr(pair) if pair.length() == 2 => {
+            match (pair[0], pair[1]) {
+              (Str(k), Str(v)) => headers.push((k, v))
+              _ => return Err("invalid duplex response header")
+            }
+          }
+          _ => return Err("invalid duplex response header")
+        }
+      }
+    }
+    None => ()
+    _ => return Err("invalid duplex response headers")
+  }
+  Ok(station_mesh::HubResMeta::{ status, headers })
+}
+
+fn Plane::hub_duplex_open(
+  self : Plane,
+  id : Int64,
+  flags : Int,
+  priority : Int,
+  meta : station_mesh::HubOpenMeta,
+  full_path : String,
+  headers : base_codec::Json,
+  head : base_codec::Json,
+  kind : MemberDuplexKind,
+  viewer : Viewer,
+  expires : Int64,
+  issued : Int64,
+  sid : String,
+  body : Bytes,
+  now : Int64,
+  secs : Int64,
+) -> Unit {
+  match authorize_member_duplex(kind, viewer, meta.method, full_path) {
+    Err((status, msg)) => {
+      let err_body = base_codec::json_stringify(base_codec::json_obj([("error", base_codec::json_str(msg))]))
+      self.hub_res(id, priority, status, "application/json", err_body.to_bytes(), true, early=true)
+      return
+    }
+    Ok(_) => ()
+  }
+  let sink = match self.members.duplex_sink {
+    Some(q) => q
+    None => {
+      self.hub_res(id, priority, 503, "application/json", "{\"error\":\"member duplex is not available on this station\"}".to_bytes(), true, early=true)
+      return
+    }
+  }
+  if !sink.try_reserve() {
+    self.hub_res(id, priority, 503, "application/json", "{\"error\":\"member duplex dispatcher is busy\"}".to_bytes(), true, early=true)
+    return
+  }
+  let opened_box : Result[host_runtime::Mailbox[DuplexIn], String] = host_runtime::Mailbox::new(32)
+  let in_box = match opened_box {
+    Ok(b) => b
+    Err(_) => {
+      sink.cancel_reserve()
+      self.hub_res(id, priority, 503, "application/json", "{\"error\":\"cannot open duplex mailbox\"}".to_bytes(), true, early=true)
+      return
+    }
+  }
+  let cancel = host_runtime::CancelToken::new()
+  let plane_done : Channel[Bool] = Channel::new(1)
+  let vkey = viewer_key(viewer)
+  self.serial -= 1L
+  let token = self.serial
+  let dx = HubDuplexState::{
+    in_box,
+    plane_done,
+    in_wait: station_common::FifoQueue::new(),
+    in_chunk_lens: station_common::FifoQueue::new(),
+    in_inflight: 0,
+    in_eof: false,
+    in_fin_sent: false,
+    head_buf: Bytes::new(0),
+    head_sent: false,
+    out_acks: station_common::FifoQueue::new(),
+    out_queued_bytes: 0L,
+    out_sent_bytes: 0L,
+    fin_waiting_ack: false,
+    out_wire_fin_sent: false,
+    app_released: false,
+    closed: false,
+  }
+  let stream = HubMember::{
+    id, token, viewer, expires, issued, sid, priority, meta, credit: station_mesh::HubCredit::new(), chunks: [], size: 0,
+    unpack_call: 0L, fin_seen: false, arrived: true, inbound_size: 0, inbound: station_common::FifoQueue::new(),
+    continuous: false, encoder: -1L, res: false, ending: false, sent_fin: false, want: false, parts: station_common::FifoQueue::new(), part_at: 0, pending_bytes: 0,
+    cancel,
+    gone: AtomicInt::new(0),
+    duplex: Some(dx),
+  }
+  self.hub.streams.set(id, stream)
+  self.hub.members.set(token, id)
+  let open_msg = MemberDuplexOpen::{
+    kind,
+    viewer,
+    viewer_key: vkey,
+    conn: 0L,
+    method: meta.method,
+    path: full_path,
+    headers: base_codec::json_stringify(headers),
+    head_json: base_codec::json_stringify(head),
+    carry: "",
+    client_fin: false,
+    token,
+    cancel,
+    in_box,
+    plane_done,
+    inbox: self.inbox,
+    reverse_reqs: None,
+    media: None,
+    media_token: 0L,
+    asked_at: clock_monotonic_us(),
+  }
+  sink.push_reserved(move open_msg)
+  if body.length() > 0 || (flags & station_mesh::HUB_FIN) != 0 {
+    self.hub_hear_body(stream, flags, body, now, secs)
+  }
+}
+
+fn Plane::hub_duplex_hear_body(self : Plane, stream : HubMember, dx : HubDuplexState, body : Bytes, fin : Bool) -> Unit {
+  if dx.app_released || dx.closed {
+    if body.length() > 0 {
+      match stream.credit.take_receive(body.length()) {
+        Ok(_) => ()
+        Err(_) => self.hub_bad_frame(stream.id, stream.priority)
+      }
+    }
+    return
+  }
+  if body.length() > 0 {
+    match stream.credit.take_receive(body.length()) {
+      Ok(_) => ()
+      Err(_) => {
+        self.hub_bad_frame(stream.id, stream.priority)
+        return
+      }
+    }
+    dx.in_wait.push(body)
+    stream.size += body.length()
+    self.members.buffered += body.length()
+  }
+  if fin {
+    dx.in_eof = true
+  }
+  self.hub_duplex_flush_in(stream, dx)
+}
+
+fn Plane::hub_duplex_flush_in(self : Plane, stream : HubMember, dx : HubDuplexState) -> Unit {
+  while !dx.closed && !dx.app_released && dx.in_inflight < DUPLEX_IN_WINDOW {
+    let next = match dx.in_wait.pop() { Some(b) => b; None => break }
+    dx.in_inflight += 1
+    dx.in_chunk_lens.push(next.length())
+    if !dx.in_box.send(DuplexIn::Data(next.to_string())) {
+      self.hub_reset(stream.id, stream.priority, station_mesh::HUB_INTERNAL_ERROR, "duplex mailbox closed")
+      return
+    }
+  }
+  if dx.in_eof && !dx.in_fin_sent && dx.in_wait.is_empty() && !dx.closed && !dx.app_released {
+    dx.in_fin_sent = true
+    let _ = dx.in_box.send(DuplexIn::Fin)
+  }
+}
+
+fn Plane::hub_duplex_read_ack(self : Plane, id : Int64) -> Unit {
+  let stream = match self.hub.streams.get(id) { Some(st) => st; None => return }
+  let dx = match stream.duplex { Some(d) => d; None => return }
+  if dx.closed { return }
+  if dx.in_inflight > 0 { dx.in_inflight -= 1 }
+  match dx.in_chunk_lens.pop() {
+    Some(len) => {
+      stream.size -= len
+      self.members.buffered -= len
+      let delta = stream.credit.ack_receive(len, dx.in_eof)
+      if delta > 0L {
+        self.hub_send_frame(station_mesh::HubFrame::{ id: stream.id, flags: 0, payload: station_mesh::HubPayload::Win(delta) })
+      }
+    }
+    None => ()
+  }
+  self.hub_duplex_flush_in(stream, dx)
+}
+
+fn Plane::hub_duplex_write_push(self : Plane, id : Int64, data : String) -> Unit {
+  let stream = match self.hub.streams.get(id) { Some(st) => st; None => return }
+  let dx = match stream.duplex { Some(d) => d; None => return }
+  if dx.closed || stream.ending { return }
+  let b = data.to_bytes()
+  if !dx.head_sent {
+    let combined = if dx.head_buf.length() == 0 { b } else { station_common::bytes_concat_all([dx.head_buf, b]) }
+    let mut nl = -1
+    for i in 0..<combined.length() {
+      if combined[i].to_int() == 10 {
+        nl = i
+        break
+      }
+    }
+    if nl < 0 {
+      if combined.length() > station_mesh::HUB_HEAD_MAX {
+        self.hub_reset(id, stream.priority, station_mesh::HUB_INTERNAL_ERROR, "duplex response head too large")
+        return
+      }
+      dx.head_buf = combined
+      let _ = dx.in_box.send(DuplexIn::OutAck(true))
+      return
+    }
+    let meta = match hub_duplex_parse_head(combined.slice(0, nl)) {
+      Ok(m) => m
+      Err(why) => {
+        self.hub_reset(id, stream.priority, station_mesh::HUB_INTERNAL_ERROR, why)
+        return
+      }
+    }
+    dx.head_sent = true
+    stream.res = true
+    let rest = combined.slice(nl + 1, combined.length())
+    dx.head_buf = Bytes::new(0)
+    let res_frame = station_mesh::HubFrame::{
+      id: stream.id,
+      flags: stream.priority,
+      payload: station_mesh::HubPayload::Res(meta, Bytes::new(0)),
+    }
+    self.hub_queue_output(ReplyFrame(res_frame), 0)
+    if !self.hub.streams.contains(id) { return }
+    if rest.length() == 0 {
+      let _ = dx.in_box.send(DuplexIn::OutAck(true))
+      return
+    }
+    stream.parts.push(rest)
+    stream.pending_bytes += rest.length()
+    dx.out_queued_bytes += rest.length().to_int64()
+    dx.out_acks.push(dx.out_queued_bytes)
+    if stream.pending_bytes > DUPLEX_OUT_BEHIND {
+      self.hub_reset(id, stream.priority, station_mesh::HUB_OVERFLOW, "duplex outbound queue full")
+      return
+    }
+    self.hub_member_pump(stream)
+    return
+  }
+  if b.length() == 0 {
+    let _ = dx.in_box.send(DuplexIn::OutAck(true))
+    return
+  }
+  stream.parts.push(b)
+  stream.pending_bytes += b.length()
+  dx.out_queued_bytes += b.length().to_int64()
+  dx.out_acks.push(dx.out_queued_bytes)
+  if stream.pending_bytes > DUPLEX_OUT_BEHIND {
+    self.hub_reset(id, stream.priority, station_mesh::HUB_OVERFLOW, "duplex outbound queue full")
+    return
+  }
+  self.hub_member_pump(stream)
+}
+
+fn Plane::hub_duplex_pump_emitted(self : Plane, dx : HubDuplexState, n : Int) -> Unit {
+  let _ = self
+  dx.out_sent_bytes += n.to_int64()
+  while true {
+    match dx.out_acks.peek() {
+      Some(target) if dx.out_sent_bytes >= target => {
+        let _ = dx.out_acks.pop()
+        let _ = dx.in_box.send(DuplexIn::OutAck(true))
+      }
+      _ => break
+    }
+  }
+}
+
+fn Plane::hub_duplex_finish(self : Plane, id : Int64) -> Unit {
+  let stream = match self.hub.streams.get(id) { Some(st) => st; None => return }
+  let dx = match stream.duplex { Some(d) => d; None => return }
+  if dx.closed || stream.ending { return }
+  if !dx.head_sent {
+    self.hub_reset(id, stream.priority, station_mesh::HUB_PROTOCOL_ERROR, "duplex finished before response head")
+    return
+  }
+  stream.ending = true
+  dx.fin_waiting_ack = true
+  self.hub_member_pump(stream)
+}
+
+fn Plane::hub_duplex_reset_from_app(self : Plane, id : Int64, why : String) -> Unit {
+  let stream = match self.hub.streams.get(id) { Some(st) => st; None => return }
+  self.hub_reset(id, stream.priority, station_mesh::HUB_CANCEL, why)
+}
+
+fn Plane::hub_duplex_closed_from_app(self : Plane, id : Int64) -> Unit {
+  let stream = match self.hub.streams.get(id) { Some(st) => st; None => return }
+  let dx = match stream.duplex { Some(d) => d; None => return }
+  if !dx.app_released {
+    dx.app_released = true
+    dx.in_box.stop()
+    let _ = dx.plane_done.send(true)
+  }
+  if !stream.sent_fin {
+    self.hub_reset(id, stream.priority, station_mesh::HUB_CANCEL, "closed")
+  } else if dx.out_wire_fin_sent {
+    self.hub_remove_member(id)
+  }
+}

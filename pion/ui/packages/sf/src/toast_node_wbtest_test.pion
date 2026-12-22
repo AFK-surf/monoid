@@ -22,10 +22,43 @@ test "toaster_node: 1.0x/1.3x keep 28pt action capsule; 2.0x scales action heigh
   if !(collections::arr_map(act_13, fn(s) { s.rect.3 }) == [toast_action_h]) { panic("assert_eq failed at toast_node_wbtest.mbt:21: 1.3x action height exact 28pt") }
   if !(t.fixed_outgrown() == []) { panic("assert_eq failed at toast_node_wbtest.mbt:22: 1.3x fixed_outgrown") }
   if !(t.squeeze_faults() == []) { panic("assert_eq failed at toast_node_wbtest.mbt:23: 1.3x squeeze_faults") }
+  // (at 2.0x the action grows to 32 high in its 54 high toast, 6 from its top and bottom: the corner rule asks 9 of its
+  // 14, the toast's capsule kept as it is, a design not yet decided)
+  t.corners_known([
+    "「撤销」 (at 209,341 78×32, node 12) (corner 14) in the top right of 「已归档 撤销」 (at 98,330 195×54, node 8) (corner 20): 6 and 11 from its edges, wants corner 9",
+    "「撤销」 (at 209,341 78×32, node 12) (corner 14) in the bottom right of 「已归档 撤销」 (at 98,330 195×54, node 8) (corner 20): 6 and 11 from its edges, wants corner 9",
+  ])
   t.set_font_scale(2.0)
   t.draw()
   let act_2 = collections::arr_filter(t.semantics(), fn(s) { s.role == .Button && !s.hidden && s.label == "撤销" })
   if !(act_2.length() == 1 && act_2[0].rect.3 > toast_action_h) { panic("assertion failed at toast_node_wbtest.mbt:27: 2.0x action grew: \{repr_array(collections::arr_map(act_2, fn(x) { invar_dbg_sem_node(x) }))}") }
   if !(t.fixed_outgrown() == []) { panic("assert_eq failed at toast_node_wbtest.mbt:28: 2.0x fixed_outgrown") }
   if !(t.squeeze_faults() == []) { panic("assert_eq failed at toast_node_wbtest.mbt:29: 2.0x squeeze_faults") }
+}
+
+///|
+test "toaster_node: a toast another takes the place of keeps its action as it goes, taking no press" {
+  for comma in [true, false] {
+    let toasts = signals::signal([toast("t1", "已延后 1 小时", action="撤销")])
+    let acted : Array[String] = []
+    let t = ui::Tester::new(fn(_c) { }, w=560.0, h=400.0, platform=0, loc="src/controls/toast_node_wbtest.mbt:32:11-32:69@ui")
+    ui::set_view_app(fn(root) {
+      toaster_node(root, fn() { toasts.get() }, fn(_) { 60000.0 }, fn() { 16.0 }, fn(id) { acted.push(id) }, fn(_) { }, key="toast-replaced-test", loc="src/controls/toast_node_wbtest.mbt:36:7-36:130@ui")
+      |> ignore
+    }, theme=ui_theme_now)
+    set_comma_look(comma)
+    t.run_for(ui::move_most_ms)
+    let was = collections::arr_filter(t.semantics(), fn(s) { s.role == .Button && !s.hidden })
+    if was.length() != 1 { panic("setup: \{was.length()} actions") }
+    toasts.set([toast("t2", "已延后 1 小时", action="撤销")])
+    for _ in 0..<3 { t.advance(16.0) }
+    // (the one coming has no words drawn yet)
+    let actions = collections::arr_filter(t.words(), fn(w) { w.0 == "撤销" }).length()
+    if actions != 1 { panic("comma=\{comma}: \{actions} actions drawn as one goes") }
+    let r = was[0].rect
+    t.tap(r.0 + r.2 / 2.0, r.1 + r.3 / 2.0)
+    if acted.contains("t1") { panic("the action of one going out was taken") }
+    t.run_for(ui::move_most_ms)
+  }
+  set_comma_look(false)
 }

@@ -1,0 +1,231 @@
+///|
+/// One pin and three folders. The last update changes only the last folder.
+fn home_update_chats(grouped : Bool, phase : Int, projects~ : Bool = true) -> codec::Json {
+  let groups : Array[codec::Json] = []
+  let flat : Array[codec::Json] = []
+  if !grouped && phase >= 2 { flat.push(held_row("Inserted", 1, false)) }
+  let add = fn(kind : String, key : String, label : String, items : Array[codec::Json]) {
+    groups.push(settings::obj([("key", codec::Json::String(key)), ("kind", codec::Json::String(kind)), ("folder", codec::Json::String(label)), ("label", codec::Json::String(label)), ("chatCount", codec::Json::Number(items.length().to_double(), None)), ("items", codec::Json::Array(items))]))
+    for it in items { flat.push(it) }
+  }
+  let pin = held_row("Pinned", 1, false)
+  if phase != 3 { add("pin", "pin:s/Pinned", "", [pin]) }
+  for f in 0..<3 {
+    let items : Array[codec::Json] = []
+    let folder = "Folder " + f.to_string()
+    for i in 0..<(if f == 0 { 2 } else { 11 }) {
+      let name = "Chat " + f.to_string() + "." + i.to_string()
+      let row = held_row(name, 1, false)
+      items.push(if (phase > 0 && f == 0 && i == 0) || (phase == 4 && f == 2 && i == 10) { neighbour_field(row, "unread", codec::Json::True) } else { row })
+    }
+    if grouped && f == 0 && phase >= 2 { items.push(held_row("Inserted", 1, false)) }
+    if f == 0 && phase == 3 { items.push(pin) }
+    add("folder", "folder:" + folder, folder, items)
+  }
+  let days = codec::Json::Array([settings::obj([("label", codec::Json::String("Today")), ("items", codec::Json::Array(flat))])])
+  let result = settings::obj([("days", days), ("folders", if projects { codec::Json::True } else { codec::Json::False })])
+  if grouped { neighbour_field(result, "groups", codec::Json::Array(groups)) } else { result }
+}
+
+///|
+test "Home sidebar updates one unread row and inserts one folder tail" {
+  // (the Arc sidebar the only list: its folders read-only and with their actions; the flat list it replaced is gone)
+  for scenario in [(true, true), (true, false)] {
+    let (grouped, read_only) = scenario
+    let actions = grouped && !read_only
+    let header = if actions { 44.0 } else { 0.0 }
+    let base = fixture_app(if grouped { "projects-arc" } else { "projects-flat" })
+    let phase = signals::signal(0)
+    let src = sfbase::Source::{ ..base, read_only: read_only, topic_read: fn(name, params) {
+      if name == "chats" {
+        sfbase::Topic::{ value: Some(home_update_chats(grouped, phase.get())), error: None, version: phase.get() + 1 }
+      } else {
+        base.topic(name, params).get().snapshot()
+      }
+    } }
+    let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=351.0, h=805.0, platform=2, loc="src/sfapp/home_wbtest_sidebar_update_test.pion:40@stillfail")
+    t.set_frame_period(1000.0 / 120.0)
+    let pos = fn(name : String) { t.get(.Link, label=name).rect }
+    let faults : Array[String] = []
+    let budget = fn(step : String, limit : Int) {
+      let bindings = collections::arr_fold(t.tree_frames(), 0, fn(n, f) { n + f.bindings })
+      let made = collections::arr_fold(t.tree_frames(), 0, fn(n, f) { n + f.made })
+      let gone = collections::arr_fold(t.tree_frames(), 0, fn(n, f) { n + f.let_go })
+      // With the actions visible, re-pinning mounts one extra row at the edge.
+      // Keep the original ceiling whenever the list reuses all its rows.
+      let pin = actions && step == "pin"
+      let ceiling = if pin && made > 0 { 62 } else { limit }
+      if bindings > ceiling || (pin && (made > 20 || gone > 0)) { faults.push("\{step}: ran \{bindings} bindings (limit \{ceiling}) made=\{made} gone=\{gone}") }
+    }
+    // Arc adds its 44-point folder action row above the groups.
+    // First-frame positions at 120 Hz, including the move already in progress.
+    // The next folder's first row also checks the room below this folder's last row.
+    let check_word = fn(title : String, x : Double) {
+      let word = collections::opt_unwrap(collections::arr_iter(t.words()).find_first(fn(word) { word.0 == title }))
+      if (word.1 - x).abs() > 0.01 { panic("\{title}: text starts at \{word.1}, expected \{x}") }
+    }
+    let check_y = fn(title : String, expected : Double) {
+      let y = pos(title).1
+      if (y - expected).abs() > 0.01 { panic("\{title}: top \{y}, expected \{expected}") }
+    }
+    check_word("Pinned", if grouped { 44.0 } else { 22.0 })
+    check_word("Chat 0.1", if grouped { 64.0 } else { 22.0 })
+    check_y("Chat 1.0", if grouped { 350.0 + header } else { 296.0 })
+    t.run_for(first_page_ms + ui::move_most_ms)
+    let tail = pos("Chat 0.1")
+    t.tree_frames_from_now()
+    phase.set(1)
+    t.frame()
+    budget("unread", if grouped { 11 } else { 9 })
+    if tail != pos("Chat 0.1") { panic("unread changed its neighbour's placement") }
+    t.tree_frames_from_now()
+    phase.set(2)
+    t.frame()
+    budget("insert", if grouped { 86 } else { 47 })
+    check_word("Inserted", if grouped { 64.0 } else { 22.0 })
+    check_y("Chat 1.0", if grouped { 343.923 + header } else { 297.715 })
+    if t.query(.Link, label="Inserted") is None { panic("insert not placed in first frame") }
+    if grouped {
+      t.run_for(ui::move_most_ms)
+      t.tree_frames_from_now()
+      phase.set(3)
+      t.frame()
+      budget("unpin", 57)
+      check_y("Pinned", 362.285 + header)
+      check_y("Chat 1.0", 408.208 + header)
+      t.run_for(ui::move_most_ms)
+      t.tree_frames_from_now()
+      phase.set(2)
+      t.frame()
+      budget("pin", 30)
+      check_word("Pinned", 44.0)
+      check_y("Chat 1.0", if actions { 467.792 } else { 478.077 })
+      t.run_for(ui::move_most_ms)
+      for action in ["collapse", "expand"] {
+        t.tree_frames_from_now()
+        sfbase::toggle_group_collapsed(src, "ws1", "folder:Folder 0")
+        t.frame()
+        let closed = action == "collapse"
+        budget(action, if closed { 97 } else { 88 })
+        if (t.query(.Link, label="Inserted") is None) != closed { panic("folder tail visibility after " + action) }
+        if !closed { check_word("Inserted", 64.0) }
+        check_y("Chat 1.0", (if closed { 200.0 } else { 406.0 }) + (if actions { 54.0 } else { 0.0 }))
+        t.run_for(ui::move_most_ms)
+      }
+    }
+    // Only the last row changes. Its unread dot must not wake the visible folder headings.
+    t.run_for(ui::move_most_ms)
+    if t.query(.Link, label="Chat 2.10") is Some(_) { panic("expected the last row off screen") }
+    t.tree_frames_from_now()
+    phase.set(4)
+    t.frame()
+    budget("offscreen unread", 0)
+    if faults.length() > 0 { panic(faults.join(", ")) }
+    t.dispose()
+  }
+}
+
+///|
+fn home_resize_added(projects : Bool) -> Int {
+  let base = fixture_app("projects-flat")
+  let chats = home_update_chats(false, 2, projects=projects)
+  let src = sfbase::Source::{ ..base, topic_read: fn(name, params) {
+    if name == "chats" {
+      sfbase::Topic::{ value: Some(chats), error: None, version: 1 }
+    } else {
+      base.topic(name, params).get().snapshot()
+    }
+  } }
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=351.0, h=805.0, platform=2, loc="src/sfapp/home_wbtest_sidebar_update_test.pion:126@stillfail")
+  t.run_for(first_page_ms + ui::move_most_ms)
+  if t.query(.Link, label="Chat 2.10") is Some(_) { panic("expected the last row off screen before resize") }
+  let before = signals::live_link_count()
+  t.resize(351.0, 2200.0)
+  t.run_for(ui::move_most_ms)
+  if t.query(.Link, label="Chat 2.10") is None { panic("expected the last row after resize") }
+  let added = signals::live_link_count() - before
+  t.dispose()
+  added
+}
+
+///|
+test "Home sidebar project badges share the pane's list subscription" {
+  let enabled = home_resize_added(true)
+  let disabled = home_resize_added(false)
+  let badge_links = enabled - disabled
+  // Subtract the same rows without badges to cancel links from other controls.
+  // The pane adds 144 links. Reading the list in each badge adds 220. Allow 20 more than the pane.
+  if badge_links > 164 { panic("project badges added \{badge_links} signal links (limit 164)") }
+}
+
+///|
+test "Narrow pages draw one opaque background" {
+  // A fractional scale exposes duplicate fills that the renderer can skip at integer scales.
+  for mode in ["projects-flat", "chat"] {
+    let base = fixture_app(mode)
+    let chats = home_update_chats(false, 0)
+    let src = sfbase::Source::{ ..base, topic_read: fn(name, params) {
+      if mode != "chat" && name == "chats" {
+        sfbase::Topic::{ value: Some(chats), error: None, version: 1 }
+      } else {
+        base.topic(name, params).get().snapshot()
+      }
+    } }
+    let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=351.0, h=805.0, platform=2, scale=3.077, loc="src/sfapp/home_wbtest_sidebar_update_test.pion:161@stillfail")
+    let check = fn(step : String) {
+      let (inst, n, clear) = t.presented()
+      let bg = sf::theme().p.bg
+      let expected = (((bg >> 24) & 255L).to_double() / 255.0, ((bg >> 16) & 255L).to_double() / 255.0, ((bg >> 8) & 255L).to_double() / 255.0)
+      if clear != expected { panic("wrong window clear color on " + step) }
+      let mut full = 0
+      let mut sliding = false
+      for i in 0..<n {
+        let b = i * ui::inst_size
+        let w = inst[b + 2].to_double()
+        let h = inst[b + 3].to_double()
+        let x = inst[b].to_double()
+        let y = inst[b + 1].to_double()
+        if w >= 350.0 && h >= 804.0 && inst[b + 5].to_double() == 0.0 && inst[b + 11].to_double() >= 0.99 {
+          if x <= 0.5 && y <= 0.5 && x + w >= 350.0 && y + h >= 804.0 {
+            full += 1
+          } else if step == "push" && x > 0.5 && x < 350.0 && y.abs() <= 0.5 {
+            sliding = true
+          } else {
+            continue
+          }
+          if inst[b + 8] != clear.0.to_float() || inst[b + 9] != clear.1.to_float() || inst[b + 10] != clear.2.to_float() {
+            panic("page and window backgrounds differ on " + step)
+          }
+        }
+      }
+      if step == "push" {
+        if !sliding || full != 0 { panic("expected a sliding page over the window clear") }
+        return
+      }
+      let found = if mode == "chat" { t.query(.Button, label=sf::t("web-main.composer.attach")) is Some(_) } else { t.query(.Link, label="Chat 1.0") is Some(_) }
+      if full != 1 { panic("\{step} drew \{full} opaque backgrounds") }
+      if !found { panic("missing page content on " + step) }
+    }
+    t.run_for(1200.0)
+    check(mode)
+    if mode != "chat" {
+      let top = t.get(.Link, label="Chat 1.0").rect.1
+      t.touch(0, 180.0, 590.0)
+      t.frame()
+      t.touch(1, 180.0, 550.0)
+      t.frame()
+      t.touch(1, 180.0, 500.0)
+      t.frame()
+      check("drag")
+      if t.get(.Link, label="Chat 1.0").rect.1 >= top { panic("home did not scroll") }
+      t.run_for(200.0)
+      t.touch(2, 180.0, 500.0)
+      t.run_for(1000.0)
+      let (x, y, w, h) = t.get(.Link, label="Chat 1.4").rect
+      t.tap(x + w / 2.0, y + h / 2.0)
+      t.run_for(100.0)
+      check("push")
+    }
+    t.dispose()
+  }
+}

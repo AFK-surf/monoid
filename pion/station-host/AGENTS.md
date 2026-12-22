@@ -12,8 +12,7 @@ Keep every listener local. Check the request authority and Origin before dispatc
 the advertised resource exists. An HTTP door is one actor: a handler waiting on another actor (`/mcp`,
 `POST /admin-api/updates/check` on an `AdminPool` thread) answers through `Handler::Later`, never by blocking it.
 
-Rules only: a file's Node source is its head comment's and `scripts/parity_audit_lib/part_a_map.py`'s to say; what
-this host lacks, the parity audit's (below).
+Rules only: a file's Node source is its head comment's to say.
 
 ## Actors and threads
 
@@ -90,16 +89,17 @@ this host lacks, the parity audit's (below).
   each serves, one turned off since too) and those other stations run on it, once. The summary says it, the pick holds
   it against the cap while a policy is in force, the station's own world reads it; with none in force the pick counts
   as before.
-- A station says its accounts to the others only as `describe.scheduling.accountSummary`: buckets with no account's id,
-  the asking workspace's alone, each account folded through its `accountPolicies` first (in force or shadowed). An
-  account is what the pick counts as one (`resolve_account_key`): profiles of one subscription alike in runtime, egress
-  group, billing, models, models turned off, labels, taints and priority are one with the larger of their caps (none
-  where either has none); others are each said with their own cap and the account's sessions. A bucket says the models
-  its accounts keep to (none a profile turned off), or for those keeping to none the ones turned off (`disabledModels`),
-  so a chat of one is refused for its model, never spilled as full. The sessions actor says it as a turn starts or ends,
-  an account's standing changes or other stations' sessions on a shared account change, never the sampler; the same
-  bytes again tell nobody. Left out until first counted (a station from before says none), then `[]` where no account is
-  usable.
+- A station says its accounts only via `describe.scheduling.accountSummary` (buckets with no account id, asking
+  workspace alone, folded through `accountPolicies` first) plus `describe.runtimes` (enabled runtimes per workspace).
+  An account is what the pick counts as one (`resolve_account_key`): profiles of one subscription alike in runtime,
+  egress group, billing, models, models turned off, `ultrafastModels`, labels, taints and priority are one with the larger cap (none where
+  either has none); any difference, including in `ultrafastModels`, means separate buckets, each with its own
+  cap and the account's session count. Checked Codex subscription buckets report supported models in
+  `ultrafastModels`. Carry the session's `speed` through `/scheduling/place`, `SessionAdmit` and `turn_account_route`. A bucket says the models its
+  accounts keep to (none turned off), or for those keeping to none the ones turned off (`disabledModels`), so a chat of
+  one is refused for its model, never spilled as full. The sessions actor says it as a turn starts or ends, an account's
+  standing changes or shared-account sessions change, never the sampler; same bytes tell nobody. Left out until first
+  counted (older stations say none), then `[]` where none is usable.
 - A lent copy carries what a policy judges its account by (egress group, labels, taints) and its host's id for it
   (`sourceProfileId`), which `accountPolicies` name it by; a host says no egress group as `egressGroup` "". A copy
   saying none of it (lent by a station from before) is no account for a policy (`is_unsaid_borrowed`): left out of the
@@ -128,6 +128,9 @@ this host lacks, the parity audit's (below).
 
 ## Native and platforms
 
+- Use station_sys for Windows paths and wide environment reads. Narrow reads can lose non-ASCII characters.
+  scripts/station-windows-posix-guard.ts checks platform-specific assumptions and reports stale exceptions.
+
 - The host links no system library for SQLite, HTTP, TLS or crypto: SQLite is the one `libstillfail_shell.a` bundles,
   and every outbound request, WebSocket and TLS socket goes through host_native's private shell
   (`host_native/native/net.h`, `host_native/native/sock.c`, `host_native/src/net.pion`), each call answered on the
@@ -137,7 +140,8 @@ this host lacks, the parity audit's (below).
 - Runtimes are installed, updated and removed as they were installed (POSIX and Windows PATH rules, npm's registry);
   with no npm, a station-owned Node (`updates_own_node.pion`) is unpacked under `<data>/node/<dist>` only once its
   `SHASUMS256.txt` verifies.
-- Start background threads only after `host_signal_fd()`, so they inherit the signal mask and a stop ends 0.
+- Start background threads only after main sets its signals (`host_signal_fd`), so they inherit its mask and a stop
+  ends 0.
 - On Windows a package's C calls go through its native files (`_WIN32` halves), never a POSIX function Pion declares
   itself (`kill`, `waitpid`, `link`, `renameat`: MinGW has none, so the link fails). The platform is `os_name() ==
   "win32"`; paths may be drive-letter absolute. Read the environment and PATH with the wide API: under code page 1252
@@ -146,20 +150,6 @@ this host lacks, the parity audit's (below).
   it shuts down through its launcher, or exits 42 after a standalone shutdown.
 - The station's listeners and its launcher's channel are kept from every child process
   (`host_runtime::keep_from_children`).
-
-## Parity audit
-
-`scripts/parity_audit.py` (its rules in `scripts/parity_audit_lib/`, 800 lines a file at most) is the one account of
-what this host lacks of the Node station: `--summary`, `--json` (same bytes for the same tree), `--self-test` (run by
-`scripts/check.sh` push and full when the station, its tests, this host or the audit change). A route, request or tool
-counts only where dispatch code answers it: never a file's existence, a hand-kept route table, a served prefix, a
-string a request sends, or a test naming a binary it does not start. A member dispatcher reached
-through a cut path is a `MOUNTS` entry with the caller's code proving it. A fix staling a golden updates its condition,
-never the rule. A black-box manifest entry is `ported_new` only when every runnable Node case of its test file is named
-by a cited case (`node_cases`) or a `node_internal` item (`node_tests`), and what the binary shows is never
-`node_internal`; each CI black-box shard passes `--gate` on the binary it ran. The gaps each part finds are listed one by one in
-`scripts/parity_audit_lib/gaps_baseline.json`, each with where it came from: a change opening one lists it there for
-review to see, one closing one takes it out (`--self-test` fails otherwise), so the list only shrinks unseen.
 
 ## Linux checks
 
@@ -187,5 +177,5 @@ The native stream contract (small socket buffers, real OS threads, a child proce
 Station tests take the built host's absolute path in `STILLFAIL_MB_STATION_BIN`. `tests/e2e/` holds the multi-station
 black-box suites restored, assertions unchanged, from the deleted `station/test/mb-*` files. Node's reader is given in
 the release's `main.js`, never as `STILLFAIL_PION_READER`, which the launcher takes for a front's. Never weaken one to
-make this host pass: skip it by name until the host does it. Which CI job and shard runs which suite is
-`.github/workflows/pion-station-main.yml`'s and `pipeline.yml`'s.
+make this host pass: skip it by name until the host does it. Keep TAP inputs and counts in
+`tests/ci-tap-suites.json` with the tests on the PR head.

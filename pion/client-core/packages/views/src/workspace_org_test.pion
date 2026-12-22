@@ -1,0 +1,88 @@
+import "base_codec"
+
+test "workspace summaries prefer the account organization and fall back to detail" {
+  let plain = parse_json_or_null("{}")
+  let org = parse_json_or_null("{\"org\":{\"id\":\"acme\",\"name\":\"Acme\"}}")
+  let older = parse_json_or_null("{\"org\":{\"id\":\"old\",\"name\":\"Old\"}}")
+  let name = fn(primary : base_codec::Json, detail : base_codec::Json) {
+    let item = project_workspace_summary_item("ws", primary, Some(detail))
+    j_str(base_codec::json_get(item, "org").unwrap_or(base_codec::Json::Null), "name")
+  }
+  assert_eq(name(org, older), "Acme")
+  assert_eq(name(plain, org), "Acme")
+  assert_eq(name(plain, plain), "")
+}
+
+test "workspace summaries say ui_config only with a known switch on, the account's entry before the detail" {
+  let plain = parse_json_or_null("{}")
+  let on = parse_json_or_null("{\"ui_config\":{\"chats_mine_only\":true,\"later\":true}}")
+  let off = parse_json_or_null("{\"ui_config\":{\"chats_mine_only\":false}}")
+  let unknown = parse_json_or_null("{\"ui_config\":{\"later\":true}}")
+  let said = fn(primary : base_codec::Json, detail : Option[base_codec::Json]) -> String {
+    let item = project_workspace_summary_item("ws", primary, detail)
+    match base_codec::json_get(item, "ui_config") {
+      Some(c) => base_codec::json_stringify(c)
+      None => ""
+    }
+  }
+  assert_eq(said(plain, None), "")
+  assert_eq(said(plain, Some(plain)), "")
+  assert_eq(said(on, None), "{\"chats_mine_only\":true}")
+  assert_eq(said(plain, Some(on)), "{\"chats_mine_only\":true}")
+  assert_eq(said(off, Some(on)), "")
+  assert_eq(said(unknown, None), "")
+  // (a workspace with nothing turned off is said byte for byte as before)
+  assert_eq(base_codec::json_stringify(project_workspace_summary_item("ws", plain, None)), "{\"id\":\"ws\",\"name\":\"ws\",\"role\":\"member\",\"stations\":0}")
+}
+
+test "workspace summaries say chats_mine_only to members alone, never to owners and admins" {
+  let said = fn(role : String, in_detail : Bool) -> String {
+    let entry = "{\"role\":\"" + role + "\"" + (if in_detail { "" } else { ",\"ui_config\":{\"chats_mine_only\":true}" }) + "}"
+    let detail = if in_detail { Some(parse_json_or_null("{\"ui_config\":{\"chats_mine_only\":true}}")) } else { None }
+    let item = project_workspace_summary_item("ws", parse_json_or_null(entry), detail)
+    match base_codec::json_get(item, "ui_config") {
+      Some(c) => base_codec::json_stringify(c)
+      None => ""
+    }
+  }
+  for in_detail in [false, true] {
+    assert_eq(said("member", in_detail), "{\"chats_mine_only\":true}")
+    assert_eq(said("admin", in_detail), "")
+    assert_eq(said("owner", in_detail), "")
+  }
+}
+
+test "workspace summaries carry an org's guardrails as said, a cloud from before saying none" {
+  let said = fn(primary : String) -> String {
+    let item = project_workspace_summary_item("ws", parse_json_or_null(primary), None)
+    match base_codec::json_get(item, "org") {
+      Some(o) => base_codec::json_stringify(o)
+      None => "-"
+    }
+  }
+  assert_eq(said("{\"org\":{\"id\":\"acme\",\"name\":\"Acme\"}}"), "{\"id\":\"acme\",\"name\":\"Acme\"}")
+  assert_eq(
+    said("{\"org\":{\"id\":\"acme\",\"name\":\"Acme\",\"allow_guests\":false,\"allow_byod_station\":true,\"allow_external_xshare\":false,\"later\":1}}"),
+    "{\"id\":\"acme\",\"name\":\"Acme\",\"allow_guests\":false,\"allow_byod_station\":true,\"allow_external_xshare\":false}",
+  )
+  // (one not a boolean is left out, taken as allowed)
+  assert_eq(said("{\"org\":{\"id\":\"acme\",\"name\":\"Acme\",\"allow_guests\":\"no\"}}"), "{\"id\":\"acme\",\"name\":\"Acme\"}")
+  assert_eq(said("{}"), "-")
+}
+
+test "workspace summaries say hidden features to every role, chats_mine_only to members alone" {
+  let said = fn(role : String, cfg : String) -> String {
+    let item = project_workspace_summary_item("ws", parse_json_or_null("{\"role\":\"" + role + "\",\"ui_config\":" + cfg + "}"), None)
+    match base_codec::json_get(item, "ui_config") {
+      Some(c) => base_codec::json_stringify(c)
+      None => "-"
+    }
+  }
+  let both = "{\"chats_mine_only\":true,\"hidden\":[\"usage\",\"\",\"vault\",\"usage\",3]}"
+  assert_eq(said("member", both), "{\"chats_mine_only\":true,\"hidden\":[\"usage\",\"vault\"]}")
+  assert_eq(said("admin", both), "{\"hidden\":[\"usage\",\"vault\"]}")
+  assert_eq(said("owner", both), "{\"hidden\":[\"usage\",\"vault\"]}")
+  assert_eq(said("member", "{\"hidden\":[]}"), "-")
+  assert_eq(said("owner", "{\"chats_mine_only\":true}"), "-")
+  assert_eq(said("member", "{\"hidden\":\"usage\"}"), "-")
+}

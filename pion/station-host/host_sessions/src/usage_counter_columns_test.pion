@@ -1,0 +1,47 @@
+import "sql_db"
+import "station_store"
+
+// A usage_counter the counter gave a timed_v column (`ALTER TABLE usage_counter ADD COLUMN timed_v`) is set up again
+// with no error: counter_schema names the columns it writes, so a fourth column never fails the counter's pass.
+
+fn ucc_db(row : Bool) -> sql_db::Db {
+  let db = match sql_db::Db::create(":memory:") { Ok(d) => d; Err(e) => panic(e.message) }
+  debug_assert(station_store::init_schema(db, 1).is_ok(), "init_schema")
+  bc_exec(
+    db,
+    "CREATE TABLE IF NOT EXISTS usage_counter(id INTEGER PRIMARY KEY CHECK(id=1), since INTEGER NOT NULL, through INTEGER NOT NULL);" +
+    "ALTER TABLE usage_counter ADD COLUMN timed_v INTEGER NOT NULL DEFAULT 0;",
+    "four columns",
+  )
+  if row { bc_exec(db, "INSERT INTO usage_counter(id,since,through,timed_v) VALUES(1,10,20,3)", "row") }
+  db
+}
+
+fn ucc_said(db : sql_db::Db) -> String {
+  "since=" + mb2_i64(db, "SELECT since AS n FROM usage_counter WHERE id = 1").to_string() +
+  " through=" + mb2_i64(db, "SELECT through AS n FROM usage_counter WHERE id = 1").to_string() +
+  " timed_v=" + mb2_i64(db, "SELECT timed_v AS n FROM usage_counter WHERE id = 1").to_string() +
+  " rows=" + mb2_i64(db, "SELECT COUNT(*) AS n FROM usage_counter").to_string()
+}
+
+fn ucc_files_ready(db : sql_db::Db) -> Bool {
+  uc_ok_bool(station_store::has_column(db, "usage_files", "counter_cutoff")) &&
+  uc_ok_bool(station_store::has_column(db, "usage_files", "counter_anchor")) &&
+  uc_ok_bool(station_store::has_column(db, "usage_files", "speed"))
+}
+
+test "usage_counter_columns: counter_schema fills an empty four-column usage_counter with timed_v 0" {
+  let db = ucc_db(false)
+  match counter_schema(db, 1000L) { Ok(_) => (); Err(e) => panic("counter_schema: " + e.message) }
+  debug_assert(ucc_said(db) == "since=1000 through=1000 timed_v=0 rows=1", ucc_said(db))
+  debug_assert(ucc_files_ready(db), "usage_files columns")
+  match counter_schema(db, 2000L) { Ok(_) => (); Err(e) => panic("counter_schema again: " + e.message) }
+  debug_assert(ucc_said(db) == "since=1000 through=1000 timed_v=0 rows=1", ucc_said(db))
+}
+
+test "usage_counter_columns: counter_schema keeps a four-column usage_counter's row and timed_v" {
+  let db = ucc_db(true)
+  match counter_schema(db, 1000L) { Ok(_) => (); Err(e) => panic("counter_schema: " + e.message) }
+  debug_assert(ucc_said(db) == "since=10 through=20 timed_v=3 rows=1", ucc_said(db))
+  debug_assert(ucc_files_ready(db), "usage_files columns")
+}

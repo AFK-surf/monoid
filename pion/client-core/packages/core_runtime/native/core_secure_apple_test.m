@@ -1,20 +1,20 @@
 // core_secure_apple.m's own test (macOS), the file included whole so its statics are at hand, under a service of the
 // test's own (CORE_SECURE_SERVICE) so it never touches what an app kept:
-//   1. electron_sealed.h opens still.fail's desktop app's sealed files (apps/mbui/core/sealed_test.m's vectors: Node's
+//   1. electron_sealed.h opens still.fail's desktop app's sealed files (the MoonBit app's core/sealed_test.m's vectors: Node's
 //      crypto as Electron's safeStorage seals, PBKDF2-SHA1 "saltysalt" 1003, AES-128-CBC) to their value, and nothing
 //      asked with the other `user`, with the outer `user` byte changed, or with another password;
-//   2. MBUI_KEYS_IN_FILES=1: secure.set → get (the same bytes, a 0600 file named by the key's hex) → get as the
+//   2. STILLFAIL_KEYS_IN_FILES=1: secure.set → get (the same bytes, a 0600 file named by the key's hex) → get as the
 //      person's ({none}) → getMany ({sizes:[n,-1]}) → delete → get ({none}), each answer taken as the core takes it
 //      (pion_core_secure_take, after mb_core_wake);
 //   3. a desktop app's sealed file there that does not open (its Safe Storage password locked or asked about, gone, or
 //      another; the file cut short, not read, a directory) is an error, never none: only no file, or one kept with the
-//      other `user` (its password then not asked for), is none; a file of MBUI_KEYS_IN_FILES=1 there but not read is
-//      an error too;
+//      other `user` (its password then not asked for), is none; a file of STILLFAIL_KEYS_IN_FILES=1 there but not read is
+//      an error too; and the Safe Storage read runs with the legacy keychain's user interaction off, restored after;
 //   4. with CORE_SECURE_TEST_KEYCHAIN=1 (a login Keychain unlocked: run by hand, never in CI), the Keychain: a key the
 //      Keychain lacks is taken from the desktop app's sealed file beside the data directory (its password in
 //      "<userData> Safe Storage") and kept in the Keychain again, read from there once the sealed file is gone, and
 //      none once deleted.
-// cc -Wall -Wextra -Werror -fobjc-arc -I apps/mbui/src/host core_secure_apple_test.m -framework Foundation
+// cc -Wall -Wextra -Werror -fobjc-arc -I host core_secure_apple_test.m -framework Foundation
 //    -framework Security -framework LocalAuthentication
 #define CORE_SECURE_SERVICE @"fail.still.pion.core.secure-test"
 // A delete made between a migration's read and its write-back, once, when a test arms it.
@@ -34,9 +34,21 @@ static BOOL safe_storage_stub = NO;
 static OSStatus safe_storage_status = errSecItemNotFound;
 static NSData *safe_storage_password;
 static int safe_storage_asked;
+// The legacy keychain's user interaction as it was when the stub was called (-1: not called yet).
+static int safe_storage_interaction = -1;
+// (SecKeychain's user interaction is all there is to turn the legacy keychain's prompt off by: deprecated)
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+static int keychain_interaction(void) {
+  Boolean allowed = true;
+  return SecKeychainGetUserInteractionAllowed(&allowed) == errSecSuccess ? (allowed ? 1 : 0) : -2;
+}
+static void keychain_interaction_set(int on) { SecKeychainSetUserInteractionAllowed(on != 0); }
+#pragma clang diagnostic pop
 static OSStatus safe_storage_copy(CFDictionaryRef query, CFTypeRef *out) {
   if (!safe_storage_stub) return SecItemCopyMatching(query, out);
   safe_storage_asked++;
+  safe_storage_interaction = keychain_interaction();
   *out = NULL;
   if (safe_storage_status == errSecSuccess) *out = CFBridgingRetain(safe_storage_password);
   return safe_storage_status;
@@ -151,7 +163,7 @@ static void sealed_vectors(void) {
 }
 
 static void files_round_trip(NSString *root) {
-  setenv("MBUI_KEYS_IN_FILES", "1", 1);
+  setenv("STILLFAIL_KEYS_IN_FILES", "1", 1);
   NSString *data = [root stringByAppendingPathComponent:@"files/core"];
   open_dir(data);
   uint8_t raw[48];
@@ -232,7 +244,7 @@ static void files_round_trip(NSString *root) {
   // (the answers just above woke it already)
   int64_t left = 0;
   CHECK(pion_core_secure_take(&left) == NULL, "an answer left after close");
-  unsetenv("MBUI_KEYS_IN_FILES");
+  unsetenv("STILLFAIL_KEYS_IN_FILES");
   printf("files round trip: %s\n", bad ? "FAILED" : "ok");
 }
 
@@ -261,7 +273,7 @@ static void no_directory(void) {
 // A call waiting on the person's queue when the core closes and opens another directory never writes there (nor
 // in its own) and is never answered. (A `user` set, not a get: a get that ran would ask the person and wait.)
 static void reopened_meanwhile(NSString *root) {
-  setenv("MBUI_KEYS_IN_FILES", "1", 1);
+  setenv("STILLFAIL_KEYS_IN_FILES", "1", 1);
   NSString *a = [root stringByAppendingPathComponent:@"a/core"], *b = [root stringByAppendingPathComponent:@"b/core"];
   open_dir(a);
   dispatch_semaphore_t hold = dispatch_semaphore_create(0);
@@ -280,7 +292,7 @@ static void reopened_meanwhile(NSString *root) {
   int64_t n = 0;
   CHECK(pion_core_secure_take(&n) == NULL, "a call from before the open was answered");
   pion_core_secure_close();
-  unsetenv("MBUI_KEYS_IN_FILES");
+  unsetenv("STILLFAIL_KEYS_IN_FILES");
   printf("reopened meanwhile: %s\n", bad ? "FAILED" : "ok");
 }
 
@@ -309,6 +321,19 @@ static void sealed_errors(NSString *root) {
   safe_storage_password = password;
   error = nil;
   CHECK(electron_sealed(sdir, key, YES, &error) == nil && error == nil, "a `false` file asked as the person's: %s", error.UTF8String);
+  // the legacy keychain is told not to ask while the Safe Storage password is read, and is as it was after: whether the
+  // process had it on or off before
+  int initial = keychain_interaction();
+  CHECK(initial >= 0, "the Keychain's user interaction not read");
+  for (int start = 1; start >= 0; start--) {
+    keychain_interaction_set(start);
+    safe_storage_interaction = -1;
+    error = nil;
+    (void)electron_sealed(sdir, key, NO, &error);
+    CHECK(safe_storage_interaction == 0, "started %d: the Keychain's user interaction was %d while the Safe Storage was read", start, safe_storage_interaction);
+    CHECK(keychain_interaction() == start, "started %d: the Keychain's user interaction not restored (%d)", start, keychain_interaction());
+  }
+  keychain_interaction_set(initial);
   // its outer `user` byte flipped 0 → 1 (not sealed: changed or damaged): the key is there, never none
   NSMutableData *flipped_user = [blob mutableCopy];
   ((uint8_t *)flipped_user.mutableBytes)[4] = 1;
@@ -372,9 +397,9 @@ static void sealed_errors(NSString *root) {
   printf("sealed file errors: %s\n", bad ? "FAILED" : "ok");
 }
 
-// MBUI_KEYS_IN_FILES=1: a value's file there but not read is an error, never none.
+// STILLFAIL_KEYS_IN_FILES=1: a value's file there but not read is an error, never none.
 static void unreadable_files(NSString *root) {
-  setenv("MBUI_KEYS_IN_FILES", "1", 1);
+  setenv("STILLFAIL_KEYS_IN_FILES", "1", 1);
   NSString *data = [root stringByAppendingPathComponent:@"unreadable/core"];
   open_dir(data);
   NSString *sdir = [data stringByAppendingPathComponent:@"secure"];
@@ -402,7 +427,7 @@ static void unreadable_files(NSString *root) {
   t = take_one(4);
   CHECK(t.kind == 0 && [t.text isEqualToString:@"{\"none\":true}"], "no file is not none: %s", t.text.UTF8String);
   pion_core_secure_close();
-  unsetenv("MBUI_KEYS_IN_FILES");
+  unsetenv("STILLFAIL_KEYS_IN_FILES");
   printf("unreadable files: %s\n", bad ? "FAILED" : "ok");
 }
 

@@ -9,6 +9,7 @@ import "group_proto"
 import "screens_proto"
 import "signin_proto"
 import "terminals_proto"
+import "station_sys"
 
 extern "C" fn hc_symlink(target : Ptr, linkpath : Ptr) -> Int
 extern "C" fn hc_write_raw(path : Ptr, data : Ptr, len : Int) -> Int
@@ -18,7 +19,7 @@ extern "C" fn write(fd : Int, buf : Ptr, len : Int) -> Int
 extern "C" fn close(fd : Int) -> Int
 
 fn make_temp_dir(tag : String) -> String {
-  let path = "/tmp/host_connects_unit_" + getpid().to_string() + "_" + tag + "_" + clock_monotonic_us().to_string()
+  let path = station_sys::tmpdir() + "/host_connects_unit_" + getpid().to_string() + "_" + tag + "_" + clock_monotonic_us().to_string()
   debug_assert(hc_mkdir_p(path.as_cstr()) == 0, "mkdir temp dir")
   path
 }
@@ -316,7 +317,8 @@ test "group signs Node-compatible events with monotonic dseq and comma enforces 
 
 // ── 4. Browser / sign_in refuses unconfigured sink & invokes real callbacks when injected ──
 
-test "sign_in fails explicitly without sink and invokes real post/withdraw callbacks when configured" {
+test "sign_in fails explicitly without sink and invokes real post/withdraw callbacks when configured" (w : World) {
+  station_sys::set_world(w)
   let tmp = make_temp_dir("browser")
   let unconfigured = BrowserManager::new(tmp, "", None)
   debug_assert(unconfigured.handle_sign_in(signin_proto::SignInRequest::{
@@ -789,4 +791,24 @@ test "feishu settled cards set update_multi and green or grey header templates" 
   let ended_replied = feishu_card_ended_json("text", "Name?", "message")
   debug_assert(ended_replied.contains("\"template\":\"green\""), "replied text card sets green header")
   debug_assert(ended_replied.contains("\"content\":\"Replied\""), "replied text card uses Replied title")
+}
+
+test "a Telegram connect is posted to through telegram_send alone: no request is built with its token in the url" {
+  let tg = ChannelRecord::new("tg-1", connects_proto::ConnectKind::Telegram, true, "1:secret-token", "")
+  tg.mark_connected("1")
+  match build_outbound_request(tg, connects_proto::ConnectOutboundReq::{
+    connect_id: "tg-1",
+    kind: connects_proto::ConnectKind::Telegram,
+    action: connects_proto::ConnectActionKind::Post,
+    channel: "tg_5",
+    thread_ts: "tg_5",
+    message_ts: None,
+    text: Some("hi"),
+    card_end_reason: None,
+    file_id: None,
+    file_url: None,
+  }) {
+    Err(e) => debug_assert(e == "a Telegram connect posts through telegram_send" && !e.contains("secret-token"), e)
+    Ok(_) => panic("a request with the bot token in its url must not be built")
+  }
 }

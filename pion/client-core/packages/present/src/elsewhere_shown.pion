@@ -51,7 +51,51 @@ pub fn bot_of(connect : base_codec::Json) -> Option[(String, String)] {
 /// `slackPictures`: the pictures of the people a Slack message may be by, by Slack id: each connect's bot, then the
 /// session's participants and its threads' people and creators (the first of each).
 pub fn slack_pictures(session : base_codec::Json, threads : Array[base_codec::Json], connects : Array[base_codec::Json]) -> Array[(String, String)] {
-  let pictures : Array[(String, String)] = []
+  es_pictures(session, threads, connects).rows
+}
+
+/// The same nonempty pictures, keeping the index that resolved duplicate bots and people.
+pub fn slack_picture_of(session : base_codec::Json, threads : Array[base_codec::Json], connects : Array[base_codec::Json]) -> (String) -> Option[String] {
+  let pictures = es_pictures(session, threads, connects)
+  fn(user : String) -> Option[String] { pictures.get(user) }
+}
+
+/// The known display names of the people a Slack message may be by, by Slack id: the session's participants and its
+/// threads' people and creators (the first non-raw-id name of each), for transcripts whose `<message from="…">` only
+/// carries a bare platform user id.
+pub fn slack_name_of(session : base_codec::Json, threads : Array[base_codec::Json]) -> (String) -> Option[String] {
+  let names = es_people_names(session, threads)
+  fn(user : String) -> Option[String] { names.get(user) }
+}
+
+fn es_people_names(session : base_codec::Json, threads : Array[base_codec::Json]) -> HistNames {
+  let names = HistNames::new()
+  let people : Array[base_codec::Json] = []
+  for p in hw_arr(session, "participants") {
+    people.push(p)
+  }
+  for th in threads {
+    for p in hw_arr(th, "people") {
+      people.push(p)
+    }
+    people.push(hw_at(th, "creator"))
+  }
+  for p in people {
+    let id = match hw_str(p, "id") { Some(i) => i; None => continue }
+    let name = match hw_str(p, "name") { Some(n) => n; None => continue }
+    if name == "" || !id.starts_with("slack:") {
+      continue
+    }
+    let user = id.slice(hw_last_index(id, ":") + 1, id.length())
+    if name != user && names.get(user).is_none() {
+      names.set(user, name)
+    }
+  }
+  names
+}
+
+fn es_pictures(session : base_codec::Json, threads : Array[base_codec::Json], connects : Array[base_codec::Json]) -> HistNames {
+  let pictures = HistNames::new()
   for c in connects {
     let conn = hw_at(c, "connection")
     let bot = match hw_str(conn, "botUserId") {
@@ -61,7 +105,7 @@ pub fn slack_pictures(session : base_codec::Json, threads : Array[base_codec::Js
     let own = hw_str(c, "botImage").unwrap_or("")
     let picture = if own != "" { own } else { hw_str(hw_at(conn, "workspace"), "botImage").unwrap_or("") }
     match bot {
-      Some(b) => if picture != "" { hw_map_set(pictures, b, picture) }
+      Some(b) => if picture != "" { pictures.set(b, picture) }
       None => ()
     }
   }
@@ -82,8 +126,8 @@ pub fn slack_pictures(session : base_codec::Json, threads : Array[base_codec::Js
       continue
     }
     let user = id.slice(hw_last_index(id, ":") + 1, id.length())
-    if hw_lookup(pictures, user).is_none() {
-      pictures.push((user, picture))
+    if pictures.get(user).is_none() {
+      pictures.set(user, picture)
     }
   }
   pictures
@@ -101,12 +145,34 @@ fn es_slack_id(user : String) -> String {
   if user.length() > 3 && user.starts_with("<@") && user.ends_with(">") { user.slice(2, user.length() - 1) } else { user }
 }
 
+/// A post to a channel may have no thread timestamp yet.
+pub fn ThreadPlaces::elsewhere(self : ThreadPlaces, to : String, lang : String) -> base_codec::Json {
+  if to == "" { return base_codec::Json::Null }
+  match self.place(to, None, lang) {
+    base_codec::Json::Null => {
+      let slash = to.index_of("/")
+      let channel = if slash < 0 { to } else { to.slice(0, slash) }
+      let named = self.find(channel, None)
+      let surface = cj_text(named, "surface").unwrap_or("slack")
+      let name = place_name(surface, channel, hw_str(named, "channelName").unwrap_or(""), lang).unwrap_or("#" + channel)
+      base_codec::json_obj([("name", base_codec::json_str(name)), ("surface", base_codec::json_str(es_place_kind(surface, channel)))])
+    }
+    p => p
+  }
+}
+
 /// `#sentElsewhere`: what a chat's agents said in Slack and were given from it (not this chat's own thread), each after
 /// the message it followed (`after`, its seq; 0 before the first), in the window shown, sorted by time.
 pub fn sent_elsewhere(agents : Array[ElsewhereAgent], cx : ElsewhereContext) -> Array[base_codec::Json] {
   let out : Array[(Double, base_codec::Json)] = []
-  let first = if cx.messages.length() > 0 { es_u64(base_codec::json_get(cx.messages[0], "createdAt")) } else { None }
-  let last = if cx.messages.length() > 0 { es_u64(base_codec::json_get(cx.messages[cx.messages.length() - 1], "createdAt")) } else { None }
+  let mut first : Option[Int64] = None
+  let mut last : Option[Int64] = None
+  for m in cx.messages {
+    if es_u64(base_codec::json_get(m, "createdAt")) is Some(at) {
+      first = match first { Some(f) => if at < f { Some(at) } else { Some(f) }; None => Some(at) }
+      last = match last { Some(l) => if at > l { Some(at) } else { Some(l) }; None => Some(at) }
+    }
+  }
   if (cx.more || cx.newer) && (first.is_none() || last.is_none()) {
     return []
   }
@@ -128,10 +194,44 @@ pub fn sent_elsewhere(agents : Array[ElsewhereAgent], cx : ElsewhereContext) -> 
   if filtered_agents.length() == 0 {
     return []
   }
-  let workspaces = slack_workspaces(cx.overview)
+  let workspaces = place_workspaces(cx.overview)
   let connects = hw_arr(cx.overview, "connects")
   let heard : Map[String, Bool] = Map::new()
   let mut others : Option[Array[base_codec::Json]] = None
+  let other_sessions = fn() -> Array[base_codec::Json] {
+    match others {
+      Some(sessions) => sessions
+      None => {
+        let sessions = (cx.sessions)()
+        others = Some(sessions)
+        sessions
+      }
+    }
+  }
+  let known_owner = managed_upload_owner(fn() {
+    let keys : Array[String] = []
+    for agent in agents { keys.push(agent.key) }
+    keys
+  })
+  let other_owner = managed_upload_owner(fn() {
+    let keys : Array[String] = []
+    for session in other_sessions() {
+      if hw_str(session, "key") is Some(key) { keys.push(key) }
+    }
+    keys
+  })
+  let keeper = fn(path : String, agent : ElsewhereAgent) -> String {
+    if !path.contains("/") && !path.contains("\\") { return agent.key }
+    if known_owner(path) is Some(key) { return key }
+    if other_owner(path) is Some(key) { return key }
+    if es_within(hw_str(agent.session, "workspace"), path) { return agent.key }
+    for session in other_sessions() {
+      if es_within(hw_str(session, "workspace"), path) {
+        return hw_str(session, "key").unwrap_or(agent.key)
+      }
+    }
+    agent.key
+  }
   let msg_seqs : Array[Int64] = []
   let msg_ats : Array[Double] = []
   let mut monotonic = true
@@ -188,10 +288,9 @@ pub fn sent_elsewhere(agents : Array[ElsewhereAgent], cx : ElsewhereContext) -> 
       ("maker", match base_codec::json_get(a.session, "maker") { Some(v) => v; None => base_codec::Json::Null }),
       ("runtime", match base_codec::json_get(a.session, "runtime") { Some(v) => v; None => base_codec::Json::Null }),
     ])
-    let pic_map : Map[String, String] = Map::new()
-    for p in slack_pictures(a.session, a.threads, connects) {
-      pic_map.set(p.0, p.1)
-    }
+    let pic_map = es_pictures(a.session, a.threads, connects)
+    let mut name_map : Option[HistNames] = None
+    let places = hp_places(a.threads, workspaces, PlaceNames::Elsewhere, single=said.length() == 1)
     let place_cache : Map[String, base_codec::Json] = Map::new()
     let mut thread_keys : Option[Map[String, Bool]] = None
     for s in said {
@@ -233,27 +332,7 @@ pub fn sent_elsewhere(agents : Array[ElsewhereAgent], cx : ElsewhereContext) -> 
         match place_cache.get(s.to) {
           Some(cached) => cached
           None => {
-            let mut p = hist_place(a.threads, s.to, workspaces, None, cx.lang)
-            let unnamed = match p { base_codec::Json::Null => true; _ => false }
-            if unnamed {
-              // A message of its own in a channel, before its ts is known.
-              let slash = s.to.index_of("/")
-              let channel = if slash < 0 { s.to } else { s.to.slice(0, slash) }
-              let mut named = base_codec::Json::Null
-              for th in a.threads {
-                if hw_str(th, "channel") == Some(channel) && hw_str(th, "channelName").is_some() {
-                  named = th
-                  break
-                }
-              }
-              let sf = hw_str(named, "surface").unwrap_or("")
-              let surface = if sf == "" { "slack" } else { sf }
-              let name = match place_name(surface, channel, hw_str(named, "channelName").unwrap_or(""), cx.lang) {
-                Some(n) => n
-                None => "#" + channel
-              }
-              p = base_codec::json_obj([("name", base_codec::json_str(name)), ("surface", base_codec::json_str(es_place_kind(surface, channel)))])
-            }
+            let p = places.elsewhere(s.to, cx.lang)
             place_cache.set(s.to, p)
             p
           }
@@ -279,7 +358,26 @@ pub fn sent_elsewhere(agents : Array[ElsewhereAgent], cx : ElsewhereContext) -> 
           None => agent
         }
       } else {
-        let fields : Array[(String, base_codec::Json)] = [("name", base_codec::json_str(elsewhere_sender_name(s, cx.bots, cx.members)))]
+        let known_name = match (s.who, s.user) {
+          (Some(w), _) if w != "" => None
+          (_, Some(u)) if u != "" => {
+            let map = match name_map {
+              Some(m) => m
+              None => {
+                let m = es_people_names(a.session, a.threads)
+                name_map = Some(m)
+                m
+              }
+            }
+            map.get(es_slack_id(u))
+          }
+          _ => None
+        }
+        let sender_name = match known_name {
+          Some(n) => mentions(n, cx.bots, cx.members)
+          None => elsewhere_sender_name(s, cx.bots, cx.members)
+        }
+        let fields : Array[(String, base_codec::Json)] = [("name", base_codec::json_str(sender_name))]
         match picture {
           Some(p) => fields.push(("picture", base_codec::json_str(p)))
           None => ()
@@ -302,29 +400,7 @@ pub fn sent_elsewhere(agents : Array[ElsewhereAgent], cx : ElsewhereContext) -> 
         let atts : Array[base_codec::Json] = []
         for f in files {
           let fields = heard_json(f)
-          let owner = if !f.path.contains("/") && !f.path.contains("\\") {
-            key
-          } else if es_within(hw_str(a.session, "workspace"), f.path) {
-            key
-          } else {
-            let list = match others {
-              Some(l) => l
-              None => {
-                let l = (cx.sessions)()
-                others = Some(l)
-                l
-              }
-            }
-            let mut found = key
-            for o in list {
-              if es_within(hw_str(o, "workspace"), f.path) {
-                found = hw_str(o, "key").unwrap_or(key)
-                break
-              }
-            }
-            found
-          }
-          fields.push(("owner", base_codec::json_str(owner)))
+          fields.push(("owner", base_codec::json_str(keeper(f.path, a))))
           atts.push(base_codec::json_obj(fields))
         }
         item.push(("attachments", base_codec::json_arr(atts)))
@@ -366,6 +442,8 @@ fn es_place_kind(surface : String, channel : String) -> String {
     "feishu"
   } else if surface.starts_with("weixin:") || is_weixin_chat(channel) {
     "weixin"
+  } else if surface.starts_with("telegram:") || is_telegram_chat(channel) {
+    "telegram"
   } else if surface.starts_with("comma:") {
     "comma"
   } else if surface.starts_with("group:") {
@@ -373,18 +451,6 @@ fn es_place_kind(surface : String, channel : String) -> String {
   } else {
     "slack"
   }
-}
-
-/// The seqs messages followed by something sent elsewhere end at (`foldNotices`' `after`).
-pub fn elsewhere_after(items : Array[base_codec::Json]) -> Array[Int64] {
-  let out : Array[Int64] = []
-  for it in items {
-    match es_u64(base_codec::json_get(it, "after")) {
-      Some(a) => out.push(a)
-      None => ()
-    }
-  }
-  out
 }
 
 fn es_set(v : base_codec::Json, k : String, x : base_codec::Json) -> base_codec::Json {
@@ -540,11 +606,56 @@ pub fn chat_drawn(view : base_codec::Json) -> base_codec::Json {
     }
     i -= 1
   }
+  let card_joined : Array[Bool] = []
+  for _ in all {
+    card_joined.push(false)
+  }
+  let mut head_prose_seq : Option[Int64] = None
+  for k in 1..<messages.length() {
+    let cur = all[k]
+    if !views::is_standalone_approval_card(cur) {
+      head_prose_seq = None
+      continue
+    }
+    let author = hw_s(cur, "author")
+    let prev = all[k - 1]
+    let same_agent = author != "" &&
+    hw_s(prev, "authorKind") == "agent" &&
+    !hw_flag(prev, "system") &&
+    hw_s(prev, "author") == author &&
+    base_codec::json_get(prev, "notice").is_none() &&
+    base_codec::json_get(prev, "elsewhere").is_none()
+    if !same_agent {
+      head_prose_seq = None
+      continue
+    }
+    let prev_is_card = views::is_standalone_approval_card(prev)
+    if prev_is_card && !card_joined[k - 1] {
+      head_prose_seq = None
+      continue
+    }
+    let prose_seq = if prev_is_card { head_prose_seq } else { es_u64(base_codec::json_get(prev, "seq")) }
+    let reordered = match (es_u64(base_codec::json_get(cur, "seq")), prose_seq) {
+      (Some(sk), Some(hp)) => sk < hp
+      _ => false
+    }
+    let close_after = match (es_u64(base_codec::json_get(cur, "createdAt")), es_u64(base_codec::json_get(prev, "createdAt"))) {
+      (Some(tk), Some(tp)) => tk >= tp && tk - tp <= FOLLOWED_MS
+      _ => false
+    }
+    if reordered || close_after {
+      card_joined[k] = true
+      head_prose_seq = prose_seq
+      any = true
+    } else {
+      head_prose_seq = None
+    }
+  }
   if any {
     let marked : Array[base_codec::Json] = []
     for k in 0..<all.length() {
       let f = followed[k]
-      let j = k > 0 && followed[k - 1]
+      let j = (k > 0 && followed[k - 1]) || card_joined[k]
       let mut m = all[k]
       if f {
         m = es_set(m, "followed", base_codec::json_bool(true))

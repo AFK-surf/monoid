@@ -1,6 +1,6 @@
 #!/bin/bash
 # scripts/download-artifact.sh against a server of its own on 127.0.0.1 (GitHub's API and the blob it redirects to): an
-# artifact downloaded whole is unzipped into DEST; one cut midway is taken on by Range (mbui-size 43955196994's idle,
+# artifact downloaded whole is unzipped into DEST; one cut midway is taken on by Range (the size workflow's 43955196994 idle,
 # 2026-11-16: Azure's stream cut at 49%, download-artifact out with 0 and half a zip); one whose bytes are not its digest
 # is downloaded again; one never whole, or never listed, leaves no DEST, exits 1, or 0 with --optional.
 set -u
@@ -95,7 +95,7 @@ const server = http.createServer((req, res) => {
         const artifacts = [
           { id: 150, name: "natives-linux-x64-expired-abc", expired: true, size_in_bytes: 1, digest: "sha256:00", archive_download_url: `${base}/gone` },
           { id: 200, name: "natives-linux-x64-readers-abc", expired: false, size_in_bytes: zip2.length, digest: digest2, archive_download_url: `${base}/zip/${run}/art2` },
-          { id: 201, name: "natives-harness-abc", expired: false, size_in_bytes: zip.length, digest, archive_download_url: `${base}/zip/${run}/art1` },
+          { id: 201, name: "natives-win-reader-abc", expired: false, size_in_bytes: zip.length, digest, archive_download_url: `${base}/zip/${run}/art1` },
           { id: 202, name: "natives-mac-reader-abc", expired: false, size_in_bytes: 1, digest: "sha256:00", archive_download_url: `${base}/gone` },
         ];
         res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ total_count: 104, artifacts }));
@@ -227,7 +227,7 @@ get list502always art "$t/never"
 [ $? = 1 ] || fail "list502always: not 1 without --optional"
 
 # 6. --merge: pagination across pages, dedup keeping newest id, skipping expired and non-matching patterns
-get --merge merge-ok "$t/merge-ok" 'natives-linux-x64-*-abc' 'natives-harness-abc' || fail "merge-ok: exit $?: $(cat "$t/err")"
+get --merge merge-ok "$t/merge-ok" 'natives-linux-x64-*-abc' 'natives-win-reader-abc' || fail "merge-ok: exit $?: $(cat "$t/err")"
 whole "$t/merge-ok"
 [ "$(cat "$t/merge-ok/second.txt" 2>/dev/null)" = from-art2 ] || fail "merge-ok: second.txt missing"
 [ "$(cat "$t/merge-ok/shared.txt" 2>/dev/null)" = newer ] || fail "merge-ok: picked older duplicate instead of newest id"

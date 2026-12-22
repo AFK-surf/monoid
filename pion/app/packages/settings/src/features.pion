@@ -15,6 +15,7 @@ import "ui"
 ///|
 fn features_reset() -> Unit {
   experimental_chosen.clear(loc="src/sfapp/settings/features.pion@stillfail")
+  classic_chosen.clear(loc="src/sfapp/settings/features.pion@stillfail")
 }
 
 ///|
@@ -87,12 +88,13 @@ pub fn station_capability(s : Option[codec::Json], id : String) -> Bool {
 }
 
 ///|
-/// Toggle experimental feature `id` on this device (`prefs.set {experimental: {<id>: true | null}}`), shown at once.
+/// Toggle experimental feature `id` on this device (`prefs.set {experimental: {<id>: true | false}}`: the core keeps
+/// only what is not the feature's default, so `false` turns one on by default off), shown at once.
 pub fn set_experimental(core : Core, id : String, on : Bool) -> Unit {
   experimental_chosen.put(id, on)
   (core.call)(
     "prefs.set",
-    obj([("experimental", obj([(id, if on { codec::Json::True } else { codec::Json::Null })]))]),
+    obj([("experimental", obj([(id, if on { codec::Json::True } else { codec::Json::False })]))]),
     fn(r) {
       match r {
         Ok(_) => ()

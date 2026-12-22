@@ -390,7 +390,8 @@ test "parity(latest-thread-index): no-op/ignore staging, nested updating plan, r
   }
 }
 
-test "parity(latest-thread-index): 1-candidate plan, shared readiness/selection snapshot, unprepared-member isolation, and no-op join/delivery staging" {
+test "parity(latest-thread-index): 1-candidate plan, shared readiness/selection snapshot, unprepared-member isolation, and no-op join/delivery staging" (w : World) {
+  station_sys::set_world(w)
   // 1) 1-candidate EXPLAIN QUERY PLAN: SEARCH r USING PRIMARY KEY (session=?) with zero TEMP B-TREE / SCAN.
   let db = lti_open()
   let t1 = lti_open_thread(db, "t1")
@@ -450,7 +451,7 @@ test "parity(latest-thread-index): 1-candidate plan, shared readiness/selection 
   }
 
   // 4) Readiness and selected conversation share a snapshot with another writer on real WAL file.
-  let dir = "/tmp/sf-lti-snap-" + station_sys::random_hex(6).unwrap_or("1")
+  let dir = station_sys::tmpdir() + "/sf-lti-snap-" + station_sys::random_hex(6).unwrap_or("1")
   debug_assert(station_sys::mkdir_p(dir), "mkdir_p snap dir")
   let path = dir + "/stillfail.db"
   let rdb = match sql_db::Db::create(path) { Ok(d) => d; Err(e) => panic(e.message) }

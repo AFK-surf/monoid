@@ -4,7 +4,7 @@ import "ui"
 // A window left alone with its message field focused while an agent works: the working marks step on the resident
 // clock (10 a second), each step drawn as their looks alone. The field's focus is no reason to build anything again:
 // a focused field built the whole window (an island of ~600 nodes) at every step, 5-7 ms of a Mac's main thread ten
-// times a second for as long as an agent worked (2026-11-01, MBUI_PROBE on a person's Mac).
+// times a second for as long as an agent worked (2026-11-01, INVAR_PROBE on a person's Mac).
 
 ///|
 /// What the frames a host draws over `ms` were built for (each frame's built_why, "" for one built nothing), and how

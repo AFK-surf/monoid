@@ -19,7 +19,7 @@ import "view"
 //    - Post-close (`>= 620ms`): menu unmounts cleanly, trigger pill returns to resting `y` and `w` with `merge == 0.0`.
 // 2. Non-pill plain button anchor (80×36): scales into button (`< 0.65` mid-exit) without stacking an extra glass droplet.
 // 3. Context menu 1×1 point anchor (`at_point`): never emits a bridge and keeps `0.97..1.0` scale.
-// 4. `MBUI_GLASS=solid` fallback: 0 `kind == 6` instances throughout entrance, rest, and exit, with clean audit.
+// 4. `INVAR_GLASS=solid` fallback: 0 `kind == 6` instances throughout entrance, rest, and exit, with clean audit.
 
 ///|
 // moved to 00_init_order_test.pion: bridge_test_settle_ms
@@ -54,11 +54,12 @@ fn bridge_liquid_instances(t : ui::Tester) -> Array[(Int, Double)] {
 }
 
 ///|
-fn bridge_pill_menu_tester(open : signals::Signal[Bool], solid : Bool) -> ui::Tester {
-  let t = ui::Tester::new(fn(_c) { }, w=800.0, h=600.0, dark=false, platform=0, loc="src/controls/popover_bridge_wbtest.mbt:52:11-52:81@ui")
+fn bridge_pill_menu_tester(open : signals::Signal[Bool], solid : Bool, comma_pill? : (view::View) -> Unit, selected_row? : Bool, anchored~ : Bool = false, press_key? : (view::View) -> Unit, env~ : Array[(String, String)] = []) -> ui::Tester {
+  let t = ui::Tester::new(fn(_c) { }, w=800.0, h=600.0, dark=false, platform=0, env=env, loc="src/controls/popover_bridge_wbtest.mbt:52:11-52:81@ui")
   set_dark(Some(false))
   ui::set_glass_solid(if solid { Some(true) } else { Option::None })
   ui::set_view_app(fn(root) {
+    if comma_pill is Some(_) { set_comma_look(true) }
     ui::set_tree_theme(ui_theme_now)
     let more_ref : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
     root.box(fn(page) {
@@ -70,8 +71,30 @@ fn bridge_pill_menu_tester(open : signals::Signal[Bool], solid : Bool) -> ui::Te
         }, loc="src/controls/popover_bridge_wbtest.mbt:62:9-64:11@ui")
         |> ignore
         bar_pill_group_node(bar, height=36.0, pad=2.0, gap=2.0, fn(k) {
+          if comma_pill is Some(keep) { keep(k) }
           icon_button_node(k, "info", fn() { "Info" }, fn() { }, loc="src/controls/popover_bridge_wbtest.mbt:67:11-67:66@ui") |> ignore
+          if press_key is Some(keep) {
+            let key = k.box(fn(s) {
+              s.width(.Is(Some(100.0))).height(.Is(Some(32.0))) |> ignore
+              presses_node(s, fn() { open.set(true) })
+              bar_pill_key_press_node(s)
+              s.box(fn(v) {
+                v.words(.Is("Delete")) |> ignore
+                if anchored { popover_morph_anchor_node(v) }
+              }) |> ignore
+            })
+            keep(key)
+            more_ref.v = Some(key)
+            return
+          }
           let more = icon_button_node(k, "more", fn() { "More" }, fn() { open.set(true) }, loc="src/controls/popover_bridge_wbtest.mbt:68:22-68:91@ui")
+          if anchored {
+            popover_morph_chrome_node(more)
+            k.box(fn(v) {
+              v.words(.Is("Delete")) |> ignore
+              popover_morph_anchor_node(v)
+            }) |> ignore
+          }
           more_ref.v = Some(more)
         }, loc="src/controls/popover_bridge_wbtest.mbt:66:9-70:11@ui")
         |> ignore
@@ -80,7 +103,7 @@ fn bridge_pill_menu_tester(open : signals::Signal[Bool], solid : Bool) -> ui::Te
       root.box(fn(l) {
         l.over(.Is(true), loc="src/controls/popover_bridge_wbtest.mbt:75:9-75:25@ui") |> ignore
         menu_node(l, fn() { open.get() }, fn(_) { collections::opt_unwrap(more_ref.v) }, fn() {
-          [Some(menu_item_of("Copy Link", fn() { })), Some(menu_item_of("Pin Message", fn() { })), Some(menu_item_of("Delete", fn() { }))]
+          [Some(menu_item_of("Copy Link", fn() { })), Some(menu_item_of("Pin Message", fn() { })), Some(menu_item_of("Delete", fn() { }, chosen?=selected_row))]
         }, "", view::Along::End, panel_offset, false, false, fn(_) { open.set(false) }, fn() { open.set(false) })
       }, loc="src/controls/popover_bridge_wbtest.mbt:74:7-95:9@ui")
       |> ignore
@@ -92,11 +115,12 @@ fn bridge_pill_menu_tester(open : signals::Signal[Bool], solid : Bool) -> ui::Te
 }
 
 ///|
-fn bridge_plain_menu_tester(open : signals::Signal[Bool], solid : Bool) -> ui::Tester {
+fn bridge_plain_menu_tester(open : signals::Signal[Bool], solid : Bool, comma~ : Bool = false) -> ui::Tester {
   let t = ui::Tester::new(fn(_c) { }, w=800.0, h=600.0, dark=false, platform=0, loc="src/controls/popover_bridge_wbtest.mbt:109:11-109:81@ui")
   set_dark(Some(false))
   ui::set_glass_solid(if solid { Some(true) } else { Option::None })
   ui::set_view_app(fn(root) {
+    if comma { set_comma_look(true) }
     ui::set_tree_theme(ui_theme_now)
     root.box(fn(page) {
       page.grow(.Is(1.0), loc="src/controls/popover_bridge_wbtest.mbt:115:7-115:25@ui").padding(.Is((64.0, 64.0, 64.0, 64.0)), loc="src/controls/popover_bridge_wbtest.mbt:115:7-115:63@ui").ground(.By(fn() { theme().p.bg }), loc="src/controls/popover_bridge_wbtest.mbt:115:7-115:97@ui") |> ignore
@@ -332,7 +356,7 @@ test "1x1 point anchor context menu never emits a capillary bridge and keeps 0.9
 }
 
 ///|
-test "MBUI_GLASS=solid emits zero liquid glass instances across pill menu entrance, rest, and exit" {
+test "INVAR_GLASS=solid emits zero liquid glass instances across pill menu entrance, rest, and exit" {
   let cleanup = fn() -> Unit {
     {
       ui::set_glass_solid(Option::None)
@@ -948,14 +972,15 @@ test "plain button panel/pick and glass_capsule_node trigger=false do not trigge
 ///|
 /// A bar's pill group whose 信息 opens a panel of words ("Reduced Motion Panel"), with motion reduced or not (`env`):
 /// the Tester and the pill.
-fn reduce_case(env : Array[(String, String)]) -> (ui::Tester, signals::Ref[Option[view::View]]) {
+fn reduce_case(env : Array[(String, String)], comma~ : Bool = false) -> (ui::Tester, signals::Ref[Option[view::View]]) {
   presenters_reset()
   let t = ui::Tester::new(fn(_c) { }, w=900.0, h=640.0, dark=false, platform=0, env=env, loc="src/controls/popover_bridge_wbtest.mbt:960:11-960:87@ui")
   set_words(fn(key, _) { key })
   set_dark(Some(false))
-  ui::set_glass_solid(Option::None)
+  ui::set_glass_solid(if comma { Some(true) } else { Option::None })
   let info_ref : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
   ui::set_view_app(fn(root) {
+    if comma { set_comma_look(true) }
     ui::set_tree_theme(ui_theme_now)
     root.box(fn(page) {
       page.grow(.Is(1.0), loc="src/controls/popover_bridge_wbtest.mbt:967:7-967:25@ui").padding(.Is((64.0, 24.0, 64.0, 64.0)), loc="src/controls/popover_bridge_wbtest.mbt:967:7-967:63@ui").ground(.By(fn() { theme().p.bg }), loc="src/controls/popover_bridge_wbtest.mbt:967:7-967:97@ui") |> ignore
@@ -985,7 +1010,7 @@ fn reduce_case(env : Array[(String, String)]) -> (ui::Tester, signals::Ref[Optio
 }
 
 ///|
-test "MBUI_REDUCE_MOTION=1 opens a pill's panel where and as it opens otherwise, only at once" {
+test "INVAR_REDUCE_MOTION=1 opens a pill's panel where and as it opens otherwise, only at once" {
   let cleanup = fn() -> Unit {
     {
       ui::set_glass_solid(Option::None)
@@ -1006,7 +1031,7 @@ test "MBUI_REDUCE_MOTION=1 opens a pill's panel where and as it opens otherwise,
 
       let glass_at_rest = t.drawn_glass().length()
       // (motion reduced: the same panel in the same place in the frame it opens, nothing left to move)
-      let (r, info_ref) = reduce_case([("MBUI_REDUCE_MOTION", "1")])
+      let (r, info_ref) = reduce_case([("INVAR_REDUCE_MOTION", "1")])
       if !(r.drawn_glass().length() == 1) { panic("assert_eq failed at popover_bridge_wbtest.mbt:1015: 1 resting pill before open") }
       let (ix, iy, iw, ih) = collections::opt_unwrap(info_ref.v).placed_window_now()
       r.press_at(ix + iw * 0.5, iy + ih * 0.5)
@@ -1616,4 +1641,306 @@ test "pill trigger resizing on menu selection tracks live pill bounds during clo
   run_switch("Personal", "long->short")
   run_switch("Long Workspace Name", "short->long")
   cleanup_ws()
+}
+
+///|
+test "Comma pill hands one opaque outline to the menu at every frame" {
+  for anchored in [false, true] {
+    let open = signals::signal(false)
+    let trigger : signals::Ref[Option[view::View]] = signals::ref_new(None)
+    let t = bridge_pill_menu_tester(open, true, selected_row=true, anchored=anchored, comma_pill=fn(v) { trigger.v = Some(v) })
+    let pill = collections::opt_unwrap(trigger.v)
+    let labels = collections::opt_unwrap(pill.lent(popover_labels_lent))
+    for opening in [true, false] {
+      open.set(opening)
+      t.draw()
+      let duration = if opening { 180.0 } else { 160.0 }
+      let mut elapsed = 0.0
+      let mut intermediate = 0
+      for tick in 0..=11 {
+        if tick > 0 {
+          let next = dmin(duration, tick.to_double() * 1000.0 / 60.0)
+          t.run_for_exact(next - elapsed)
+          elapsed = next
+        }
+        let (_, edge, alpha) = look_drawn(pill)
+        let mut owners = 0
+        let mut width = 0.0
+        if alpha > 0.0 && edge.0 > 0.0 {
+          if alpha != 1.0 || (edge.1 & 0xFFL) != 255L { panic("trigger outline faded") }
+          owners += 1
+          width = edge.0
+        }
+        let mut progress = 0.0
+        for d in pill.tree.drawn() {
+          if !d.clips { continue }
+          let v = collections::opt_unwrap(pill.tree.view_of(d.id))
+          if pill_morph_of(v) is Some(pm) && pm.shell_ref.v is Some(shell) && shell.id() == d.id {
+            let f = label_frame(pm, shell)
+            progress = f.raw_value
+            let ga = pill.tree.group_alpha_of(d.id)
+            if ga > 0.0 && d.edge.0 > 0.0 && d.alpha > 0.0 {
+              if ga != 1.0 || d.alpha != 1.0 || (d.edge.1 & 0xFFL) != 255L { panic("menu outline faded") }
+              owners += 1
+              width = d.edge.0
+            }
+            if !anchored && ga > 0.0 && progress > 0.001 && progress < 0.999 {
+              for word in pill.tree.drawn() {
+                if word.words == "Copy Link" && pill.tree.drawn_scale(word.id) < 0.999 { intermediate += 1 }
+              }
+            }
+            if anchored && ga > 0.0 && progress > 0.001 && progress < 0.999 {
+              intermediate += 1
+              let target = collections::opt_unwrap(pm.target_label)
+              let mut content = ga
+              let mut parent = target.parent()
+              while parent is Some(k) && k.id() != shell.id() {
+                content *= pill.tree.group_alpha_of(k.id())
+                parent = k.parent()
+              }
+              let chrome = look_drawn(labels.chrome[0]).2
+              let title = look_drawn(collections::opt_unwrap(labels.title)).2
+              if chrome > 0.01 && content > 0.01 { panic("trigger decoration overlaps menu content") }
+              let selected = look_drawn(target).2 * content
+              if !(title == 1.0 && selected == 0.0 || title == 0.0 && selected == 1.0) { panic("workspace title handoff: source=\{title} target=\{selected} at \{progress}") }
+            }
+          }
+        }
+        let want = glass::lm_lerp(comma_control_edge_w, comma_surface_edge_w, progress)
+        if owners != 1 || (width - want).abs() >= 0.01 { panic("outline owners=\{owners} width=\{width} expected=\{want} at \{elapsed}ms anchored=\{anchored} opening=\{opening}") }
+        if elapsed == duration {
+          if width != (if opening { 0.5 } else { 1.0 }) { panic("wrong resting outline") }
+          break
+        }
+      }
+      if intermediate == 0 { panic("missing intermediate content motion") }
+    }
+    set_comma_look(false)
+    t.draw()
+    if anchored && look_drawn(pill).1 != (control_edge_w, panel_edge()) { panic("trigger did not restore the Apple solid edge") }
+    set_dark(None)
+    ui::set_glass_solid(None)
+  }
+}
+
+///|
+test "Comma pill preserves a custom trigger edge without shared anchors" {
+  let open = signals::signal(false)
+  let trigger : signals::Ref[Option[view::View]] = signals::ref_new(None)
+  let ink = signals::signal(0x223344FFL)
+  let t = bridge_pill_menu_tester(open, true, comma_pill=fn(k) {
+    trigger.v = Some(k)
+    k.edge(.By(fn() { (0.5, ink.get()) })) |> ignore
+  })
+  let pill = collections::opt_unwrap(trigger.v)
+  for opened in [true, false] {
+    open.set(opened)
+    t.run_for(bridge_test_settle_ms)
+  }
+  ink.set(0x667788FFL)
+  t.draw()
+  if look_drawn(pill).1 != (0.5, ink.untracked()) { panic("the custom trigger edge binding was replaced") }
+  set_comma_look(false)
+  ui::set_glass_solid(None)
+  set_dark(None)
+}
+
+///|
+test "Comma plain menu keeps its ground-first transition" {
+  let open = signals::signal(true)
+  let t = bridge_plain_menu_tester(open, true, comma=true)
+  let tree = collections::opt_unwrap(ui::view_tree())
+  let v = collections::opt_unwrap(tree.view_of(tree.drawn()[0].id))
+  if pop_in_ms_for() != 90.0 || pop_out_ms_for() != 70.0 { panic("plain menu duration changed") }
+  for tr in [pop_in_for(v), pop_out_for(v)] {
+    if !tr.ground_first || tr.at(0.0, 0.0).sx != 0.97 { panic("plain menu lost its ground-first scale") }
+  }
+  open.set(false)
+  t.run_for(bridge_test_settle_ms)
+  set_comma_look(false)
+  set_dark(None)
+  ui::set_glass_solid(None)
+}
+
+///|
+test "Comma shared title hides the key wash through entrance and exit and restores hover" {
+  for anchored in [true, false] {
+    let open = signals::signal(false)
+    let trigger : signals::Ref[Option[view::View]] = signals::ref_new(None)
+    let t = bridge_pill_menu_tester(open, true, selected_row=true, anchored=anchored, comma_pill=fn(_) { }, press_key=fn(v) { trigger.v = Some(v) })
+    let key = collections::opt_unwrap(trigger.v)
+    let (x, y, w, h) = key.placed_window_now()
+    let hover = fn() {
+      t.move_to(x + w / 2.0, y + h / 2.0)
+      t.run_for(ui::move_most_ms)
+      if look_drawn(key).0 == 0L { panic("missing hover") }
+    }
+    hover()
+    for opening in [true, false] {
+      open.set(opening)
+      t.draw()
+      if opening && !key.opener_active() { panic("missing menu opener") }
+      t.move_to(10.0, 10.0)
+      for tick in 0..=10 {
+        if tick > 0 { t.run_for_exact(16.0) }
+        if anchored && look_drawn(key).0 != 0L { panic("key wash during shared title motion") }
+      }
+      t.run_for(ui::move_most_ms)
+      if opening && !anchored && look_drawn(key).0 == 0L { panic("ordinary opener lost its wash") }
+    }
+    if key.opener_active() || look_drawn(key).0 != 0L { panic("key stayed active after closing") }
+    hover()
+    set_comma_look(false)
+    set_dark(None)
+    ui::set_glass_solid(None)
+  }
+}
+
+///|
+test "Comma shared title clears only its own key wash in a multi-key pill" {
+  let open = signals::signal(false)
+  let trigger : signals::Ref[Option[view::View]] = signals::ref_new(None)
+  let sibling : signals::Ref[Option[view::View]] = signals::ref_new(None)
+  // Drive the sibling's lit state independently of the menu's pointer capture.
+  let lit = signals::signal(false)
+  let t = bridge_pill_menu_tester(open, true, selected_row=true, anchored=true, comma_pill=fn(pill) {
+    sibling.v = Some(pill.box(fn(v) {
+      v.width(.Is(Some(32.0))).height(.Is(Some(32.0))) |> ignore
+      presses_node(v, fn() { })
+      hover_ground_node(v, lit=Some(fn() { lit.get() }))
+    }))
+  }, press_key=fn(v) { trigger.v = Some(v) })
+  let key = collections::opt_unwrap(trigger.v)
+  let other = collections::opt_unwrap(sibling.v)
+  let (x, y, w, h) = key.placed_window_now()
+  let hover = fn() {
+    t.move_to(x + w / 2.0, y + h / 2.0)
+    t.run_for(ui::move_most_ms)
+    if look_drawn(key).0 <= 0L { panic("missing trigger hover") }
+  }
+  hover()
+  open.set(true)
+  t.draw()
+  if !key.opener_active() || look_drawn(key).0 != 0L { panic("trigger wash on the first morph frame") }
+  lit.set(true)
+  t.run_for_exact(64.0)
+  if look_drawn(key).0 != 0L || look_drawn(other).0 <= 0L { panic("morph hid the sibling wash") }
+  lit.set(false)
+  t.move_to(10.0, 10.0)
+  t.run_for(bridge_test_settle_ms)
+  open.set(false)
+  t.run_for(bridge_test_settle_ms)
+  if look_drawn(other).0 != 0L { panic("sibling wash did not clear") }
+  hover()
+  set_comma_look(false)
+  set_dark(None)
+  ui::set_glass_solid(None)
+}
+
+///|
+fn assert_comma_popover_visible(word : String, label : String) -> Unit {
+  let tree = collections::opt_unwrap(ui::view_tree())
+  let mut shell_id : Option[view::NodeId] = None
+  for d in tree.drawn() {
+    if d.clips {
+      if tree.view_of(d.id) is Some(v) && pill_morph_of(v) is Some(pm) && pm.shell_ref.v is Some(shell) && shell.id() == d.id {
+        shell_id = Some(d.id)
+        let ga = tree.group_alpha_of(d.id)
+        if ga < 0.99 || d.alpha < 0.99 {
+          panic("\{label}: shell invisible (group_alpha=\{ga}, alpha=\{d.alpha})")
+        }
+      }
+    }
+  }
+  let sid = match shell_id {
+    Some(id) => id
+    None => panic("\{label}: popover shell not drawn")
+  }
+  let mut word_seen = false
+  for d in tree.drawn() {
+    if d.words == word && tree.holds(sid, d.id) {
+      word_seen = true
+      let mut eff = d.alpha
+      let mut cur = tree.view_of(d.id)
+      while cur is Some(v) {
+        eff *= tree.group_alpha_of(v.id())
+        cur = v.parent()
+      }
+      if eff < 0.99 {
+        panic("\{label}: word \{word} invisible (effective_alpha=\{eff}, drawn_alpha=\{d.alpha})")
+      }
+    }
+  }
+  if !word_seen { panic("\{label}: word \{word} not drawn inside popover shell") }
+}
+
+///|
+test "Comma pill menu and panel stay visible under INVAR_REDUCE_MOTION=1" {
+  let cleanup = fn() -> Unit {
+    set_comma_look(false)
+    ui::set_glass_solid(Option::None)
+    set_dark(Option::None)
+    presenters_reset()
+  }
+  for anchored in [false, true] {
+    let open = signals::signal(false)
+    let trigger : signals::Ref[Option[view::View]] = signals::ref_new(None)
+    let t = bridge_pill_menu_tester(open, true, selected_row=true, anchored=anchored, comma_pill=fn(v) { trigger.v = Some(v) }, env=[("INVAR_REDUCE_MOTION", "1")])
+    for round in 0..<2 {
+      open.set(true)
+      t.draw()
+      assert_comma_popover_visible("Copy Link", "reduced-motion Comma menu round=\{round} (anchored=\{anchored})")
+      assert_comma_popover_visible("Delete", "reduced-motion Comma menu selected round=\{round} (anchored=\{anchored})")
+      if look_drawn(collections::opt_unwrap(trigger.v)).2 > 0.01 {
+        cleanup()
+        panic("reduced-motion Comma trigger pill stayed visible behind menu (anchored=\{anchored})")
+      }
+      t.key(ui::key_escape)
+      t.run_for(motion::pop_out_ms * 2.0)
+      if t.find("Copy Link") is Some(_) {
+        cleanup()
+        panic("reduced-motion Comma pill menu did not close (anchored=\{anchored})")
+      }
+      if look_drawn(collections::opt_unwrap(trigger.v)).2 < 0.99 {
+        cleanup()
+        panic("reduced-motion Comma trigger pill did not restore after close (anchored=\{anchored})")
+      }
+    }
+    cleanup()
+  }
+  let (r, info_ref) = reduce_case([("INVAR_REDUCE_MOTION", "1")], comma=true)
+  let (ix, iy, iw, ih) = collections::opt_unwrap(info_ref.v).placed_window_now()
+  r.press_at(ix + iw * 0.5, iy + ih * 0.5)
+  r.release(ix + iw * 0.5, iy + ih * 0.5)
+  r.draw()
+  assert_comma_popover_visible("Reduced Motion Panel", "reduced-motion Comma panel")
+  r.key(ui::key_escape)
+  r.run_for(motion::pop_out_ms * 2.0)
+  if r.find("Reduced Motion Panel") is Some(_) {
+    cleanup()
+    panic("reduced-motion Comma pill panel did not close")
+  }
+  cleanup()
+}
+
+///|
+test "Comma pill menu stays visible if first frame lands past open duration" {
+  let cleanup = fn() -> Unit {
+    set_comma_look(false)
+    ui::set_glass_solid(Option::None)
+    set_dark(Option::None)
+    presenters_reset()
+  }
+  for anchored in [false, true] {
+    let open = signals::signal(false)
+    let t = bridge_pill_menu_tester(open, true, selected_row=true, anchored=anchored, comma_pill=fn(_) { })
+    t.set_frame_period(comma_ui::popover_morph_open_ms + 40.0)
+    open.set(true)
+    t.run_for_exact(comma_ui::popover_morph_open_ms + 40.0)
+    assert_comma_popover_visible("Copy Link", "delayed-first-frame Comma menu (anchored=\{anchored})")
+    assert_comma_popover_visible("Delete", "delayed-first-frame Comma menu selected (anchored=\{anchored})")
+    open.set(false)
+    t.run_for(bridge_test_settle_ms)
+    cleanup()
+  }
 }

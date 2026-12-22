@@ -73,6 +73,16 @@ test("the installer a Windows release carries is the cloud's, its cloud the one 
   assert.match(script, /if \(\$signedNode -and \(Get-FileHash -Algorithm SHA256 \(Join-Path \$part 'node\.exe'\)\)\.Hash -ne \$signedNode\) \{ Fail/);
 });
 
+test("a running Windows station joins one more workspace before anything of it is stopped or replaced", () => {
+  const script = windowsInstallScript("https://ember.test");
+  const early = script.indexOf("$enrollCode = JoinStation $new");
+  assert.ok(early > 0);
+  assert.match(script, /if \(\$kept -and \$null -eq \$kept\.removed_at\) \{\n    \$enrollCode = JoinStation \$new\n    if \(\$enrollCode -ne 0\) \{ exit \$enrollCode \}\n    \$joining = \$false/);
+  for (const later of ["if (Ask 'handover')", "if (Ask 'drain')", "Stop-ScheduledTask -TaskName $task", "try { Swap }", "$enrollCode = JoinStation $app"]) assert.ok(script.indexOf(later) > early, later);
+  // What the station's command says is shown, never taken for the function's answer.
+  assert.match(script, /enroll \$origin \$asked --stay --data \$data @pin \| Out-Host\n    \$code = \$LASTEXITCODE/);
+});
+
 test("the station's logon task runs elevated only when -Admin is asked for, and keeps it over updates", () => {
   const script = windowsInstallScript("https://ember.test");
   // Opt-in: the -Admin switch, STILLFAIL_ADMIN, or a windows.json that kept admin.
@@ -115,14 +125,24 @@ test("what the installer and the uninstaller stop is every program a Windows rel
   ]);
 });
 
-test("the Windows installer checks for Git Bash and warns when missing (FB-54)", () => {
+test("the Windows installer checks for Git Bash and warns before and after install when missing (FB-54, FB-143)", () => {
   for (const lang of ["zh", "en"] as const) {
     const script = windowsInstallScript("https://ember.test", "stable", lang);
+    assert.match(script, /^function Test-GitBash \{/m);
     assert.match(script, /CLAUDE_CODE_GIT_BASH_PATH/);
     assert.match(script, /Git\\bin\\sh\.exe/);
     assert.match(script, /git-scm\.com\/download\/win/);
     assert.match(script, /Get-Command winget/);
     assert.match(script, /winget install --id Git\.Git -e --source winget/);
+    // Pre-install reminder runs before download, skipped on handoff and silent self-updates (STILLFAIL_RELEASE_SHA256).
+    const preIdx = script.indexOf("if (-not $env:STILLFAIL_INSTALLER_HANDED -and -not $env:STILLFAIL_RELEASE_SHA256 -and -not (Test-GitBash))");
+    const dlIdx = script.indexOf("Step 'download'");
+    const postIdx = script.indexOf("if (-not (Test-GitBash))");
+    assert.ok(preIdx > 0, "pre-install Git Bash check missing");
+    assert.ok(dlIdx > preIdx, "pre-install Git Bash check must run before download");
+    assert.ok(postIdx > dlIdx, "post-install Git Bash check must run after install");
+    const noGitCount = script.match(/git-scm\.com\/download\/win/g)?.length ?? 0;
+    assert.equal(noGitCount, 2, "expected both pre-install and post-install Git Bash reminders");
   }
 });
 
@@ -197,6 +217,61 @@ test("another product's command the installer writes runs its release on its own
     assert.equal(ran.stdout.trim(), "own data status", ran.stderr);
     const told = await runPs("cmd", ["/d", "/c", join(dir, "monoid.cmd"), "status"], { env: { ...env, STILLFAIL_DATA: "C:\\elsewhere" } });
     assert.equal(told.stdout.trim(), "data C:\\elsewhere status", told.stderr);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("InstallCli installs native <product>.exe, replaces in place, manages custom -Data sidecar, and removes legacy .cmd", { skip: !hasWinPowershell && "no PowerShell" }, async () => {
+  const dir = mkdtempSync(join(tmpdir(), "install-cli-"));
+  try {
+    const home = join(dir, "张😀");
+    const bin = join(dir, "bin");
+    const defaultData = join(home, ".stillfail");
+    const defaultApp = join(defaultData, "app");
+    const customData = join(dir, "custom-data");
+    const customApp = join(customData, "app");
+    mkdirSync(bin, { recursive: true });
+    mkdirSync(defaultApp, { recursive: true });
+    mkdirSync(customApp, { recursive: true });
+    const src1 = join(dir, "src1.exe");
+    const src2 = join(dir, "src2.exe");
+    writeFileSync(src1, "cli-v1");
+    writeFileSync(src2, "cli-v2");
+    writeFileSync(join(bin, "stillfail.cmd"), "@legacy\r\n");
+    writeFileSync(join(bin, "stillfail.app"), "D:\\stale\\app");
+    const script = windowsInstallScript("https://ember.test");
+    const fn = script.match(/^function InstallCli\(.*?^}$/ms)![0];
+    assert.doesNotMatch(fn, /\bFail\b/, "InstallCli must throw rather than calling Fail so RollbackRestart catches errors");
+    const psFile = join(dir, "run.ps1");
+    writeFileSync(
+      psFile,
+      "\uFEFF" + [
+        "$ErrorActionPreference = 'Stop'",
+        "$product = 'stillfail'",
+        "$data = $env:TEST_DATA",
+        "$app = $env:TEST_APP",
+        fn,
+        "InstallCli (Join-Path $env:TEST_BIN 'stillfail.exe') $env:TEST_SRC",
+      ].join("\n"),
+    );
+    // 1. Default home install: copies binary, removes stale sidecar and legacy .cmd.
+    let res = await runPs("powershell", ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", psFile], {
+      env: { ...process.env, USERPROFILE: home, TEST_BIN: bin, TEST_DATA: defaultData, TEST_APP: defaultApp, TEST_SRC: src1 },
+    });
+    assert.equal(res.status, 0, res.stdout + res.stderr);
+    assert.equal(readFileSync(join(bin, "stillfail.exe"), "utf8"), "cli-v1");
+    assert.equal(existsSync(join(bin, "stillfail.cmd")), false, "legacy .cmd removed");
+    assert.equal(existsSync(join(bin, "stillfail.app")), false, "stale sidecar removed for default home");
+    // 2. Custom -Data upgrade: replaces binary in place and writes UTF-8 sidecar without BOM.
+    res = await runPs("powershell", ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", psFile], {
+      env: { ...process.env, USERPROFILE: home, TEST_BIN: bin, TEST_DATA: customData, TEST_APP: customApp, TEST_SRC: src2 },
+    });
+    assert.equal(res.status, 0, res.stdout + res.stderr);
+    assert.equal(readFileSync(join(bin, "stillfail.exe"), "utf8"), "cli-v2");
+    const sidecarBytes = readFileSync(join(bin, "stillfail.app"));
+    assert.notEqual(sidecarBytes[0], 0xef, "sidecar written without UTF-8 BOM");
+    assert.equal(sidecarBytes.toString("utf8"), customApp);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -298,6 +373,71 @@ test("a Windows station updating itself installs only the release its signed wor
   } finally {
     server.close();
     rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("a Windows station updating itself asks first for its build's own archive, the channel's name only where none is kept", () => {
+  for (const script of [windowsInstallScript("https://ember.test"), bundledWindowsInstallScript("en"), bundledWindowsInstallScript("zh")]) {
+    // Only a build that is a number and a hash that is one name the archive, its hash in lower case as kept.
+    // (anchored by \A and \z: .NET's $ also matches before a final newline, which would end up in the path)
+    assert.ok(script.includes("$env:STILLFAIL_RELEASE_BUILD -match '\\A[0-9]+\\z' -and $env:STILLFAIL_RELEASE_SHA256 -match '\\A[0-9a-fA-F]{64}\\z'"));
+    assert.doesNotMatch(script, /STILLFAIL_RELEASE_(BUILD|SHA256) -match '[^']*\$'/, "never $, which matches before a final newline too");
+    assert.ok(script.includes('$own = "station/archive/$channel/$($env:STILLFAIL_RELEASE_BUILD)-$($env:STILLFAIL_RELEASE_SHA256.ToLowerInvariant())-$platform.zip"'));
+    const own = script.indexOf('Download "$origin/releases/$own" $zip');
+    const named = script.indexOf('Download "$origin/releases/$release" $zip');
+    assert.ok(own > 0 && own < named && named < script.indexOf("Expand-Archive -Path $zip"), "its own archive first, before anything is opened");
+    // Its own archive not kept (404) falls back to the channel's name; anything else fails.
+    assert.ok(/Download "\$origin\/releases\/\$own" \$zip\n\s*\} catch \{\n\s*\$status = \$null\n\s*try \{ \$status = \[int\]\$_\.Exception\.Response\.StatusCode \} catch \{\}\n\s*if \(\$status -ne 404\) \{ throw \}\n\s*Download "\$origin\/releases\/\$release" \$zip/.test(script), "404 alone falls back");
+  }
+});
+
+test("a Windows station updating itself downloads its build's own archive, never what the channel's name holds by then", { skip: !powershell && "no PowerShell" }, async () => {
+  const { createHash } = await import("node:crypto");
+  const { execFile, execFileSync } = await import("node:child_process");
+  const { createServer } = await import("node:http");
+  for (const [name, own, ok, asked] of [
+    ["the channel's name already holds a newer release", 200, true, ["own"]],
+    ["its own archive not kept", 404, true, ["own", "named"]],
+    ["the cloud failing its own archive", 500, false, ["own"]],
+  ] as const) {
+    const dir = mkdtempSync(join(tmpdir(), "install-own-"));
+    const said: string[] = [];
+    let ownPath = "";
+    const server = createServer((req, res) => {
+      said.push(req.url ?? "");
+      if (req.url === ownPath) return void (own === 200 ? res.end(readFileSync(join(dir, "release.zip"))) : res.writeHead(own).end());
+      if (req.url === "/releases/beta/stillfail-station-win32-x64.zip") return void res.end(readFileSync(join(dir, own === 200 ? "newer.zip" : "release.zip")));
+      res.writeHead(404).end();
+    });
+    await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+    try {
+      const release = join(dir, "release", "stillfail", "bin");
+      mkdirSync(release, { recursive: true });
+      writeFileSync(join(release, "install.en.ps1"), "Set-Content -Path (Join-Path $env:STILLFAIL_DATA 'handed') -Value 'handed'\nexit 0\n");
+      execFileSync("zip", ["-qr", join(dir, "release.zip"), "stillfail"], { cwd: join(dir, "release") });
+      writeFileSync(join(release, "VERSION"), "newer\n");
+      execFileSync("zip", ["-qr", join(dir, "newer.zip"), "stillfail"], { cwd: join(dir, "release") });
+      const sha = createHash("sha256").update(readFileSync(join(dir, "release.zip"))).digest("hex");
+      ownPath = `/releases/station/archive/beta/8164-${sha}-win32-x64.zip`;
+      const data = join(dir, "data");
+      mkdirSync(join(data, "mesh"), { recursive: true });
+      writeFileSync(join(data, "mesh", "cloud.json"), "{}");
+      const script = join(dir, "install.ps1");
+      writeFileSync(script, bundledWindowsInstallScript("en"));
+      const done = await new Promise<{ code: number; out: string }>((resolve) =>
+        execFile(powershell!, ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", script], {
+          env: { ...process.env, STILLFAIL_ORIGIN: `http://127.0.0.1:${(server.address() as { port: number }).port}`, STILLFAIL_DATA: data, STILLFAIL_CHANNEL: "beta", STILLFAIL_RELEASE_SHA256: sha.toUpperCase(), STILLFAIL_RELEASE_BUILD: "8164", STILLFAIL_INSTALL_LANG: "en", PROCESSOR_ARCHITECTURE: "AMD64", USERPROFILE: dir },
+          timeout: 120_000,
+        }, (e, out, err) => resolve({ code: e ? ((e as { code?: number }).code ?? 1) : 0, out: out + err })),
+      );
+      assert.equal(done.code === 0, ok, `${name}: ${done.out}`);
+      assert.doesNotMatch(done.out, /doesn't match its signature/, name);
+      assert.deepEqual([...new Set(said)], asked.map((a) => (a === "own" ? ownPath : "/releases/beta/stillfail-station-win32-x64.zip")), name);
+      assert.equal(existsSync(join(data, "handed")), ok, name);
+    } finally {
+      server.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
   }
 });
 
@@ -813,6 +953,39 @@ test("the Windows non-handoff restart holds install.lock\\pid, backs up the Sche
   const startIdx = script.indexOf("Register-ScheduledTask -TaskName $task -Action $action");
   const cleanupCallIdx = script.indexOf("\nCleanupOld\n");
   assert.ok(startIdx > 0 && cleanupCallIdx > startIdx, "CleanupOld must run after station startup succeeds");
+});
+
+test("Windows RollbackRestart, handoff, and upToDate gates reject self-heal startedAt=0", async (t) => {
+  const scripts = [windowsInstallScript("https://ember.test", "stable", "en"), bundledWindowsInstallScript("en")];
+  const handoff = "(StartedReady $now) -and $now.startedAt -ne $started -and $now.pid -and (Get-Process -Id $now.pid -ErrorAction SilentlyContinue)";
+  for (const script of scripts) {
+    assert.ok(script.includes("function StartedReady($s) { [bool]($s -and ($s.startedAt -as [int64]) -gt 0) }"));
+    assert.ok(script.includes("if (-not $joining -and $station -and (StartedReady $said) -and $haveTask"));
+    assert.ok(script.includes("$handoffWaitSec = if ($env:STILLFAIL_HANDOFF_WAIT_SEC) { [int]$env:STILLFAIL_HANDOFF_WAIT_SEC } else { 180 }"));
+    assert.ok(script.includes("$deadline = (Get-Date).AddSeconds($handoffWaitSec)"));
+    assert.ok(script.includes(`if (${handoff})`));
+    assert.ok(script.includes("if ((StartedReady $now) -and ($now.startedAt -ne $prevStarted) -and $now.pid -and (Get-Process -Id $now.pid -ErrorAction SilentlyContinue))"));
+  }
+  await t.test("RollbackRestart checks launcher receipts in PowerShell", { skip: !powershell && "no PowerShell" }, async () => {
+    const fn = /^function StartedReady.*$/m.exec(scripts[0]!)![0];
+    const result = await runPs(powershell!, ["-NoProfile", "-NonInteractive", "-Command", `
+$ErrorActionPreference = 'Stop'
+${fn}
+foreach ($json in @('{"startedAt":0}', '{"startedAt":"0"}', '{}', '{"startedAt":null}', '{"startedAt":-1}')) {
+  if (StartedReady ($json | ConvertFrom-Json)) { throw $json }
+}
+if (StartedReady $null) { throw 'null receipt' }
+if (-not (StartedReady ('{"startedAt":1700000000000}' | ConvertFrom-Json))) { throw 'ready' }
+$started = 1700000000000
+$now = '{"startedAt":0}' | ConvertFrom-Json
+$now | Add-Member -NotePropertyName pid -NotePropertyValue $PID
+if (${handoff}) { throw 'idle launcher accepted' }
+$started = 0
+$now.startedAt = 1700000099999
+if (-not (${handoff})) { throw 'recovery rejected' }
+`]);
+    assert.equal(result.status, 0, result.stderr);
+  });
 });
 
 test("Windows RollbackRestart restores the previous app directory, Scheduled Task XML, and falls back or unregisters newly created tasks", { skip: !powershell && "no PowerShell" }, async () => {

@@ -1,0 +1,182 @@
+// The sparse set of entries a chat's pictures are read of (`entry_media`): its picture messages and text edits,
+// kept by triggers on `entry`, so `imageNear` reads those alone instead of `entry_thing`'s, most of which are messages
+// with a link and nothing attached (`store::entry_media_rows`). This core's alone (the TypeScript core keeps
+// `entry_thing` alone: `test/fixtures/ts-core-made.json`), derived of `entry` and kept by its own triggers, so it stands
+// beside `entry_thing` without changing it.
+//
+// Every edit with text is kept: one may give a message attachments, take them away or make it a letter (`present::merge_messages`).
+// Made at once where `entry` is empty; else filled by `entry.media` after the first views a page of the log's rows a step
+// (`(station, thread, n)` order, the cursor in `meta`; only adding, as it starts of an empty table with its triggers
+// standing), and read only once whole (`ENTRY_MEDIA_READY`); till then (and on a handle that may not write it)
+// `entry_things_rows` is read instead. An `INSERT OR REPLACE` over a number held runs no `DELETE` trigger
+// (`recursive_triggers` off): `entry_media_put` takes the number off first.
+import "base_codec"
+import "sql"
+
+/// What `verified_tables` holds once `entry_media` is whole: its triggers current and no `entry.media` fill left.
+pub let ENTRY_MEDIA_READY : String = "entry_media"
+/// The `meta` key of `entry.media`'s cursor, and what `verified_tables` holds while it has rows left.
+pub let ENTRY_MEDIA_FILL_KEY : String = "entry_media_fill"
+
+let ENTRY_MEDIA_TABLE : String = "CREATE TABLE IF NOT EXISTS entry_media (station TEXT NOT NULL, thread INTEGER NOT NULL, n INTEGER NOT NULL, media TEXT, PRIMARY KEY (station, thread, n)) WITHOUT ROWID"
+// Only the author and letter of a message matter. An edit changes its target regardless of who made it.
+// A NULL projection needs the original text to resolve placement, a letter head or a card edit.
+// Keep both complete trigger statements in lockstep with the fill below (checked against each other on real SQLite).
+pub let ENTRY_MEDIA_PRED : String = "(json_array_length(entry.json, '$.attachments') > 0 AND entry.json ->> '$.kind' = 'message' AND json_type(entry.json, '$.letter') IS NOT 'object' AND entry.json ->> '$.authorKind' IS NOT 'station' AND entry.json ->> '$.authorKind' IS NOT 'ember' AND entry.json ->> '$.authorKind' IS NOT 'stillfail' AND (instr('|.png|.jpg|.gif|.svg|.bmp|.ico|', '|' || substr(lower(entry.json ->> '$.attachments[0].name'), -4) || '|') > 0 OR instr('|.jpeg|.webp|.avif|', '|' || substr(lower(entry.json ->> '$.attachments[0].name'), -5) || '|') > 0 OR (json_type(entry.json, '$.attachments[1]') IS NOT NULL AND EXISTS (SELECT 1 FROM json_each(entry.json, '$.attachments') AS a WHERE a.type = 'object' AND (instr('|.png|.jpg|.gif|.svg|.bmp|.ico|', '|' || substr(lower(a.value ->> '$.name'), -4) || '|') > 0 OR instr('|.jpeg|.webp|.avif|', '|' || substr(lower(a.value ->> '$.name'), -5) || '|') > 0))))) OR (entry.json ->> '$.kind' = 'edit' AND json_type(entry.json, '$.text') = 'text')"
+let ENTRY_MEDIA_PUT : String = "CREATE TRIGGER entry_media_put AFTER INSERT ON entry BEGIN DELETE FROM entry_media WHERE station = new.station AND thread = new.thread AND n = new.n; INSERT OR IGNORE INTO entry_media (station, thread, n) SELECT new.station, new.thread, new.n WHERE (json_array_length(new.json, '$.attachments') > 0 AND new.json ->> '$.kind' = 'message' AND json_type(new.json, '$.letter') IS NOT 'object' AND new.json ->> '$.authorKind' IS NOT 'station' AND new.json ->> '$.authorKind' IS NOT 'ember' AND new.json ->> '$.authorKind' IS NOT 'stillfail' AND (instr('|.png|.jpg|.gif|.svg|.bmp|.ico|', '|' || substr(lower(new.json ->> '$.attachments[0].name'), -4) || '|') > 0 OR instr('|.jpeg|.webp|.avif|', '|' || substr(lower(new.json ->> '$.attachments[0].name'), -5) || '|') > 0 OR (json_type(new.json, '$.attachments[1]') IS NOT NULL AND EXISTS (SELECT 1 FROM json_each(new.json, '$.attachments') AS a WHERE a.type = 'object' AND (instr('|.png|.jpg|.gif|.svg|.bmp|.ico|', '|' || substr(lower(a.value ->> '$.name'), -4) || '|') > 0 OR instr('|.jpeg|.webp|.avif|', '|' || substr(lower(a.value ->> '$.name'), -5) || '|') > 0))))) OR (new.json ->> '$.kind' = 'edit' AND json_type(new.json, '$.text') = 'text'); END"
+let ENTRY_MEDIA_SET : String = "CREATE TRIGGER entry_media_set AFTER UPDATE OF station, thread, n, json ON entry BEGIN DELETE FROM entry_media WHERE station = old.station AND thread = old.thread AND n = old.n; DELETE FROM entry_media WHERE station = new.station AND thread = new.thread AND n = new.n; INSERT OR IGNORE INTO entry_media (station, thread, n) SELECT new.station, new.thread, new.n WHERE (json_array_length(new.json, '$.attachments') > 0 AND new.json ->> '$.kind' = 'message' AND json_type(new.json, '$.letter') IS NOT 'object' AND new.json ->> '$.authorKind' IS NOT 'station' AND new.json ->> '$.authorKind' IS NOT 'ember' AND new.json ->> '$.authorKind' IS NOT 'stillfail' AND (instr('|.png|.jpg|.gif|.svg|.bmp|.ico|', '|' || substr(lower(new.json ->> '$.attachments[0].name'), -4) || '|') > 0 OR instr('|.jpeg|.webp|.avif|', '|' || substr(lower(new.json ->> '$.attachments[0].name'), -5) || '|') > 0 OR (json_type(new.json, '$.attachments[1]') IS NOT NULL AND EXISTS (SELECT 1 FROM json_each(new.json, '$.attachments') AS a WHERE a.type = 'object' AND (instr('|.png|.jpg|.gif|.svg|.bmp|.ico|', '|' || substr(lower(a.value ->> '$.name'), -4) || '|') > 0 OR instr('|.jpeg|.webp|.avif|', '|' || substr(lower(a.value ->> '$.name'), -5) || '|') > 0))))) OR (new.json ->> '$.kind' = 'edit' AND json_type(new.json, '$.text') = 'text'); END"
+let ENTRY_MEDIA_DROP : String = "CREATE TRIGGER entry_media_drop AFTER DELETE ON entry BEGIN DELETE FROM entry_media WHERE station = old.station AND thread = old.thread AND n = old.n; END"
+
+/// Read only the sparse key range. The first reader fills in missing projections from the log.
+pub let ENTRY_MEDIA_ROWS : String = "SELECT n, media FROM entry_media WHERE station = ? AND thread = ? AND n BETWEEN ? AND ? ORDER BY n"
+
+/// The table and its three triggers, by name, as `sqlite_master` keeps them (`IF NOT EXISTS` aside).
+pub fn entry_media_defs() -> Array[(String, String)] {
+  [("entry_media", ENTRY_MEDIA_TABLE), ("entry_media_put", ENTRY_MEDIA_PUT), ("entry_media_set", ENTRY_MEDIA_SET), ("entry_media_drop", ENTRY_MEDIA_DROP)]
+}
+
+/// `entry_media` as an open finds it (`defs`: what `sqlite_master` keeps of its names; `pending`: its `meta` cursor
+/// stands): read of where whole, its fill taken up where pending; where anything differs, the table and its triggers
+/// made again empty, whole at once where `entry` is empty, else filled from the first row (never on open); a handle that
+/// may not write leaves it as it is, read past.
+fn entry_media_open(db : sql::Sql, defs : Map[String, String], pending : Bool, writable : Bool) -> sql::SqlResult[Unit] {
+  db.verified_tables.remove(ENTRY_MEDIA_READY)
+  db.verified_tables.remove(ENTRY_MEDIA_FILL_KEY)
+  let changed : Array[(String, String)] = []
+  for pair in entry_media_defs() {
+    if defs.get(pair.0) != Some(pair.1.replace(" IF NOT EXISTS", "")) { changed.push(pair) }
+  }
+  if changed.length() == 0 {
+    if !pending { db.verified_tables.set(ENTRY_MEDIA_READY, true) } else if writable { db.verified_tables.set(ENTRY_MEDIA_FILL_KEY, true) }
+    return sql::SqlResult::Ok(())
+  }
+  if !writable { return sql::SqlResult::Ok(()) }
+  let res = sql::Burst::new(db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Bool] {
+    // (all made again from an empty table, whatever differed: rows a missing trigger left stale are let go of whole,
+    // never looked for, and the fill only adds from then on, its triggers keeping every row as it is written)
+    let all = entry_media_defs()
+    let mut i = all.length()
+    while i > 0 {
+      i -= 1
+      let pair = all[i]
+      if defs.contains(pair.0) {
+        let drop = if pair.0 == "entry_media" { "DROP TABLE " } else { "DROP TRIGGER " }
+        match b.exec(drop + pair.0) {
+          sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+          _ => ()
+        }
+      }
+    }
+    for pair in all {
+      match b.exec(pair.1) {
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        _ => ()
+      }
+    }
+    let any = [false]
+    let empty = match b.query_each("SELECT 1 FROM entry WHERE station >= '' LIMIT 1", [], fn(_r : sql::SqlRow) -> Bool {
+      any[0] = true
+      false
+    }) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(_) => !any[0]
+    }
+    // (rows held: filled again from the first, whatever a cursor said, as what was missing may be anywhere)
+    let fill = if empty { "DELETE FROM meta WHERE key = ?" } else { "INSERT OR REPLACE INTO meta (key, value) VALUES (?, '1')" }
+    match b.run_typed(fill, [sql::SqlParam::Text(ENTRY_MEDIA_FILL_KEY)]) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      _ => ()
+    }
+    sql::SqlResult::Ok(empty)
+  })
+  match res {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(empty) => {
+      if empty { db.verified_tables.set(ENTRY_MEDIA_READY, true) } else { db.verified_tables.set(ENTRY_MEDIA_FILL_KEY, true) }
+      sql::SqlResult::Ok(())
+    }
+  }
+}
+
+/// Whether `entry.media` has rows left to read (`entry_media_open` left its fill to the register).
+pub fn maint_entry_media_pending(db : sql::Sql) -> Bool {
+  db.verified_tables.contains(ENTRY_MEDIA_FILL_KEY)
+}
+
+/// One step of `entry.media`: the next `n` rows of the log after the cursor in its key order, those its predicate finds
+/// added in the step's one transaction with the cursor moved to the last of them; a page short of `n` is the last: the
+/// cursor let go of. Only ever added: the fill starts of an empty table with its triggers standing, so what it holds is
+/// never more than what the log says. `true` while rows are left.
+fn entry_media_step_in(db : sql::Sql, n : Int) -> sql::SqlResult[Bool] {
+  let key = sql::SqlParam::Text(ENTRY_MEDIA_FILL_KEY)
+  let cursor = match row_typed(db, "SELECT value FROM meta WHERE key = ?", [key], fn(r : sql::SqlRow) -> String { r.col_text(0) }) {
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(Some(v)) => parse_said_cursor(v)
+    _ => return sql::SqlResult::Ok(false)
+  }
+  let after : Array[sql::SqlParam] = []
+  let lower = match cursor {
+    Some((st, th, seq)) => {
+      after.push(sql::SqlParam::Text(st))
+      after.push(sql::SqlParam::Int(th))
+      after.push(sql::SqlParam::Int(seq))
+      "(station, thread, n) > (?, ?, ?)"
+    }
+    None => "station >= ''"
+  }
+  let page_params = after.copy()
+  page_params.push(sql::SqlParam::Int(n))
+  // (only the page's count and its last row are kept)
+  let mut count = 0
+  let last : Array[(String, Int, Int)] = []
+  match db.query_each("SELECT station, thread, n FROM entry WHERE " + lower + " ORDER BY station, thread, n LIMIT ?", page_params, fn(r : sql::SqlRow) -> Bool {
+    count += 1
+    last.clear()
+    last.push((r.col_text(0), r.col_int(1), r.col_int(2)))
+    true
+  }) {
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(_) => ()
+  }
+  if last.length() > 0 {
+    let (end_st, end_th, end_n) = last[0]
+    let bounds = after.copy()
+    bounds.push(sql::SqlParam::Text(end_st))
+    bounds.push(sql::SqlParam::Int(end_th))
+    bounds.push(sql::SqlParam::Int(end_n))
+    let range = lower + " AND (station, thread, n) <= (?, ?, ?)"
+    match db.run_typed("INSERT OR IGNORE INTO entry_media (station, thread, n) SELECT station, thread, n FROM entry WHERE " + range + " AND (" + ENTRY_MEDIA_PRED + ")", params=bounds) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      _ => ()
+    }
+    if count == n && n > 0 {
+      let end = [base_codec::json_str(end_st), base_codec::json_int(end_th), base_codec::json_int(end_n)]
+      match db.run_typed("UPDATE meta SET value = ? WHERE key = ?", params=[sql::SqlParam::Text(base_codec::json_stringify(base_codec::json_arr(end))), key]) {
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        _ => return sql::SqlResult::Ok(true)
+      }
+    }
+  }
+  match db.run_typed("DELETE FROM meta WHERE key = ?", params=[key]) {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    _ => sql::SqlResult::Ok(false)
+  }
+}
+
+/// `entry.media`'s step (`n` rows at most) under the register's budget: once none is left, `entry_media` is read of.
+pub fn maint_entry_media(db : sql::Sql, b : Option[sql::Budget], n : Int) -> MaintStepped {
+  // (made whole meanwhile, `cache.clearAll`: a step queued before finds no fill left)
+  if db.verified_tables.contains(ENTRY_MEDIA_READY) {
+    db.verified_tables.remove(ENTRY_MEDIA_FILL_KEY)
+    return MaintStepped::More(false)
+  }
+  let step = maint_stepped_of(maint_within(db, b, fn(d : sql::Sql) -> sql::SqlResult[Bool] { entry_media_step_in(d, n) }), fn(more : Bool) -> Bool { more })
+  match step {
+    MaintStepped::More(false) => {
+      db.verified_tables.remove(ENTRY_MEDIA_FILL_KEY)
+      db.verified_tables.set(ENTRY_MEDIA_READY, true)
+    }
+    _ => ()
+  }
+  step
+}

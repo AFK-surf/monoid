@@ -334,9 +334,10 @@ fn admit_grant_door_holders(
     Ok(None) => return Err("unknown grant")
     Err(e) => return Err(e)
   }
-  let spid_map = grant_server_pids.lock()
-  let extra_pid = spid_map.get(grant_id).unwrap_or(0)
-  grant_server_pids.unlock()
+  let extra_pid = grant_server_pids.with_lock(fn(spid_map) {
+    let extra_pid = spid_map.get(grant_id).unwrap_or(0)
+    extra_pid
+  })
   let is_internal = match gate_check_kind(store, ctx, grant_id, expected_workspace, holders, now_ms, extra_allowed_pid=extra_pid, allow_station_closing=allow_station_closing) {
     Err(e) => return Err(e)
     Ok(v) => v

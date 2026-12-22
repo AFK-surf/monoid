@@ -1,12 +1,11 @@
-// Apple (macOS + iOS) environment, data-directory, iOS `MBUIEnvironment` / App Store receipt
+// Apple (macOS + iOS) environment, data-directory, iOS `StillfailEnvironment` / App Store receipt
 // detection, and iOS `ASWebAuthenticationSession` hooks for pure-Pion `stillfail_host` (the local
 // station is `stillfail_station_apple.m`, crash/hang/preference reporting `stillfail_reports_apple.m`)
-// (mirrors `apps/mbui/src/sfcore/apple_engine.m` + `apps/mbui/src/stillfail/core_engine.m`,
+// (mirrors `sfcore/apple_engine.m` + `stillfail/core_engine.m`,
 // zero Hermes / zero MoonBit).
 #import <AuthenticationServices/AuthenticationServices.h>
 #import <Foundation/Foundation.h>
 #include <TargetConditionals.h>
-#include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -28,34 +27,23 @@ const char *stillfail_host_apple_data_dir(void) {
     return dir;
   }
   @autoreleasepool {
-    const char *env = getenv("MBUI_CORE_DATA");
+    const char *env = getenv("STILLFAIL_CORE_DATA");
     NSString *path = (env && *env) ? @(env) : nil;
     if (!path) {
       NSURL *support = [NSFileManager.defaultManager
           URLsForDirectory:NSApplicationSupportDirectory
                  inDomains:NSUserDomainMask]
                            .firstObject;
-#if defined(STILLFAIL_CORE_TS) || defined(STILLFAIL_CORE_DUAL)
-      // `client/core-ts`'s own place, as `apps/mbui/src/sfcore/apple_engine.m` `core_data_dir` gives it: still.fail's
-      // desktop app built as itself (Electron's ids) keeps its data where Electron kept it (its core reads Electron's
-      // sealed keys itself, `apple_core.mm`), any other app under its bundle id. An app carrying both cores
-      // (`STILLFAIL_CORE_DUAL`) keeps both cores' files here, its switch's too (`stillfail_host_dual.c`): the Pion core
-      // takes the Keychain items and Electron's sealed keys as `apple_core.mm` keeps them (`core_secure_apple.m`).
+      // `client/core-ts`'s place, as `sfcore/apple_engine.m` `core_data_dir` gave it, for every core
+      // (the Pion core's, as the Hermes core's was): still.fail's desktop app built as itself
+      // (Electron's ids) keeps its data where Electron and the Hermes core kept it, any other app under its bundle id,
+      // so an installed app's data, sign-in and Keychain items stay where they were. The Pion core takes the Keychain
+      // items and Electron's sealed keys as the Hermes core's `apple_core.mm` kept them (`core_secure_apple.m`,
+      // `electron_sealed.h`); on iOS that is `<bundle id>/core`.
       NSString *app = NSBundle.mainBundle.bundleIdentifier ?: @"mbui";
       NSString *electron = @{@"fail.still.desktop" : @"still.fail", @"fail.still.desktop.beta" : @"youdid.wtf"}[app];
       path = [[support.path stringByAppendingPathComponent:electron ?: app]
           stringByAppendingPathComponent:@"core"];
-#else
-      // The Pion core's place: `apple_core.mm`'s for every app but still.fail's desktop app built as itself, whose
-      // Electron data (`still.fail` / `youdid.wtf`) it is kept apart from. `core_secure_apple.m` takes that app's
-      // sealed keys (`electron_sealed.h`) as `secure.*` asks for them, the lock signer's and the box key's among them,
-      // but taking an installed Electron app's data whole is not checked end to end yet: until it is, those two ids
-      // keep theirs under the bundle id, and nobody's Electron data is opened by this core. A program with no bundle
-      // (a bare build) keeps its own name, apart from the Hermes core's `mbui`.
-      NSString *app = NSBundle.mainBundle.bundleIdentifier ?: @"stillfail-pion";
-      path = [[support.path stringByAppendingPathComponent:app]
-          stringByAppendingPathComponent:@"core"];
-#endif
     }
     [NSFileManager.defaultManager createDirectoryAtPath:path
                             withIntermediateDirectories:YES
@@ -70,16 +58,16 @@ void stillfail_host_apple_init_env(void) {
   @autoreleasepool {
     NSString *lang = NSLocale.preferredLanguages.firstObject;
     if (lang.length > 0) {
-      setenv("MBUI_LOCALE", lang.UTF8String, 0);
+      setenv("STILLFAIL_LOCALE", lang.UTF8String, 0);
     }
 #if TARGET_OS_IPHONE
-    sf_product_environment(NSBundle.mainBundle.infoDictionary[@"MBUIEnvironment"]);
+    sf_product_environment(NSBundle.mainBundle.infoDictionary[@"StillfailEnvironment"]);
     const char *sim = getenv("SIMULATOR_MODEL_IDENTIFIER");
     struct utsname u;
     if (sim != NULL) {
-      setenv("MBUI_DEVICE_MODEL", sim, 0);
+      setenv("STILLFAIL_DEVICE_MODEL", sim, 0);
     } else if (uname(&u) == 0) {
-      setenv("MBUI_DEVICE_MODEL", u.machine, 0);
+      setenv("STILLFAIL_DEVICE_MODEL", u.machine, 0);
     }
 #if !TARGET_OS_SIMULATOR
 #pragma clang diagnostic push
@@ -87,7 +75,7 @@ void stillfail_host_apple_init_env(void) {
     NSURL *receipt = NSBundle.mainBundle.appStoreReceiptURL;
 #pragma clang diagnostic pop
     if (receipt && ![receipt.lastPathComponent isEqualToString:@"sandboxReceipt"]) {
-      setenv("MBUI_STORE", "appstore", 0);
+      setenv("STILLFAIL_STORE", "appstore", 0);
     }
 #endif
 #else
@@ -95,61 +83,13 @@ void stillfail_host_apple_init_env(void) {
     if (name != NULL) {
       char utf8[256];
       if (CFStringGetCString(name, utf8, sizeof(utf8), kCFStringEncodingUTF8) && utf8[0] != '\0') {
-        setenv("MBUI_DEVICE_NAME", utf8, 0);
+        setenv("STILLFAIL_DEVICE_NAME", utf8, 0);
       }
       CFRelease(name);
     }
 #endif
   }
 }
-
-#ifdef STILLFAIL_CORE_DUAL
-// What an app carrying both cores says of itself to its switch (`stillfail_host_dual.c`): this build's number (its
-// CFBundleVersion, mac-app.sh's and ios.sh's MBUI_BUILD), malloc'd, NULL none; and whether the app is active, as the
-// main thread heard it (the watchdog's thread asks, never AppKit or UIKit).
-char *stillfail_host_apple_build(void) {
-  @autoreleasepool {
-    id v = NSBundle.mainBundle.infoDictionary[@"CFBundleVersion"];
-    return [v isKindOfClass:NSString.class] && [v length] > 0 ? strdup([v UTF8String]) : NULL;
-  }
-}
-
-static atomic_int g_apple_front = 0;
-
-int stillfail_host_apple_front(void) { return atomic_load_explicit(&g_apple_front, memory_order_acquire); }
-
-// (on the main thread, as the app attaches, before it is first active)
-void stillfail_host_apple_watch_front(void) {
-  static int watching = 0;
-  if (watching) return;
-  watching = 1;
-  NSNotificationCenter *nc = NSNotificationCenter.defaultCenter;
-#if TARGET_OS_IPHONE
-  NSArray<NSNotificationName> *on = @[ UIApplicationDidBecomeActiveNotification ];
-  NSArray<NSNotificationName> *off = @[ UIApplicationWillResignActiveNotification, UIApplicationDidEnterBackgroundNotification ];
-  UIApplication *app = UIApplication.sharedApplication;
-  if (app != nil && app.applicationState == UIApplicationStateActive) {
-    atomic_store_explicit(&g_apple_front, 1, memory_order_release);
-  }
-#else
-  NSArray<NSNotificationName> *on = @[ NSApplicationDidBecomeActiveNotification ];
-  NSArray<NSNotificationName> *off = @[ NSApplicationDidResignActiveNotification ];
-  if (NSApp != nil && NSApp.isActive) atomic_store_explicit(&g_apple_front, 1, memory_order_release);
-#endif
-  for (NSNotificationName name in on) {
-    [nc addObserverForName:name object:nil queue:nil usingBlock:^(NSNotification *n) {
-      (void)n;
-      atomic_store_explicit(&g_apple_front, 1, memory_order_release);
-    }];
-  }
-  for (NSNotificationName name in off) {
-    [nc addObserverForName:name object:nil queue:nil usingBlock:^(NSNotification *n) {
-      (void)n;
-      atomic_store_explicit(&g_apple_front, 0, memory_order_release);
-    }];
-  }
-}
-#endif
 
 #if TARGET_OS_IPHONE
 @interface SFPionAuthAnchor : NSObject <ASWebAuthenticationPresentationContextProviding>
@@ -219,7 +159,7 @@ void stillfail_host_apple_web_auth(
       g_pion_auth_anchor = [SFPionAuthAnchor new];
     }
     session.presentationContextProvider = g_pion_auth_anchor;
-    const char *dry = getenv("MBUI_AUTH_DRY");
+    const char *dry = getenv("STILLFAIL_AUTH_DRY");
     if (dry && *dry && strcmp(dry, "0") != 0) {
       NSString *line = [NSString
           stringWithFormat:@"dry run: would open %@://%@%@ (callback scheme %@, can start: %@)",

@@ -28,7 +28,7 @@ fn sched_scratch(name : String) -> String {
 fn sched_j(s : String) -> base_codec::Json { match base_codec::json_parse(s) { Ok(j) => j; Err(e) => panic(e) } }
 
 fn sched_db() -> sql_db::Db {
-  let db = match sql_db::Db::create("") { Ok(d) => d; Err(e) => panic(e.message) }
+  let db = match sql_db::Db::create(":memory:") { Ok(d) => d; Err(e) => panic(e.message) }
   sched_must(db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] { t.exec(station_store::core_schema_ddl()) }).is_ok(), "install station_store schema")
   db
 }
@@ -110,7 +110,8 @@ test "a policy is kept as sched_core normalizes it; which stands is decided with
   sched_must(x.same(y) && y.same(z), "associative and commutative")
 }
 
-test "the policy API: members read, owners and admins write the next epoch, a stale write refused, the store's own table" {
+test "the policy API: members read, owners and admins write the next epoch, a stale write refused, the store's own table" (w : World) {
+  station_sys::set_world(w)
   let dir = sched_scratch("sched-policy")
   let db = sched_db()
   let ev = open_member_events(dir, db, None)
@@ -299,7 +300,8 @@ test "a profile's share selector is read the one way by a decision and by the sh
   sched_must(host_upkeep::share_selector_lends(absent, base_codec::json_null()) && !host_upkeep::share_selector_lends(absent, sched_j(east)), "DoesNotExist: the station with no labels, not the one with the label")
 }
 
-test "PUT /scheduling/station: config.json's scheduling written through the one writer, the rest kept, null clears" {
+test "PUT /scheduling/station: config.json's scheduling written through the one writer, the rest kept, null clears" (w : World) {
+  station_sys::set_world(w)
   let dir = sched_scratch("sched-station")
   sched_must(station_sys::write_file_atomic(dir + "/config.json", "{\"acceptAutoChats\":true,\"profiles\":[]}".to_bytes()), "config written")
   let update = fn(f : (Array[(String, base_codec::Json)]) -> Result[Bool, String]) -> Result[Unit, String] { ac_update_config_file(dir, f) }
@@ -330,7 +332,8 @@ test "a profile's scheduling fields are kept whole by an edit and by a pause of 
   sched_must(base_codec::json_stringify(prop(prop(paused, "share"), "selector")) == "{\"all\":true}", "its share's selector kept")
 }
 
-test "PUT /profiles/:id keeps a profile's labels, taints, egress group and share selector it does not name" {
+test "PUT /profiles/:id keeps a profile's labels, taints, egress group and share selector it does not name" (w : World) {
+  station_sys::set_world(w)
   let dir = sched_scratch("sched-profile-edit")
   let prof = sched_j("{\"id\":\"pool-claude-a\",\"name\":\"Claude A\",\"runtime\":\"claude\",\"access\":{\"kind\":\"api_key\",\"apiKey\":\"sk-test\"},\"labels\":{\"tier\":\"gold\"},\"taints\":[{\"key\":\"dedicated\",\"value\":\"formal-proofs\",\"effect\":\"NoSchedule\"}],\"egressGroup\":\"egress-east\",\"share\":{\"selector\":{\"stations\":[\"node-a\"]}}}")
   sched_must(station_sys::write_file_atomic(dir + "/config.json", base_codec::json_stringify(base_codec::json_obj([("profiles", base_codec::json_arr([prof]))])).to_bytes()), "config written")
@@ -367,7 +370,8 @@ fn sched_exchange(db_a : sql_db::Db, db_b : sql_db::Db, sync : SchedSync, sent :
   match sched_take_answer(db_a, sync, "w1", key, sent, base_codec::json_obj(at_b.fields()), 0L) { Ok(r) => r; Err(e) => panic(e) }
 }
 
-test "sched.policy: a write while an exchange is under way is told again, never taken as shown, until both keep it" {
+test "sched.policy: a write while an exchange is under way is told again, never taken as shown, until both keep it" (w : World) {
+  station_sys::set_world(w)
   let db_a = sched_db()
   let db_b = sched_db()
   let sync = SchedSync::new()
@@ -399,7 +403,8 @@ test "sched.policy: a write while an exchange is under way is told again, never 
   db_b.close()
 }
 
-test "sched.policy: a failed exchange is asked again after a backoff that doubles, and a success lets it go" {
+test "sched.policy: a failed exchange is asked again after a backoff that doubles, and a success lets it go" (w : World) {
+  station_sys::set_world(w)
   let sync = SchedSync::new()
   let key = sched_key("w1", "node-b")
   let one = sched_kept(SCHED_T_POLICY)
@@ -423,7 +428,8 @@ test "sched.policy: a failed exchange is asked again after a backoff that double
   db.close()
 }
 
-test "the policy API: a write over a policy of the same epoch but another hash refused; key order and size" {
+test "the policy API: a write over a policy of the same epoch but another hash refused; key order and size" (w : World) {
+  station_sys::set_world(w)
   let dir = sched_scratch("sched-policy-hash")
   let db = sched_db()
   let ev = open_member_events(dir, db, None)
@@ -485,7 +491,8 @@ test "the live world: a task-only station or rig takes tasks, never a chat; prof
   sched_must(field(prop(prop(task, "decision"), "selected"), "targetId") == "prover-box-1", "a task runs there: " + base_codec::json_stringify(task))
 }
 
-test "sched.policy: a station from before is let be, with no backoff, until it asks itself" {
+test "sched.policy: a station from before is let be, with no backoff, until it asks itself" (w : World) {
+  station_sys::set_world(w)
   let sync = SchedSync::new()
   let key = sched_key("w1", "node-b")
   let one = sched_kept(SCHED_T_POLICY)

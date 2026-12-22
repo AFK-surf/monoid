@@ -1,0 +1,415 @@
+// Which Android devices are on adb, as plain functions of what adb said and when (every `now` is the monotonic clock in
+// microseconds), kept apart from the threads that read adb so each rule is testable by itself. The same rules as Node's
+// `AndroidScreens` (station/src/screens/android.ts), with its constants.
+//
+// A device that is not on adb for the moment (gone from `track-devices`' list, not `device`, or its tracking ended) is
+// `missing` for ANDROID_GONE_AFTER_US: it stays in the roster as the same screen, with the same `stop`, and its views go on.
+// It is more than the tracking's restart (1.5 s here, 5 s in Node) and adb's own, and with ANDROID_FIRST_LOOK_MS under the 30
+// s a client waits for a view to open, so a view opened while a device is away waits for it, then finds it is not there.
+
+let ANDROID_GONE_AFTER_US : Int64 = 15000000L
+let ANDROID_FIRST_LOOK_MS : Int64 = 5000L
+// What a view's opening takes in all, from when its client asked, the first list and a device away waited for too: under the
+// 30 s its client waits.
+let ANDROID_OPEN_WAIT_US : Int64 = 25000000L
+// All one device may take to be looked at (each command what is left of it): under the grace, so a device that came back on
+// another serial is bound in time even where its list came while others were being looked at.
+let ANDROID_LOOK_MOST_US : Int64 = 10000000L
+// A capture that lived this long is no quick end.
+let ANDROID_STEADY_US : Int64 = 30000000L
+// How many quick ends in a row of a device's captures are met by opening the view again, before one is said with its words.
+let ANDROID_RESTARTS_MOST : Int = 3
+// Ends of one device's captures within this of the one counted are that one (its views die together).
+let ANDROID_TOGETHER_US : Int64 = 2000000L
+// The most of a program's or adb's own words kept, and of them shown.
+let ANDROID_SAID_KEPT : Int = 4096
+let ANDROID_SAID_SHOWN : Int = 500
+
+// One device in the roster; `missing_since` is -1 while it is on adb.
+struct AndroidEntry {
+  screen : AndroidScreen
+  missing_since : Int64
+}
+
+fn AndroidEntry::missing(self : AndroidEntry) -> Bool {
+  self.missing_since >= 0L
+}
+
+enum AndroidBind {
+  // A device new to the roster.
+  Added
+  // The one away for the moment under its id, back (on a new serial perhaps): the same screen, its `stop` and size kept.
+  Rebound
+  // A device whose id a present one has (a phone on USB and Wi-Fi): nothing.
+  Duplicate
+}
+
+// The roster after adb's list `serials` (of devices ready to use): each present one not on it is missing from `now`, and a
+// missing one on it is NOT present yet: a serial is reused (an emulator's port, a phone's address), so it is only a
+// candidate, and its id is checked by looking at what is on that serial (the looker, `android_roster_bind`). A serial a
+// present entry holds is that entry's. Returns the roster and the ids of the candidates.
+fn android_roster_seen(entries : ImmArray[AndroidEntry], serials : Array[String], now : Int64) -> (Array[AndroidEntry],Array[String]) {
+  let next : Array[AndroidEntry] = []
+  let back : Array[String] = []
+  let held : Array[String] = []
+  for entry in entries { if !entry.missing() { held.push(entry.screen.serial_now()) } }
+  for entry in entries {
+    let serial = entry.screen.serial_now()
+    let listed = serials.contains(serial)
+    if entry.missing() {
+      if listed && !held.contains(serial) { back.push(entry.screen.id) }
+      next.push(entry)
+    } else if !listed {
+      next.push(AndroidEntry::{..entry,missing_since:now})
+    } else {
+      next.push(entry)
+    }
+  }
+  (next,back)
+}
+
+// adb's tracking ended or did not start: all that were present are missing from `now`; none is let go of.
+fn android_roster_lost(entries : ImmArray[AndroidEntry], now : Int64) -> Array[AndroidEntry] {
+  let next : Array[AndroidEntry] = []
+  for entry in entries {
+    next.push(if entry.missing() { entry } else { AndroidEntry::{..entry,missing_since:now} })
+  }
+  next
+}
+
+// What is left when those missing for their whole grace (ANDROID_GONE_AFTER_US) are let go of, and their ids.
+fn android_roster_expire(entries : ImmArray[AndroidEntry], now : Int64) -> (Array[AndroidEntry],Array[String]) {
+  let next : Array[AndroidEntry] = []
+  let gone : Array[String] = []
+  for entry in entries {
+    if entry.missing() && now-entry.missing_since >= ANDROID_GONE_AFTER_US {
+      gone.push(entry.screen.id)
+    } else {
+      next.push(entry)
+    }
+  }
+  (next,gone)
+}
+
+// A device looked at, new to adb's list: added; or, where its id is the one of an entry away for the moment, that entry
+// back in place with what was looked at (its serial, its name, its shape) and its `stop`, size and strikes as they were;
+// or, where a present entry has its id (a phone on USB and Wi-Fi), nothing.
+fn android_roster_bind(entries : ImmArray[AndroidEntry], screen : AndroidScreen) -> (Array[AndroidEntry],AndroidBind) {
+  let next : Array[AndroidEntry] = []
+  let mut how = AndroidBind::Added
+  for entry in entries {
+    if entry.screen.id != screen.id {
+      next.push(entry)
+    } else if entry.missing() {
+      how = AndroidBind::Rebound
+      next.push(AndroidEntry::{screen:android_screen_kept(screen,entry.screen),missing_since:-1L})
+    } else {
+      how = AndroidBind::Duplicate
+      next.push(entry)
+    }
+  }
+  if how is Added { next.push(AndroidEntry::{screen,missing_since:-1L}) }
+  (next,how)
+}
+
+// `screen`, what was looked at of a device, with the identity of the one in the roster that is it: the `stop` its views
+// hold, its count of quick ends and of its presences, and its serial and size, which are shared with the views and so
+// changed in place (a live view's volume and rotate go to the new serial, its size is what was looked at now).
+fn android_screen_kept(screen : AndroidScreen, kept : AndroidScreen) -> AndroidScreen {
+  let serial = screen.serial_now()
+  let _ = kept.serial.lock()
+  kept.serial.set(serial)
+  kept.serial.unlock()
+  let (width,height) = screen.size.lock()
+  screen.size.unlock()
+  if width > 0 && height > 0 {
+    let _ = kept.size.lock()
+    kept.size.set((width,height))
+    kept.size.unlock()
+  }
+  AndroidScreen::{..screen,serial:kept.serial,stop:kept.stop,size:kept.size,presence:kept.presence,strikes:kept.strikes}
+}
+
+// The roster without `id` (an emulator closed): at once, not when adb says so.
+fn android_roster_forget(entries : ImmArray[AndroidEntry], id : String) -> (Array[AndroidEntry],Bool) {
+  let next : Array[AndroidEntry] = []
+  let mut found = false
+  for entry in entries {
+    if entry.screen.id == id { found = true } else { next.push(entry) }
+  }
+  (next,found)
+}
+
+// Whether adb's devices are followed: after one was listed once (`sticky`), for good; else for 10 minutes after the screens
+// were last asked for (`asked_until`); and while any is listed, one away for the moment too.
+fn android_interested(sticky : Bool, asked_until : Int64, now : Int64, listed : Int) -> Bool {
+  sticky || asked_until > now || listed > 0
+}
+
+// How long the follower may wait for adb to say something: 500 ms, or less where a device's grace ends sooner.
+fn android_read_ms(entries : ImmArray[AndroidEntry], now : Int64) -> Int {
+  let mut ms = 500
+  for entry in entries {
+    if !entry.missing() { continue }
+    let left = (entry.missing_since+ANDROID_GONE_AFTER_US-now)/1000L
+    if left < ms.to_int64() { ms = if left < 1L { 1 } else { left.to_int() } }
+  }
+  ms
+}
+
+// How long the follower waits before it follows adb again: 1.5 s, or less where a device's grace ends sooner.
+fn android_retry_ms(entries : ImmArray[AndroidEntry], now : Int64) -> Int {
+  let mut ms = 1500
+  for entry in entries {
+    if !entry.missing() { continue }
+    let left = (entry.missing_since+ANDROID_GONE_AFTER_US-now)/1000L
+    if left < ms.to_int64() { ms = if left < 1L { 1 } else { left.to_int() } }
+  }
+  ms
+}
+
+fn android_hex(digit : Int) -> Int {
+  if digit >= 48 && digit <= 57 { digit-48 }
+  else if digit >= 97 && digit <= 102 { digit-87 }
+  else if digit >= 65 && digit <= 70 { digit-55 }
+  else { -1 }
+}
+
+// What `adb track-devices -l` has said so far, as the devices of each whole list (`<four hex digits of length><lines>`),
+// what stays to be said, how many lines were no list (adb's `* daemon not running; starting now` before the first), and
+// whether a line too long to keep is still being dropped (`discarding`, given back in the next call): such a line is
+// dropped up to its real end, so its tail is never read as a header, and the lists after it are read as ever.
+fn android_track_blocks(input : Bytes, discarding : Bool) -> (Array[Array[String]],Bytes,Int,Bool) {
+  let lists : Array[Array[String]] = []
+  let mut carry = input
+  let mut junk = 0
+  let mut dropping = discarding
+  while true {
+    if dropping {
+      let mut end = -1
+      for i in 0..<carry.length() { if end < 0 && carry[i].to_int() == 10 { end = i } }
+      if end < 0 { return (lists,Bytes::new(0),junk,true) }
+      carry = carry.slice(end+1,carry.length())
+      dropping = false
+      continue
+    }
+    let seen = if carry.length() < 4 { carry.length() } else { 4 }
+    let mut bad = false
+    for i in 0..<seen { if android_hex(carry[i].to_int()) < 0 { bad = true } }
+    if bad {
+      let mut end = -1
+      for i in 0..<carry.length() { if end < 0 && carry[i].to_int() == 10 { end = i } }
+      junk += 1
+      if end < 0 {
+        // (a line that goes on: its words wait for their end, but not for ever)
+        if carry.length() <= ANDROID_SAID_KEPT { return (lists,carry,junk,false) }
+        return (lists,Bytes::new(0),junk,true)
+      }
+      carry = carry.slice(end+1,carry.length())
+      continue
+    }
+    if carry.length() < 4 { break }
+    let mut size = 0
+    for i in 0..<4 { size = size*16+android_hex(carry[i].to_int()) }
+    if carry.length() < size+4 { break }
+    lists.push(android_device_serials(carry.slice(4,size+4).to_string()))
+    carry = carry.slice(size+4,carry.length())
+  }
+  (lists,carry,junk,false)
+}
+
+// How long the ends of captures are kept one by one, to be put in the order they came: a view's end may be told a while
+// after it (what its client was still being sent first), never this long.
+let ANDROID_ENDS_KEPT_US : Int64 = 60000000L
+
+// One end of a device's capture: when it ended, when its view had opened, whether it had lived ANDROID_STEADY_US, and
+// whether it was the one said with its words.
+struct AndroidCaptureEnd {
+  at : Int64
+  opened_at : Int64
+  steady : Bool
+  said : Bool
+}
+
+// The ends of a device's captures by when they came; `before`: how many quick ends in a row came before them.
+struct AndroidStrikes {
+  ends : ImmArray[AndroidCaptureEnd]
+  before : Int
+}
+
+fn android_strikes_new() -> AndroidStrikes {
+  AndroidStrikes::{ends:[],before:0}
+}
+
+// The ends as those that came together: of views opened before the first of them and within ANDROID_TOGETHER_US of it.
+fn android_strike_groups(ends : ImmArray[AndroidCaptureEnd]) -> Array[Array[AndroidCaptureEnd]] {
+  let groups : Array[Array[AndroidCaptureEnd]] = []
+  for end in ends {
+    let last = groups.length()-1
+    if last >= 0 && end.opened_at <= groups[last][0].at && end.at-groups[last][0].at < ANDROID_TOGETHER_US { groups[last].push(end) } else { groups.push([end]) }
+  }
+  groups
+}
+
+// Of `groups` after `before` quick ends in a row: the quick ones in a row at their end, and how many runs of them went
+// over ANDROID_RESTARTS_MOST.
+fn android_strike_count(before : Int, groups : Array[Array[AndroidCaptureEnd]]) -> (Int,Int) {
+  let mut row = before
+  let mut said = 0
+  for group in groups {
+    let mut steady = false
+    for end in group { if end.steady { steady = true } }
+    if steady { row = 0; continue }
+    row += 1
+    if row > ANDROID_RESTARTS_MOST {
+      row = 0
+      said += 1
+    }
+  }
+  (row,said)
+}
+
+// The end of a capture of a device that stays, counted: whether the view is met by opening it again. `opened_at` is when
+// its stream opened and `now` when its capture ended (before any cleanup). Up to ANDROID_RESTARTS_MOST quick ends in a row
+// (each of a capture that did not live ANDROID_STEADY_US) are; one more is not, and the count starts over, as a person
+// opens the view again. A steady one clears the count. Ends of views that die together count once, with one verdict: one
+// that opened no later than the first of them ended, and ended within ANDROID_TOGETHER_US of it (a view opened after that
+// one ended is its own). What is counted is the ends in the order they came, whichever order they are told in: one told late
+// is counted where it belongs.
+fn android_strike(state : AndroidStrikes, now : Int64, opened_at : Int64, lived : Int64) -> (AndroidStrikes,Bool) {
+  let (_,before) = android_strike_count(state.before,android_strike_groups(state.ends))
+  let steady = lived >= ANDROID_STEADY_US
+  let ends : Array[AndroidCaptureEnd] = []
+  let mut mine = -1
+  let end = AndroidCaptureEnd::{at:now,opened_at,steady,said:false}
+  for kept in state.ends {
+    if mine < 0 && kept.at > now { mine = ends.length(); ends.push(end) }
+    ends.push(kept)
+  }
+  if mine < 0 { mine = ends.length(); ends.push(end) }
+  let groups = android_strike_groups(ends.to_imm())
+  let (_,after) = android_strike_count(state.before,groups)
+  // (the verdict of one of those that die together is the others')
+  let mut echo = false
+  let mut at = 0
+  for group in groups {
+    if mine >= at && mine < at+group.length() { for one in group { if one.said { echo = true } } }
+    at += group.length()
+  }
+  let said = !steady && (after > before || echo)
+  ends[mine] = AndroidCaptureEnd::{..end,said}
+  // (those that came long before the last one are kept as their count alone)
+  let from = ends[ends.length()-1].at-ANDROID_ENDS_KEPT_US
+  let old : Array[Array[AndroidCaptureEnd]] = []
+  let kept : Array[AndroidCaptureEnd] = []
+  for group in android_strike_groups(ends.to_imm()) {
+    if group[0].at < from { old.push(group) } else { for one in group { kept.push(one) } }
+  }
+  let (row,_) = android_strike_count(state.before,old)
+  (AndroidStrikes::{ends:kept.to_imm(),before:row},!said)
+}
+
+fn AndroidScreen::strike(self : AndroidScreen, now : Int64, opened_at : Int64, lived : Int64) -> Bool {
+  let state = self.strikes.lock()
+  let (next,again) = android_strike(state,now,opened_at,lived)
+  self.strikes.set(next)
+  self.strikes.unlock()
+  again
+}
+
+// How a view's stream that had opened ends, said once and at once as it does, before anything is cleaned up: what is
+// true then of the client's link (`broken`), of the device and of the capture decides, and an end that is the capture's
+// own is counted then (`strike`), by when it failed: how long the client's last frames or the cleanup take counts nothing.
+fn AndroidScreen::view_over(self : AndroidScreen, trace : AndroidTrace, broken : Bool, opened_at : Int64) -> AndroidEnd {
+  let (_,at) = trace.why.lock()
+  trace.why.unlock()
+  let gone = host_runtime::cancelled(self.stop)
+  let failed = trace.failed.load() > 0
+  let again = if !broken && !gone && failed { self.strike(at,opened_at,at-opened_at) } else { true }
+  android_link_end(true,broken,gone,failed,again,false)
+}
+
+// How a view's stream ends once its capture is over.
+enum AndroidEnd {
+  // Its device left adb for good: said gone.
+  Gone
+  // Its capture ended by itself, the device stays: the stream is finished with no word, its client opens it again.
+  Again
+  // The same, too many quick ends in a row: said with its words.
+  Said
+  // Its client's link broke (or it ended): nothing is said, and no strike counted.
+  Quiet
+  // It did not open, its device on adb: refused.
+  Refuse
+  // It did not open as its device went away for the moment: once more when it is back.
+  Retry
+}
+
+// `broken`: the client's link (its writer failed, it closed, or the station stops), which outranks every other cause: a
+// view whose link broke is never a strike nor said gone, whatever its capture or its device did meanwhile.
+fn android_link_end(started : Bool, broken : Bool, device_gone : Bool, capture_failed : Bool, strike_ok : Bool, missing : Bool) -> AndroidEnd {
+  if broken { return AndroidEnd::Quiet }
+  if !started { return if missing { AndroidEnd::Retry } else { AndroidEnd::Refuse } }
+  if device_gone { return AndroidEnd::Gone }
+  if !capture_failed { return AndroidEnd::Quiet }
+  if strike_ok { AndroidEnd::Again } else { AndroidEnd::Said }
+}
+
+// The last ANDROID_SAID_KEPT characters of what a program or adb said (its end says why: scrcpy's `Caused by:` is last).
+fn android_tail(said : String, more : Bytes) -> String {
+  let text = said+more.to_string()
+  if text.length() > ANDROID_SAID_KEPT { text.slice(text.length()-ANDROID_SAID_KEPT,text.length()) } else { text }
+}
+
+// What of it a person is shown (and the log gets): the last ANDROID_SAID_SHOWN characters.
+fn android_words(said : String) -> String {
+  let text = said.trim()
+  if text.length() > ANDROID_SAID_SHOWN { text.slice(text.length()-ANDROID_SAID_SHOWN,text.length()) } else { text }
+}
+
+// What a run of scrcpy's program leaves to say of itself: what it said, and whether its end came from the capture (its
+// program or its sockets), why, and when (the monotonic clock; 0: it did not fail).
+struct AndroidTrace {
+  failed : AtomicInt
+  why : Mutex[(String,Int64)]
+  said : Mutex[String]
+}
+
+fn AndroidTrace::new() -> AndroidTrace {
+  AndroidTrace::{failed:AtomicInt::new(0),why:Mutex::new(("",0L)),said:Mutex::new("")}
+}
+
+fn AndroidTrace::hear(self : AndroidTrace, more : Bytes) -> Unit {
+  let said = self.said.lock()
+  self.said.set(android_tail(said,more))
+  self.said.unlock()
+}
+
+fn AndroidTrace::words(self : AndroidTrace) -> String {
+  let said = self.said.lock()
+  self.said.unlock()
+  android_words(said)
+}
+
+// The capture failed (the first reason is kept).
+fn AndroidTrace::fail(self : AndroidTrace, reason : String) -> Unit {
+  let (_,at) = self.why.lock()
+  if at == 0L { self.why.set((reason,clock_monotonic_us())) }
+  self.why.unlock()
+  self.failed.store(1)
+}
+
+// Why it ended: the reason, then what the program said.
+fn AndroidTrace::reason(self : AndroidTrace) -> String {
+  let (why,_) = self.why.lock()
+  self.why.unlock()
+  let said = self.words()
+  if said == "" { why } else if why == "" { said } else { why+": "+said }
+}
+
+// What of the roster waiters and the list's readers care for: each id, its serial and whether it is away.
+fn android_presence_key(entries : ImmArray[AndroidEntry]) -> Array[String] {
+  let keys : Array[String] = []
+  for entry in entries { keys.push(entry.screen.id+"\n"+entry.screen.serial_now()+"\n"+entry.missing_since.to_string()) }
+  keys
+}

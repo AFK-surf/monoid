@@ -1,0 +1,175 @@
+// A whole thread list read a page at a time (`GET /threads?archived=0&page=`, `{ rows, next }`, `thread_page_next`):
+// each page is put and shown as it comes, only the last unlists what no page named and marks the list, a write between
+// pages is never put over nor unlisted, a page that fails or is not one ends the read with nothing unlisted, and a
+// station from before answering the list whole is read as ever.
+
+import "base_codec"
+import "effect"
+import "sql"
+import "sqlite_shell"
+
+let TLP_FIRST : String = "GET /threads?archived=0&page="
+
+fn tlp_row(id : Int, last : Int) -> String {
+  "{\"id\":" + id.to_string() + ",\"surface\":\"chat\",\"last\":" + last.to_string() + ",\"read\":0,\"unread\":" + last.to_string() + "}"
+}
+
+fn tlp_page(ids : Array[Int], next : String) -> Bytes {
+  let rows : Array[String] = []
+  for id in ids { rows.push(tlp_row(id, 1)) }
+  ("{\"rows\":[" + rows.join(",") + "],\"next\":" + next + "}").to_bytes()
+}
+
+fn tlp_listed(core : ClientCore, id : Int) -> Int {
+  let rows = pcb_ok(core.db.all("SELECT listed FROM thread WHERE station = ? AND id = ?", params=[base_codec::json_str(DL_ST), base_codec::json_int(id)]))
+  if rows.length() == 1 { sql::col_int(rows[0], 0) } else { -1 }
+}
+
+fn tlp_last(core : ClientCore, id : Int) -> Int {
+  let rows = pcb_ok(core.db.all("SELECT last FROM thread WHERE station = ? AND id = ?", params=[base_codec::json_str(DL_ST), base_codec::json_int(id)]))
+  if rows.length() == 1 { sql::col_int(rows[0], 0) } else { -1 }
+}
+
+fn tlp_marked(core : ClientCore) -> Bool {
+  pcb_ok(core.db.all("SELECT 1 FROM list WHERE station = ? AND list = 'threads'", params=[base_codec::json_str(DL_ST)])).length() == 1
+}
+
+/// A core whose station already lists thread 900, which no page will name, the list itself not yet read whole.
+fn tlp_open(rt : effect::Runtime, sh : sqlite_shell::SqliteShell, fs : FileStation) -> ClientCore {
+  let core = dk_open(rt, sh, fs)
+  core.chat_sub_targets.set(1L, (DL_ST, None))
+  let stale = match base_codec::json_parse(tlp_row(900, 1)) { base_codec::JsonParseResult::Ok(v) => v; _ => panic("row") }
+  hrb_must(core.events.put_thread_one(stale, listed=Some(1)), "seed a listed thread")
+  hrb_must(tlp_listed(core, 900) == 1 && !tlp_marked(core), "seeded, the list not read")
+  let _ = core.outbox.take()
+  core
+}
+
+fn tlp_asked(fs : FileStation) -> String {
+  fs.seen[fs.seen.length() - 1]
+}
+
+test "a paged thread list shows its first page before the next is read, and unlists and marks only with the last" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let fs = FileStation::new()
+  let core = tlp_open(rt, sh, fs)
+  let answers = tl_read_at(core, DL_ST, fs, "pg.1", TLP_FIRST)
+  fs.reply(200, [], tlp_page([10, 9, 8], "\"8\""))
+  let _ = rt.run_ready()
+  hrb_must(fs.waiting() == 1 && tlp_asked(fs) == "GET /threads?archived=0&page=8", "the next page asked: " + fs.seen.join(" | "))
+  hrb_must(answers.length() == 0, "not done with a page left")
+  hrb_must(tlp_listed(core, 10) == 1 && tlp_listed(core, 9) == 1 && tlp_listed(core, 8) == 1, "the first page put")
+  hrb_must(tl_told(core), "the first page shown before the next")
+  hrb_must(tlp_listed(core, 900) == 1 && !tlp_marked(core), "nothing unlisted, the list not marked, before the last page")
+  fs.reply(200, [], tlp_page([5, 4], "null"))
+  let _ = rt.run_ready()
+  let _ = pcb_ok(core.db.flush_soon())
+  hrb_must(answers == [true], "the list read whole")
+  hrb_must(tlp_listed(core, 5) == 1 && tlp_listed(core, 4) == 1 && tlp_listed(core, 10) == 1, "every page listed")
+  hrb_must(tlp_listed(core, 900) == 0 && tlp_marked(core), "what no page named unlisted, the list marked")
+  hrb_must(tl_told(core), "the last page shown")
+  hrb_must(fs.waiting() == 0 && fs.seen.length() == 2, "two pages, no more")
+  core.stop()
+  core.db.close()
+  sh.dispose()
+}
+
+test "a paged thread list keeps a write between its pages: never put over, never unlisted, no stale digest" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let fs = FileStation::new()
+  let core = tlp_open(rt, sh, fs)
+  let answers = tl_read_at(core, DL_ST, fs, "pg.1", TLP_FIRST)
+  fs.reply(200, [], tlp_page([10, 9, 8], "\"8\""))
+  let _ = rt.run_ready()
+  hrb_must(fs.waiting() == 1, "the next page asked")
+  // (between the pages: a thread of the first page told anew, and a new thread no page names)
+  let told = match base_codec::json_parse(tlp_row(9, 99)) { base_codec::JsonParseResult::Ok(v) => v; _ => panic("row") }
+  let fresh = match base_codec::json_parse(tlp_row(50, 3)) { base_codec::JsonParseResult::Ok(v) => v; _ => panic("row") }
+  hrb_must(core.events.put_thread_one(told, listed=Some(1)), "thread 9 told")
+  hrb_must(core.events.put_thread_one(fresh, listed=Some(1)), "thread 50 made")
+  fs.reply(200, [], tlp_page([5, 4], "null"))
+  let _ = rt.run_ready()
+  let _ = pcb_ok(core.db.flush_soon())
+  hrb_must(answers == [true], "the list read")
+  hrb_must(tlp_last(core, 9) == 99 && tlp_listed(core, 9) == 1, "the thread told between the pages kept as told")
+  hrb_must(tlp_listed(core, 50) == 1, "the thread made between the pages not unlisted")
+  hrb_must(tlp_listed(core, 900) == 0 && tlp_listed(core, 10) == 1 && tlp_listed(core, 4) == 1, "the rest settled")
+  match core.history_link(DL_ST).thread_held {
+    Some(h) => hrb_must(!h.sums.contains(9) && !h.sums.contains(50) && h.partial, "no digest of what was written meanwhile")
+    None => ()
+  }
+  core.stop()
+  core.db.close()
+  sh.dispose()
+}
+
+test "a paged thread list whose later page fails unlists nothing and is read again" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let fs = FileStation::new()
+  let core = tlp_open(rt, sh, fs)
+  let answers = tl_read_at(core, DL_ST, fs, "pg.1", TLP_FIRST)
+  fs.reply(200, [], tlp_page([10, 9, 8], "\"8\""))
+  let _ = rt.run_ready()
+  hrb_must(fs.waiting() == 1, "the next page asked")
+  fs.reply(500, [], "{\"error\":\"busy\"}".to_bytes())
+  let _ = rt.run_ready()
+  let _ = pcb_ok(core.db.flush_soon())
+  hrb_must(answers == [false], "the read failed, not published")
+  hrb_must(tlp_listed(core, 900) == 1 && !tlp_marked(core), "nothing unlisted, the list not marked")
+  hrb_must(core.history_link(DL_ST).thread_held.is_none(), "nothing held of a list not read whole")
+  // (its retry: after the backoff, from the first page again)
+  let asked = fs.seen.length()
+  rt.advance(60000)
+  let _ = rt.run_ready()
+  hrb_must(fs.seen.length() == asked + 1 && tlp_asked(fs) == TLP_FIRST, "read again from its first page: " + fs.seen.join(" | "))
+  core.stop()
+  core.db.close()
+  sh.dispose()
+}
+
+test "a station from before answering the paged ask whole is read as a whole list" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let fs = FileStation::new()
+  let core = tlp_open(rt, sh, fs)
+  let answers = tl_read_at(core, DL_ST, fs, "pg.1", TLP_FIRST)
+  fs.reply(200, [], ("[" + tlp_row(10, 1) + "," + tlp_row(9, 1) + "]").to_bytes())
+  let _ = rt.run_ready()
+  let _ = pcb_ok(core.db.flush_soon())
+  hrb_must(answers == [true] && fs.seen.length() == 1, "one read, whole")
+  hrb_must(tlp_listed(core, 10) == 1 && tlp_listed(core, 9) == 1 && tlp_listed(core, 900) == 0 && tlp_marked(core), "listed whole")
+  core.stop()
+  core.db.close()
+  sh.dispose()
+}
+
+test "a page whose cursor does not go down, or a cursor with no rows, ends the read with nothing unlisted" {
+  for bad in ["climb", "same", "empty", "junk"] {
+    let rt = effect::Runtime::new()
+    let sh = sqlite_shell::SqliteShell::new(rt)
+    let fs = FileStation::new()
+    let core = tlp_open(rt, sh, fs)
+    let answers = tl_read_at(core, DL_ST, fs, "pg.1", TLP_FIRST)
+    if bad == "empty" {
+      fs.reply(200, [], tlp_page([], "\"8\""))
+    } else if bad == "junk" {
+      fs.reply(200, [], tlp_page([10], "\"8x\""))
+    } else {
+      fs.reply(200, [], tlp_page([10, 9, 8], "\"8\""))
+      let _ = rt.run_ready()
+      hrb_must(fs.waiting() == 1, bad + ": the next page asked")
+      fs.reply(200, [], tlp_page([7], if bad == "climb" { "\"9\"" } else { "\"8\"" }))
+    }
+    let _ = rt.run_ready()
+    let _ = pcb_ok(core.db.flush_soon())
+    hrb_must(answers == [false], bad + ": the read refused")
+    hrb_must(fs.waiting() == 0, bad + ": nothing more asked")
+    hrb_must(tlp_listed(core, 900) == 1 && !tlp_marked(core), bad + ": nothing unlisted, the list not marked")
+    core.stop()
+    core.db.close()
+    sh.dispose()
+  }
+}

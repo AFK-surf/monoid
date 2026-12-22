@@ -1,3 +1,4 @@
+import "comma_ui"
 import "headless"
 import "motion"
 import "signals"
@@ -46,7 +47,7 @@ pub fn chip_node(parent : view::View, label : () -> String, press : () -> Unit, 
     .bone_whole(.Is(true), loc="src/controls/chip_node.pion@ui")
     |> ignore
     motion::press_feel(v, live=fn() { !disabled() }, hovers=false, loc="src/controls/chip_node.pion@ui") |> ignore
-    v.radius(.Is(if comma_look_set.untracked() { comma_control_corner } else { 1.0e6 }), loc="src/controls/chip_node.pion@ui") |> ignore
+    v.radius(.Is(capsule_control_corner()), loc="src/controls/chip_node.pion@ui") |> ignore
     if icon != "" {
       icon_node(v, icon, 16.0, .By(ink), loc="src/controls/chip_node.pion@ui") |> ignore
     }
@@ -55,6 +56,7 @@ pub fn chip_node(parent : view::View, label : () -> String, press : () -> Unit, 
       .words(.By(label), loc="src/controls/chip_node.pion@ui")
       .words_look(.By(fn() { view::WordsLook::{ size: theme().t.meta, weight: 400, line: 18.0, wrap: false, tracking: view::letters_own, balance: false, max_lines: 0, diagonal_fractions: false, tabular: Option::None } }), loc="src/controls/chip_node.pion@ui")
       .ink(.By(ink), loc="src/controls/chip_node.pion@ui")
+      .words_optical_ink(.Is(true), loc="src/controls/chip_node.pion@ui")
       |> ignore
     }, loc="src/controls/chip_node.pion@ui")
     match tips {
@@ -128,22 +130,6 @@ pub fn badge_node(parent : view::View, words : () -> String, tone? : PillTone, l
 
 pub fn state_tag_node(b : view::View, words : () -> String, tone : () -> PillTone, loc~ : String = "") -> Unit {
   static_tag_in(b, state_tag_kind, words, fn() { tone_colours(tone()).1 }, ground=fn() { tone_colours(tone()).0 }, cuts=true, in_row=true, loc=loc)
-  if comma_look_set.untracked() {
-    b
-    .radius(.Is(4.0), loc="src/controls/chip_node.pion@ui")
-    .edge(.By(fn() {
-      if comma_look() {
-        let edge_c = match tone() {
-          .Neutral => theme().p.line
-          _ => alpha(tone_colours(tone()).1, 0.28)
-        }
-        (1.0, edge_c)
-      } else {
-        (0.0, 0L)
-      }
-    }), loc="src/controls/chip_node.pion@ui")
-    |> ignore
-  }
 }
 
 ///|
@@ -155,6 +141,16 @@ pub fn toggle_chip_node(parent : view::View, label : () -> String, active : () -
   let icon = match icon { Some(v) => v, None => "" }
   let chevron = match chevron { Some(v) => v, None => false }
 
+  if comma_look_set.untracked() {
+    let hand = motion::NodeWay::new(0.0)
+    let on_w = motion::NodeWay::new(if signals::untracked(active) { 1.0 } else { 0.0 })
+    return comma_ui::toggle_chip_node(parent, label, active, fn(_) { press() }, min_height=toggle_chip_h,
+      padding=(10.0, 2.0, 10.0, 2.0), gap=4.0, radius=comma_control_corner,
+      ground=chip_fill(parent, true, on_w, hand), edge=fn() { surface_outline(width=comma_control_edge_w) },
+      shadow=control_shadow, focus_ring=false, loc=loc, fn(b, _) {
+        capsule_chip_look(label, active, fn() { false }, icon, chevron, ways=(on_w, hand))(b)
+    })
+  }
   headless::toggle(made_for=loc, parent, .Button, label, active, fn(_) { press() }, fn(b, _) {
     capsule_chip_look(label, active, fn() { false }, icon, chevron)(b)
   }, loc="src/controls/chip_node.pion@ui")
@@ -177,15 +173,38 @@ pub fn press_chip_node(parent : view::View, label : () -> String, press : () -> 
   }, loc="src/controls/chip_node.pion@ui")
 }
 
+/// The fill reads the tree clock before the control mounts its content.
+fn chip_fill(b : view::View, comma_made : Bool, on_w : motion::NodeWay, hand : motion::NodeWay) -> () -> Int64 {
+  fn() {
+    let t = theme()
+    let p = t.p
+    let k = on_w.shown(b)
+    if comma_made && comma_look() {
+      return comma_ui::toggle_chip_ground(k, hand.shown(b), rest=p.canvas, selected_bg=p.accent_bg, hover=p.hover)
+    }
+    let base = if k <= 0.0 {
+      p.neutral_bg
+    } else if k >= 1.0 {
+      p.accent_bg
+    } else {
+      mix_seen(p.accent_bg, k, p.neutral_bg)
+    }
+    over(base, alpha(p.hover, hand.shown(b)))
+  }
+}
+
 ///|
-/// toggle_chip_node's and press_chip_node's look, given to the headless node each makes: its capsule, `icon` before
-/// `label`, `chevron` after.
-fn capsule_chip_look(label : () -> String, active : () -> Bool, disabled : () -> Bool, icon : String, chevron : Bool) -> (view::View) -> Unit {
+fn capsule_chip_look(label : () -> String, active : () -> Bool, disabled : () -> Bool, icon : String, chevron : Bool, ways? : (motion::NodeWay, motion::NodeWay)) -> (view::View) -> Unit {
   fn(b) {
     let lit = fn() { !disabled() && lit_node(b) }
-    let hand = motion::NodeWay::new(if signals::untracked(lit) { 1.0 } else { 0.0 })
+    let (on_w, hand) = match ways {
+      Some(pair) => {
+        if signals::untracked(lit) { pair.1.put(1.0) }
+        pair
+      }
+      None => (motion::NodeWay::new(if signals::untracked(active) { 1.0 } else { 0.0 }), motion::NodeWay::new(if signals::untracked(lit) { 1.0 } else { 0.0 }))
+    }
     b.reacts(lit, at_start=false, fn(on) { hand.go_ms(b, if on { 1.0 } else { 0.0 }, dur_ms, loc="src/controls/chip_node.pion@ui") })
-    let on_w = motion::NodeWay::new(if signals::untracked(active) { 1.0 } else { 0.0 })
     b.reacts(active, at_start=false, fn(on) { on_w.go_ms(b, if on { 1.0 } else { 0.0 }, dur_ms, loc="src/controls/chip_node.pion@ui") })
     let ink = fn() {
       let p = theme().p
@@ -198,46 +217,25 @@ fn capsule_chip_look(label : () -> String, active : () -> Bool, disabled : () ->
         mix(p.accent_text, k, p.text)
       }
     }
-    let comma_made = comma_look_set.untracked()
-    let ground = fn() {
-      let t = theme()
-      let p = t.p
-      let k = on_w.shown(b)
-      if comma_made && comma_look() {
-        let base = if k <= 0.0 {
-          p.canvas
-        } else if k >= 1.0 {
-          p.accent_bg
-        } else {
-          mix_seen(p.accent_bg, k, p.canvas)
-        }
-        return over(base, alpha(p.hover, hand.shown(b)))
-      }
-      let base = if k <= 0.0 {
-        p.neutral_bg
-      } else if k >= 1.0 {
-        p.accent_bg
-      } else {
-        mix_seen(p.accent_bg, k, p.neutral_bg)
-      }
-      over(base, alpha(p.hover, hand.shown(b)))
-    }
-    b
-    .row(.Is(true), loc="src/controls/chip_node.pion@ui")
-    .min_height(.Is(Some(toggle_chip_h)), loc="src/controls/chip_node.pion@ui")
-    .padding(.Is((10.0, 2.0, 10.0, 2.0)), loc="src/controls/chip_node.pion@ui")
-    .gap(.Is(4.0), loc="src/controls/chip_node.pion@ui")
-    .lines_up(.Is(Some(.Middle)), loc="src/controls/chip_node.pion@ui")
-    .radius(.Is(if comma_made { comma_control_corner } else { 1.0e6 }), loc="src/controls/chip_node.pion@ui")
-    .ground(.By(ground), loc="src/controls/chip_node.pion@ui")
-    .shrink(.Is(0.0), loc="src/controls/chip_node.pion@ui")
-    .bone_whole(.Is(true), loc="src/controls/chip_node.pion@ui")
-    |> ignore
-    if comma_made {
+    b.bone_whole(.Is(true), loc="src/controls/chip_node.pion@ui") |> ignore
+    if ways is None {
+      let comma_made = comma_look_set.untracked()
       b
-      .edge(.By(fn() { if comma_look() { (1.0, theme().p.line) } else { (0.0, 0L) } }), loc="src/controls/chip_node.pion@ui")
-      .shadow(.By(fn() { if comma_look() { comma_shadow_xs() } else { (0.0, 0.0, 0L) } }), loc="src/controls/chip_node.pion@ui")
+      .row(.Is(true), loc="src/controls/chip_node.pion@ui")
+      .min_height(.Is(Some(toggle_chip_h)), loc="src/controls/chip_node.pion@ui")
+      .padding(.Is((10.0, 2.0, 10.0, 2.0)), loc="src/controls/chip_node.pion@ui")
+      .gap(.Is(4.0), loc="src/controls/chip_node.pion@ui")
+      .lines_up(.Is(Some(.Middle)), loc="src/controls/chip_node.pion@ui")
+      .radius(.Is(if comma_made { comma_control_corner } else { 1.0e6 }), loc="src/controls/chip_node.pion@ui")
+      .ground(.By(chip_fill(b, comma_made, on_w, hand)), loc="src/controls/chip_node.pion@ui")
+      .shrink(.Is(0.0), loc="src/controls/chip_node.pion@ui")
       |> ignore
+      if comma_made {
+        b
+        .edge(.By(fn() { surface_outline(width=comma_control_edge_w) }), loc="src/controls/chip_node.pion@ui")
+        .shadow(.By(control_shadow), loc="src/controls/chip_node.pion@ui")
+        |> ignore
+      }
     }
     motion::press_feel(b, live=fn() { !disabled() }, hovers=false, loc="src/controls/chip_node.pion@ui") |> ignore
     if icon != "" {
@@ -329,7 +327,7 @@ fn select_chip_look(v : view::View, on : () -> Bool, disabled : () -> Bool, cont
   .padding(.Is((select_chip_pad_x, 0.0, select_chip_pad_x, 0.0)), loc="src/controls/chip_node.pion@ui")
   .gap(.Is(select_chip_gap), loc="src/controls/chip_node.pion@ui")
   .lines_up(.Is(Some(.Middle)), loc="src/controls/chip_node.pion@ui")
-  .radius(.Is(if comma_look_set.untracked() { comma_control_corner } else { 1.0e6 }), loc="src/controls/chip_node.pion@ui")
+  .radius(.Is(capsule_control_corner()), loc="src/controls/chip_node.pion@ui")
   .ground(.By(fn() {
     let t = ui::tree_theme()
     let p = dmax(on_w.shown(v), hand.shown(v))

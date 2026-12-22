@@ -1,0 +1,260 @@
+// Regression tests for MAR preserving each profile's own primary runtime across
+// catalog resolution, session selection, connect binding, fleet summary, and setup.
+
+import "base_codec"
+import "host_upkeep"
+import "sql_db"
+import "station_drivers"
+import "station_ops"
+import "station_store"
+import "station_sys"
+
+fn mar_lc_must(ok : Bool, what : String) -> Unit {
+  if !ok { panic(what) }
+}
+
+fn mar_lc_json(text : String) -> base_codec::Json {
+  match base_codec::json_parse(text) {
+    Ok(j) => j
+    Err(e) => panic("json: " + e)
+  }
+}
+
+fn mar_lc_db() -> sql_db::Db {
+  let db = match sql_db::Db::create(":memory:") {
+    Ok(d) => d
+    Err(e) => panic(e.message)
+  }
+  mar_lc_must(
+    db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+      t.exec(station_store::core_schema_ddl())
+    }).is_ok(),
+    "install station_store schema",
+  )
+  db
+}
+
+fn mar_lc_scratch(tag : String) -> String {
+  let dir = station_sys::tmpdir() + "/host-sessions-" + tag + "-" + host_shim::pid().to_string()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+  mar_lc_must(station_sys::mkdir_p(dir), "mkdir scratch")
+  dir
+}
+
+fn mar_lc_seed_status(db : sql_db::Db, prof : String, check_json : String, quota_json : String) -> Unit {
+  mar_lc_must(
+    db.run(
+      "INSERT OR REPLACE INTO profile_status(profile,check_json,checked_at,quota_json,quota_at) VALUES(?1,?2,1,?3,1)",
+      [base_codec::json_str(prof), base_codec::json_str(check_json), base_codec::json_str(quota_json)],
+    ).is_ok(),
+    "seed profile_status " + prof,
+  )
+}
+
+fn mar_lc_en() -> host_upkeep::Words {
+  host_upkeep::Words::{ lang: station_ops::lang_of(Some("en")), product: station_ops::stillfail_product() }
+}
+
+fn mar_lc_has_str(xs : Array[String], want : String) -> Bool {
+  for x in xs {
+    if x == want { return true }
+  }
+  false
+}
+
+test "MAR keeps check-discovered models for API provider profiles and selects deepseek-flash" (w : World) {
+  station_sys::set_world(w)
+  let dir = mar_lc_scratch("mar-lc-ds")
+  let db = mar_lc_db()
+  let owner = wt_test_owner(dir)
+  let entry_text = "{\"id\":\"ds\",\"name\":\"DeepSeek\",\"home\":\"homes/ds\",\"access\":{\"kind\":\"api-provider\",\"provider\":\"deepseek\",\"key\":\"sk-test\"}}"
+  let entry = mar_lc_json(entry_text)
+  let cfg_text = "{\"profiles\":[" + entry_text + "]}"
+  mar_lc_must(station_sys::write_file_atomic(dir + "/config.json", cfg_text.to_bytes(), 384), "write config")
+  let cfg = mar_lc_json(cfg_text)
+  let check_text = "{\"state\":\"ok\",\"models\":[\"deepseek-flash\",\"deepseek-v4-pro\"],\"checkedAt\":100}"
+  let quota_text = "{\"state\":\"unsupported\",\"windows\":[],\"checkedAt\":100}"
+  mar_lc_seed_status(db, "ds", check_text, quota_text)
+
+  // Session pick runs first so the pre-fix failure reproduces the exact user-facing error.
+  let picked = match select_profile_with_config(
+    None, db, owner, cfg, Some("ws1"), 1000000L, "mar", Some("deepseek-flash"), Some("ws1"), [], [], false, serving_first=true,
+  ) {
+    Ok(p) => p
+    Err(e) => panic(e)
+  }
+  mar_lc_must(picked.id == "ds", "picked ds, got " + picked.id)
+
+  let raw = match parse_profile_config(cfg, dir, "ds", "mar") {
+    Ok(p) => p
+    Err(e) => panic(e)
+  }
+  mar_lc_must(raw.runtime is Some(station_drivers::RuntimeKind::Dsh), "deepseek primary runtime should be dsh")
+  let live = live_catalog_of(raw, mar_lc_json(check_text))
+  mar_lc_must(
+    mar_lc_has_str(live.models, "deepseek-flash") && mar_lc_has_str(live.models, "deepseek-v4-pro"),
+    "live catalog should retain check models, got: " + live.models.join(","),
+  )
+  mar_lc_must(station_drivers::profile_serves_model(live, Some("deepseek-flash")), "live catalog serves deepseek-flash")
+
+  let checks = profile_checks_from_db(db)
+  mar_lc_must(profile_serves(entry, "mar", Some("deepseek-flash"), checks), "connect profile serves deepseek-flash on mar")
+  let bind = mar_lc_json("{\"runtime\":\"mar\",\"model\":\"deepseek-flash\",\"profiles\":[\"ds\"]}")
+  match bind_of(cfg, mar_lc_en(), bind, base_codec::json_null(), None, checks) {
+    Ok((_, got_rt)) => mar_lc_must(got_rt == "mar", "bind_of should return mar")
+    Err(r) => panic("bind_of refused: " + r.words)
+  }
+  mar_lc_must(
+    single_serves(db, dir, cfg, "mar", mar_lc_json("{\"profiles\":[\"ds\"]}"), Some("deepseek-flash")).is_none(),
+    "single_serves should allow deepseek-flash on mar",
+  )
+
+  let active : Map[String, Int] = Map::new()
+  let summary = summary_in(db, owner, cfg, "ws1", "ws1", active)
+  let mut saw_mar = false
+  for bucket in values(summary) {
+    if field(bucket, "runtime") == "mar" {
+      let ms = string_items(prop(bucket, "models"))
+      if mar_lc_has_str(ms, "deepseek-flash") && mar_lc_has_str(ms, "deepseek-v4-pro") {
+        saw_mar = true
+      }
+    }
+  }
+  mar_lc_must(saw_mar, "accountSummary should include mar with deepseek models: " + base_codec::json_stringify(summary))
+
+  let rts = model_runtimes_at(None, db, dir, "ws1", "ws1", "deepseek-flash")
+  mar_lc_must(
+    mar_lc_has_str(rts, "dsh") && mar_lc_has_str(rts, "pi") && mar_lc_has_str(rts, "mar"),
+    "model_runtimes_at should include dsh,pi,mar; got: " + rts.join(","),
+  )
+  db.close()
+}
+
+test "MAR preserves Codex subscription identity, live catalog, and mar_setup" (w : World) {
+  station_sys::set_world(w)
+  let dir = mar_lc_scratch("mar-lc-codex")
+  let db = mar_lc_db()
+  let owner = wt_test_owner(dir)
+  mar_lc_must(station_sys::mkdir_p(dir + "/homes/cx"), "mkdir cx home")
+  let payload = base_codec::base64_encode("{\"sub\":\"sub-test\"}".to_bytes()).replace("+", "-").replace("/", "_").replace("=", "")
+  let auth = "{\"tokens\":{\"account_id\":\"acct-test\",\"id_token\":\"hdr." + payload + ".sig\"}}"
+  mar_lc_must(station_sys::write_file_atomic(dir + "/homes/cx/auth.json", auth.to_bytes(), 384), "write auth.json")
+  let cfg_text = "{\"profiles\":[{\"id\":\"cx\",\"name\":\"Codex\",\"runtime\":\"codex\",\"home\":\"homes/cx\",\"access\":{\"kind\":\"subscription\"}}]}"
+  mar_lc_must(station_sys::write_file_atomic(dir + "/config.json", cfg_text.to_bytes(), 384), "write config")
+  let cfg = mar_lc_json(cfg_text)
+  let check_text = "{\"state\":\"ok\",\"models\":[\"gpt-6.3-astra\"],\"checkedAt\":100}"
+  let quota_text = "{\"state\":\"unsupported\",\"windows\":[],\"checkedAt\":100}"
+  mar_lc_seed_status(db, "cx", check_text, quota_text)
+
+  let raw = match parse_profile_config(cfg, dir, "cx", "mar") {
+    Ok(p) => p
+    Err(e) => panic(e)
+  }
+  mar_lc_must(raw.runtime is Some(station_drivers::RuntimeKind::Codex), "codex subscription runtime should remain codex")
+  let snap = ProfileStatusSnapshot::load(db)
+  mar_lc_must(
+    snap.resolve_account_key(raw) == "[\"acct-test\",\"sub-test\"]",
+    "codex account identity lost on mar: " + snap.resolve_account_key(raw),
+  )
+  let live = snap.live_catalog(raw)
+  mar_lc_must(station_drivers::profile_serves_model(live, Some("gpt-6.3-astra")), "codex live catalog serves gpt-6.3-astra")
+
+  let base_opts = station_drivers::OpenOptions::new("k", raw, dir, "", "", dir, fn(_ : String) -> Bool { false }, fn() -> String { "r" })
+  let opts = station_drivers::OpenOptions::{
+    ..base_opts,
+    text_only: true,
+    model: Some("gpt-6.3-astra"),
+    model_context: Some(8192),
+    model_output: Some(1024),
+    external_token: Some("{\"token\":\"private\",\"expiresAt\":4102444800000}"),
+  }
+  let setup = match mar_setup(opts) {
+    Ok(s) => s
+    Err(e) => panic("mar_setup failed with parsed profile: " + e)
+  }
+  mar_lc_must(setup.contains("openai_codex_responses"), "mar_setup should emit codex responses protocol")
+
+  let picked = match select_profile_with_config(
+    None, db, owner, cfg, Some("ws1"), 1000000L, "mar", Some("gpt-6.3-astra"), Some("ws1"), [], [], false, serving_first=true,
+  ) {
+    Ok(p) => p
+    Err(e) => panic(e)
+  }
+  mar_lc_must(picked.id == "cx", "picked cx, got " + picked.id)
+
+  let summary = summary_in(db, owner, cfg, "ws1", "ws1", Map::new())
+  let mut saw_mar = false
+  for bucket in values(summary) {
+    if field(bucket, "runtime") == "mar" && mar_lc_has_str(string_items(prop(bucket, "models")), "gpt-6.3-astra") {
+      saw_mar = true
+    }
+  }
+  mar_lc_must(saw_mar, "accountSummary should include mar for codex subscription: " + base_codec::json_stringify(summary))
+  db.close()
+}
+
+test "MAR rejects standalone runtime=mar and unbacked runtimes=[mar] entries and supports allowlist" (w : World) {
+  station_sys::set_world(w)
+  let dir = mar_lc_scratch("mar-lc-allow")
+  let cfg_bad = mar_lc_json(
+    "{\"profiles\":[" +
+    "{\"id\":\"bad1\",\"runtime\":\"mar\",\"home\":\"homes/bad1\"}," +
+    "{\"id\":\"bad2\",\"runtimes\":[\"mar\"],\"home\":\"homes/bad2\"}" +
+    "]}",
+  )
+  mar_lc_must(parse_profile_config(cfg_bad, dir, "bad1", "mar").is_err(), "standalone runtime=mar must be rejected")
+  mar_lc_must(parse_profile_config(cfg_bad, dir, "bad2", "mar").is_err(), "standalone runtimes=[mar] must be rejected")
+
+  let cfg_allow = mar_lc_json(
+    "{\"profiles\":[{\"id\":\"ds-allow\",\"name\":\"DS\",\"home\":\"homes/ds-allow\",\"access\":{\"kind\":\"api-provider\",\"provider\":\"deepseek\",\"key\":\"sk-test\"},\"modelPolicy\":\"allowlist\",\"allowedModels\":[\"deepseek-flash\"]}]}",
+  )
+  let raw = match parse_profile_config(cfg_allow, dir, "ds-allow", "mar") {
+    Ok(p) => p
+    Err(e) => panic(e)
+  }
+  let live = live_catalog_of(raw, mar_lc_json("{\"state\":\"ok\",\"models\":[\"deepseek-flash\",\"deepseek-v4-pro\"],\"checkedAt\":100}"))
+  mar_lc_must(station_drivers::profile_serves_model(live, Some("deepseek-flash")), "allowlist serves deepseek-flash")
+  mar_lc_must(!station_drivers::profile_serves_model(live, Some("deepseek-v4-pro")), "allowlist excludes deepseek-v4-pro")
+  mar_lc_must(
+    station_drivers::allowlist_spelling(live, "deepseek-flash") == Some("deepseek-flash"),
+    "allowlist_spelling finds deepseek-flash",
+  )
+}
+
+test "OpenRouter keeps takes_fast on claude and Google API provider keeps Agy effort matching" (w : World) {
+  station_sys::set_world(w)
+  let dir = mar_lc_scratch("mar-lc-multi")
+  let cfg = mar_lc_json(
+    "{\"profiles\":[" +
+    "{\"id\":\"or\",\"name\":\"OpenRouter\",\"home\":\"homes/or\",\"access\":{\"kind\":\"api-provider\",\"provider\":\"openrouter\",\"key\":\"sk-test\"}}," +
+    "{\"id\":\"gg\",\"name\":\"Google\",\"home\":\"homes/gg\",\"access\":{\"kind\":\"api-provider\",\"provider\":\"google\",\"key\":\"sk-test\"}}," +
+    "{\"id\":\"gg-off\",\"name\":\"GoogleOff\",\"home\":\"homes/gg-off\",\"access\":{\"kind\":\"api-provider\",\"provider\":\"google\",\"key\":\"sk-test\"},\"disabledModels\":[\"gemini-4-neon\"]}" +
+    "]}",
+  )
+  let or_prof = match parse_profile_config(cfg, dir, "or", "claude") {
+    Ok(p) => p
+    Err(e) => panic(e)
+  }
+  mar_lc_must(or_prof.runtime is Some(station_drivers::RuntimeKind::Claude), "openrouter primary runtime should be claude")
+  mar_lc_must(station_drivers::takes_fast(or_prof), "openrouter on claude should keep takes_fast")
+
+  let gg_prof = match parse_profile_config(cfg, dir, "gg", "agy") {
+    Ok(p) => p
+    Err(e) => panic(e)
+  }
+  mar_lc_must(gg_prof.runtime is Some(station_drivers::RuntimeKind::Dsh), "google primary runtime should be dsh")
+  let gg_live = live_catalog_of(gg_prof, mar_lc_json("{\"state\":\"ok\",\"models\":[\"gemini-4-neon\"],\"checkedAt\":100}"))
+  mar_lc_must(
+    station_drivers::profile_serves_model(gg_live, Some("gemini-4-neon-high")),
+    "google profile serves agy effort variant",
+  )
+
+  let gg_off = match parse_profile_config(cfg, dir, "gg-off", "agy") {
+    Ok(p) => p
+    Err(e) => panic(e)
+  }
+  mar_lc_must(
+    station_drivers::profile_model_disabled_for(gg_off, "", "gemini-4-neon-high"),
+    "google profile disables agy effort variant when base is disabled",
+  )
+}

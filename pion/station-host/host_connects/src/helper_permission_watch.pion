@@ -77,7 +77,7 @@ fn helper_permission_json(status : base_codec::Json, lan : String, app : String,
   if base_codec::json_get(status, "asking") is Some(Bool(true)) {
     if let Some(Arr(asked)) = base_codec::json_get(status, "asked") {
       for name in asked {
-        if (name is Str(grant)) && DESKTOP_GRANTS.contains(grant) { asking.push(name) }
+        if (name is Str(grant)) && base_codec::string_in(DESKTOP_GRANTS, grant) { asking.push(name) }
       }
     }
   }

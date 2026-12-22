@@ -95,9 +95,9 @@ pub fn connect_node(v : view::View, src : sfbase::Source, core : settings::Core,
         let cv = fn() { settings::field(item(), "connect") }
         if station == "hub" {
           sf::page_node(p, back, fn() { ["hub"] }, fn(b, _) {
-            hub_connect_node(b, core, here, item, on_back)
-          }, on_back=on_back, frame=frame, said?=said, width?=width, tips=tips, head=fn(h) {
-            hub_connect_head(h, core, cv, stint)
+            hub_connect_node(b, src, core, here, item, on_back)
+          }, on_back=on_back, frame=frame, said?=said, width?=width, tips=tips, actions=fn(a) { hub_menu_node(a, src, core, here, item, on_back) }, head=fn(h) {
+            hub_connect_head(h, src, core, here, item, stint, on_back)
           })
           return
         }
@@ -106,12 +106,8 @@ pub fn connect_node(v : view::View, src : sfbase::Source, core : settings::Core,
           if settings::flag(cv(), "hubTransferPending") {
             return ["hub"]
           }
-          let keys = cd_keys(cv())
-          let kind = settings::text(cv(), "kind")
-          if settings::flag(item(), "hubCanManage") && (kind == "slack" || kind == "feishu") {
-            return collections::arr_concat(["hub"], keys)
-          }
-          keys
+          // (where it is run: a row of how it runs, 托管位置, moved into the Hub from there: cd_run_node)
+          cd_keys(cv())
         }, fn(b, key) {
           if key == "hub" { station_hub_move_node(b, core, here, station, item, on_back) }
           else { cd_block(b, src, core, here, station, item, key, tips, page_w) }
@@ -151,8 +147,10 @@ fn cd_keys(cv : Option[codec::Json]) -> Array[String] {
   let group = settings::text(cv, "kind") == "group"
   // (a WeChat connect's bot identity and re-scan action, in place of an app)
   let weixin = settings::text(cv, "kind") == "weixin"
+  // (a Telegram connect's bot, who is paired with it and its token, in place of an app; never behind 实验性功能's switch)
+  let telegram = settings::text(cv, "kind") == "telegram"
   let out : Array[String] = []
-  if !feishu && !comma && !group && !weixin && settings::text(settings::field(cv, "connection"), "state") == "no_tokens" {
+  if !feishu && !comma && !group && !weixin && !telegram && settings::text(settings::field(cv, "connection"), "state") == "no_tokens" {
     out.push("tokens")
   } else if cd_trouble(cv) != "" {
     out.push("trouble")
@@ -169,6 +167,10 @@ fn cd_keys(cv : Option[codec::Json]) -> Array[String] {
   } else if weixin {
     if settings::field(cv, "weixin") is Some(codec::Json::Object(_)) {
       out.push("weixin")
+    }
+  } else if telegram {
+    if settings::field(cv, "telegram") is Some(codec::Json::Object(_)) {
+      out.push("telegram")
     }
   } else if !comma {
     out.push("app")
@@ -209,6 +211,7 @@ fn cd_block(b : view::View, src : sfbase::Source, core : settings::Core, here : 
     "feishu" => cd_feishu_node(b, core, station, cv)
     "group" => cd_group_node(b, core, station, cv)
     "weixin" => cd_weixin_node(b, src, core, here, station, cv)
+    "telegram" => cd_telegram_node(b, core, station, cv, fn() { settings::field(item(), "telegramPairing") }, fn() { settings::field(item(), "telegramPairingQr") }, fn() { settings::flag(item(), "offline") })
     "app" => slack_app_node(b, core, station, id, page_w, tips)
     _ => cd_sessions_node(b, core, station, item, tips)
   }
@@ -314,6 +317,7 @@ fn cd_menu_items(src : sfbase::Source, core : settings::Core, here : settings::H
   let comma = settings::text(cv, "kind") == "comma"
   let group = settings::text(cv, "kind") == "group"
   let weixin = settings::text(cv, "kind") == "weixin"
+  let telegram = settings::text(cv, "kind") == "telegram"
   let reconnecting = settings::is_doing(core, ["connect.reconnect"], on)
   let saving = settings::is_doing(core, ["connect.put"], on)
   let conn = settings::field(cv, "connection")
@@ -342,7 +346,7 @@ fn cd_menu_items(src : sfbase::Source, core : settings::Core, here : settings::H
     items.push(Some(sf::menu_item_of(sf::t("web-pages.connect.weixin.rebind"), icon="key", fn() {
       new_connect_dialog(src, core, here, station, rebind_weixin=id)
     }),))
-  } else if !comma {
+  } else if !comma && !telegram {
     items.push(Some(sf::menu_item_of(sf::t(if feishu { "web-pages.connect.feishu.replace" } else { "web-pages.connect.replaceToken" }), icon="key", fn() {
       if feishu {
         cd_secret_dialog(core, station, cv)
@@ -351,7 +355,7 @@ fn cd_menu_items(src : sfbase::Source, core : settings::Core, here : settings::H
       }
     }),))
   }
-  if !feishu && !comma && !group && !weixin && slack_url != "" {
+  if !feishu && !comma && !group && !weixin && !telegram && slack_url != "" {
     items.push(Some(sf::menu_item_of(sf::t("web-pages.connect.openSlack"), icon="external", fn() { (core.open_link)(slack_url) })))
   }
   if feishu && console != "" {
@@ -416,7 +420,7 @@ fn cd_run_node(b : view::View, src : sfbase::Source, core : settings::Core, here
         } else {
           // (its title, and at its end, in the room the title leaves, its model's control: said_row's `value`)
           sf::said_row_node(p, fn() { sf::t("web-pages.profiles.models") }, fn(e) {
-            model_triple_node(e, src, station, "connect:" + id, saved=sf::t("web-pages.connect.bindSaved"))
+            model_triple_node(e, src, station, "connect:" + id, saved=signals::untracked(fn() { sf::t("web-pages.connect.bindSaved") }))
           }, loc="src/sfpages/connect.pion@stillfail")
         }
       }, loc="src/sfpages/connect.pion@stillfail") }, loc="src/sfpages/connect.pion:cd_run_node:model")
@@ -431,7 +435,7 @@ fn cd_run_node(b : view::View, src : sfbase::Source, core : settings::Core, here
         let own = fn() { settings::flag(cv(), "workerBindOn") }
         sf::said_row_node(w, fn() { sf::t("web-pages.connect.workerModel") }, fn(e) {
           e.gap(.Is(4.0), loc="src/sfpages/connect.pion@stillfail") |> ignore
-          model_triple_node(e, src, station, "connect-worker:" + id, saved=sf::t("web-pages.connect.workerBindSaved"), instead=fn() {
+          model_triple_node(e, src, station, "connect-worker:" + id, saved=signals::untracked(fn() { sf::t("web-pages.connect.workerBindSaved") }), instead=fn() {
             if own() {
               ""
             } else if auto_on(false) {
@@ -441,11 +445,23 @@ fn cd_run_node(b : view::View, src : sfbase::Source, core : settings::Core, here
               sf::t("web-pages.connect.workerBindRouter")
             }
           })
+          // (its ×, a ring in its place while putting them back is on its way)
+          let clearing = fn() { settings::is_doing(core, ["connect.put"], [("station", station), ("id", id)]) }
           e.show(own, fn(x) {
-            sf::icon_button_node(x, "close", fn() { sf::t("web-pages.connect.workerBindClear") }, fn() {
-              cd_put(core, station, id, settings::obj([("workerBind", codec::Json::Null)]), done=sf::t("web-pages.connect.workerBindCleared"))
-            }, size=28.0, icon_size=14.0, disabled=fn() { settings::is_doing(core, ["connect.put"], [("station", station), ("id", id)]) }, loc="src/sfpages/connect.pion@stillfail")
-            |> ignore
+            x.pick(clearing, fn(y, on) {
+              if on {
+                y.box(fn(ring) {
+                  ring.width(.Is(Some(28.0)), loc="src/sfpages/connect.pion@stillfail").height(.Is(Some(28.0)), loc="src/sfpages/connect.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/connect.pion@stillfail").lies_along(.Is(.Middle), loc="src/sfpages/connect.pion@stillfail") |> ignore
+                  sf::spinner_node(ring, size=sf::spinner_inline, loc="src/sfpages/connect.pion@stillfail") |> ignore
+                }, loc="src/sfpages/connect.pion@stillfail")
+                |> ignore
+              } else {
+                sf::icon_button_node(y, "close", fn() { sf::t("web-pages.connect.workerBindClear") }, fn() {
+                  cd_put(core, station, id, settings::obj([("workerBind", codec::Json::Null)]), done=sf::t("web-pages.connect.workerBindCleared"))
+                }, size=28.0, icon_size=14.0, loc="src/sfpages/connect.pion@stillfail")
+                |> ignore
+              }
+            }, loc="src/sfpages/connect.pion@stillfail")
           }, loc="src/sfpages/connect.pion@stillfail")
         }, loc="src/sfpages/connect.pion@stillfail")
       }, loc="src/sfpages/connect.pion@stillfail")
@@ -476,7 +492,8 @@ fn cd_run_node(b : view::View, src : sfbase::Source, core : settings::Core, here
         settings::flag(cv(), "moves") &&
         settings::text(cv(), "kind") != "comma" &&
         settings::text(cv(), "kind") != "group" &&
-        settings::text(cv(), "kind") != "weixin"
+        settings::text(cv(), "kind") != "weixin" &&
+        settings::text(cv(), "kind") != "telegram"
       }, fn(s) {
         s.pick(fn() { settings::manages(core, here()) == Some(true) }, fn(p, can_edit) {
           if can_edit {
@@ -485,6 +502,15 @@ fn cd_run_node(b : view::View, src : sfbase::Source, core : settings::Core, here
             sf::link_row_node(p, fn() { sf::t("web-pages.connect.startsOn") }, fn() { }, note=fn() { cd_starts_on_label(core, here(), cv(), station) }, goes=false, chevron=false, loc="src/sfpages/connect.pion@stillfail")
           }
         }, loc="src/sfpages/connect.pion@stillfail")
+      }, loc="src/sfpages/connect.pion@stillfail")
+      // where it is run (托管位置): this station; an administrator's Slack or Feishu one, moved into Monoid Hub from it
+      g.show(fn() {
+        let kind = settings::text(cv(), "kind")
+        settings::flag(item(), "hubCanManage") && (kind == "slack" || kind == "feishu")
+      }, fn(h) {
+        sf::link_row_node(h, fn() { sf::t("web-pages.connect.hub.hosting") }, fn() {
+          hub_move_in_dialog(core, signals::untracked(here), station, id)
+        }, value=fn() { settings::text(item(), "stationName") }, note=fn() { sf::t("web-pages.connect.hub.hostingStation") }, loc="src/sfpages/connect.pion@stillfail")
       }, loc="src/sfpages/connect.pion@stillfail")
       // the one they all go into: its chat, another chosen
       g.show(fn() { settings::text(cv(), "mode") == "single-session" }, fn(s) {
@@ -640,6 +666,161 @@ fn cd_weixin_node(b : view::View, src : sfbase::Source, core : settings::Core, h
       }, value=fn() { sf::t("web-pages.connect.weixin.rebind") }, value_lit=true, chevron=false, loc="src/sfpages/connect.pion@stillfail")
     }, loc="src/sfpages/connect.pion@stillfail")
   }, loc="src/sfpages/connect.pion@stillfail")
+}
+
+///|
+/// A Telegram connect's bot, who is paired with it and its token, `cv` as it is now: the bot (pressed, opened in
+/// Telegram), each paired account (pressed, removed after asking), a new pairing code and the token changed. `pairing`
+/// and `qr`: the code its viewer holds and its link as a QR code, as the connect's page says them now.
+fn cd_telegram_node(b : view::View, core : settings::Core, station : String, cv : () -> Option[codec::Json], pairing : () -> Option[codec::Json], qr : () -> Option[codec::Json], offline : () -> Bool) -> Unit {
+  let tg = fn() { settings::field(cv(), "telegram") }
+  let id = signals::untracked(fn() { settings::text(cv(), "id") })
+  sf::section_node(b, fn() { sf::t("web-pages.connect.telegram.section") }, fn(sec) {
+    sf::group_node(sec, fn(g) {
+      sf::link_row_node(g, fn() { sf::t("web-pages.connect.telegram.bot") }, fn() {
+        let link = settings::text(signals::untracked(tg), "link")
+        if link != "" { (core.open_link)(link) }
+      }, note=fn() {
+        let name = settings::text(tg(), "botName")
+        "@" + settings::text(tg(), "username") + if name != "" { " · " + name } else { "" }
+      }, value=fn() { sf::t("web-pages.connect.telegram.open") }, value_lit=true, chevron=false, loc="src/sfpages/connect.pion@stillfail")
+      sf::link_row_node(g, fn() { sf::t("web-pages.connect.telegram.changeToken") }, fn() { cd_telegram_token_dialog(core, station, id) }, note=fn() { sf::t("web-pages.connect.telegram.changeTokenHint") }, loc="src/sfpages/connect.pion@stillfail")
+    }, loc="src/sfpages/connect.pion@stillfail")
+  }, loc="src/sfpages/connect.pion@stillfail")
+  sf::section_node(b, fn() { sf::t("web-pages.connect.telegram.users") }, fn(sec) {
+    sf::group_node(sec, fn(g) {
+      g.show(fn() { settings::items(tg(), "users").length() == 0 }, fn(r) {
+        sf::link_row_node(r, fn() { sf::t("web-pages.connect.telegram.noUsers") }, fn() { }, goes=false, loc="src/sfpages/connect.pion@stillfail")
+      }, loc="src/sfpages/connect.pion@stillfail")
+      g.each(fn() { settings::items(tg(), "users") }, fn(u) { settings::text(Some(u), "id") }, fn(r, u) {
+        sf::link_row_node(r, fn() { settings::text(Some(u.get()), "name") }, fn() {
+          let user = u.untracked()
+          let label = sf::t("web-pages.connect.telegram.unbind")
+          settings::confirm(label, sf::t("web-pages.connect.telegram.unbindBody", args=[("name", settings::text(Some(user), "name"))]), label, danger=true, fn() {
+            cd_act(core, station, id, label, "telegram.unbind", [("user", settings::str(settings::text(Some(user), "id")))])
+          })
+        }, note=fn() { settings::text(Some(u.get()), "by") }, value=fn() { sf::t("web-pages.connect.telegram.unbind") }, value_lit=true, chevron=false, loc="src/sfpages/connect.pion@stillfail")
+      }, loc="src/sfpages/connect.pion@stillfail")
+      sf::link_row_node(g, fn() { sf::t("web-pages.connect.telegram.pair") }, fn() { cd_telegram_pair(core, station, id, fn() { settings::items(tg(), "users") }, pairing, qr, offline) }, busy=fn() { settings::is_doing(core, ["telegram.pair"], [("station", station), ("id", id)]) }, loc="src/sfpages/connect.pion@stillfail")
+    }, loc="src/sfpages/connect.pion@stillfail")
+  }, loc="src/sfpages/connect.pion@stillfail")
+}
+
+///|
+/// A new pairing code for a Telegram connect (`telegram.pair`), shown in a dialog as the connect's page says it now
+/// (`pairing`, its link as the QR code `qr`, as the wizard's step shows it; `users` those paired with the connect now):
+/// what the station tells the page, so a code made anew, let go of or used on another device changes the dialog as it
+/// does there. The call's answer opens the dialog (or says why not) and is drawn only till the page shows its code. New code
+/// in the footer, beside Done, asks for another, which takes the place of the one shown (once its time is gone it is not
+/// drawn, and this is the way on; one is never asked for unasked).
+fn cd_telegram_pair(core : settings::Core, station : String, id : String, users : () -> Array[codec::Json], pairing : () -> Option[codec::Json], qr : () -> Option[codec::Json], offline : () -> Bool) -> Unit {
+  // (the answer's code, drawn from the dialog's first frame until the page has caught up with it: the core says the
+  // answer before it tells the page what it changed, so the page may still be blank or on the code before; `open_ids`
+  // who was paired as it came; once the page shows that code, or someone paired, the page alone is drawn)
+  let fallback : signals::Signal[Option[codec::Json]] = signals::signal(Option::None)
+  let caught_up : signals::Signal[Bool] = signals::signal(true)
+  let open_ids : signals::Signal[Array[String]] = signals::signal([])
+  // (the code the page held when the answer arrived, recorded as `live`: a code other than it, and not the answer's, is one the station
+  // made since, on another device, which the page shows from then on)
+  let prior_code : signals::Signal[String] = signals::signal("")
+  // (the last code the page held, drawn while its station is away: no code there is not a code let go of)
+  let held : signals::Signal[Option[codec::Json]] = signals::signal(Option::None)
+  let held_qr : signals::Signal[Option[codec::Json]] = signals::signal(Option::None)
+  let live_code = fn() -> String { signals::untracked(fn() { settings::text(pairing(), "code") }) }
+  let ask = fn(opened : () -> Unit) {
+    let before = live_code()
+    (core.call)("telegram.pair", settings::obj([("station", settings::str(station)), ("id", settings::str(id))]), fn(r) {
+      match r {
+        Ok(answer) => {
+          let want = settings::text(Some(answer), "code")
+          let live = live_code()
+          // (the page already shows it, or a later one: nothing is waited for)
+          let here = live != "" && (live == want || live != before)
+          prior_code.set(live)
+          open_ids.set(telegram_user_ids(signals::untracked(users)))
+          fallback.set(if here { Option::None } else { Some(answer) })
+          if !here {
+            held.set(Option::None)
+            held_qr.set(Option::None)
+          }
+          caught_up.set(here)
+          opened()
+        }
+        Err(e) => (core.say)(settings::error_text(e))
+      }
+    })
+  }
+  // (the page not caught up with the answer's code: the answer's is the latest code known, so it is drawn, never the
+  // older code the page held, also while the station is away)
+  let shown = fn() -> Option[codec::Json] {
+    if !caught_up.get() { fallback.get() } else if offline() { held.get() } else { pairing() }
+  }
+  let shown_qr = fn() -> Option[codec::Json] {
+    if !caught_up.get() { settings::field(fallback.get(), "qr") } else if offline() { held_qr.get() } else { qr() }
+  }
+  ask(fn() {
+    open_dialog_nodes(sf::t("web-pages.connect.telegram.pair"), fn(v, _) {
+      v.reacts(at_start=true, fn() { settings::text(pairing(), "code") + "|" + telegram_user_ids(users()).join(",") + "|" + (if offline() { "away" } else { "here" }) }, fn(_) {
+        let live = live_code()
+        let away = signals::untracked(offline)
+        if !signals::untracked(fn() { caught_up.get() }) {
+          let want = signals::untracked(fn() { settings::text(fallback.get(), "code") })
+          let prior = signals::untracked(fn() { prior_code.get() })
+          // (a page that held a code when the answer came and holds none now, its station there, says it let go of: the
+          // answer's code too, which is not waited for; a page that held none is still waiting for it)
+          // (an account paired since the code was drawn, its station there: an away station's page lists no users)
+          let paired = !away && telegram_paired_name(signals::untracked(users), signals::untracked(fn() { open_ids.get() })) != ""
+          let let_go = live == "" && !away && prior != ""
+          if (live != "" && (live == want || live != prior)) || paired || let_go {
+            caught_up.set(true)
+            fallback.set(Option::None)
+          }
+        }
+        // (the code the page holds as the station goes away; a code let go of is not one to bring back, also as the page
+        // has just caught up with that, its station there; nothing is held while the page waits for the answer's code)
+        if !away && signals::untracked(fn() { caught_up.get() }) {
+          if live != "" {
+            held.set(signals::untracked(pairing))
+            held_qr.set(signals::untracked(qr))
+          } else {
+            held.set(Option::None)
+            held_qr.set(Option::None)
+          }
+        }
+      })
+      telegram_pairing_node(v, core, shown, shown_qr, users, lost=true)
+    }, fn(v, shut) {
+      sf::button_node(v, fn() { sf::t("web-pages.connect.telegram.newCode") }, fn() { ask(fn() { }) }, tone=.Ghost, icon="refresh", busy=fn() { settings::is_doing(core, ["telegram.pair"], [("station", station), ("id", id)]) }, loc="src/sfpages/connect.pion@stillfail") |> ignore
+      sf::button_node(v, fn() { sf::t("common.done") }, shut, tone=.Primary, loc="src/sfpages/connect.pion@stillfail") |> ignore
+    })
+  })
+}
+
+///|
+/// A Telegram connect's token replaced by another of the same bot (`telegram.setToken`): kept, then it connects again;
+/// the dialog stays while it is saved, why it was refused under the field.
+fn cd_telegram_token_dialog(core : settings::Core, station : String, id : String) -> Unit {
+  let token = ui::Field::new()
+  let error : signals::Signal[String] = signals::signal("")
+  let typed = fn() { utf16::trim(token.text(), chars=" \t\n") }
+  open_dialog_nodes(sf::t("web-pages.connect.telegram.changeToken"), description=sf::t("web-pages.connect.telegram.changeTokenHint"), fn(v, _) {
+    sf::field_node(v, fn() { sf::t("web-pages.connect.telegram.token") }, error=fn() { error.get() }, fn(m) {
+      sf::input_node(m, token, secret=true, placeholder="123456:ABC-…", label=sf::t("web-pages.connect.telegram.token")) |> ignore
+    }, loc="src/sfpages/connect.pion@stillfail")
+  }, fn(v, shut) {
+    sf::button_node(v, fn() { sf::t("common.cancel") }, shut, tone=.Ghost, loc="src/sfpages/connect.pion@stillfail") |> ignore
+    sf::button_node(v, fn() { sf::t("common.save") }, fn() {
+      error.set("")
+      let typed = signals::untracked(typed)
+      (core.call)("telegram.setToken", settings::obj([("station", settings::str(station)), ("id", settings::str(id)), ("botToken", settings::str(typed))]), fn(r) {
+        match r {
+          Ok(_) => shut()
+          Err(e) => error.set(settings::error_text(e))
+        }
+      })
+    }, tone=.Primary, busy=fn() { settings::is_doing(core, ["telegram.setToken"], [("station", station), ("id", id)]) }, disabled=fn() { typed() == "" }, loc="src/sfpages/connect.pion@stillfail")
+    |> ignore
+  })
 }
 
 ///|
@@ -1039,6 +1220,7 @@ fn cd_kind_key(key : String, cv : Option[codec::Json]) -> String {
     "comma" => key + ".comma"
     "group" => key + ".group"
     "weixin" => key + ".weixin"
+    "telegram" => key + ".telegram"
     _ => key
   }
 }
@@ -1156,6 +1338,23 @@ fn mode_choices_node(parent : view::View, words : () -> Option[codec::Json], now
 pub fn cd_mode_dialog(core : settings::Core, station : String, item : Option[codec::Json]) -> Unit {
   let cv = settings::field(item, "connect")
   let id = settings::text(cv, "id")
+  mode_change_dialog(item, fn(mode, mention, threads, shut) {
+    let input = [("mode", settings::str(mode)), ("requireMention", (if mention { codec::Json::True } else { codec::Json::False }))]
+    if settings::text(cv, "kind") == "feishu" {
+      input.push(("feishu", settings::obj([("threads", (if threads { codec::Json::True } else { codec::Json::False }))])))
+    }
+    cd_put(core, station, id, settings::obj(input), done=sf::t("web-pages.connect.modeChanged"))
+    shut()
+  })
+}
+
+///|
+/// The dialog of how a connect's conversations become sessions (ModeDialog), of its page `item` (its ModeWords and
+/// ModeChanges): the ways to choose from, what switching does under them, its button the core's words, `save` told the
+/// way chosen and what closes it (a station's connect, cd_mode_dialog; the Hub's, hub_mode_dialog).
+fn mode_change_dialog(item : Option[codec::Json], save : (String, Bool, Bool, () -> Unit) -> Unit, busy? : () -> Bool) -> Unit {
+  let busy = match busy { Some(b) => b; Option::None => fn() { false } }
+  let cv = settings::field(item, "connect")
   let next : signals::Signal[(String, Bool, Bool)] = signals::signal((settings::text(cv, "mode"), settings::flag(cv, "requireMention"), settings::flag(settings::field(cv, "feishu"), "threads")))
   let change = fn() -> Option[codec::Json] {
     let (mode, mention, threads) = next.get()
@@ -1194,13 +1393,8 @@ pub fn cd_mode_dialog(core : settings::Core, station : String, item : Option[cod
     sf::button_node(v, fn() { sf::t("common.cancel") }, shut, tone=.Ghost, loc="src/sfpages/connect.pion@stillfail") |> ignore
     sf::button_node(v, fn() { settings::text(change(), "action") }, fn() {
       let (mode, mention, threads) = next.get()
-      let input = [("mode", settings::str(mode)), ("requireMention", (if mention { codec::Json::True } else { codec::Json::False }))]
-      if settings::text(cv, "kind") == "feishu" {
-        input.push(("feishu", settings::obj([("threads", (if threads { codec::Json::True } else { codec::Json::False }))])))
-      }
-      cd_put(core, station, id, settings::obj(input), done=sf::t("web-pages.connect.modeChanged"))
-      shut()
-    }, tone=.Primary, disabled=fn() { !settings::flag(change(), "changed") }, loc="src/sfpages/connect.pion@stillfail")
+      save(mode, mention, threads, shut)
+    }, tone=.Primary, busy=busy, disabled=fn() { !settings::flag(change(), "changed") }, loc="src/sfpages/connect.pion@stillfail")
     |> ignore
   })
 }
@@ -1219,17 +1413,15 @@ fn cd_choose_dialog(core : settings::Core, here : settings::Here, station : Stri
   let options = fn() {
     let out = [("new", sf::t("web-pages.connect.newSession"), sf::t("web-pages.connect.newSessionLead"))]
     // (the sessions it could go into: asked ahead by its page while 更换 shows (cd_run_node), here as it opens)
-    for s in settings::connect_candidates(core, here, station, id).unwrap_or([]) {
-      let sv = Some(s)
-      let named = if settings::flag(sv, "current") {
-        settings::text(sv, "titleText") + " · " + sf::t("web-pages.connect.current")
-      } else {
-        settings::text(sv, "titleText")
-      }
-      out.push((settings::text(sv, "key"), named, settings::text(sv, "description")))
+    let asked = settings::connect_candidates_asked(here, station, id)
+    for s in sfbase::connect_candidates_of((core.topic)("connectCandidates", asked).get().value).unwrap_or([].take_imm()) {
+      let named = if s.current { s.title_text + " · " + sf::t("web-pages.connect.current") } else { s.title_text }
+      out.push((s.key, named, s.description))
     }
     out
   }
+  // (kept open while its choice is on its way, its button turning; shut once its station took it)
+  let binding : signals::Signal[Bool] = signals::signal(false)
   open_dialog_nodes(sf::t("web-pages.connect.chooseTitle"), description=sf::t("web-pages.connect.chooseLead", args=[("name", settings::text(cv, "name"))]), wide=true, fn(v, _) {
     sf::choices_node(v, fn() { choice.get() }, options, fn(c) { choice.set(c) }, label=fn() { sf::t("web-pages.connect.session") }, extra=fn(k) {
       if k == "new" {
@@ -1240,10 +1432,14 @@ fn cd_choose_dialog(core : settings::Core, here : settings::Here, station : Stri
   }, fn(v, shut) {
     sf::button_node(v, fn() { sf::t("common.cancel") }, shut, tone=.Ghost, loc="src/sfpages/connect.pion@stillfail") |> ignore
     sf::button_node(v, fn() { sf::t(if choice.get() == "new" { "web-pages.connect.createUse" } else { "web-pages.connect.useThis" }) }, fn() {
+      guard !binding.untracked() else { return }
       let fresh = choice.get() == "new"
-      settings::act(core, sf::t("web-pages.connect.switch"), "connect.bindSession", settings::obj([("station", settings::str(station)), ("connect", settings::str(id)), ("session", if fresh { codec::Json::Null } else { settings::str(choice.get()) }), ("title", settings::str(title.text()))]), done=sf::t(if fresh { "web-pages.connect.sessionCreated" } else { "web-pages.connect.sessionSwitched" }))
-      shut()
-    }, tone=.Primary, disabled=fn() { settings::opt_text(cv, "session") == Some(choice.get()) }, loc="src/sfpages/connect.pion@stillfail")
+      binding.set(true)
+      settings::act(core, sf::t("web-pages.connect.switch"), "connect.bindSession", settings::obj([("station", settings::str(station)), ("connect", settings::str(id)), ("session", if fresh { codec::Json::Null } else { settings::str(choice.get()) }), ("title", settings::str(title.text()))]), done=sf::t(if fresh { "web-pages.connect.sessionCreated" } else { "web-pages.connect.sessionSwitched" }), then=fn(_) {
+        binding.set(false)
+        shut()
+      }, failed=fn() { binding.set(false) })
+    }, tone=.Primary, busy=fn() { binding.get() }, disabled=fn() { settings::opt_text(cv, "session") == Some(choice.get()) }, loc="src/sfpages/connect.pion@stillfail")
     |> ignore
   })
 }

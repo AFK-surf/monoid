@@ -4,7 +4,7 @@ import "ui"
 
 // Tests for Wave 3B iOS 27 liquid glass upgrades across media viewers (`glass_viewer_clear`, `glass_viewer_dark`,
 // `viewer_page_glass`, `viewer_steps_node`, `viewer_bar_node`), popovers (`small_panel_node`), and toasts
-// (`glass_toast`, `toaster_node`): single-layer `kind == 6` liquid glass, clean `MBUI_GLASS=solid` degradation,
+// (`glass_toast`, `toaster_node`): single-layer `kind == 6` liquid glass, clean `INVAR_GLASS=solid` degradation,
 // and WCAG contrast >= 4.5:1 in both Light and Dark themes.
 
 ///|
@@ -31,7 +31,7 @@ test "Wave 3B glass helpers emit calibrated iOS 27 liquid glass in light and dar
 }
 
 ///|
-test "small_panel_node uses single-layer liquid glass and degrades cleanly under MBUI_GLASS=solid" {
+test "small_panel_node uses single-layer liquid glass and degrades cleanly under INVAR_GLASS=solid" {
   for dark in [false, true] {
     for solid in [false, true] {
       let t = ui::Tester::new(fn(_c) { }, w=600.0, h=400.0, dark=dark, platform=0, loc="src/controls/glass_wave3b_wbtest.mbt:45:15-45:80@ui")

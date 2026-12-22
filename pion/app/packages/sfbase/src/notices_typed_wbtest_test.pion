@@ -1,0 +1,16 @@
+import "core_bus"
+
+test "typed notices match JSON for repeated keys, odd rows, numbers and target presence" {
+  let text = "{\"extra\":1,\"items\":[],\"items\":[{\"id\":\"I\",\"kind\":\"K\",\"workspace\":\"W\",\"station\":\"S\",\"stationName\":\"N\",\"session\":\"C\",\"seq\":7,\"title\":\"old\",\"title\":\"T\",\"body\":\"B\",\"tag\":\"G\",\"at\":9,\"stationId\":\"hidden\",\"thread\":86,\"url\":\"link\"},false,{\"target\":null,\"seq\":7,\"seq\":\"7\",\"title\":\"ok\",\"title\":123},{\"target\":{},\"at\":9,\"at\":true}]}"
+  let snap = core_bus::typed_notices_from_base(tt_base(text))
+  let head = tt_codec("{\"extra\":1}")
+  let was = chats_typed_lookup.v
+  chats_typed_lookup.v = fn(v) { if physical_equal(v, head) { Some(core_bus::TypedView::Notices(snap)) } else { Option::None } }
+  let typed = notices_items_of(Some(head))
+  let plain = notices_items_of(Some(tt_codec(text)))
+  chats_typed_lookup.v = was
+  if !physical_equal(typed[0], snap.items[0]) { panic("copied notice") }
+  if typed != plain || plain.length() != 4 || plain[0].title != "T" || plain[0].has_target || plain[1] != notice_item_empty() { panic("notice fields") }
+  if !plain[2].has_target || !plain[3].has_target || plain[2].title != "" || plain[2].seq != 0.0 || plain[3].at != 0.0 { panic("targets and numbers") }
+  if notices_items_of(Some(head)).length() != 0 || notices_items_of(Option::None).length() != 0 { panic("stale notices") }
+}

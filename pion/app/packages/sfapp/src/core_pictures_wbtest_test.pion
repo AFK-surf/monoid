@@ -56,10 +56,13 @@ test "a picture that could not be had is asked for again when its page is put up
 ///|
 /// The plain rectangles drawn in the last frame in colour `colour`: their places in the draw order and their boxes.
 fn drawn_in(t : ui::Tester, colour : Int64) -> Array[(Int, Double, Double, Double)] {
+  let ch = fn(v : Double) { dmath::round_half_up((v * 255.0)).to_int64() }
   let out = []
-  for i, r in t.drawn_rects() {
-    if r.4 == colour {
-      out.push((i, r.0, r.1, r.2))
+  for i, a in t.drawn_instances() {
+    if a[5] == 0.0 && ((ch(a[8]) << 24) | (ch(a[9]) << 16) | (ch(a[10]) << 8) | ch(a[11])) == colour {
+      // (a ring drawn at its edge in the same instance (its 6: the ring's width): the box within it)
+      let ring = if a[6] > 0.0 { a[6] } else { 0.0 }
+      out.push((i, a[0] + ring, a[1] + ring, a[2] - 2.0 * ring))
     }
   }
   out
@@ -133,6 +136,46 @@ test "a row's people (sfpages' RowAside, a finger's 18): each 3 over the one bef
   })
   if !(rings.length() == 3) { panic("assert_eq failed at core_pictures_wbtest.mbt:133") }
   if !(collections::arr_iter(rings).all(fn(r) { r[2] == 20.0 })) { panic("assertion failed at core_pictures_wbtest.mbt:134: expected true") }
+}
+
+///|
+test "a row's people each lie over the one after them, none under both its neighbours; who started it first and over all" {
+  for platform in [0, 2] {
+    fresh_app()
+    let src = sffixture::fixture("home")
+    let person = fn(id : String, name : String) -> codec::Json {
+      codec::Json::Object(collections::ordered_map_from_array([("id", codec::to_json(id)), ("shown", codec::Json::Object(collections::ordered_map_from_array([("name", codec::to_json(name)), ("display", codec::to_json(name)), ("mine", codec::to_json(false))])))]))
+    }
+    for creator in ["", "lin", "mo", "kai"] {
+      let item = sfbase::chat_item(codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("c1")), ("people", codec::Json::Array([person("lin", "Lin"), person("mo", "Mo"), person("kai", "Kai")])), ("creator", codec::Json::Object(collections::ordered_map_from_array([("id", codec::to_json(creator))])))])))
+      let t = ui::Tester::tree(fn(root) {
+        ui::set_tree_theme(sf::ui_theme_now)
+        let popup = root.box(fn(v) { v.over(.Is(true), loc="src/sfapp/core_pictures_wbtest_test.pion@stillfail") |> ignore }, loc="src/sfapp/core_pictures_wbtest_test.pion@stillfail")
+        let tips = sf::TipLayer::new(fn() { Some(popup) })
+        root.box(fn(b) {
+          sfpages::row_aside_node(b, src, tips, fn() { item }, "people", fn() { 0x123456FFL }, fn() { 0 })
+        }, loc="src/sfapp/core_pictures_wbtest_test.pion@stillfail")
+        |> ignore
+      }, platform=platform, loc="src/sfapp/core_pictures_wbtest_test.pion:220@stillfail")
+      let lin = drawn_in(t, sf::avatar_color("lin"))
+      let mo = drawn_in(t, sf::avatar_color("mo"))
+      let kai = drawn_in(t, sf::avatar_color("kai"))
+      // (left to right Lin, Mo, Kai; drawn so each side climbs toward who started it, none under both its neighbours)
+      if !(lin[0].1 < mo[0].1 && mo[0].1 < kai[0].1) { panic("platform \{platform} creator '\{creator}': not laid Lin, Mo, Kai") }
+      let drawn = "drawn \{lin[0].0}, \{mo[0].0}, \{kai[0].0}"
+      if creator == "mo" {
+        if !(mo[0].0 > lin[0].0 && mo[0].0 > kai[0].0) {
+          panic("platform \{platform} creator 'mo': \{drawn}: Mo over both its neighbours")
+        }
+      } else if creator == "kai" {
+        if !(lin[0].0 < mo[0].0 && mo[0].0 < kai[0].0) {
+          panic("platform \{platform} creator 'kai': \{drawn}: each under the one after it, Kai over all")
+        }
+      } else if !(lin[0].0 > mo[0].0 && mo[0].0 > kai[0].0) {
+        panic("platform \{platform} creator '\{creator}': \{drawn}: each must lie over the one after it")
+      }
+    }
+  }
 }
 
 ///|

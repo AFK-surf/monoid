@@ -153,6 +153,9 @@ pub fn profiles_batch_row(address : String, p : codec::Json, o : Option[codec::J
           }
         })
         let n = collections::arr_filter(stations, fn(st) {
+          if settings::station_console_only(Some(st)) {
+            return false
+          }
           let sid = settings::text(Some(st), "id")
           sid == host_id || allow_ids.contains(sid)
         })
@@ -389,7 +392,7 @@ fn profiles_batch_dock_box_node(parent : view::View, core : settings::Core, batc
     .shrink(.Is(1.0), loc="src/sfpages/profiles_batch.pion@stillfail")
     .min_width(.Is(Some(0.0)), loc="src/sfpages/profiles_batch.pion@stillfail")
     .padding(.Is((pad, pad, pad, pad)), loc="src/sfpages/profiles_batch.pion@stillfail")
-    .radius(.By(fn() { ui::tree_theme().corner(.Xl3) }), loc="src/sfpages/profiles_batch.pion@stillfail")
+    .radius(.By(fn() { sf::float_corner_for(fn() { ui::tree_theme().corner(.Xl3) }) }), loc="src/sfpages/profiles_batch.pion@stillfail")
     |> ignore
     sf::panel_surface_decorate(dock, solid=sf::panel_ground, clips=false) |> ignore
     sf::floating_host_lend(dock)

@@ -99,41 +99,6 @@ fn is_truthy_json(j : base_codec::Json, key : String) -> Bool {
   }
 }
 
-// 1:1 with Node `secrets.ts` `tells(r)`:
-// - Non-plain, non-save, and without `browse`/`cross` fields: `{workspace, vault}` when vault != "", else None.
-// - Otherwise (plain, save, browse, or cross): `{workspace, email: owner}` when owner is present, else None.
-// Never falls back to broadcasting `{workspace}` to all workspace members.
-fn rebox_request_target(ws : String, body : base_codec::Json) -> Option[base_codec::Json] {
-  let vault_id = field(body, "vault")
-  if vault_id != "plain" && !is_truthy_json(body, "save") && !has_json_field(body, "browse") && !has_json_field(body, "cross") {
-    if vault_id == "" {
-      return None
-    }
-    return Some(base_codec::json_obj([("workspace", text(ws)), ("vault", text(vault_id))]))
-  }
-  match base_codec::json_get(body, "owner") {
-    Some(Str(owner)) if owner != "" => Some(base_codec::json_obj([("workspace", text(ws)), ("email", text(owner))]))
-    _ => None
-  }
-}
-
-fn VaultActor::publish_reboxed_request(self : VaultActor, ws : String, id : String, body : base_codec::Json) -> Unit {
-  let to = match rebox_request_target(ws, body) {
-    Some(t) => t
-    None => return
-  }
-  let ev_key = "vault-request\x00" + id
-  let map_key = ws + "\x00" + ev_key
-  let changes = self.browser_changes.lock()
-  let wake = changes.length() == 0
-  if changes.length() >= 256 && !changes.contains(map_key) {
-    let _ = changes.remove(changes.keys()[0])
-  }
-  changes.set(map_key, ("vault-request", base_codec::json_stringify(body), base_codec::json_stringify(to), ev_key))
-  self.browser_changes.unlock()
-  if wake { sth_push_sys(1L, ptr_null(), 0L) }
-}
-
 // Rebox a single pending request while holding `self.held` across:
 //   check-held -> read orig body -> CAS UPDATE (`AND body = ?`) -> held.set
 // so concurrent `request_locked` / `request_save_in_db` can never mismatch DB pubkey and held privkey.
@@ -145,10 +110,28 @@ fn VaultActor::rebox_one_in(
   now : Int64,
 ) -> Result[Option[ReboxedRequest], sql_db::SqlError] {
   let key = held_key(ws, id)
-  let entries = self.held.lock()
+  let saved = self.held.with_lock(fn(entries) {
+    rebox_held(db, ws, id, now, key, entries)
+  })?
+  match saved {
+    Some((updated, pk)) => {
+      self.publish_vault_request(ws, id, updated)
+      Ok(Some(ReboxedRequest::{ ws, id, box_pub: pk }))
+    }
+    None => Ok(None)
+  }
+}
+
+fn rebox_held(
+  db : sql_db::Db,
+  ws : String,
+  id : String,
+  now : Int64,
+  key : String,
+  entries : Map[String, Held],
+) -> Result[Option[(base_codec::Json, String)], sql_db::SqlError] {
   match entries.get(key) {
     Some(Pending(_, _)) => {
-      self.held.unlock()
       return Ok(None)
     }
     _ => ()
@@ -156,11 +139,9 @@ fn VaultActor::rebox_one_in(
   let kept = match db.first("SELECT body FROM vault_requests WHERE ws = ? AND id = ? AND status = 'pending'", [text(ws), text(id)]) {
     Ok(Some(r)) => r
     Ok(None) => {
-      self.held.unlock()
       return Ok(None)
     }
     Err(e) => {
-      self.held.unlock()
       return Err(e)
     }
   }
@@ -168,25 +149,21 @@ fn VaultActor::rebox_one_in(
   let body = match base_codec::json_parse(orig_raw) {
     Ok(v) => v
     Err(_) => {
-      self.held.unlock()
       return Err(sql_db::sql_error(1, "invalid vault_requests body json for " + ws + "/" + id))
     }
   }
   if field(body, "box") == "" {
-    self.held.unlock()
     return Ok(None)
   }
   let private_key = match entropy(32) {
     Ok(b) => b
     Err(msg) => {
-      self.held.unlock()
       return Err(sql_db::sql_error(1, msg))
     }
   }
   let pk = match crypto::x25519_public_key(private_key) {
     Ok(b) => "x25519:" + crypto::bytes_to_hex(b)
     Err(_) => {
-      self.held.unlock()
       return Err(sql_db::sql_error(1, "x25519 public key failed"))
     }
   }
@@ -197,7 +174,6 @@ fn VaultActor::rebox_one_in(
       base_codec::json_obj(next)
     }
     _ => {
-      self.held.unlock()
       return Ok(None)
     }
   }
@@ -217,20 +193,13 @@ fn VaultActor::rebox_one_in(
   let saved = match saved_res {
     Ok(n) => n
     Err(e) => {
-      self.held.unlock()
       return Err(e)
     }
   }
   if saved == 1 {
     entries.set(key, Held::Pending(private_key.to_string(), now + 86400L))
   }
-  self.held.unlock()
-  if saved == 1 {
-    self.publish_reboxed_request(ws, id, updated)
-    Ok(Some(ReboxedRequest::{ ws, id, box_pub: pk }))
-  } else {
-    Ok(None)
-  }
+  if saved == 1 { Ok(Some((updated, pk))) } else { Ok(None) }
 }
 
 // Rebox every pending locked request whose ephemeral box key is not held in this actor

@@ -1,5 +1,6 @@
 import "codec"
 import "collections"
+import "core_bus"
 import "dmath"
 import "paint"
 import "settings"
@@ -70,6 +71,13 @@ pub struct WideFrame {
   pub mut rail_drag : signals::Signal[Option[(String, Double, Double)]]
   pub mut editing : signals::Signal[Bool]
   pub mut attention_open : signals::Signal[Bool]
+  /// 待处理's filter in this window (attention_side_node's, attention_page_node's): its filter (all | unread | action | history) and
+  /// the workspace it lists ("" every one heard of, else that one alone, heard of or not).
+  pub mut attention_tab : signals::Signal[String]
+  pub mut settings_origin : Option[(String, Array[sfbase::Page])]
+  pub mut attention_ws : signals::Signal[String]
+  pub mut attention_snoozed_open : signals::Signal[Bool]
+  pub mut attention_pick : signals::Signal[String]
   pub mut jobs_open : signals::Signal[Bool]
   pub mut keys_open : signals::Signal[Bool]
   pub mut tape : signals::Signal[Bool]
@@ -85,6 +93,7 @@ pub struct WideFrame {
   pub mut tape_back_last : (Double, Double)
   pub mut tape_back_v : Double
   pub mut tape_pick : signals::Signal[String]
+  pub mut on_settings_fixture : (sfbase::Source, settings::Core) -> Unit
 }
 
 ///|
@@ -110,12 +119,11 @@ pub enum TapePane {
 pub struct ArchiveSide {
   pub mut q : signals::Signal[String]
   pub mut limit : signals::Signal[Int]
-  /// The project ("" the unclassified) and the tag its list is filtered by (the funnel's filter); none, any.
-  pub mut project : signals::Signal[Option[String]]
   pub mut tag : signals::Signal[Option[String]]
-  /// The workspace `project`, `tag` and `limit` belong to: switching to another clears them; returning to the same keeps them.
+  pub mut include_subchats : signals::Signal[Bool]
   pub mut filter_ws : String
   pub mut last : Option[codec::Json]
+  pub mut last_days : (Option[codec::Json], ImmArray[core_bus::TypedArchiveDay])
   pub mut last_ws : String
   pub mut last_ver : signals::Signal[Int]
   pub mut note : signals::Signal[String]
@@ -132,12 +140,14 @@ pub struct ArchiveSide {
 
 ///|
 fn wide_reset() -> Unit {
+  wide.settings_origin = None
   archive_side.q.set("")
   archive_side.limit.set(archive_side_page)
-  archive_side.project.set(Option::None)
   archive_side.tag.set(Option::None)
+  archive_side.include_subchats.set(false)
   archive_side.filter_ws = ""
   archive_side.last = Option::None
+  archive_side.last_days = (Option::None, [])
   archive_side.last_ws = ""
   archive_side.last_ver.set(archive_side.last_ver.untracked() + 1)
   archive_side.note.set("")
@@ -174,6 +184,10 @@ fn wide_reset() -> Unit {
   transfers_from.v = Option::None
   wide.editing.set(false)
   wide.attention_open.set(false)
+  wide.attention_tab.set("all")
+  wide.attention_ws.set("")
+  wide.attention_snoozed_open.set(false)
+  wide.attention_pick.set("")
   wide.jobs_open.set(false)
   wide.keys_open.set(false)
   wide.tape.set(false)
@@ -311,8 +325,8 @@ pub fn side_folds() -> Bool {
 // moved to 00_init_order.pion: side_max
 
 ///|
-/// The closed bar (shell.css.ts dock, closed): 6 from the window's edges (44 from its top under the window's buttons'
-/// row where they are in the app's top row), 8 from the page.
+/// The closed bar (shell.css.ts dock, closed): 6 from the window's edges (closed_bar_above from its top under the window's
+/// buttons' row where they are in the app's top row), 8 from the page.
 // moved to 00_init_order.pion: closed_bar_in
 
 ///|
@@ -366,7 +380,7 @@ fn dock_side_at(bar : Bool, peek : Bool, s : Double, col : Double, top : Double,
   let (dock_w, dock_h) = dock_size(bar, f, col, top, foot, height)
   // (what the block holds laid out from its own edge: its line drawn over it, as an old view's box's border is)
   let inside = x + f.x + f.ml
-  let rail = if sf::native_on() { 0.0 } else { rail_box_w(bar, if moving { Some(f) } else { Option::None }) }
+  let rail = if sf::native_on() || f.rail_w <= 0.0 { 0.0 } else { rail_box_w(bar, if moving { Some(f) } else { Option::None }) }
   let shown = (!bar || peek || f.showing > 0.0) && s > 0.0
   // (its corners: linked where they follow the window's or the tape's, as the block's look says them (a node's worked
   // out from the window's tree's roots: dock_round_node); else one radius all round)
@@ -405,13 +419,25 @@ fn dock_side_at(bar : Bool, peek : Bool, s : Double, col : Double, top : Double,
 /// The block's line as a node in `n` (as large as what holds the block, over it), where `at` says the block is: drawn
 /// after all the block holds, its rail and its sidebar (side_node), as an old view's
 /// box's border is drawn over what it holds; the block's own box draws none (dock).
+/// In `glass_solid` / Comma look while the folded drawer peeks (`at().glass > 0.001`), this overlay also draws the
+/// drawer's solid hairline border so `side_node`'s opaque top/foot bands never paint over it.
 fn dock_edge_node(n : view::View, at : () -> SideAt) -> Unit {
   n.box(fn(e) {
     e
     .width(.By(fn() { Some(at().block.2) }), loc="src/sfdesk/frame.pion@stillfail")
     .height(.By(fn() { Some(at().block.3) }), loc="src/sfdesk/frame.pion@stillfail")
     .offset(.By(fn() { (at().block.0, at().block.1) }), loc="src/sfdesk/frame.pion@stillfail")
-    .edge(.By(fn() { at().edge }), loc="src/sfdesk/frame.pion@stillfail")
+    .edge(.By(fn() {
+      let a = at()
+      let (w, c) = a.edge
+      if (w > 0.0 && (c & 0xFFL) != 0L) || a.glass <= 0.001 || !e.glass_solid() {
+        (w, c)
+      } else {
+        let k = a.glass
+        let ec = sf::panel_edge()
+        (sf::surface_edge_w(), if k >= 0.999 { ec } else { sf::alpha(ec, k) })
+      }
+    }), loc="src/sfdesk/frame.pion@stillfail")
     |> ignore
     dock_round_node(e, at)
   }, loc="src/sfdesk/frame.pion@stillfail")
@@ -444,7 +470,7 @@ fn dock_node(n : view::View, at : () -> SideAt, rail : (view::View) -> Unit, gro
           // edge's or shadow's bindings: only the block peeking or not does)
           let glass_level_c = signals::computed(fn(_) { at().glass }, same=fn(a, b) { a == b }, loc="src/sfdesk/frame.pion@stillfail")
           g.owns(fn() { glass_level_c.dispose() }) |> ignore
-          let peek_glass = fn() { if signals::active_sub() is Option::None { at().glass } else { glass_level_c.get() } }
+          let peek_glass = fn() { glass_level_c.get_detached() }
           g.ground(view::Live::By(fn() {
             let k = peek_glass()
             if k <= 0.001 {
@@ -456,7 +482,7 @@ fn dock_node(n : view::View, at : () -> SideAt, rail : (view::View) -> Unit, gro
             }
           }), loc="src/sfdesk/frame.pion@stillfail")
           |> ignore
-          sf::drawer_surface_decorate(g, strength=peek_glass, solid=closed_ground, clips=false) |> ignore
+          sf::drawer_surface_decorate(g, strength=peek_glass, solid=closed_ground, base_ground=fn() { at().ground }, clips=false, with_edge=false) |> ignore
         }
       }
       dock_round_node(g, at)
@@ -492,9 +518,9 @@ fn dock_node(n : view::View, at : () -> SideAt, rail : (view::View) -> Unit, gro
         .height(.By(fn() { Some(at().block.3) }), loc="src/sfdesk/frame.pion@stillfail")
         .shrink(.Is(0.0), loc="src/sfdesk/frame.pion@stillfail")
         |> ignore
-        // (beside the system's tabs none; else all of its height)
-        r.show(fn() { !sf::native_on() }, fn(m) {
-          m.grow(.Is(1.0), loc="src/sfdesk/frame.pion@stillfail") |> ignore
+        // No rail beside native tabs or on the full-window first station page.
+        r.show(fn() { !sf::native_on() && at().rail_w > 0.0 }, fn(m) {
+          m.grow(.Is(1.0), loc="src/sfdesk/frame.pion@stillfail").shrink(.Is(1.0), loc="src/sfdesk/frame.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfdesk/frame.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfdesk/frame.pion@stillfail") |> ignore
           rail(m)
         }, loc="src/sfdesk/frame.pion@stillfail")
       }, loc="src/sfdesk/frame.pion@stillfail")
@@ -601,6 +627,13 @@ fn pane_finger() -> Bool {
 fn side_brand_h(bar : Bool, top : Double) -> Double {
   if bar {
     0.0
+  } else if comma_tape_row_on_bar() {
+    // (in Comma's look on the tape: comma_tape_brand, what of it is under none taken off its first row's room over it,
+    // band_new_tape_over)
+    sf::dmax(0.0, comma_tape_brand())
+  } else if comma_under_band() {
+    // (in Comma's look under its window bar, as far over the rail's first place beside it as ever)
+    comma_band_under() - side_over_rail + (if side_full_height(bar) { top } else { 0.0 })
     // (followed: as the window's buttons come into the app's top row or leave it, what reads it told)
   } else if ui::window_keys_left_now() && wide.tape.get() {
     tape_brand_under_buttons()
@@ -726,7 +759,7 @@ pub fn tape_shows_right() -> Double {
 }
 
 ///|
-/// The window's buttons in the app's top row (mbui's mac_app.m: 16 from the window's left, centred on its 44, as far
+/// The window's buttons in the app's top row (Invar's mac_app.m: 16 from the window's left, centred on its 44, as far
 /// apart as the system has them): from 16, the three 60 across (macOS 27's: each 14, 23 from one's middle to the next's;
 /// measured on the user's screenshot, 2026-11-09).
 // moved to 00_init_order.pion: window_buttons_in
@@ -735,7 +768,7 @@ pub fn tape_shows_right() -> Double {
 // moved to 00_init_order.pion: window_buttons_w
 
 ///|
-/// How tall each of the window's buttons is (macOS 27's 14) and how high their row is in the app's top row (mbui's
+/// How tall each of the window's buttons is (macOS 27's 14) and how high their row is in the app's top row (Invar's
 /// mac_app.m: centred on its first 44).
 // moved to 00_init_order.pion: window_buttons_side
 
@@ -750,7 +783,7 @@ pub fn tape_shows_right() -> Double {
 /// panel's content, the band the buttons have in a window with no panel, 31 under the buttons).
 fn tape_brand_under_buttons() -> Double {
   let content_top = bar_in_now() + dock_line
-  let top = ui::window_points_to_content_now((window_buttons_row - window_buttons_side) / 2.0) + bar_in_now()
+  let top = ui::window_points_to_content_now((window_buttons_row - window_buttons_side) / 2.0 + window_buttons_base_tape()) + bar_in_now()
   let bottom = top + ui::window_points_to_content_now(window_buttons_side)
   let mid = bottom + (top - content_top) + rail_icon_size / 2.0 - content_top
   mid - band_new_top - sf::band_row_h() / 2.0
@@ -1025,7 +1058,7 @@ fn land_page(ws : String, ask : (String, collections::OrderedMap[String, codec::
 /// What page `p` of workspace `ws` in the wide frame's pane opens on, asked of `ask` (sfbase's opens_answered): a chat
 /// its view (sfbase's chat_opens: where what opens waits for what it shows, its draft, stations and jobs' summary too),
 /// a new chat its stations as read (sfpages' new_chat_opens); where what opens waits for what it shows (gates_opens,
-/// MBUI_OPEN_WHOLE), every other page what it reads as it is first drawn (sfbase's page_reads, with the settings' list
+/// STILLFAIL_OPEN_WHOLE), every other page what it reads as it is first drawn (sfbase's page_reads, with the settings' list
 /// beside a settings' page; a place with a list of its own, what is picked in it: place_reads), else nothing waited
 /// for. The pane shows a page come on top once it is answered (sfapp's pane_ready), a workspace switched waits for the
 /// page its pane lands on (frame_opens).
@@ -1104,7 +1137,7 @@ fn side_group(src : sfbase::Source, ws : String) -> String {
     "remote" if railed.contains("remote") => "remote"
     "profiles" if railed.contains("profiles") => "profiles"
     "stations" if railed.contains("stations") => "stations"
-    "chats" | "archive" => "chats"
+    "chats" | "archive" | "attention" => "chats"
     p if railed.contains(p) => "chats"
     _ => "settings"
   }
@@ -1209,6 +1242,42 @@ fn whole_of(s : String) -> Option[Int] {
 }
 
 ///|
+/// A tap reaches the window tree after the target handles it. Remember whether the press
+/// started outside while the sidebar was free, before a menu closes or a title loses focus.
+fn side_peek_taps(v : view::View, src : sfbase::Source) -> Unit {
+  let previous : signals::Ref[Option[(Int, Int)]] = signals::ref_new(None)
+  let outside = signals::ref_new(false)
+  v.reacts(fn() {
+    if wide.peeking.get() && !sf::pointer_rests() {
+      Some((v.window_downs(), v.window_taps()))
+    } else {
+      None
+    }
+  }, fn(event) {
+    let last = previous.v
+    previous.v = event
+    guard (last, event) is (Some((downs_was, taps_was)), Some((downs, taps))) else {
+      outside.v = false
+      return
+    }
+    if downs != downs_was {
+      let (x, _) = v.window_down_point()
+      // Stay clear of both the visible list and the saved sidebar width (Inbox can differ).
+      let right = rail_left() - bar_gap_now() + place_side_w(src, v.window_w())
+      outside.v = x >= right && x >= bar_in_now() + rail_closed_w + wide.side_w.get() && !side_peek_held()
+    }
+    if taps != taps_was && outside.v && !side_peek_held() {
+      wide.peeking.set(false)
+    }
+  })
+}
+
+///|
+fn side_peek_held() -> Bool {
+  sf::presenting() || sfpages::renaming()
+}
+
+///|
 /// Folded, the sidebar shown a while over the page once the pointer rests on the rail's closed bar (peek_enter_ms,
 /// 300 ms), until the pointer has been off it a moment (PEEK_LEAVE, 400 ms) and nothing from it is open (a row's
 /// menu, the filter's, a row renamed in place, the workspaces' ＋); to a finger, from its press on the bar until a tap
@@ -1221,21 +1290,15 @@ fn side_peek(c : ui::Ctx, bar_x : Double, bar_y : Double, bar_r : Double, bar_b 
     return
   }
   let (px, py, _) = c.pointer()
-  // (something from it open: a row's menu, the filter's, a row renamed in place, the workspaces' list)
-  let held = sf::presenting() || sfpages::renaming()
+  let held = side_peek_held()
   // a finger, which rests on nothing: shown as it presses the bar (folded for the room: as its place is pressed,
-  // rail.mbt), until a tap off the bar and the sidebar shown with nothing from it open
+  // rail_node), until a tap off the bar and sidebar (side_peek_taps)
   if !sf::pointer_rests() {
     c.held("side/peek-enter", false, peek_enter_ms, loc="src/sfdesk/frame.pion@stillfail") |> ignore
     c.held("side/peek-away", false, peek_leave_ms, loc="src/sfdesk/frame.pion@stillfail") |> ignore
     let on_bar = fn(x : Double, y : Double) { x >= bar_x && x < bar_r && y >= bar_y && y < bar_b }
     if !wide.crowded && on_bar(px, py) && px < bar_x + rail_closed_w {
       wide.peeking.set(true)
-    }
-    match c.tapped_anywhere() {
-      Some((x, y)) if wide.peeking.get() && !held && !on_bar(x, y) && x >= bar_in_now() + rail_closed_w + wide.side_w.get() =>
-      wide.peeking.set(false)
-      _ => ()
     }
     return
   }

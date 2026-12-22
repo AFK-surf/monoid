@@ -1,0 +1,777 @@
+import "sqlite_shell"
+// The account's WAL given back in a quiet (`cc_maint_wal.pion`), on a real WAL file on disk opened as the apps open it
+// (sql.rs, `sql_native`'s `OPEN_PRAGMAS`): a hidden app's after 5 s for 128 writes or 5 min for fewer, a shown app's after 30 s and
+// only once 512 are owed; nothing asked of SQLite where nothing is owed, on the web, of a temporary or read-only
+// handle, or before the first views; one held back by a reader, or failed, tried again 30 s later, the writes still
+// owed. `sqlite_shell` keeps its databases in memory (no WAL), so a shell of this file's own answers the core's
+// `sql.*` on files under a directory of its own, removed with their `-wal` and `-shm` as each test ends.
+
+import "base_codec"
+import "effect"
+import "shell"
+import "sql"
+import "sqlite_ffi"
+import "store"
+
+extern "C" fn unlink(path : Ptr) -> Int
+
+let WCI_FILL : String = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+
+let WCI_PRAGMAS : String = "PRAGMA locking_mode = EXCLUSIVE; PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA wal_autocheckpoint = 4000;"
+
+fn wci_must(cond : Bool, what : String) -> Unit {
+  if !cond {
+    panic("wal checkpoint idle: " + what)
+  }
+}
+
+/// A shell answering `sql.*` on WAL files under `base` (`<base>-<name>.db`): every statement asked (`ran`), and the
+/// checkpoint's answer made up where the test says (`ckpt`: a row of its own, or an error).
+struct WciShell {
+  sh : shell::Shell
+  base : String
+  conns : Map[Int, sqlite_ffi::Db]
+  files : Array[String]
+  ran : Array[String]
+  mut next : Int
+  mut ckpt : Option[Result[Array[base_codec::Json], String]]
+}
+
+fn wci_err(m : String) -> shell::AskResult {
+  shell::AskResult::Err(shell::ShellError::{ message: m })
+}
+
+fn wci_col(st : sqlite_ffi::Stmt, i : Int) -> base_codec::Json {
+  let t = st.column_type(i)
+  if t == sqlite_ffi::COL_INTEGER {
+    base_codec::json_int64(st.column_int64(i))
+  } else if t == sqlite_ffi::COL_FLOAT {
+    base_codec::json_num(st.column_double(i))
+  } else if t == sqlite_ffi::COL_TEXT {
+    base_codec::json_str(st.column_text(i))
+  } else {
+    base_codec::json_null()
+  }
+}
+
+fn wci_bind(st : sqlite_ffi::Stmt, params : Array[base_codec::Json]) -> Unit {
+  for i in 0..<params.length() {
+    let _ = match params[i] {
+      base_codec::Json::Null => st.bind_null(i + 1)
+      base_codec::Json::Bool(b) => st.bind_int64(i + 1, if b { 1L } else { 0L })
+      base_codec::Json::Num(d, repr) =>
+      match base_codec::parse_int64_str(repr) {
+        Some(v) => st.bind_int64(i + 1, v)
+        None => if d.to_int64().to_double() == d { st.bind_int64(i + 1, d.to_int64()) } else { st.bind_double(i + 1, d) }
+      }
+      base_codec::Json::Str(s) => st.bind_text(i + 1, s)
+      p => st.bind_text(i + 1, base_codec::json_stringify(p))
+    }
+  }
+}
+
+/// `sql` stepped to its end: its rows, or SQLite's error.
+fn wci_rows(db : sqlite_ffi::Db, sql : String, params : Array[base_codec::Json]) -> Result[Array[base_codec::Json], String] {
+  let st = match db.prepare(sql) {
+    Ok(s) => s
+    Err(e) => return Err(e.message)
+  }
+  wci_bind(st, params)
+  let rows : Array[base_codec::Json] = []
+  while true {
+    let rc = st.step()
+    if rc == sqlite_ffi::SQLITE_ROW {
+      let cols : Array[base_codec::Json] = []
+      for i in 0..<st.column_count() {
+        cols.push(wci_col(st, i))
+      }
+      rows.push(base_codec::json_arr(cols))
+    } else if rc == sqlite_ffi::SQLITE_DONE {
+      break
+    } else {
+      let m = db.errmsg()
+      let _ = st.finalize()
+      return Err(m)
+    }
+  }
+  let _ = st.finalize()
+  Ok(rows)
+}
+
+fn wci_arg_str(args : base_codec::Json, k : String) -> String {
+  match base_codec::json_get(args, k) {
+    Some(base_codec::Json::Str(s)) => s
+    _ => ""
+  }
+}
+
+fn WciShell::answer(self : WciShell, op : String, args : base_codec::Json) -> shell::AskResult {
+  if op == "sql.open" {
+    let name = wci_arg_str(args, "name")
+    let path = self.base + "-" + name + ".db"
+    let flags = sqlite_ffi::OPEN_READWRITE | sqlite_ffi::OPEN_CREATE | sqlite_ffi::OPEN_NO_MUTEX
+    let db = match sqlite_ffi::Db::open(if name == ":memory:" { ":memory:" } else { path }, flags, busy_timeout_ms=0) {
+      Ok(d) => d
+      Err(e) => return wci_err(e.message)
+    }
+    if name != ":memory:" {
+      match db.exec(WCI_PRAGMAS) {
+        Ok(_) => ()
+        Err(e) => return wci_err(e.message)
+      }
+      self.files.push(path)
+    }
+    let id = self.next
+    self.next += 1
+    self.conns.set(id, db)
+    return shell::AskResult::Ok(base_codec::json_obj([("id", base_codec::json_int(id))]))
+  }
+  let id = match base_codec::json_get(args, "id") {
+    Some(base_codec::Json::Num(n, _)) => n.to_int()
+    _ => return wci_err("no operation " + op)
+  }
+  let db = match self.conns.get(id) {
+    Some(d) => d
+    None => return wci_err("no connection")
+  }
+  if op == "sql.close" {
+    let _ = db.close()
+    self.conns.remove(id)
+    return shell::AskResult::Ok(base_codec::json_null())
+  }
+  if op == "sql.inTransaction" {
+    return shell::AskResult::Ok(base_codec::json_bool(!db.autocommit()))
+  }
+  let sql = wci_arg_str(args, "sql")
+  let params = match base_codec::json_get(args, "params") {
+    Some(base_codec::Json::Arr(a)) => a
+    _ => []
+  }
+  if op == "sql.exec" {
+    self.ran.push(sql)
+    return match db.exec(sql) {
+      Ok(_) => shell::AskResult::Ok(base_codec::json_null())
+      Err(e) => wci_err(e.message)
+    }
+  }
+  if op == "sql.run" || op == "sql.all" {
+    self.ran.push(sql)
+    if op == "sql.all" && sql.starts_with("PRAGMA wal_checkpoint(") {
+      match self.ckpt {
+        Some(Ok(row)) if row.length() == 0 => return shell::AskResult::Ok(base_codec::json_arr([]))
+        Some(Ok(row)) => return shell::AskResult::Ok(base_codec::json_arr([base_codec::json_arr(row)]))
+        Some(Err(m)) => return wci_err(m)
+        None => ()
+      }
+    }
+    return match wci_rows(db, sql, params) {
+      Ok(rows) => if op == "sql.run" { shell::AskResult::Ok(base_codec::json_int(db.changes())) } else { shell::AskResult::Ok(base_codec::json_arr(rows)) }
+      Err(m) => wci_err(m)
+    }
+  }
+  wci_err("no operation " + op)
+}
+
+extern "C" fn wci_strlen(text : Ptr) -> Int64 = "strlen"
+extern "C" fn wci_getpid() -> Int = "getpid"
+
+fn wci_tmpdir() -> String {
+  let p = fsb_getenv(str_data_ptr("TMPDIR\u{0}"))
+  if ptr_is_null(p) { return "/tmp" }
+  let n = wci_strlen(p).to_int()
+  if n == 0 { return "/tmp" }
+  let mut dir = bytes_from_ptr(p, n).to_string()
+  while dir.ends_with("/") {
+    dir = dir.slice(0, dir.length() - 1)
+  }
+  dir
+}
+
+fn wci_shell(rt : effect::Runtime) -> WciShell {
+  let holder : Array[WciShell] = []
+  let sh = shell::Shell::stood_in(
+    rt,
+    fn(_id : Int64, _op : String, _a : base_codec::Json, _b : Option[Bytes]) -> Unit { },
+    fn(op : String, args : base_codec::Json) -> shell::AskResult {
+      if holder.length() == 0 { return wci_err("disposed") }
+      if op.starts_with("sql.") { holder[0].answer(op, args) } else { wci_err("no operation " + op) }
+    },
+    fn(n : Int) -> Bytes { Bytes::new(n) },
+  )
+  let base = wci_tmpdir() + "/wal-ckpt-idle-test-" + wci_getpid().to_string() + "-" + clock_monotonic_us().to_string()
+  let s = WciShell::{ sh, base, conns: Map::new(), files: [], ran: [], next: 1, ckpt: None }
+  holder.push(s)
+  s
+}
+
+/// Every connection closed and every file removed (its `-wal` and `-shm` too).
+fn WciShell::dispose(self : WciShell) -> Unit {
+  for id in self.conns.keys() {
+    match self.conns.get(id) {
+      Some(d) => { let _ = d.close() }
+      None => ()
+    }
+  }
+  self.conns.clear()
+  for f in self.files {
+    for end in ["", "-wal", "-shm", "-journal"] {
+      let p = f + end
+      let _ = unlink(p.as_cstr())
+      let _ = p.length()
+    }
+  }
+}
+
+fn wci_core(rt : effect::Runtime, s : WciShell) -> ClientCore {
+  // (a new file starts as the empty account image; one this shell opened before is opened again as it is)
+  let path = s.base + "-acct-wal.db"
+  if !s.files.contains(path) {
+    sqlite_shell::seed_empty_account_file(path)
+  }
+  let h = match store::open_account_db(s.sh, "acct-wal") {
+    sql::SqlResult::Ok(h) => h
+    sql::SqlResult::Err(e) => panic("wal checkpoint idle: open: " + e.message)
+  }
+  let core = ClientCore::new(OPS_WS, DL_ST, rt, h.db, FileStation::new().transport(), fn() -> Unit { })
+  let _ = core.set_db_account_sub("u-alice")
+  core.maint_begin()
+  core
+}
+
+/// `n` writes of the account's own, each committed by itself.
+fn wci_write(db : sql::Sql, n : Int) -> Unit {
+  for i in 0..<n {
+    match db.run("INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)", params=[base_codec::json_str("wci-" + i.to_string()), base_codec::json_str(WCI_FILL)]) {
+      sql::SqlResult::Ok(_) => ()
+      sql::SqlResult::Err(e) => panic("wal checkpoint idle: write: " + e.message)
+    }
+  }
+}
+
+/// A checkpoint asked of the file now (busy, frames in the WAL, frames given back).
+fn wci_ckpt_now(db : sql::Sql) -> (Int64, Int64, Int64) {
+  match db.all("PRAGMA wal_checkpoint(PASSIVE)") {
+    sql::SqlResult::Ok(rows) if rows.length() == 1 => (sql::col_int64(rows[0], 0), sql::col_int64(rows[0], 1), sql::col_int64(rows[0], 2))
+    _ => panic("wal checkpoint idle: no checkpoint row")
+  }
+}
+
+fn wci_ckpts(s : WciShell) -> Int {
+  let mut n = 0
+  for q in s.ran {
+    if q.starts_with("PRAGMA wal_checkpoint(") { n += 1 }
+  }
+  n
+}
+
+test "an account file seeded from the empty image opens as one the open made, each copy its own" {
+  let rt = effect::Runtime::new()
+  let bare = wci_shell(rt)
+  let made = match store::open_account_db(bare.sh, "acct-wal") {
+    sql::SqlResult::Ok(h) => h.db
+    sql::SqlResult::Err(e) => panic("wal checkpoint idle: bare open: " + e.message)
+  }
+  let seeded = wci_shell(rt)
+  let core = wci_core(rt, seeded)
+  wci_must(!seeded.ran.join("\n").contains("CREATE "), "the seeded open made no table")
+  let rows = fn(db : sql::Sql, q : String) -> String {
+    match db.all(q) {
+      sql::SqlResult::Ok(rs) => {
+        let all : Array[base_codec::Json] = []
+        for r in rs { all.push(base_codec::json_arr(r)) }
+        base_codec::json_stringify(base_codec::json_arr(all))
+      }
+      sql::SqlResult::Err(e) => panic("wal checkpoint idle: " + q + ": " + e.message)
+    }
+  }
+  for q in [
+    "SELECT type,name,tbl_name,sql FROM sqlite_master ORDER BY type,name", "SELECT * FROM meta ORDER BY key", "PRAGMA user_version",
+    "PRAGMA foreign_keys", "PRAGMA journal_mode", "PRAGMA locking_mode", "PRAGMA synchronous", "PRAGMA wal_autocheckpoint",
+    "PRAGMA recursive_triggers", "PRAGMA page_size", "PRAGMA auto_vacuum", "PRAGMA encoding",
+  ] {
+    wci_must(rows(made, q) == rows(core.db, q), "seeded differs for " + q + ": " + rows(made, q) + " vs " + rows(core.db, q))
+  }
+  // (both WALs given back whole: the same pages, nothing left in either)
+  let (b0, _, _) = wci_ckpt_now(made)
+  let (b1, _, _) = wci_ckpt_now(core.db)
+  wci_must(b0 == 0L && b1 == 0L, "both WALs given back")
+  wci_must(rows(made, "PRAGMA page_count") == rows(core.db, "PRAGMA page_count"), "the same pages: " + rows(made, "PRAGMA page_count") + " vs " + rows(core.db, "PRAGMA page_count"))
+  wci_write(core.db, 3)
+  let other = wci_shell(rt)
+  let next = wci_core(rt, other)
+  wci_must(rows(next.db, "SELECT key FROM meta WHERE key LIKE 'wci-%'") == "[]", "account copies are independent")
+  made.close()
+  bare.dispose()
+  seeded.dispose()
+  other.dispose()
+}
+
+test "nothing owed asks nothing, and a shown app's few writes wake nothing" {
+  let rt = effect::Runtime::new()
+  let s = wci_shell(rt)
+  let core = wci_core(rt, s)
+  let db = core.db
+  db.clear_wal_dirty_writes()
+  let t0 = 1000000L
+  core.maint.asked = t0
+  let before = s.ran.length()
+  wci_must(core.wal_checkpoint_turn(t0 + 3600000L, true, false).is_none(), "clean: none")
+  wci_must(core.wal_checkpoint_turn(t0 + 3600000L, false, false).is_none(), "clean shown: none")
+  wci_must(s.ran.length() == before && !core.wal_checkpoint_ran(), "clean: no statement")
+  wci_write(db, 10)
+  wci_must(db.wal_dirty_writes() == 10L, "ten writes owed: " + db.wal_dirty_writes().to_string())
+  let asked = s.ran.length()
+  wci_must(core.wal_checkpoint_turn(t0 + 3600000L, false, false).is_none(), "shown, under 512: none")
+  wci_must(s.ran.length() == asked, "shown, under 512: no statement")
+  s.dispose()
+}
+
+test "a hidden app's writes are given back after 5 s of quiet, on the WAL file itself" {
+  let rt = effect::Runtime::new()
+  let s = wci_shell(rt)
+  let core = wci_core(rt, s)
+  let db = core.db
+  // (what the open wrote given back first, so the WAL holds this test's writes alone)
+  let _ = wci_ckpt_now(db)
+  db.clear_wal_dirty_writes()
+  wci_write(db, 128)
+  let t0 = 2000000L
+  core.maint.asked = t0
+  let asked = s.ran.length()
+  let ckpts = wci_ckpts(s)
+  match core.wal_checkpoint_turn(t0 + 2000L, true, false) {
+    Some(ms) => wci_must(ms == 3000L, "due 3 s later: " + ms.to_string())
+    None => wci_must(false, "hidden, 2 s in: due later")
+  }
+  wci_must(s.ran.length() == asked && !core.wal_checkpoint_ran(), "before the quiet: no statement")
+  wci_must(core.wal_checkpoint_turn(t0 + 5000L, true, false).is_none(), "made: nothing more due")
+  wci_must(core.wal_checkpoint_ran() && wci_ckpts(s) == ckpts + 1, "one checkpoint asked")
+  wci_must(s.ran[s.ran.length() - 1] == "PRAGMA wal_checkpoint(PASSIVE)", "PASSIVE: " + s.ran[s.ran.length() - 1])
+  wci_must(db.wal_dirty_writes() == 0L, "nothing owed after")
+  // (the WAL's every frame is in the database now: a checkpoint asked again finds none left to give back)
+  let (busy, log, done) = wci_ckpt_now(db)
+  wci_must(busy == 0L && log > 0L && done == log, "the WAL given back: busy " + busy.to_string() + " log " + log.to_string() + " done " + done.to_string())
+  let after = s.ran.length()
+  wci_must(core.wal_checkpoint_turn(t0 + 60000L, true, false).is_none() && s.ran.length() == after, "again: none, no statement")
+  // (written again at once: the next waits out the gap after the last, never one a wake)
+  wci_write(db, 128)
+  match core.wal_checkpoint_turn(t0 + 6000L, true, false) {
+    Some(ms) => wci_must(ms == WAL_CKPT_GAP_MS - 1000L, "the gap: " + ms.to_string())
+    None => wci_must(false, "written again: due after the gap")
+  }
+  s.dispose()
+}
+
+test "a shown app's 512 writes are given back after 30 s of quiet" {
+  let rt = effect::Runtime::new()
+  let s = wci_shell(rt)
+  let core = wci_core(rt, s)
+  let db = core.db
+  let _ = wci_ckpt_now(db)
+  db.clear_wal_dirty_writes()
+  wci_write(db, 512)
+  let t0 = 3000000L
+  core.maint.asked = t0
+  let asked = s.ran.length()
+  match core.wal_checkpoint_turn(t0 + 10000L, false, false) {
+    Some(ms) => wci_must(ms == 20000L, "due 20 s later: " + ms.to_string())
+    None => wci_must(false, "shown, 10 s in: due later")
+  }
+  wci_must(s.ran.length() == asked, "before the quiet: no statement")
+  wci_must(core.wal_checkpoint_turn(t0 + 30000L, false, false).is_none(), "made")
+  wci_must(core.wal_checkpoint_ran() && db.wal_dirty_writes() == 0L, "given back, nothing owed")
+  let (busy, log, done) = wci_ckpt_now(db)
+  wci_must(busy == 0L && done == log, "the WAL given back: " + log.to_string() + "/" + done.to_string())
+  s.dispose()
+}
+
+test "never on the web, a temporary or read-only handle, signed out, or before the first views" {
+  let rt = effect::Runtime::new()
+  let s = wci_shell(rt)
+  let core = wci_core(rt, s)
+  let db = core.db
+  wci_write(db, 80)
+  let t0 = 4000000L
+  core.maint.asked = t0
+  let late = t0 + 3600000L
+  let asked = s.ran.length()
+  wci_must(core.wal_checkpoint_turn(late, true, true).is_none(), "web: none")
+  core.maint.begun = false
+  wci_must(core.wal_checkpoint_turn(late, true, false).is_none(), "before the first views: none")
+  core.maint.begun = true
+  db.set_read_only(true)
+  let held = s.ran.length()
+  wci_must(core.wal_checkpoint_turn(late, true, false).is_none(), "read-only: none")
+  wci_must(s.ran.length() == held, "read-only: no statement")
+  db.set_read_only(false)
+  wci_must(s.ran.length() >= asked && wci_ckpts(s) == 0, "no checkpoint asked")
+  // (a temporary handle counts nothing it writes: nothing is ever owed)
+  let mem = match sql::Sql::open(s.sh, ":memory:") {
+    sql::SqlResult::Ok(m) => m
+    sql::SqlResult::Err(e) => panic("wal checkpoint idle: memory: " + e.message)
+  }
+  wci_must(mem.temporary, "temporary")
+  let _ = mem.exec("CREATE TABLE t (x)")
+  let _ = mem.run("INSERT INTO t VALUES (1)")
+  wci_must(mem.wal_dirty_writes() == 0L, "a temporary handle owes nothing")
+  let mcore = ClientCore::new(OPS_WS, DL_ST, rt, mem, FileStation::new().transport(), fn() -> Unit { })
+  mcore.maint_begin()
+  mcore.maint.asked = t0
+  wci_must(mcore.wal_checkpoint_turn(late, true, false).is_none() && wci_ckpts(s) == 0, "temporary: none")
+  mem.close()
+  // (closed: nothing owed)
+  db.close()
+  wci_must(db.wal_dirty_writes() == 0L, "closed: nothing owed")
+  wci_must(core.wal_checkpoint_turn(late, true, false).is_none() && wci_ckpts(s) == 0, "closed: none")
+  s.dispose()
+}
+
+test "a checkpoint held back by a reader, or failed, waits 30 s and the writes stay owed" {
+  let rt = effect::Runtime::new()
+  let s = wci_shell(rt)
+  let core = wci_core(rt, s)
+  let db = core.db
+  db.clear_wal_dirty_writes()
+  wci_write(db, 128)
+  let t0 = 5000000L
+  core.maint.asked = t0
+  s.ckpt = Some(Ok([base_codec::json_int(1), base_codec::json_int(-1), base_codec::json_int(-1)]))
+  match core.wal_checkpoint_turn(t0 + 5000L, true, false) {
+    Some(ms) => wci_must(ms == WAL_CKPT_BUSY_BACKOFF_MS, "busy: backed off " + ms.to_string())
+    None => wci_must(false, "busy: due again")
+  }
+  wci_must(core.wal_checkpoint_ran() && wci_ckpts(s) == 1 && db.wal_dirty_writes() == 128L, "busy: still owed")
+  match core.wal_checkpoint_turn(t0 + 6000L, true, false) {
+    Some(ms) => wci_must(ms == WAL_CKPT_BUSY_BACKOFF_MS - 1000L, "busy: waits " + ms.to_string())
+    None => wci_must(false, "busy: waits its backoff")
+  }
+  wci_must(!core.wal_checkpoint_ran() && wci_ckpts(s) == 1, "the backoff: no statement")
+  // (failed: backed off too, but no timer armed for it)
+  s.ckpt = Some(Err("no such pragma"))
+  let at = t0 + 5000L + WAL_CKPT_BUSY_BACKOFF_MS
+  wci_must(core.wal_checkpoint_turn(at, true, false).is_none(), "failed: none")
+  wci_must(core.wal_checkpoint_ran() && wci_ckpts(s) == 2 && db.wal_dirty_writes() == 128L, "failed: still owed")
+  wci_must(core.wal_checkpoint_turn(at + 1000L, true, false).is_none() && wci_ckpts(s) == 2, "failed: no timer, no statement")
+  // (answered again: given back)
+  s.ckpt = None
+  wci_must(core.wal_checkpoint_turn(at + WAL_CKPT_BUSY_BACKOFF_MS, true, false).is_none(), "answered: made")
+  wci_must(wci_ckpts(s) == 3 && db.wal_dirty_writes() == 0L, "answered: nothing owed")
+  s.dispose()
+}
+
+test "a write counts once it is written; a transaction's own boundaries count none" {
+  let rt = effect::Runtime::new()
+  let s = wci_shell(rt)
+  let core = wci_core(rt, s)
+  let db = core.db
+  db.clear_wal_dirty_writes()
+  let _ = db.exec("BEGIN IMMEDIATE")
+  let _ = db.exec("SAVEPOINT wci")
+  wci_write(db, 2)
+  let _ = db.exec("RELEASE SAVEPOINT wci")
+  let _ = db.exec("COMMIT")
+  wci_must(db.wal_dirty_writes() == 2L, "two writes: " + db.wal_dirty_writes().to_string())
+  match db.run("INSERT INTO no_such_table VALUES (1)") {
+    sql::SqlResult::Ok(_) => wci_must(false, "a failed write")
+    sql::SqlResult::Err(_) => ()
+  }
+  wci_must(db.wal_dirty_writes() == 2L, "a failed write counts none")
+  // (a TRUNCATE checkpoint the register makes gives back what is owed too)
+  store::wal_checkpoint_answered(db, [[base_codec::json_int(0), base_codec::json_int(0), base_codec::json_int(0)]])
+  wci_must(db.wal_dirty_writes() == 0L, "a checkpoint not held back: nothing owed")
+  wci_write(db, 1)
+  store::wal_checkpoint_answered(db, [[base_codec::json_int(1), base_codec::json_int(-1), base_codec::json_int(-1)]])
+  wci_must(db.wal_dirty_writes() == 1L, "one held back: still owed")
+  s.dispose()
+}
+
+test "a hidden app's checkpoint at once: given back on one reckoning with the quiet one, which then finds nothing owed" {
+  let rt = effect::Runtime::new()
+  let s = wci_shell(rt)
+  let core = wci_core(rt, s)
+  let db = core.db
+  let _ = wci_ckpt_now(db)
+  db.clear_wal_dirty_writes()
+  let t0 = 7000000L
+  core.maint.asked = t0
+  // (nothing owed, the web, read-only: no statement)
+  let ckpts = wci_ckpts(s)
+  wci_must(!core.wal_checkpoint_hidden_now(t0, false), "nothing owed: none")
+  wci_write(db, 128)
+  wci_must(!core.wal_checkpoint_hidden_now(t0, true), "the web: none")
+  db.set_read_only(true)
+  wci_must(!core.wal_checkpoint_hidden_now(t0, false), "read-only: none")
+  db.set_read_only(false)
+  wci_must(wci_ckpts(s) == ckpts, "none asked yet")
+  // (owed: one, nothing owed after, the next held the gap off)
+  wci_must(core.wal_checkpoint_hidden_now(t0 + 200L, false), "owed: one")
+  wci_must(wci_ckpts(s) == ckpts + 1 && db.wal_dirty_writes() == 0L, "given back")
+  for at in [t0 + 5000L, t0 + 30000L, t0 + 60000L] {
+    wci_must(core.wal_checkpoint_turn(at, true, false).is_none() && !core.wal_checkpoint_ran(), "the quiet one: nothing owed")
+  }
+  wci_must(wci_ckpts(s) == ckpts + 1, "no second")
+  // (written again within the gap: the quiet one waits it out)
+  wci_write(db, 128)
+  wci_must(!core.wal_checkpoint_hidden_now(t0 + WAL_CKPT_GAP_MS, false), "hidden again within the gap")
+  wci_must(wci_ckpts(s) == ckpts + 1, "the gap holds across focus changes")
+  match core.wal_checkpoint_turn(t0 + 10000L, true, false) {
+    Some(ms) => wci_must(ms == WAL_CKPT_GAP_MS - 9800L, "the gap after the hidden one: " + ms.to_string())
+    None => wci_must(false, "written again: due after the gap")
+  }
+  // (held back by a reader: owed still, backed off)
+  s.ckpt = Some(Ok([base_codec::json_int(1), base_codec::json_int(-1), base_codec::json_int(-1)]))
+  wci_must(core.wal_checkpoint_hidden_now(t0 + 200L + WAL_CKPT_GAP_MS, false), "busy: tried")
+  wci_must(db.wal_dirty_writes() == 128L && core.maint.wal_ckpt_not_before == t0 + 200L + WAL_CKPT_GAP_MS + WAL_CKPT_BUSY_BACKOFF_MS, "busy: still owed, backed off")
+  // (failed: owed still, backed off, no timer for it)
+  s.ckpt = Some(Err("no such pragma"))
+  wci_must(core.wal_checkpoint_hidden_now(t0 + 200L + WAL_CKPT_GAP_MS + WAL_CKPT_BUSY_BACKOFF_MS, false), "failed: tried")
+  wci_must(db.wal_dirty_writes() == 128L && core.maint.wal_ckpt_failed, "failed: still owed")
+  s.dispose()
+}
+
+test "zero changes owe no checkpoint with or without a budget" {
+  let rt = effect::Runtime::new()
+  let s = wci_shell(rt)
+  let core = wci_core(rt, s)
+  let db = core.db
+  wci_write(db, 1)
+  db.clear_wal_dirty_writes()
+  for q in [
+    "UPDATE meta SET value = 'x' WHERE key = 'absent'",
+    "DELETE FROM meta WHERE key = 'absent'",
+    "INSERT INTO meta (key, value) SELECT 'wci-0', 'x' WHERE NOT EXISTS (SELECT 1 FROM meta WHERE key = 'wci-0')",
+  ] {
+    match db.run(q) {
+      sql::SqlResult::Ok(n) => wci_must(n == 0, q)
+      _ => panic(q)
+    }
+    match db.run_within(sql::budget(), q) {
+      sql::Within::Done(n) => wci_must(n == 0, q)
+      _ => panic(q)
+    }
+  }
+  wci_must(db.wal_dirty_writes() == 0L, "no changes")
+  let _ = core.wal_checkpoint_turn(core.maint.asked + WAL_CKPT_TRICKLE_IDLE_MS, true, false)
+  wci_must(wci_ckpts(s) == 0, "no checkpoint")
+  let _ = db.run_within(sql::budget(), "UPDATE meta SET value = 'x' WHERE key = 'wci-0'")
+  wci_must(db.wal_dirty_writes() == 1L, "one change under budget")
+  s.dispose()
+}
+
+test "one to 127 writes wait for five quiet minutes while hidden" {
+  let rt = effect::Runtime::new()
+  let s = wci_shell(rt)
+  let core = wci_core(rt, s)
+  core.db.clear_wal_dirty_writes()
+  let at = 1000000L
+  core.maint.asked = at
+  wci_write(core.db, 1)
+  wci_must(!core.wal_checkpoint_hidden_now(at + 200L, false), "one write")
+  wci_write(core.db, 126)
+  wci_must(!core.wal_checkpoint_hidden_now(at + 400L, false), "127 writes")
+  match core.wal_checkpoint_turn(at + 5000L, true, false) {
+    Some(ms) => wci_must(ms == 295000L, "five minutes from the last request")
+    None => panic("no wake for small writes")
+  }
+  let due = at + WAL_CKPT_TRICKLE_IDLE_MS
+  let _ = core.wal_checkpoint_turn(due - 1L, true, false)
+  wci_must(wci_ckpts(s) == 0, "too early")
+  let _ = core.wal_checkpoint_turn(due, true, false)
+  wci_must(wci_ckpts(s) == 1 && core.db.wal_dirty_writes() == 0L, "once when due")
+  let _ = core.wal_checkpoint_turn(due + WAL_CKPT_TRICKLE_IDLE_MS, true, false)
+  wci_must(wci_ckpts(s) == 1, "no repeat")
+  s.dispose()
+}
+
+fn wci_clock(ms : Int64) -> () -> Int64 {
+  let t = [0L]
+  fn() -> Int64 {
+    t[0] = t[0] + ms
+    t[0]
+  }
+}
+
+test "large bursts wait 30 seconds unless a slow checkpoint delays both paths" {
+  let rt = effect::Runtime::new()
+  let s = wci_shell(rt)
+  let core = wci_core(rt, s)
+  let db = core.db
+  let at = 1000000L
+  core.maint.asked = at
+  wci_write(db, 128)
+  wci_must(core.wal_checkpoint_hidden_now(at, false, clock_ms=Some(wci_clock(-1L))), "first checkpoint")
+  wci_write(db, 1499)
+  let due = at + WAL_CKPT_URGENT_GAP_MS
+  wci_must(!core.wal_checkpoint_hidden_ready(due, false), "1499 writes wait")
+  wci_write(db, 1)
+  wci_must(!core.wal_checkpoint_hidden_ready(due - 1L, false), "before the short gap")
+  wci_must(core.wal_checkpoint_hidden_ready(due, false), "1500 writes ready")
+  let _ = core.wal_checkpoint_turn(due, true, false, clock_ms=Some(wci_clock(2000L)))
+  wci_must(wci_ckpts(s) == 2, "idle checkpoint after 30 seconds")
+  let later = due + 240000L
+  wci_must(core.maint.wal_ckpt_not_before == later && core.maint.wal_ckpt_urgent_not_before == later, "two seconds delay both paths by four minutes")
+  wci_write(db, 1500)
+  wci_must(!core.wal_checkpoint_hidden_now(later - 1L, false), "slow disk holds a large burst")
+  wci_must(core.wal_checkpoint_hidden_now(later, false, clock_ms=Some(wci_clock(6000L))), "next burst")
+  wci_must(core.maint.wal_ckpt_not_before == later + 600000L && core.maint.wal_ckpt_urgent_not_before == later + 600000L, "ten minute cap")
+  s.dispose()
+}
+
+fn wci_big(n : Int) -> String {
+  let sb = StringBuilder::new()
+  for _ in 0..<n {
+    sb.write_byte(120 as Byte)
+  }
+  sb.to_string()
+}
+
+/// `n` writes of `size` bytes of text each, each committed by itself.
+fn wci_write_big(db : sql::Sql, n : Int, size : Int) -> Unit {
+  let text = wci_big(size)
+  for i in 0..<n {
+    match db.run("INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)", params=[base_codec::json_str("wcb-" + i.to_string()), base_codec::json_str(text)]) {
+      sql::SqlResult::Ok(_) => ()
+      sql::SqlResult::Err(e) => panic("wal checkpoint idle: big write: " + e.message)
+    }
+  }
+}
+
+test "a hidden app drains 2 MiB after five quiet seconds" {
+  let rt = effect::Runtime::new()
+  let s = wci_shell(rt)
+  let core = wci_core(rt, s)
+  let db = core.db
+  let _ = wci_ckpt_now(db)
+  db.clear_wal_dirty_writes()
+  let c0 = wci_ckpts(s)
+  let t0 = 8000000L
+  core.maint.asked = t0
+  wci_write_big(db, 2, 1048576)
+  wci_must(db.wal_dirty_writes() == 2L && db.wal_dirty_bytes() >= WAL_CKPT_HIDDEN_MIN_BYTES, "2 MiB in two writes: " + db.wal_dirty_bytes().to_string())
+  wci_must(core.wal_checkpoint_turn(t0 + 3600000L, false, false).is_none() && wci_ckpts(s) == c0, "shown: none")
+  wci_must(core.wal_checkpoint_hidden_ready(t0, false), "hidden: ready by its bytes")
+  match core.wal_checkpoint_turn(t0 + 1000L, true, false) {
+    Some(ms) => wci_must(ms == store::MAINT_IDLE_HIDDEN_MS - 1000L, "hidden: after 5 s of quiet " + ms.to_string())
+    None => wci_must(false, "hidden: due")
+  }
+  wci_must(core.wal_checkpoint_turn(t0 + 5000L, true, false).is_none() && wci_ckpts(s) == c0 + 1, "hidden: made")
+  wci_must(db.wal_dirty_writes() == 0L && db.wal_dirty_bytes() == 0L, "nothing owed after")
+  s.dispose()
+}
+
+test "ten large writes wait until the app hides" {
+  let rt = effect::Runtime::new()
+  let s = wci_shell(rt)
+  let core = wci_core(rt, s)
+  let db = core.db
+  let _ = wci_ckpt_now(db)
+  db.clear_wal_dirty_writes()
+  let c0 = wci_ckpts(s)
+  let t0 = 9000000L
+  core.maint.asked = t0
+  wci_write_big(db, 10, 1048576)
+  wci_must(db.wal_dirty_writes() == 10L && db.wal_dirty_bytes() >= 10485760L, "10 MiB")
+  for quiet in [3000L, 10000L, 30000L, 3600000L] {
+    wci_must(core.wal_checkpoint_turn(t0 + quiet, false, false).is_none() && wci_ckpts(s) == c0, "shown: no checkpoint or wake")
+  }
+  let hide = t0 + 3600000L
+  wci_must(core.wal_checkpoint_hidden_now(hide + 200L, false, clock_ms=Some(wci_clock(1L))), "hide delay")
+  wci_must(wci_ckpts(s) == c0 + 1 && db.wal_dirty_bytes() == 0L, "drained")
+  wci_write_big(db, 10, 1048576)
+  wci_must(!core.wal_checkpoint_hidden_ready(hide + 30199L, false), "hidden: still cooling down")
+  wci_must(core.wal_checkpoint_hidden_ready(hide + 30200L, false), "hidden: urgent after 30 s")
+  wci_must(core.wal_checkpoint_turn(hide + 30200L, false, false).is_none() && wci_ckpts(s) == c0 + 1, "shown: no byte trigger")
+  wci_write(db, 502)
+  wci_must(core.wal_checkpoint_turn(hide + 30200L, false, false).unwrap_or(0L) == 150000L, "shown: full 180 s gap")
+  wci_must(core.wal_checkpoint_turn(hide + 30200L, true, false).is_none() && wci_ckpts(s) == c0 + 2, "hidden: urgent turn")
+  s.dispose()
+}
+
+test "even 1500 writes need 30 quiet seconds while shown" {
+  let rt = effect::Runtime::new()
+  let s = wci_shell(rt)
+  let core = wci_core(rt, s)
+  core.db.clear_wal_dirty_writes()
+  wci_write(core.db, 1500)
+  let t0 = 9000000L
+  core.maint.asked = t0
+  for quiet in [3000L, 29999L] {
+    wci_must(core.wal_checkpoint_turn(t0 + quiet, false, false).unwrap_or(0L) == 30000L - quiet && !core.wal_checkpoint_ran(), "full quiet interval")
+  }
+  wci_must(core.wal_checkpoint_turn(t0 + 30000L, false, false).is_none() && core.wal_checkpoint_ran(), "due")
+  s.dispose()
+}
+
+test "a write of many rows with no parameters is owed by its rows" {
+  let rt = effect::Runtime::new()
+  let s = wci_shell(rt)
+  let core = wci_core(rt, s)
+  let db = core.db
+  db.clear_wal_dirty_writes()
+  match db.run("INSERT INTO meta (key, value) WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 16384) SELECT 'wcr-' || i, 'x' FROM n") {
+    sql::SqlResult::Ok(n) => wci_must(n == 16384, "rows: " + n.to_string())
+    sql::SqlResult::Err(e) => panic(e.message)
+  }
+  wci_must(db.wal_dirty_writes() == 1L && db.wal_dirty_bytes() == 16384L * sql::WAL_ROW_BYTES, "one write of 16384 rows: " + db.wal_dirty_bytes().to_string())
+  core.maint.asked = 10000000L
+  wci_must(core.wal_checkpoint_turn(10000000L, false, false).is_none(), "shown: one write")
+  wci_must(core.wal_checkpoint_hidden_ready(10000000L, false), "hidden: ready by row estimate")
+  s.dispose()
+}
+
+test "the trickle a desktop writes stays below every bytes threshold" {
+  let rt = effect::Runtime::new()
+  let s = wci_shell(rt)
+  let core = wci_core(rt, s)
+  let db = core.db
+  db.clear_wal_dirty_writes()
+  wci_write(db, 127)
+  wci_must(db.wal_dirty_bytes() == 127L * sql::WAL_ROW_BYTES && db.wal_dirty_bytes() < WAL_CKPT_HIDDEN_MIN_BYTES, "127 writes")
+  wci_must(!core.wal_checkpoint_hidden_ready(1000000L, false), "127 writes: not ready hidden")
+  wci_write(db, 1372)
+  wci_must(db.wal_dirty_writes() == 1499L, "1499 writes")
+  core.maint.asked = 1000000L
+  match core.wal_checkpoint_turn(1000000L, false, false) {
+    Some(ms) => wci_must(ms == store::MAINT_IDLE_MS, "1499 writes shown: the steady 30 s " + ms.to_string())
+    None => wci_must(false, "1499 writes shown: due")
+  }
+  s.dispose()
+}
+
+test "a partial checkpoint retries, while missing, invalid and non-WAL answers arm no timer" {
+  let rt = effect::Runtime::new()
+  let s = wci_shell(rt)
+  let core = wci_core(rt, s)
+  let db = core.db
+  db.clear_wal_dirty_writes()
+  wci_write(db, 128)
+  let bytes = db.wal_dirty_bytes()
+  let z = base_codec::json_int(0)
+  let n = base_codec::json_int(9)
+  let m = base_codec::json_int(-1)
+  core.maint.asked = 5000000L
+  let mut at = core.maint.asked + 5000L
+  for row in [[z, n, base_codec::json_int(8)], [base_codec::json_int(1), n, n]] {
+    s.ckpt = Some(Ok(row))
+    let wait = core.wal_checkpoint_turn(at, true, false)
+    wci_must(wait.unwrap_or(0L) == WAL_CKPT_BUSY_BACKOFF_MS, "retry after backoff")
+    wci_must(!core.wal_checkpoint_hidden_ready(at + 1L, false), "no immediate retry")
+    wci_must(db.wal_dirty_writes() == 128L && db.wal_dirty_bytes() == bytes, "unfinished")
+    at += WAL_CKPT_BUSY_BACKOFF_MS
+  }
+  for row in [[z, m, m], [], [z], [z, n], [z, n, base_codec::json_num(9.5)], [base_codec::json_null(), n, n], [z, z, n]] {
+    s.ckpt = Some(Ok(row))
+    wci_must(core.wal_checkpoint_turn(at, true, false).is_none() && core.wal_checkpoint_ran(), "no timer")
+    wci_must(core.wal_checkpoint_turn(at + 1L, true, false).is_none() && !core.wal_checkpoint_ran(), "no spin")
+    wci_must(db.wal_dirty_writes() == 128L && db.wal_dirty_bytes() == bytes, "keep both counts")
+    at += WAL_CKPT_BUSY_BACKOFF_MS
+  }
+  store::wal_checkpoint_answered(db, [])
+  store::wal_checkpoint_answered(db, [[z, n, z]])
+  store::wal_checkpoint_answered(db, [[z, n, n], [z, n, n]])
+  wci_must(db.wal_dirty_writes() == 128L && db.wal_dirty_bytes() == bytes, "no complete TRUNCATE")
+  s.ckpt = Some(Ok([z, n, n]))
+  wci_must(core.wal_checkpoint_turn(at, true, false).is_none() && core.wal_checkpoint_ran(), "completed")
+  wci_must(db.wal_dirty_writes() == 0L && db.wal_dirty_bytes() == 0L, "both cleared")
+  s.dispose()
+}

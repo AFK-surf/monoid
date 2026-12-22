@@ -1,0 +1,278 @@
+// A run of session summaries (a snapshot's `sessions`), a session's pending count told (`session-pending`) and a page
+// of archived chats (`archive_page_put`), on real SQLite (`sqlite_shell`): what each writes is what each summary or
+// row read and written alone writes, and the statements they ask stay the same however many there are.
+
+import "base_codec"
+import "effect"
+import "sql"
+import "sqlite_shell"
+import "store"
+
+fn sabt_must(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("session archive batch: " + msg)
+  }
+}
+
+fn sabt_rows(db : sql::Sql, q : String) -> String {
+  match db.all(q, params=[base_codec::json_str(TS_ST)]) {
+    sql::SqlResult::Ok(rows) => {
+      let out : Array[base_codec::Json] = []
+      for r in rows {
+        out.push(base_codec::json_arr(r))
+      }
+      base_codec::json_stringify(base_codec::json_arr(out))
+    }
+    sql::SqlResult::Err(e) => panic("session archive batch: " + q + ": " + e.message)
+  }
+}
+
+fn sabt_sessions(db : sql::Sql) -> String {
+  sabt_rows(db, "SELECT key, listed, ord, last_active, process, connect, archived_at, turns, summary FROM session WHERE station = ? ORDER BY key")
+}
+
+fn sabt_summary(key : String, at : Int, process : String, archived : Bool) -> base_codec::Json {
+  let fields : Array[(String, base_codec::Json)] = [
+    ("key", base_codec::json_str(key)),
+    ("lastActiveAt", base_codec::json_int(at)),
+    ("process", base_codec::json_str(process)),
+    ("turns", base_codec::json_int(at % 7)),
+  ]
+  if archived {
+    fields.push(("archivedAt", base_codec::json_int(at + 1)))
+  }
+  base_codec::json_obj(fields)
+}
+
+/// The rows a station held before: `h0`..`h4` listed (places 0 down to -4), `h5`..`h9` not, sessions listed.
+fn sabt_seed(core : ClientCore) -> Unit {
+  mt_run(core.db, "INSERT OR IGNORE INTO list(station, list) VALUES (?, 'sessions')", params=[base_codec::json_str(TS_ST)])
+  for i in 0..<10 {
+    let key = "h" + i.to_string()
+    let s = base_codec::json_stringify(sabt_summary(key, 100 + i, "idle", false))
+    mt_run(core.db, "INSERT INTO session (station, key, listed, ord, last_active, process, summary) VALUES (?, ?, ?, ?, ?, 'idle', ?)", params=[
+      base_codec::json_str(TS_ST), base_codec::json_str(key), base_codec::json_int(if i < 5 { 1 } else { 0 }),
+      base_codec::json_int(if i < 5 { 0 - i } else { 0 }), base_codec::json_int(100 + i), base_codec::json_str(s),
+    ])
+  }
+}
+
+/// Thirty summaries: held ones told again as they are, changed, archived, shown again; new ones shown and archived;
+/// one key told twice, and one archived then shown again in the same run.
+fn sabt_run() -> Array[base_codec::Json] {
+  let out : Array[base_codec::Json] = []
+  out.push(sabt_summary("h0", 100, "idle", false))
+  out.push(sabt_summary("h1", 101, "idle", false))
+  out.push(sabt_summary("h2", 202, "running", false))
+  out.push(sabt_summary("h3", 203, "running", false))
+  out.push(sabt_summary("h4", 204, "idle", true))
+  for i in 5..<8 {
+    out.push(sabt_summary("h" + i.to_string(), 200 + i, "running", false))
+  }
+  out.push(sabt_summary("h8", 208, "idle", true))
+  for i in 0..<16 {
+    out.push(sabt_summary("n" + i.to_string(), 300 + i, if i % 2 == 0 { "running" } else { "idle" }, i % 4 == 3))
+  }
+  out.push(sabt_summary("n0", 400, "idle", false))
+  out.push(sabt_summary("h4", 401, "running", false))
+  out.push(sabt_summary("n1", 402, "running", true))
+  out.push(sabt_summary("n3", 403, "running", false))
+  out.push(base_codec::json_obj([("key", base_codec::json_str("")), ("process", base_codec::json_str("idle"))]))
+  out
+}
+
+fn sabt_count(ran : Array[String], from : Int, f : (String) -> Bool) -> Int {
+  let mut n = 0
+  for i in from..<ran.length() {
+    if f(ran[i]) { n += 1 }
+  }
+  n
+}
+
+fn sabt_which(ran : Array[String], from : Int, f : (String) -> Bool) -> String {
+  let out : Array[String] = []
+  for i in from..<ran.length() {
+    if f(ran[i]) { out.push(ran[i]) }
+  }
+  out.join(" | ")
+}
+
+fn sabt_session_read(s : String) -> Bool {
+  s.starts_with("SELECT") && s.contains("FROM session WHERE station = ?") && !s.contains("min(ord)")
+}
+
+test "session archive batch: a snapshot's sessions write what each written alone writes, in O(1) reads" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let summaries = sabt_run()
+  sabt_must(summaries.length() == 30, "thirty summaries")
+  // (the reference: each summary put alone, reading its row, the list and the least place itself)
+  let one = ts_core(rt, sh, "sab-alone")
+  sabt_seed(one)
+  let told_alone : Array[String] = []
+  let at_alone = sh.ran.length()
+  match sql::Burst::new(one.db).in_tx(fn(b : sql::Burst) {
+    for s in summaries {
+      match one.events.put_summary_in_burst(b, s) {
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        sql::SqlResult::Ok(SummaryPut::Written(k, running)) => told_alone.push(k + "/" + running.to_string())
+        sql::SqlResult::Ok(_) => ()
+      }
+    }
+    sql::SqlResult::Ok(())
+  }) {
+    sql::SqlResult::Err(e) => panic("session archive batch: alone: " + e.message)
+    sql::SqlResult::Ok(_) => ()
+  }
+  let alone_reads = sabt_count(sh.ran, at_alone, sabt_session_read)
+  sabt_must(alone_reads >= 29, "each summary alone reads its row: " + alone_reads.to_string())
+  // (the snapshot: one read of the rows, one of the list, the least place read once)
+  let many = ts_core(rt, sh, "sab-many")
+  sabt_seed(many)
+  let _ = many.outbox.take(most=Some(1000))
+  let at = sh.ran.length()
+  match many.events.apply_snapshot(base_codec::json_obj([("sessions", base_codec::json_arr(summaries))])) {
+    sql::SqlResult::Err(e) => panic("session archive batch: snapshot: " + e.message)
+    sql::SqlResult::Ok(_) => ()
+  }
+  let reads = sabt_count(sh.ran, at, sabt_session_read)
+  let least = sabt_count(sh.ran, at, fn(s : String) -> Bool { s.starts_with("SELECT min(ord) FROM session") })
+  let lists = sabt_count(sh.ran, at, fn(s : String) -> Bool { s.contains("FROM list WHERE station = ? AND list = 'sessions'") })
+  sabt_must(reads == 1, "one read of the rows: " + reads.to_string())
+  sabt_must(least <= 2, "the least place read once, and again after h4 left the list: " + least.to_string())
+  sabt_must(lists == 1, "the list read once: " + lists.to_string())
+  let alone_rows = sabt_sessions(one.db)
+  let many_rows = sabt_sessions(many.db)
+  sabt_must(alone_rows == many_rows, "the rows as each alone writes them:\n" + alone_rows + "\n" + many_rows)
+  // (what is told of them: the same summaries, in the same order)
+  let told : Array[String] = []
+  for e in many.outbox.take(most=Some(1000)) {
+    match e {
+      CoreEvent::SessionChanged(_, k, running) => told.push(k + "/" + running.to_string())
+      _ => ()
+    }
+  }
+  sabt_must(told.join(",") == told_alone.join(","), "told as alone: " + told.join(",") + " vs " + told_alone.join(","))
+  sh.dispose()
+}
+
+test "session archive batch: a pending count told reads the session's row once" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let core = ts_core(rt, sh, "sab-pending")
+  sabt_seed(core)
+  let events : Array[CoreEvent] = []
+  let at = sh.ran.length()
+  match sql::Burst::new(core.db).in_tx(fn(b : sql::Burst) {
+    core.events.apply_sse_session_pending(b, base_codec::json_obj([("key", base_codec::json_str("h2")), ("pending", base_codec::json_int(3))]), events)
+  }) {
+    sql::SqlResult::Err(e) => panic("session archive batch: pending: " + e.message)
+    sql::SqlResult::Ok(_) => ()
+  }
+  let reads = sabt_count(sh.ran, at, sabt_session_read)
+  sabt_must(reads == 1, "the row read once: " + reads.to_string())
+  sabt_must(events.length() == 1, "the session told changed")
+  let row = sabt_rows(core.db, "SELECT listed, ord, json_extract(summary, '$.pending'), json_extract(summary, '$.startFailed') FROM session WHERE station = ? AND key = 'h2'")
+  sabt_must(row == "[[1,-2,3,0]]", "kept in its place, its count written: " + row)
+  // (told again as it is: read of what the live bursts hold, nothing written)
+  let again = sh.ran.length()
+  match sql::Burst::new(core.db).in_tx(fn(b : sql::Burst) {
+    core.events.apply_sse_session_pending(b, base_codec::json_obj([("key", base_codec::json_str("h2")), ("pending", base_codec::json_int(3))]), events)
+  }) {
+    sql::SqlResult::Err(e) => panic("session archive batch: pending again: " + e.message)
+    sql::SqlResult::Ok(_) => ()
+  }
+  sabt_must(sabt_count(sh.ran, again, sabt_session_read) == 0 && events.length() == 1, "the same count read of what is held, told nothing")
+  sh.dispose()
+}
+
+fn sabt_archived(i : Int, project : String, marked : Bool, title : String) -> base_codec::Json {
+  let id = "a" + i.to_string()
+  base_codec::json_obj([
+    ("id", base_codec::json_str(id)),
+    ("session", base_codec::json_str(id)),
+    ("title", base_codec::json_str(title)),
+    ("project", base_codec::json_str(project)),
+    ("lastActiveAt", base_codec::json_int(1000 + i)),
+    ("archived", if marked { base_codec::json_obj([("at", base_codec::json_int(2000 + i)), ("by", base_codec::json_str("manual"))]) } else { base_codec::json_bool(true) }),
+  ])
+}
+
+fn sabt_page(rows : Array[base_codec::Json], clear : Bool) -> ArchivedPage {
+  ArchivedPage::{ rows: archived_rows_in_words(rows), seen: Map::new(), prev_ord: None, upper: Some(5000L), lower: None, clear, done: true }
+}
+
+fn sabt_put(core : ClientCore, page : ArchivedPage) -> ArchivePagePutResult {
+  match sql::Burst::new(core.db).in_tx(fn(b : sql::Burst) { archive_page_put(b, TS_ST, page, 1000L, core.station_searches) }) {
+    sql::SqlResult::Ok(r) => r
+    sql::SqlResult::Err(e) => panic("session archive batch: archive: " + e.message)
+  }
+}
+
+fn sabt_marked(db : sql::Sql) -> Int {
+  match db.all("SELECT count(*) FROM chat WHERE station = ? AND archived = 1 AND archived_mark = 1", params=[base_codec::json_str(TS_ST)]) {
+    sql::SqlResult::Ok(rows) => sql::col_int(rows[0], 0)
+    sql::SqlResult::Err(e) => panic("session archive batch: " + e.message)
+  }
+}
+
+/// A read of the page's own rows of `chat` by id (one alone, or all of them in one statement): not the count a cleared
+/// page drops, the first place or the rows past the page it deletes.
+fn sabt_chat_read(s : String) -> Bool {
+  s.starts_with("SELECT") && s.contains("FROM chat") && (s.contains("id = ?") || s.contains("json_each(?")) && !s.contains("chat_tag")
+}
+
+test "session archive batch: an archived page reads its rows and their marks once, moves asked of none where none is" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let core = ts_core(rt, sh, "sab-archive")
+  // (a first page clearing what was archived: nothing held is read)
+  let first : Array[base_codec::Json] = []
+  for i in 0..<30 {
+    first.push(sabt_archived(i, if i % 3 == 0 { "p1" } else { "" }, i % 2 == 0, "Chat " + i.to_string()))
+  }
+  let at = sh.ran.length()
+  let put1 = sabt_put(core, sabt_page(first, true))
+  let moved1 = sabt_count(sh.ran, at, fn(s : String) -> Bool { s.starts_with("SELECT") && s.contains("FROM moved") })
+  sabt_must(moved1 == 1, "moved asked once whether it holds any: " + moved1.to_string())
+  let reads1 = sabt_count(sh.ran, at, sabt_chat_read)
+  sabt_must(reads1 == 1, "a cleared page reads only its marks, once: " + sabt_which(sh.ran, at, sabt_chat_read))
+  sabt_must(put1.changed && put1.projects_changed && put1.tags_changed, "a cleared page changes the filters")
+  sabt_must(put1.count_by == 15 && sabt_marked(core.db) == 15, "fifteen marked: " + put1.count_by.to_string())
+  let ords1 = sabt_rows(core.db, "SELECT id, ord FROM chat WHERE station = ? AND archived = 1 ORDER BY ord")
+  // (a second page over them: some unchanged, some marked or unmarked, some new, one of a new project)
+  let second : Array[base_codec::Json] = []
+  for i in 0..<30 {
+    let j = i + 10
+    let marked = if j < 20 { j % 2 == 0 } else if j < 30 { j % 2 == 1 } else { j % 5 == 0 }
+    let project = if j == 25 { "p2" } else if j % 3 == 0 { "p1" } else { "" }
+    second.push(sabt_archived(j, project, marked, "Chat " + j.to_string()))
+  }
+  let before = sabt_marked(core.db)
+  let at2 = sh.ran.length()
+  let put2 = sabt_put(core, sabt_page(second, false))
+  let moved2 = sabt_count(sh.ran, at2, fn(s : String) -> Bool { s.starts_with("SELECT") && s.contains("FROM moved") })
+  sabt_must(moved2 == 1, "moved asked once: " + moved2.to_string())
+  let reads2 = sabt_count(sh.ran, at2, sabt_chat_read)
+  sabt_must(reads2 == 2, "the page's rows read once and their marks once: " + sabt_which(sh.ran, at2, sabt_chat_read))
+  let after = sabt_marked(core.db)
+  sabt_must(put2.count_by == after - before, "counted as the marks moved: " + put2.count_by.to_string() + " vs " + (after - before).to_string())
+  // (a0..a9, left out of a page that runs to the end, go: five marked; a20..a29 turned over; a30 and a35 marked)
+  sabt_must(after - before == 0 - 5 + 0 + 2, "a0..a9 gone, a30 and a35 marked: " + (after - before).to_string())
+  sabt_must(put2.changed && put2.projects_changed && !put2.tags_changed, "a new project, no tags")
+  let ords2 = sabt_rows(core.db, "SELECT id, ord FROM chat WHERE station = ? AND archived = 1 AND id IN ('a10', 'a15', 'a19') ORDER BY ord")
+  sabt_must(ords1.contains("[\"a10\",10]") && ords2 == "[[\"a10\",10],[\"a15\",15],[\"a19\",19]]", "rows told again as they were keep their places: " + ords2)
+  // (the same page again: nothing changes, nothing counted)
+  let put3 = sabt_put(core, sabt_page(second, false))
+  sabt_must(!put3.changed && put3.count_by == 0 && !put3.projects_changed && !put3.tags_changed, "told again as it is: nothing moves")
+  // (where `moved` holds a chat, each row's session is asked of it, and one moved away is left out)
+  mt_run(core.db, "INSERT INTO moved (station, session, there_station, thread, there, at) VALUES (?, 'a45', 'ws/b', 1, 1, 1)", params=[base_codec::json_str(TS_ST)])
+  let at4 = sh.ran.length()
+  let put4 = sabt_put(core, sabt_page([sabt_archived(44, "", true, "Chat 44"), sabt_archived(45, "", true, "Chat 45")], false))
+  let moved4 = sabt_count(sh.ran, at4, fn(s : String) -> Bool { s.starts_with("SELECT") && s.contains("FROM moved") })
+  sabt_must(moved4 == 3, "moved asked whether any, then of each: " + moved4.to_string())
+  let kept4 = sabt_rows(core.db, "SELECT id, archived_mark FROM chat WHERE station = ? AND archived = 1 ORDER BY id")
+  sabt_must(kept4 == "[[\"a44\",1]]", "a44 written, a45 left out, the rest gone: " + kept4)
+  sabt_must(put4.count_by == 1 - 12, "a44 counted, the twelve others marked gone: " + put4.count_by.to_string())
+  sh.dispose()
+}

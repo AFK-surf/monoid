@@ -6,8 +6,9 @@ import { Fragment } from "preact/compat";
 import { useSearchParams } from "wouter-preact";
 import { Close, Edit, Plus, Trash } from "@stillfail/ui/icons.tsx";
 import { useToast } from "@stillfail/ui/toast.tsx";
-import type { Account } from "../cloud/accounts.ts";
-import { admin, useAction } from "../cloud/api.ts";
+import type { Account } from "./auth.ts";
+import { admin } from "./api.ts";
+import { useAction } from "./action.ts";
 import { Button, Confirm, CopyCommand, Dialog, Field, IconButton, MobileBack, Segmented, Select, StatusDot, Waiting, ErrorLine, TextInput } from "../ui.tsx";
 import * as pagesCss from "../styles/pages.css.ts";
 import { t } from "../i18n.ts";
@@ -48,7 +49,7 @@ export function RelaysPage({ account }: { account: Account }) {
           <b>{t("web-pages.admin.relays.waiting")}</b>
           {view.tokens.map((k) => (
             <div key={k.key} className={`${css.line} ${css.switchLine}`} data-tight={k.id ? true : undefined}>
-              <span className={css.grow}><span className={css.switchTitle}>{k.name}</span><span className={css.hint}>{k.line}</span></span>
+              <span className={css.growStack}><span className={css.switchTitle}>{k.name}</span><span className={css.hint}>{k.line}</span></span>
               {k.id && <span className={css.switchBox}><IconButton label={t("web-pages.admin.relays.revokeToken")} icon={Close} busy={revoke.busy && revoke.arg === k.id} onClick={() => void revoke.run(k.id!)} /></span>}
             </div>
           ))}
@@ -85,7 +86,7 @@ function RelayCard({ relay, onRemove, onRename }: { relay: Relay; onRemove?: (ur
           {relay.how && <span className={css.relayHow}>{relay.how.map((part, i) => <Fragment key={i}>{i > 0 && " · "}<span>{part}</span></Fragment>)}</span>}
           {relay.entries?.map((e) => (
             <div key={e.url} className={`${css.line} ${css.switchLine}`} data-tight={onRemove ? true : undefined}>
-              <span className={css.grow}><span className={css.switchTitle}>{t("web-pages.admin.relays.entry", { name: e.name })}</span><span className={css.hint}>{e.host}</span></span>
+              <span className={css.growStack}><span className={css.switchTitle}>{t("web-pages.admin.relays.entry", { name: e.name })}</span><span className={css.hint}>{e.host}</span></span>
               {(onRename || onRemove) && (
                 <span className={css.switchBox}>
                   {onRename && <IconButton label={t("web-pages.admin.relays.renameEntry")} icon={Edit} onClick={() => onRename(e.url, e.name, e.target ?? relay.url)} />}

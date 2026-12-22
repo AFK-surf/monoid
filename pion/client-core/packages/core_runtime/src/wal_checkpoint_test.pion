@@ -1,0 +1,247 @@
+// The account's log checkpointed while nothing waits (`wal_checkpoint.pion`), on real SQLite through the runtime's own
+// send and wakes: hidden, once after `WAL_HIDE_DELAY_MS` and only if still hidden, under the same account, with
+// enough writes; and one reckoning with the wake's quiet checkpoint (`wal_checkpoint_wake`), so neither makes a
+// second for what the other gave back.
+
+import "base_codec"
+import "sql"
+import "sync"
+
+let WC_CKPT : String = "PRAGMA wal_checkpoint(PASSIVE)"
+
+fn wc_ckpts(f : PfFix, from : Int) -> Int {
+  pf_count(f.s, from, fn(q : String) -> Bool { q == WC_CKPT })
+}
+
+/// `n` writes of the account's database, each committed by itself.
+fn wc_write(f : PfFix, n : Int) -> Unit {
+  for i in 0..<n {
+    match f.sess.core.db.run("INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)", params=[base_codec::json_str("wal-" + i.to_string()), base_codec::json_str("1")]) {
+      sql::SqlResult::Err(e) => panic(e.message)
+      _ => ()
+    }
+  }
+}
+
+fn wc_hide(id : Int) -> Unit {
+  pf_send("{\"id\":" + id.to_string() + ",\"call\":\"client.focus\",\"params\":{\"visible\":false,\"focused\":false}}")
+}
+
+fn wc_show(id : Int) -> Unit {
+  pf_send("{\"id\":" + id.to_string() + ",\"call\":\"client.focus\",\"params\":{\"visible\":true,\"focused\":true}}")
+}
+
+/// The clock moved `ms` on and the core woken till it is quiet.
+fn wc_after(f : PfFix, ms : Int) -> Unit {
+  f.h.rt.advance(ms)
+  pf_quiet(f, "after " + ms.to_string() + " ms")
+}
+
+test "hidden: one checkpoint after the delay, none before it, none shown again within it, none with nothing written" {
+  let f = pf_open(1)
+  wc_write(f, 128)
+  let start = f.s.ran.length()
+  wc_hide(9201)
+  wc_after(f, 199)
+  pf_must(wc_ckpts(f, start) == 0, "none before the delay: " + wc_ckpts(f, start).to_string())
+  wc_after(f, 1)
+  pf_must(wc_ckpts(f, start) == 1, "one at the delay: " + wc_ckpts(f, start).to_string())
+  pf_must(f.sess.wal_ckpt_fiber.is_none(), "nothing left waiting")
+  // (nothing written since: hidden again, none)
+  wc_show(9202)
+  let again = f.s.ran.length()
+  wc_hide(9203)
+  wc_after(f, 1000)
+  pf_must(wc_ckpts(f, again) == 0, "nothing written, none: " + wc_ckpts(f, again).to_string())
+  // (written, hidden and shown again within the delay: none, nothing left waiting)
+  wc_show(9204)
+  wc_after(f, sync::WAL_CKPT_GAP_MS.to_int())
+  wc_write(f, 128)
+  let back = f.s.ran.length()
+  wc_hide(9205)
+  wc_after(f, 100)
+  wc_show(9206)
+  pf_must(f.sess.wal_ckpt_fiber.is_none(), "shown: its checkpoint let go of")
+  wc_after(f, 1000)
+  pf_must(wc_ckpts(f, back) == 0, "shown again within the delay: " + wc_ckpts(f, back).to_string())
+  // (hidden twice in a row: the first one's let go of, one in all)
+  let twice = f.s.ran.length()
+  wc_hide(9207)
+  wc_after(f, 150)
+  wc_hide(9208)
+  wc_after(f, 150)
+  pf_must(wc_ckpts(f, twice) == 0, "the second hiding waits its own delay")
+  wc_after(f, 50)
+  pf_must(wc_ckpts(f, twice) == 1, "one in all: " + wc_ckpts(f, twice).to_string())
+  pf_close(f, "hidden checkpoint")
+}
+
+test "hidden: another account mounted, a read-only database, a transaction open or the session stopped: none" {
+  let f = pf_open(1)
+  // (the account moved on while it waited)
+  wc_write(f, 128)
+  let start = f.s.ran.length()
+  wc_hide(9211)
+  f.sess.core.account_epoch += 1L
+  wc_after(f, 500)
+  pf_must(wc_ckpts(f, start) == 0, "another account's: " + wc_ckpts(f, start).to_string())
+  wc_show(9212)
+  // (read-only: none even begins)
+  wc_write(f, 1)
+  f.sess.core.db.set_read_only(true)
+  wc_hide(9213)
+  pf_must(f.sess.wal_ckpt_fiber.is_none(), "read-only: none waits")
+  wc_after(f, 500)
+  pf_must(wc_ckpts(f, start) == 0, "read-only: " + wc_ckpts(f, start).to_string())
+  f.sess.core.db.set_read_only(false)
+  wc_show(9214)
+  // (a transaction opened while it waited)
+  wc_write(f, 1)
+  wc_hide(9215)
+  pf_must(f.sess.wal_ckpt_fiber.is_some(), "one waits")
+  match f.sess.core.db.exec("BEGIN IMMEDIATE") { sql::SqlResult::Err(e) => panic(e.message); _ => () }
+  wc_after(f, 500)
+  pf_must(wc_ckpts(f, start) == 0, "in a transaction: " + wc_ckpts(f, start).to_string())
+  match f.sess.core.db.exec("COMMIT") { sql::SqlResult::Err(e) => panic(e.message); _ => () }
+  wc_show(9216)
+  // (the session stopped while it waited: let go of, no timer left)
+  wc_write(f, 1)
+  wc_hide(9217)
+  pf_must(f.sess.wal_ckpt_fiber.is_some(), "one waits again")
+  pf_close(f, "hidden checkpoint skipped")
+  pf_must(f.sess.wal_ckpt_fiber.is_none(), "stopped: let go of")
+  f.h.rt.advance(500)
+  pf_must(wc_ckpts(f, start) == 0, "stopped: " + wc_ckpts(f, start).to_string())
+}
+
+/// The clock moved `ms` on with what the core told taken as the app's frame takes it, and the core woken till quiet.
+fn wc_idle(f : PfFix, ms : Int) -> Unit {
+  let _ = f.sess.core.outbox.take()
+  wc_after(f, ms)
+  let _ = f.sess.core.outbox.take()
+  pf_quiet(f, "taken")
+}
+
+/// The account's own: its first views made, nothing it keeps up left to do (`maint_pending`), the writes it owes said.
+fn wc_settled(f : PfFix) -> Unit {
+  f.sess.core.maint_viewed()
+  wc_idle(f, 120000)
+  pf_must(f.sess.core.maint_pending() == 0, "nothing kept up left: " + f.sess.core.maint_pending().to_string())
+}
+
+extern "C" fn wc_mkdtemp(template : Ptr) -> Ptr = "mkdtemp"
+extern "C" fn wc_unlink(path : Ptr) -> Int = "unlink"
+extern "C" fn wc_rmdir(path : Ptr) -> Int = "rmdir"
+extern "C" fn wc_getenv(key : Ptr) -> Ptr = "getenv"
+extern "C" fn wc_strlen(text : Ptr) -> Int64 = "strlen"
+
+fn wc_open_file() -> (PfFix, String) {
+  let tmp = wc_getenv("TMPDIR".as_cstr())
+  let root = if ptr_is_null(tmp) || wc_strlen(tmp) == 0L { "/tmp" } else { bytes_from_ptr(tmp, wc_strlen(tmp).to_int()).to_string() }
+  let template = (root + "/core-wal-XXXXXX\u{0}").to_bytes()
+  if ptr_is_null(wc_mkdtemp(bytes_data_ptr(template))) { panic("cannot make WAL directory") }
+  let dir = bytes_from_ptr(bytes_data_ptr(template), template.length() - 1).to_string()
+  let f = pf_open(1, wal_path=Some(dir + "/account.db"))
+  if f.sess.core.db.exec("PRAGMA synchronous = NORMAL") is sql::SqlResult::Err(e) { panic(e.message) }
+  (f, dir)
+}
+
+fn wc_remove_file(dir : String) -> Unit {
+  for suffix in ["", "-wal", "-shm", "-journal"] {
+    let path = dir + "/account.db" + suffix
+    let _ = wc_unlink(path.as_cstr())
+    let _ = path.length()
+  }
+  pf_must(wc_rmdir(dir.as_cstr()) == 0, "remove the empty WAL directory")
+}
+
+test "a memory database keeps the writes owed without a checkpoint retry timer" {
+  let f = pf_open(1)
+  wc_settled(f)
+  let db = f.sess.core.db
+  pf_must(db.wal_checkpoint(WC_CKPT) is sql::WalCheckpoint::NonWal, "SQLite returned 0, -1, -1")
+  wc_write(f, 128)
+  let owed = db.wal_dirty_writes()
+  let bytes = db.wal_dirty_bytes()
+  let start = f.s.ran.length()
+  wc_hide(9230)
+  wc_idle(f, 200)
+  pf_must(wc_ckpts(f, start) == 1 && f.sess.wal_ckpt_fiber.is_none(), "one attempt")
+  pf_must(f.sess.core.wal_checkpoint_turn(f.h.rt.now(), true, false).is_none(), "no retry timer")
+  wc_idle(f, 5000)
+  pf_must(wc_ckpts(f, start) == 1, "no spin")
+  pf_must(owed >= 128L && db.wal_dirty_writes() == owed && db.wal_dirty_bytes() == bytes, "no frames returned")
+  pf_close(f, "no WAL")
+}
+
+test "hidden then quiet: the hidden checkpoint gives back what is owed, the wake's quiet one makes no second" {
+  let (f, dir) = wc_open_file()
+  wc_settled(f)
+  wc_write(f, 128)
+  pf_must(f.sess.core.db.wal_dirty_writes() >= 128L, "owed: " + f.sess.core.db.wal_dirty_writes().to_string())
+  let start = f.s.ran.length()
+  wc_hide(9231)
+  wc_idle(f, 200)
+  pf_must(wc_ckpts(f, start) == 1, "one at the delay: " + wc_ckpts(f, start).to_string())
+  pf_must(f.sess.core.db.wal_dirty_writes() == 0L, "nothing owed after it: " + f.sess.core.db.wal_dirty_writes().to_string())
+  // (hidden on, the wake's quiet one due 5 s after the last ask, then on to a minute: nothing owed, none)
+  for ms in [4800, 1000, 25000, 30000] {
+    wc_idle(f, ms)
+    pf_must(f.sess.core.db.wal_dirty_writes() == 0L, "nothing written since")
+    pf_must(wc_ckpts(f, start) == 1, "no second after " + ms.to_string() + " ms: " + wc_ckpts(f, start).to_string())
+  }
+  // (written again while hidden: the wake's one alone gives it back, once, after the gap)
+  wc_write(f, 128)
+  wc_idle(f, sync::WAL_CKPT_GAP_MS.to_int())
+  pf_must(wc_ckpts(f, start) == 2, "the wake's one for what came after: " + wc_ckpts(f, start).to_string())
+  pf_must(f.sess.core.db.wal_dirty_writes() == 0L, "given back")
+  wc_idle(f, 60000)
+  pf_must(wc_ckpts(f, start) == 2, "none more: " + wc_ckpts(f, start).to_string())
+  pf_close(f, "hidden, then quiet")
+  wc_remove_file(dir)
+}
+
+test "shown: the wake's quiet checkpoint alone, once enough is owed and the app said nothing for a while, never twice" {
+  let (f, dir) = wc_open_file()
+  wc_show(9241)
+  wc_settled(f)
+  let start = f.s.ran.length()
+  f.sess.core.db.clear_wal_dirty_writes()
+  wc_write(f, (sync::WAL_CKPT_SHOWN_MIN_WRITES - 1L).to_int())
+  wc_idle(f, 60000)
+  pf_must(wc_ckpts(f, start) == 0, "too few owed: " + wc_ckpts(f, start).to_string())
+  wc_write(f, 1)
+  wc_show(9242)
+  wc_idle(f, 29000)
+  pf_must(wc_ckpts(f, start) == 0, "within the quiet: " + wc_ckpts(f, start).to_string())
+  wc_idle(f, 2000)
+  pf_must(wc_ckpts(f, start) == 1, "the quiet over: " + wc_ckpts(f, start).to_string())
+  pf_must(f.sess.core.db.wal_dirty_writes() == 0L, "given back")
+  wc_idle(f, 120000)
+  pf_must(wc_ckpts(f, start) == 1, "nothing owed, none more: " + wc_ckpts(f, start).to_string())
+  pf_close(f, "shown quiet checkpoint")
+  wc_remove_file(dir)
+}
+
+test "small writes and the cooldown do not start a hide timer" {
+  let f = pf_open(1)
+  f.sess.core.db.clear_wal_dirty_writes()
+  let start = f.s.ran.length()
+  wc_write(f, 1)
+  wc_hide(9251)
+  pf_must(f.sess.wal_ckpt_fiber.is_none(), "one write starts no timer")
+  wc_after(f, 200)
+  pf_must(wc_ckpts(f, start) == 0, "no early checkpoint")
+  wc_show(9252)
+  wc_write(f, 128)
+  wc_hide(9253)
+  wc_after(f, 200)
+  pf_must(wc_ckpts(f, start) == 1, "first burst")
+  wc_show(9254)
+  wc_write(f, 128)
+  wc_hide(9255)
+  pf_must(f.sess.wal_ckpt_fiber.is_none(), "no timer in the gap")
+  wc_after(f, 200)
+  pf_must(wc_ckpts(f, start) == 1, "no repeat")
+  pf_close(f, "hide cooldown")
+}

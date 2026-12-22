@@ -1,5 +1,5 @@
-// The core's data directory on Linux and other POSIX desktops, where `apps/mbui/src/host/linux_core.c`
-// `mb_core_data_dir` keeps the TypeScript core's: `$MBUI_CORE_DATA` when set, else
+// The core's data directory on Linux and other POSIX desktops, where `host/linux_core.c`
+// `mb_core_data_dir` keeps the TypeScript core's: `$STILLFAIL_CORE_DATA` when set, else
 // `<user data dir>/fail.still.mbui/core`, the user data dir being glib's `g_get_user_data_dir()` (`$XDG_DATA_HOME` when
 // set, else `<home>/.local/share`, home `$HOME` when set, else the account's own). So the pure-Pion core opens the
 // accounts, databases and `secure.*` items (`core_secure_posix.c`'s shared `fail.still.mbui.core` items, which only
@@ -19,7 +19,7 @@
 static inline int pion_core_posix_data_dir(char *out, size_t size) {
   static const char fallback[] = "/tmp/fail.still.mbui/core";
   if (!out || size == 0) return -1;
-  const char *env = getenv("MBUI_CORE_DATA");
+  const char *env = getenv("STILLFAIL_CORE_DATA");
   const char *xdg = getenv("XDG_DATA_HOME");
   int n = -1;
   if (env && *env) {

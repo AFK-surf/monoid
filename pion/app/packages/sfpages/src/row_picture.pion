@@ -4,7 +4,7 @@ import "sfbase"
 
 // Who is in a chat, small at its row's second line's end (still.fail web/src/RowPicture.tsx RowAside, Face;
 // RowPicture.css.ts), as the chats' lists draw it with a finger and with a mouse alike: its agents' marks (a maker's
-// once) and its people's faces, those that lead first.
+// once) and its people's faces, faces first.
 
 ///|
 /// Whether a row shows who is in it at its end (row_aside: its agents, the people where they are not all the viewer).
@@ -24,7 +24,7 @@ fn row_with_people(item : sfbase::ChatItem, lead : String) -> Bool {
 fn row_aside_end_w_at(item : sfbase::ChatItem, lead : String, more_w : (Int) -> Double) -> Double {
   let groups = sfbase::row_agent_groups(item)
   let faces = row_with_people(item, lead)
-  if faces && (lead != "people" || groups.is_empty()) {
+  if faces && groups.is_empty() {
     let count = item.people.length()
     if count > aside_most {
       more_w(count - aside_most)

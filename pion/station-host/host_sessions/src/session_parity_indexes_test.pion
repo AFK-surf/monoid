@@ -121,7 +121,8 @@ fn si_test_job(session : String) -> station_jobs::JobRecord {
   }
 }
 
-test "parity(session-page): page_origin resolves product origin, safe-mode lock origins, custom clouds, and session_page_link" {
+test "parity(session-page): page_origin resolves product origin, safe-mode lock origins, custom clouds, and session_page_link" (w : World) {
+  station_sys::set_world(w)
   debug_assert(page_origin("https://app.still.fail") == "https://app.still.fail", "still.fail")
   debug_assert(page_origin("https://app.youdid.wtf") == "https://app.still.fail", "youdid.wtf -> still.fail")
   debug_assert(page_origin("https://app.monoid.build") == "https://app.monoid.build", "monoid.build")
@@ -214,14 +215,51 @@ test "parity(session-page): page_origin resolves product origin, safe-mode lock 
   }
   debug_assert(comma_pages_of(data_comma, Some("w1"), now_secs).is_none(), "comma provider comma_pages_of is None")
 
-  // 7. screen_tool desktop link always uses home page base (home lock origin + home workspace), even from a joined-workspace session.
-  let screen = host_connects::ScreenViews::new().screen("desktop", "desktop", "Station")
-  let scr_res = screen_tool_list([screen], ["desktop"], data, "")
+  // 7. screen_tool and screen_pages_for_workspace use the calling session's workspace and its lock origin.
+  let views = host_connects::ScreenViews::new()
+  let screen = views.screen("desktop", "desktop", "Station")
+  let tab = views.screen("browser:T1", "browser", "Sign in")
+  let scr_res = screen_tool_list([screen, tab], ["desktop", "browser:T1"], data, "")
   let scr_text = match prop(scr_res, "content") {
     Arr(items) if items.length() > 0 => field(items[0], "text")
     _ => panic("screen_tool content")
   }
-  debug_assert(scr_text.contains("https://app.still.fail/w/w1/s/s1/screen/desktop"), "screen_tool uses home origin + home ws: " + scr_text)
+  debug_assert(scr_text.contains("https://app.still.fail/w/w1/s/s1/screen/desktop"), "screen_tool home desktop: " + scr_text)
+  debug_assert(scr_text.contains("https://app.still.fail/w/w1/s/s1/screen/browser%3AT1"), "screen_tool home tab: " + scr_text)
+  // Joined workspace w2 uses w2's workspace ID and w2's lock origin (app.monoid.build).
+  let scr_j2_res = screen_tool_list([screen, tab], ["desktop", "browser:T1"], data, "", ws=Some("w2"))
+  let scr_j2_text = match prop(scr_j2_res, "content") {
+    Arr(items) if items.length() > 0 => field(items[0], "text")
+    _ => panic("screen_tool j2 content")
+  }
+  debug_assert(scr_j2_text.contains("https://app.monoid.build/w/w2/s/s1/screen/desktop"), "screen_tool joined w2 desktop: " + scr_j2_text)
+  debug_assert(scr_j2_text.contains("https://app.monoid.build/w/w2/s/s1/screen/browser%3AT1"), "screen_tool joined w2 tab: " + scr_j2_text)
+  // Unlocked joined workspace w3 (under lock), non-member w99, explicit empty "", and comma provider produce null links.
+  debug_assert(screen_pages_for_workspace(data, Some("w3"), now_secs).is_none(), "locked station left-out w3 must be None")
+  debug_assert(screen_pages_for_workspace(data, Some("w99"), now_secs).is_none(), "non-member w99 must be None")
+  debug_assert(screen_pages_for_workspace(data, Some(""), now_secs).is_none(), "empty ws must be None")
+  debug_assert(screen_pages_for_workspace(data_comma, Some("w1"), now_secs).is_none(), "comma provider screen_pages is None")
+  let scr_out_res = screen_tool_list([screen], ["desktop"], data, "", ws=Some("w99"))
+  let scr_out_text = match prop(scr_out_res, "content") {
+    Arr(items) if items.length() > 0 => field(items[0], "text")
+    _ => panic("screen_tool outsider content")
+  }
+  debug_assert(scr_out_text.contains("\"link\":null") && !scr_out_text.contains("/w/w1/"), "screen_tool non-member must emit null link: " + scr_out_text)
+  // Unlocked station joined workspace w3 and custom cloud joined workspace w2 resolve to their own workspace.
+  match screen_pages_for_workspace(data_unlocked, Some("w3"), now_secs) {
+    Some((o, w, s)) => debug_assert(o == "https://app.monoid.build" && w == "w3" && s == "s1", "unlocked w3 screen_pages")
+    None => panic("unlocked w3 screen_pages None")
+  }
+  match screen_pages_for_workspace(data_custom, Some("w1"), now_secs) {
+    Some((o, w, s)) => debug_assert(o == "https://cloud.example.com" && w == "w1" && s == "s1", "custom w1 screen_pages")
+    None => panic("custom w1 screen_pages None")
+  }
+  debug_assert(screen_pages_for_workspace(data_custom, Some("w2"), now_secs).is_none(), "custom unlocked w2 left out while w1 locked")
+  si_write_signed_lock(station_cloud::joined_lock_path(data_custom, "w2"), "w2", ["https://app.still.fail"])
+  match screen_pages_for_workspace(data_custom, Some("w2"), now_secs) {
+    Some((o, w, s)) => debug_assert(o == "https://cloud.example.com" && w == "w2" && s == "s1", "custom w2 screen_pages")
+    None => panic("custom w2 screen_pages None")
+  }
 
   // 8. Explicit empty sessions.ws = '' returns null (no membership), while missing session row falls back to home workspace.
   debug_assert(db.exec("INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws) VALUES('chat:emptyws','ember','s','claude','p','.','t5',1,1,'')").is_ok(), "empty ws session")
@@ -237,6 +275,7 @@ test "parity(session-page): page_origin resolves product origin, safe-mode lock 
   si_write_cloud(data_ro, station_cloud::FORMER_HOST, None)
   let before_bytes = match station_sys::read_file_strict(data_ro + "/mesh/cloud.json") { Ok(b) => b.to_string(); Err(_) => panic("read before") }
   let _ = pages_for_workspace(data_ro, None, now_secs)
+  let _ = screen_pages_for_workspace(data_ro, None, now_secs)
   let _ = session_page_for(data_ro, db, "chat:home", now_secs)
   let after_bytes = match station_sys::read_file_strict(data_ro + "/mesh/cloud.json") { Ok(b) => b.to_string(); Err(_) => panic("read after") }
   debug_assert(after_bytes == before_bytes, "page lookup must not rewrite cloud.json")
@@ -253,6 +292,10 @@ test "parity(session-page): page_origin resolves product origin, safe-mode lock 
   match comma_pages_of(data_rev, Some("w2"), now_secs) {
     Some(p) => debug_assert(field(p, "origin") == "https://app.still.fail", "rev comma_pages_of w2: " + field(p, "origin"))
     None => panic("rev comma_pages_of w2 None")
+  }
+  match screen_pages_for_workspace(data_rev, Some("w2"), now_secs) {
+    Some((o, w, s)) => debug_assert(o == "https://app.still.fail" && w == "w2" && s == "s1", "rev screen_pages w2: " + o + " " + w)
+    None => panic("rev screen_pages w2 None")
   }
   db.close()
 }
@@ -349,7 +392,8 @@ test "parity(session-up-jobs-index): bounded 64-bit backfill, rollback, and inco
   db.close()
 }
 
-test "parity(session-usage-tool): session_usage_tool isolates this session, attributes each person accurately, and sums to total within 1e-9" {
+test "parity(session-usage-tool): session_usage_tool isolates this session, attributes each person accurately, and sums to total within 1e-9" (w : World) {
+  station_sys::set_world(w)
   let data = scratch("session-usage-tool-parity")
   let db = match sql_db::Db::create(data + "/stillfail.db") {
     Ok(d) => d

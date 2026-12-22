@@ -1,3 +1,4 @@
+import "comma_ui"
 import "collections"
 import "dmath"
 import "headless"
@@ -268,11 +269,19 @@ pub fn tab_strip_node(parent : view::View, spec : TabStripSpec, loc~ : String = 
                 Option::None => false
               }
             }
-            let lit = fn() { !is_front() && (on_item() || on_shut()) }
+            let lit = fn() { !is_front() && (slot.opener_active() || on_item() || on_shut()) }
+            // (another tab dragged over this one: it takes no hand, its slot nor its ×, as its item takes none; the
+            // list's rows' way (ListReorder's))
+            let other_dragged = fn() {
+              match drag_tab.get() {
+                Some(k) => k != key
+                Option::None => false
+              }
+            }
             let show_x = fn() {
               if is_front() {
                 true
-              } else if more_held() {
+              } else if more_held() || other_dragged() {
                 false
               } else {
                 slot_w_rest() >= tab_strip_narrow_x_w &&
@@ -282,7 +291,7 @@ pub fn tab_strip_node(parent : view::View, spec : TabStripSpec, loc~ : String = 
 
             // Leaving slot releases hits on frame 1 so rapid × clicks never get swallowed
             slot
-            .presses(.By(fn() { !slot.leaving() }))
+            .presses(.By(fn() { !slot.leaving() && !other_dragged() }))
             .shrink(.Is(0.0), loc="src/controls/tab_strip_node.pion@ui")
             .width(.By(fn() { Some(slot_w_at(slot)) }), loc="src/controls/tab_strip_node.pion@ui")
             .offset(.By(fn() {
@@ -332,21 +341,17 @@ pub fn tab_strip_node(parent : view::View, spec : TabStripSpec, loc~ : String = 
             slot.box(fn(pill) {
               pill
               .over(.Is(true), edges=(Some(0.0), Some(0.0), Some(0.0), Some(0.0)), loc="src/controls/tab_strip_node.pion@ui")
-              .radius(.Is(if comma_made { comma_control_corner } else { 1.0e6 }), loc="src/controls/tab_strip_node.pion@ui")
-              .ground(.By(fn() {
-                if !is_front() {
-                  0L
-                } else if comma_made && comma_look() {
-                  theme().p.raised
-                } else {
-                  ui::tree_theme().color(.Selected)
-                }
-              }), loc="src/controls/tab_strip_node.pion@ui")
               |> ignore
               if comma_made {
+                comma_ui::active_tab_pill_decorate(
+                  pill, is_front, active=comma_look, ground=fn() { theme().p.raised },
+                  fallback_ground=fn() { ui::tree_theme().color(.Selected) },
+                  edge_w=comma_control_edge_w, edge_color=fn() { theme().p.line }, radius=comma_tab_corner, level=.Xs,
+                ) |> ignore
+              } else {
                 pill
-                .edge(.By(fn() { if is_front() && comma_look() { (1.0, theme().p.line) } else { (0.0, 0L) } }), loc="src/controls/tab_strip_node.pion@ui")
-                .shadow(.By(fn() { if is_front() && comma_look() { comma_shadow_xs() } else { (0.0, 0.0, 0L) } }), loc="src/controls/tab_strip_node.pion@ui")
+                .radius(.Is(1.0e6), loc="src/controls/tab_strip_node.pion@ui")
+                .ground(.By(fn() { if is_front() { ui::tree_theme().color(.Selected) } else { 0L } }), loc="src/controls/tab_strip_node.pion@ui")
                 |> ignore
               }
               part.draws(pill)
@@ -385,6 +390,15 @@ pub fn tab_strip_node(parent : view::View, spec : TabStripSpec, loc~ : String = 
               |> ignore
             }, loc="src/controls/tab_strip_node.pion@ui")
 
+            // (while another tab is dragged, this one takes no hand: no hover, tip or hand pointer as the dragged one
+            // passes over it; it takes it again as the drag ends)
+            item.presses(.By(fn() {
+              match drag_tab.get() {
+                Some(k) => k == key
+                Option::None => true
+              }
+            }))
+            |> ignore
             // Drag-to-reorder + tap-to-focus via View::gesture (never bare on_drag)
             let drag_start_wx = signals::ref_new(0.0)
             let drag_start_scroll = signals::ref_new(0.0)
@@ -476,7 +490,7 @@ pub fn tab_strip_node(parent : view::View, spec : TabStripSpec, loc~ : String = 
                   s.close()
                 }
               }, size=tab_strip_close_side, icon_size=tab_strip_close_icon, loc="src/controls/tab_strip_node.pion@ui")
-              x.focusable(.Is(false)).shrink(.Is(0.0), loc="src/controls/tab_strip_node.pion@ui") |> ignore
+              x.focusable(.Is(false)).shrink(.Is(0.0), loc="src/controls/tab_strip_node.pion@ui").presses(.By(fn() { !other_dragged() })) |> ignore
               shut.v = Some(x)
               x.owns(fn() { shut.v = Option::None }) |> ignore
             }, loc="src/controls/tab_strip_node.pion@ui")

@@ -1,0 +1,58 @@
+// Pure unit tests for `hub_inbox.pion` DDL and dedup key invariants.
+// Full live SQLite atomicity, crash-window, and concurrency tests live in `host_mesh`.
+
+test "hub_inbox dedup key separates named and empty msg_id without folding" {
+  let k1 = hub_inbox_dedup_key("msg-abc", 1L)
+  let k2 = hub_inbox_dedup_key("msg-abc", 1500L)
+  expect(k1.0 == 1 && k1.1 == "msg-abc", "named msg keeps is_named=1 and raw msg_id")
+  expect(k1 == k2, "same named msg_id matches even across different seqs")
+
+  let e1 = hub_inbox_dedup_key("", 1L)
+  let e2 = hub_inbox_dedup_key("", 2L)
+  expect(e1.0 == 0 && e1.1 == "1", "empty msg_id uses is_named=0 and seq=1")
+  expect(e2.0 == 0 && e2.1 == "2", "empty msg_id uses is_named=0 and seq=2")
+  expect(e1 != e2, "distinct empty msg_id messages never fold")
+
+  // A named message whose literal text equals a seq number never collides with empty msg_id.
+  let literal_one = hub_inbox_dedup_key("1", 9L)
+  expect(literal_one != e1, "named '1' never collides with empty msg_id at seq 1")
+}
+
+test "hub_inbox DDL enforces full scope primary key and contains no raw tx SQL" {
+  expect(HUB_INBOX_DDL.contains("CREATE TABLE IF NOT EXISTS hub_inbox_receipts"), "receipts table")
+  expect(HUB_INBOX_DDL.contains("CREATE TABLE IF NOT EXISTS hub_inbox_pending"), "pending table")
+  expect(HUB_INBOX_DDL.contains("CREATE TABLE IF NOT EXISTS hub_inbox_cursor"), "cursor table")
+  expect(HUB_INBOX_DDL.contains("CREATE TABLE IF NOT EXISTS hub_relay_dedup"), "relay dedup table")
+  expect(HUB_INBOX_DDL.contains("CREATE TABLE IF NOT EXISTS hub_inbox_actions"), "actions table")
+  expect(HUB_INBOX_DDL.contains("CREATE TABLE IF NOT EXISTS hub_handover_peers"), "handover peers table")
+  expect(
+    HUB_HANDOVER_PEERS_DDL.contains("PRIMARY KEY (session_key, peer_station)"),
+    "handover peers primary key",
+  )
+  expect(
+    HUB_INBOX_RECEIPTS_DDL.contains("PRIMARY KEY (hub_id, station_id, workspace_id, is_named, dedup_id)"),
+    "full dedup scope primary key",
+  )
+  expect(
+    HUB_INBOX_PENDING_DDL.contains("PRIMARY KEY (hub_id, station_id, workspace_id, seq)"),
+    "pending scope primary key",
+  )
+  expect(
+    HUB_INBOX_CURSOR_DDL.contains("PRIMARY KEY (hub_id, station_id)"),
+    "cursor scope primary key",
+  )
+  expect(
+    HUB_RELAY_DEDUP_DDL.contains("PRIMARY KEY (source_peer, workspace_id, method, target, relay_key)"),
+    "relay dedup primary key",
+  )
+  expect(
+    HUB_INBOX_ACTIONS_DDL.contains("PRIMARY KEY (hub_id, station_id, workspace_id, is_named, dedup_id, seq_idx)") &&
+    HUB_INBOX_ACTIONS_DDL.contains("target_id TEXT NOT NULL") &&
+    HUB_INBOX_ACTIONS_DDL.contains("result_turn_id TEXT NOT NULL") &&
+    HUB_INBOX_ACTIONS_DDL.contains("fail_reason TEXT NOT NULL"),
+    "actions table has seq_idx PK, target_id, result_turn_id, and fail_reason",
+  )
+  expect(hub_inbox_outcome_str(HubInboxOutcome::Applied) == "applied", "applied outcome")
+  expect(hub_inbox_outcome_str(HubInboxOutcome::Rejected) == "rejected", "rejected outcome")
+  expect(!HUB_INBOX_DDL.contains("BEGIN") && !HUB_INBOX_DDL.contains("COMMIT"), "no raw tx SQL in DDL")
+}

@@ -1,3 +1,4 @@
+import "station_sys"
 import "base_codec"
 import "builders_core"
 import "builders_usage"
@@ -34,11 +35,11 @@ fn UsageCounter::new() -> UsageCounter {
 }
 
 fn UsageCounter::take_counted(self : UsageCounter) -> Array[String] {
-  let q = self.usage_ready.lock()
   let out : Array[String] = []
-  for k in q { out.push(k) }
-  q.clear()
-  self.usage_ready.unlock()
+  self.usage_ready.with_lock(fn(q) {
+    for k in q { out.push(k) }
+    q.clear()
+  })
   out
 }
 
@@ -48,10 +49,11 @@ fn UsageCounter::is_dead(self : UsageCounter) -> Bool {
 
 fn UsageCounter::changed_seq(self : UsageCounter,key : String) -> Int64 {
   let gen = (self.seq.fetch_add(1) + 1).to_int64()
-  let pending = self.pending.lock()
-  let notify = pending.length() == 0
-  pending.set(key,gen)
-  self.pending.unlock()
+  let notify = self.pending.with_lock(fn(pending) {
+    let notify = pending.length() == 0
+    pending.set(key,gen)
+    notify
+  })
   if notify { let _ = self.wake.send(true) }
   gen
 }
@@ -61,28 +63,30 @@ fn UsageCounter::changed(self : UsageCounter,key : String) -> Unit {
 }
 
 fn UsageCounter::flushed_at(self : UsageCounter,key : String) -> Int64 {
-  let m = self.flushed.lock()
-  let v = m.get(key).unwrap_or(0L)
-  self.flushed.unlock()
+  let v = self.flushed.with_lock(fn(m) {
+    let v = m.get(key).unwrap_or(0L)
+    v
+  })
   v
 }
 
 fn UsageCounter::failed_at(self : UsageCounter,key : String) -> Int64 {
-  let m = self.failed.lock()
-  let v = m.get(key).unwrap_or(0L)
-  self.failed.unlock()
+  let v = self.failed.with_lock(fn(m) {
+    let v = m.get(key).unwrap_or(0L)
+    v
+  })
   v
 }
 
 fn UsageCounter::mark_flushed(self : UsageCounter, batch : Array[(String, Int64)], on_notify : Option[() -> Unit] = None) -> Unit {
   if batch.length() == 0 { return }
-  let m = self.flushed.lock()
-  for it in batch {
-    let (k, gen) = it
-    let cur = m.get(k).unwrap_or(0L)
-    if gen > cur { m.set(k, gen) }
-  }
-  self.flushed.unlock()
+  self.flushed.with_lock(fn(m) {
+    for it in batch {
+      let (k, gen) = it
+      let cur = m.get(k).unwrap_or(0L)
+      if gen > cur { m.set(k, gen) }
+    }
+  })
   match on_notify {
     Some(cb) => cb()
     None => ()
@@ -92,22 +96,22 @@ fn UsageCounter::mark_flushed(self : UsageCounter, batch : Array[(String, Int64)
 
 fn UsageCounter::mark_failed(self : UsageCounter,batch : Array[(String,Int64)]) -> Unit {
   if batch.length() == 0 { return }
-  let m = self.failed.lock()
-  for it in batch {
-    let (k, gen) = it
-    let cur = m.get(k).unwrap_or(0L)
-    if gen > cur { m.set(k, gen) }
-  }
-  self.failed.unlock()
+  self.failed.with_lock(fn(m) {
+    for it in batch {
+      let (k, gen) = it
+      let cur = m.get(k).unwrap_or(0L)
+      if gen > cur { m.set(k, gen) }
+    }
+  })
   wake()
 }
 
 fn counter_schema(db : sql_db::Db,now : Int64) -> Result[Unit,sql_db::SqlError] {
-  if db.has_schema("table", "usage_counter")? &&
-  station_store::has_column(db,"usage_files","speed")? && station_store::has_column(db,"usage_files","counter_cutoff")? && station_store::has_column(db,"usage_files","counter_anchor")? { return Ok(()) }
+  let cols = db.has_columns([("usage_files","speed"),("usage_files","counter_cutoff"),("usage_files","counter_anchor")])?
+  if db.has_schema("table", "usage_counter")? && cols[0] && cols[1] && cols[2] { return Ok(()) }
   db.tx(fn(t : sql_db::Db) -> Result[Unit,sql_db::SqlError] {
     t.exec("CREATE TABLE IF NOT EXISTS usage_counter (id INTEGER PRIMARY KEY CHECK(id=1),since INTEGER NOT NULL,through INTEGER NOT NULL)")?
-    let _ = t.run("INSERT OR IGNORE INTO usage_counter VALUES(1,?1,?1)",[base_codec::json_int64(now)])?
+    let _ = t.run("INSERT OR IGNORE INTO usage_counter(id,since,through) VALUES(1,?1,?1)",[base_codec::json_int64(now)])?
     for col in [("counter_cutoff","INTEGER"),("counter_anchor","TEXT"),("speed","TEXT")] {
       let (name,kind) = col
       let _ = station_store::add_column_if_missing(t,"usage_files",name,kind)?
@@ -458,12 +462,13 @@ fn UsageCounter::sweep_once(
       if has_usage_chat_dirty(db) { enqueue_usage_maintenance() }
       if counted.length() > 0 {
         self.cache_wake.tell()
-        let q = self.usage_ready.lock()
-        let mut pushed = false
-        for k in counted {
-          if k != "" && !save_err.contains(k) && !q.contains(k) { q.push(k); pushed = true }
-        }
-        self.usage_ready.unlock()
+        let pushed = self.usage_ready.with_lock(fn(q) {
+          let mut pushed = false
+          for k in counted {
+            if k != "" && !save_err.contains(k) && !q.contains(k) { q.push(k); pushed = true }
+          }
+          pushed
+        })
         if pushed { wake() }
       }
       Ok(match base_codec::json_get(answer, "added") { Some(Num(d, _)) => d.to_int(); _ => 0 })
@@ -471,9 +476,9 @@ fn UsageCounter::sweep_once(
   }
 }
 
-fn UsageCounter::serve(self : UsageCounter, w : World, data : String, started : Int64, stop : host_runtime::CancelToken) -> Unit {
+fn UsageCounter::serve(self : UsageCounter, w : World, data : String, started : Int64, stop : host_runtime::CancelToken, idle_trim_wait_ms~ : Int64 = host_runtime::IDLE_TRIM_WAIT_MS) -> Unit {
   let db = match sql_db::Db::attach(data + "/stillfail.db", wait_ms=5000) {
-    Ok(d) => d
+    Ok(d) => { let _ = d.set_writer_wal_pragmas(); d }
     Err(e) => { io_eprintln(w, e.message); self.dead.store(1); wake(); return }
   }
   let client = builders_core::ShellClient::new(routed=Some(fn(op : String, raw : String, payload : Option[Bytes]) -> Result[host_shim::ShellDone, builders_core::ShellError] {
@@ -482,26 +487,47 @@ fn UsageCounter::serve(self : UsageCounter, w : World, data : String, started : 
     match self.done.recv() { Some(d) => Ok(host_shim::ShellDone::{ id: usage_shell_id, error: d.error, json: d.json, bytes: match d.bytes { Some(b) => base_codec::base64_decode(b); None => None } }); None => Err(builders_core::shell_error("station stopping")) }
   }))
   let counter = builders_usage::Counter::new(client, db, "/")
-  let state = readops_core::ReaderState::new(client, "/")
+  // (the writer's lock left free a moment between two transactions the counter split; not once the station stops)
+  counter.pace = builders_usage::TxPace::{ ..counter.pace, on_yield: fn() -> Unit { if !host_runtime::cancelled(stop) { sleep_ms(w, builders_usage::USAGE_TX_YIELD_MS) } } }
+  let held : Array[readops_core::ReaderState] = []
+  // (the positions it keeps between passes, told for `stillfail heap` after each)
+  let kept_files = host_runtime::Told::new(host_runtime::Live::UsageCounterFiles)
   let mut first_sweep = true
-  while self.wake.recv().is_some() && !host_runtime::cancelled(stop) {
-    let pending = self.pending.lock()
-    let keys = pending.keys()
-    let batch : Array[(String, Int64)] = []
-    for k in keys {
-      batch.push((k, pending[k]))
-      let _ = pending.remove(k)
-    }
-    self.pending.unlock()
+  let mut trimmed_idle = true
+  while !host_runtime::cancelled(stop) {
+    let (got, idle) = host_runtime::recv_trim_idle(
+      trimmed_idle,
+      fn() -> Option[Bool] { self.wake.recv() },
+      fn(ms : Int64) -> Result[Option[Bool], Unit] { self.wake.recv_timeout(ms) },
+      wait_ms=idle_trim_wait_ms,
+      on_idle=fn() -> Unit { held.clear(); db.release_memory() },
+    )
+    trimmed_idle = idle
+    if got.is_none() || host_runtime::cancelled(stop) { break }
+    let (keys, batch) = self.pending.with_lock(fn(pending) {
+      let keys = pending.keys()
+      let batch : Array[(String, Int64)] = []
+      for k in keys {
+        batch.push((k, pending[k]))
+        let _ = pending.remove(k)
+      }
+      (keys, batch)
+    })
     let homes : Array[base_codec::Json] = []
     match disk_json(w, data + "/config.json") { Ok(cfg) => match prop(cfg, "profiles") {
-      Arr(ps) => { for p in ps { let h = field(p, "home"); if h != "" { homes.push(base_codec::json_str(if h.starts_with("/") { h } else { data + "/" + h })) } } }
+      Arr(ps) => { for p in ps { let h = field(p, "home"); if h != "" { homes.push(base_codec::json_str(station_sys::resolve_under(data, h))) } } }
       _ => ()
     }; _ => () }
     let use_first = first_sweep
     if keys.contains("") && first_sweep { first_sweep = false }
+    if held.length() == 0 { held.push(readops_core::ReaderState::new(client, "/")) }
+    let state = held[0]
     let _ = self.sweep_once(db, counter, state, data, started, clock_now_ms(w), homes, keys, use_first, batch, fn(msg : String) -> Unit { io_eprintln(w, msg) })
+    kept_files.set(counter.kept_files())
+    host_runtime::trim_thread_if_due()
   }
+  held.clear()
+  kept_files.forget()
   self.dead.store(1)
   wake()
   db.close()

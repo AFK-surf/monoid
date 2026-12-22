@@ -1,4 +1,5 @@
 import "collections"
+import "comma_ui"
 import "headless"
 import "motion"
 import "signals"
@@ -14,13 +15,20 @@ import "view"
 /// a chevron at its end; its hairline the border's while the hand is on it or it has the focus. Pressed (Enter,
 /// Space, a screen reader's press), its options through the presenters (@sf.pick) beside it, the chosen checked;
 /// `choose` given the one chosen. `whole`: never narrower than what is chosen in it says (what is beside it gives way);
-/// else `select_w` at most. While `disabled()`, at 55% and taking no press. Read out a button, `label` and its choice.
+/// else `select_w` at most. `row_end`: it is not a field to fill in but the control at the end of a row (a setting's, a
+/// filter's): its words the row's size, never larger than the title it answers to, and with a mouse as high as the
+/// segmented control that stands in the same place (segmented_track_h), so the two make one column. While `disabled()`, at 55% and taking no press. Read out a button, `label` and its choice.
 
-pub fn select_node(parent : view::View, value : () -> String, options : () -> Array[(String, String)], choose : (String) -> Unit, label? : () -> String, disabled? : () -> Bool, whole? : Bool, search? : Bool, loc~ : String = "") -> Unit {
+pub fn select_node(parent : view::View, value : () -> String, options : () -> Array[(String, String)], choose : (String) -> Unit, label? : () -> String, disabled? : () -> Bool, whole? : Bool, search? : Bool, row_end? : Bool, loc~ : String = "") -> Unit {
   let label = match label { Some(x) => x, None => fn() { "" } }
   let disabled = match disabled { Some(x) => x, None => fn() { false } }
   let whole = match whole { Some(x) => x, None => false }
   let search = match search { Some(x) => x, None => true }
+  let row_end = row_end.unwrap_or(false)
+  let look = if row_end { select_row_words } else { select_words }
+  let high = fn() { Some(if row_end && !theme().touch { segmented_track_h() } else { theme().control_h }) }
+  let room = if row_end { (segmented_in, select_y, segmented_in, select_y) } else { (select_x, select_y, select_x, select_y) }
+  let apart = if row_end { select_row_gap } else { select_gap }
 
   let words = fn() {
     let opts = options()
@@ -33,23 +41,37 @@ pub fn select_node(parent : view::View, value : () -> String, options : () -> Ar
     ""
   }
   let opener = Opener::new()
-  headless::disclosure(made_for=loc, parent, fn() {
+  let said = fn() {
     let l = label()
     if l == "" {
       words()
     } else {
       l + ": " + words()
     }
-  }, fn() { opener.open() }, fn(b) {
+  }
+  let toggle = fn(b : view::View) {
     let now = signals::untracked(value)
     pick(signals::untracked(label), collections::arr_map(signals::untracked(options), fn(o) { choice(o.0, o.1) }), now, choose, from=Beside::Node(b), search=search)
     opener.mark()
-  }, disabled=disabled, fn(b, d) {
+  }
+  let comma_made = comma_look_set.untracked()
+  let hot_w = motion::NodeWay::new(0.0)
+  let edge = fn() {
+    let p = hot_w.shown(parent)
+    if p <= 0.0 {
+      field_edge(hot=false)
+    } else if p >= 1.0 {
+      field_edge(hot=true)
+    } else {
+      (control_edge_now(), mix(field_edge(hot=true).1, p, field_edge(hot=false).1))
+    }
+  }
+  let body = fn(b : view::View, d : headless::Disclosure) {
     menu_drag_button(b, count=fn() { options().length() }, search=search, can=fn() { !d.disabled() }) |> ignore
     let opened_w = motion::NodeWay::new(if signals::untracked(fn() { opener.open() }) { 1.0 } else { 0.0 })
     b.reacts(fn() { opener.open() }, at_start=false, fn(o) { opened_w.go_ms(b, if o { 1.0 } else { 0.0 }, dur_ms, loc="src/controls/select_node.pion@ui") })
     let hot = fn() { !d.disabled() && (lit_node(b) || opener.open()) }
-    let hot_w = motion::NodeWay::new(if signals::untracked(hot) { 1.0 } else { 0.0 })
+    if signals::untracked(hot) { hot_w.put(1.0) }
     b.reacts(hot, at_start=false, fn(h) { hot_w.go_ms(b, if h { 1.0 } else { 0.0 }, dur_ms, loc="src/controls/select_node.pion@ui") })
     let off_w = motion::NodeWay::new(if signals::untracked(fn() { d.disabled() }) { select_disabled_alpha } else { 1.0 })
     b.reacts(fn() { d.disabled() }, at_start=false, fn(off) { off_w.go_ms(b, if off { select_disabled_alpha } else { 1.0 }, dur_ms, loc="src/controls/select_node.pion@ui") })
@@ -61,27 +83,22 @@ pub fn select_node(parent : view::View, value : () -> String, options : () -> Ar
         b.resizes(across=true, loc="src/controls/select_node.pion@ui") |> ignore
       }
     })
-    b
-    .focus_ring_theme(loc="src/controls/select_node.pion@ui")
-    .row(.Is(true), loc="src/controls/select_node.pion@ui")
-    .gap(.Is(select_gap), loc="src/controls/select_node.pion@ui")
-    .padding(.Is((select_x, select_y, select_x, select_y)), loc="src/controls/select_node.pion@ui")
-    .min_height(.By(fn() { Some(theme().control_h) }), loc="src/controls/select_node.pion@ui")
-    .radius(.Is(1.0e6), loc="src/controls/select_node.pion@ui")
-    .lines_up(.Is(Some(.Middle)), loc="src/controls/select_node.pion@ui")
-    .ground(.By(fn() { ui::tree_theme().color(.Surface) }), loc="src/controls/select_node.pion@ui")
-    .edge(.By(fn() {
-      let p = hot_w.shown(b)
-      if p <= 0.0 {
-        field_edge(hot=false)
-      } else if p >= 1.0 {
-        field_edge(hot=true)
-      } else {
-        (control_edge_w, mix(field_edge(hot=true).1, p, field_edge(hot=false).1))
-      }
-    }), loc="src/controls/select_node.pion@ui")
+    b.focus_ring_theme(loc="src/controls/select_node.pion@ui")
     .alpha(.By(fn() { off_w.shown(b) }), loc="src/controls/select_node.pion@ui")
     |> ignore
+    if !comma_made {
+      b
+      .row(.Is(true), loc="src/controls/select_node.pion@ui")
+      .gap(.Is(apart), loc="src/controls/select_node.pion@ui")
+      .padding(.Is(room), loc="src/controls/select_node.pion@ui")
+      .min_height(.By(high), loc="src/controls/select_node.pion@ui")
+      // (a capsule; in Comma's look a field's corner, rounded-md)
+      .radius(.Is(capsule_control_corner()), loc="src/controls/select_node.pion@ui")
+      .lines_up(.Is(Some(.Middle)), loc="src/controls/select_node.pion@ui")
+      .ground(.By(fn() { ui::tree_theme().color(.Surface) }), loc="src/controls/select_node.pion@ui")
+      .edge(.By(edge), loc="src/controls/select_node.pion@ui")
+      |> ignore
+    }
     motion::press_feel(b, live=fn() { !d.disabled() }, hovers=false, loc="src/controls/select_node.pion@ui") |> ignore
     if !whole {
       b.max_width(.Is(Some(select_w)), loc="src/controls/select_node.pion@ui") |> ignore
@@ -92,14 +109,22 @@ pub fn select_node(parent : view::View, value : () -> String, options : () -> Ar
       if !whole {
         w.shrink(.Is(1.0), loc="src/controls/select_node.pion@ui").min_width(.Is(Some(0.0)), loc="src/controls/select_node.pion@ui") |> ignore
       }
-      words_node(w, words, fn() { select_words }, loc="src/controls/select_node.pion@ui") |> ignore
+      words_node(w, words, fn() { look }, loc="src/controls/select_node.pion@ui") |> ignore
     }, loc="src/controls/select_node.pion@ui")
     |> ignore
     icon_node(b, "chevron-down", select_chevron, .By(fn() { theme().p.muted }), loc="src/controls/select_node.pion@ui")
     .turn(.By(fn() { opened_w.shown(b) * accordion_pi }), loc="src/controls/select_node.pion@ui")
     |> ignore
-  }, loc="src/controls/select_node.pion@ui")
-  |> ignore
+  }
+  if comma_made {
+    comma_ui::dropdown_trigger_node(parent, said, fn() { opener.open() }, toggle, disabled=disabled,
+      min_height=high, padding=room,
+      gap=apart, radius=capsule_control_corner(), ground=fn() { ui::tree_theme().color(.Surface) },
+      edge=edge, shadow=comma_shadow_xs, cursor=false, focus_ring=false, loc=loc, body)
+    |> ignore
+  } else {
+    headless::disclosure(made_for=loc, parent, said, fn() { opener.open() }, toggle, disabled=disabled, body, loc="src/controls/select_node.pion@ui") |> ignore
+  }
 }
 
 ///|

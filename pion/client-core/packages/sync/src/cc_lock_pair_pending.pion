@@ -285,7 +285,6 @@ fn ClientCore::pair_pending_asking(self : ClientCore, j : base_codec::Json) -> P
     on_away: fn() -> Unit { () },
     on_settled: fn(_ : base_codec::Json) -> Unit { () },
     on_end: fn() -> Unit { () },
-    pending: None,
     personal,
     adopt_root: None,
     chains: [],
@@ -838,8 +837,7 @@ fn ClientCore::pair_approve_all_k(
   })
 }
 
-/// An approval as its line says it (`approved`): where it was let in, what failed, the vaults handed over, what of its
-/// entries waits on stations and the person's own locks it was put on (the serve's and `approvePending`'s alike).
+/// An approval as its line says it (`approved`): where it was let in, what failed, the vaults handed over, and the person's own locks it was put on (the serve's and `approvePending`'s alike).
 fn pair_approved_frame(a : PairAsking, ws_json : Array[base_codec::Json], failed_json : Array[base_codec::Json], handed : Array[base_codec::Json]) -> base_codec::Json {
   let approved : Array[(String, base_codec::Json)] = [
     ("t", base_codec::json_str("approved")),
@@ -848,10 +846,6 @@ fn pair_approved_frame(a : PairAsking, ws_json : Array[base_codec::Json], failed
   ]
   if handed.length() > 0 {
     approved.push(("vaults", base_codec::json_arr(handed)))
-  }
-  match a.pending {
-    Some(row) => approved.push(("pending", row))
-    None => ()
   }
   if a.personal.is_some() {
     let chains : Array[(String, base_codec::Json)] = []

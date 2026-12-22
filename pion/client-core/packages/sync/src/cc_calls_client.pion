@@ -1,5 +1,5 @@
 // What a UI says of itself and the last pictures it asks for, 1:1 with `client/core-ts/src/core/calls.ts` and
-// `client/core-ts/src/core/execute.ts`: `client.reports` (whether this device counts and sends what people use, as the
+// `client/core-ts/src/core/execute.ts`: `client.reports` (whether this device sends traces, as the
 // app's settings say), `client.error` (only a UI fault's category, each line once a minute) and `client.metric` (a bar
 // switched, a hang's summary, the first page: its allowed attributes alone, a bar's switch only past 250 ms, cut,
 // failed or every fifth) said as the spans they make, taken by the host (`take_client_spans`); `station.poster` (a
@@ -25,10 +25,15 @@ struct ClientReports {
   // the station request whose answer is being told now, as its route (`take_answering`): what a step of the core's
   // thread was
   mut answering : String
+  // the core's named timers fired since last asked (`take_timer_who`), their names joined by `+`: what a turn's
+  // `timer` step was
+  mut timer_who : String
   calls : Map[Int64, ClientSpan]
   file_spans : Map[String, Bool]
   span_paths : Map[String, Option[String]]
   station_traces : Map[String, StationOpeningTrace]
+  /// Told of each station answer's body as it came over the link, before it is decoded (`read_slots.pion` `heard`).
+  mut slot_bytes : Option[(String, String, Int) -> Unit]
   mut enabled : Bool
   mut refresh_unanswered : Option[Int64]
   reported : Map[String, Int64]
@@ -41,6 +46,8 @@ struct ClientReports {
   mut send_seq : Int
   backs : Map[String, StationBackTrace]
   fresh : FreshWatch
+  /// Latest known build per station, retained across reconnects.
+  station_builds : Map[String, String]
   /// Each station's first round under way (`station_first_round.pion`).
   first_rounds : Map[String, OpenFirstRound]
   /// When this core took its first step (`inner.startedAt`): a first page says how long after it it was shown.
@@ -48,7 +55,7 @@ struct ClientReports {
 }
 
 fn ClientReports::new(clock : effect::Runtime, sh : shell::Shell) -> ClientReports {
-  ClientReports::{ on: None, shell: sh, generation: 0L, random_fallback: 0L, current: None, answering: "", calls: Map::new(), file_spans: Map::new(), span_paths: Map::new(), station_traces: Map::new(), enabled: false, refresh_unanswered: None, reported: Map::new(), bar_switches: 0, spans: [], sends: Map::new(), send_targets: Map::new(), clock, trace_clock: None, send_seq: 0, backs: Map::new(), fresh: FreshWatch::new(), first_rounds: Map::new(), started_at: clock.now() }
+  ClientReports::{ on: None, shell: sh, generation: 0L, random_fallback: 0L, current: None, answering: "", timer_who: "", calls: Map::new(), file_spans: Map::new(), span_paths: Map::new(), station_traces: Map::new(), slot_bytes: None, enabled: false, refresh_unanswered: None, reported: Map::new(), bar_switches: 0, spans: [], sends: Map::new(), send_targets: Map::new(), clock, trace_clock: None, send_seq: 0, backs: Map::new(), fresh: FreshWatch::new(), station_builds: Map::new(), first_rounds: Map::new(), started_at: clock.now() }
 }
 
 pub fn ClientCore::client_span(self : ClientCore, name : String, attrs : Array[(String, base_codec::Json)]) -> Unit {
@@ -100,7 +107,6 @@ pub fn ClientCore::stop_client_reporting(self : ClientCore) -> Unit {
   self.client_reports.on = Some(false)
   self.clear_client_spans()
   self.client_reports.cancel_station_traces()
-  self.use_counts.clear()
 }
 
 /// `client.error {source, message}`.
@@ -196,7 +202,9 @@ fn ClientCore::call_client_metric(self : ClientCore, id : Int64, params : base_c
     self.client_span(name, attrs_now)
   } else if count("stalls") > 0.0 || count("hangs") >= 3.0 || count("gpu_dropped") >= 3.0 || count("gpu_over_8") >= 5.0 ||
   count("present_jank") >= 3.0 || count("true_gpu_over_8") >= 5.0 || count("late_vsync") >= 3.0 ||
-  count("moved_over_8") + count("moved_laid_over_8") >= 5.0 {
+  count("moved_over_8") + count("moved_laid_over_8") >= 5.0 ||
+  (flag("sampled") && count("moved_frames") + count("moved_laid_frames") > 0.0) {
+    // (`sampled`: one of the windows a finger moved in that the app sends whatever it holds, an even fifth of them)
     self.client_span("ui.hang_summary", with_attrs([("stillfail.duration_ms", rounded)]))
   }
   answer
@@ -206,13 +214,14 @@ fn i18n_params_invalid(lang : String, what : String) -> String {
   i18n::tr(lang, "core-misc.params.invalid", [("error", what)])
 }
 
-/// `station.poster {station, key, name}`: a video's poster, kept on the device as a thumbnail is; of its station
-/// (`GET /sessions/<key>/poster?name=`) where none is kept, kept once it came; null where the station has none.
+/// `station.poster {station, key, name, refresh?}`: a video's poster, kept on the device as a thumbnail is; of its station
+/// (`GET /sessions/<key>/poster?name=`) on refresh or where none is kept; null where the station has none.
 fn ClientCore::call_station_poster(self : ClientCore, id : Int64, params : base_codec::Json) -> Option[protocol::CoreEvent] {
   let p = match read_params(self.lang, params, [
     param("station", ParamKind::Str, ParamMode::Req),
     param("key", ParamKind::Str, ParamMode::Req),
     param("name", ParamKind::Str, ParamMode::Req),
+    param("refresh", ParamKind::Bool, ParamMode::Default),
   ]) {
     Ok(p) => p
     Err(e) => return client_params_err(id, e)
@@ -224,7 +233,13 @@ fn ClientCore::call_station_poster(self : ClientCore, id : Int64, params : base_
     Some(e) => return client_params_err(id, e)
     None => ()
   }
-  match self.kept_file(st, key, name, "poster") {
+  let kept = if param_bool(p, "refresh") {
+    self.drop_kept_file(st, key, name, "poster")
+    None
+  } else {
+    self.kept_file(st, key, name, "poster")
+  }
+  match kept {
     Some((type_, b64)) => {
       let w = kept_beside(type_, b64)
       return Some(protocol::CoreEvent::Ok(id, base_codec::json_obj([("type", base_codec::json_str(w.type_)), ("held", base_codec::json_bool(true))]), Some(w.bytes)))
@@ -240,7 +255,7 @@ fn ClientCore::call_station_poster(self : ClientCore, id : Int64, params : base_
       Ok(reply) =>
       if reply.status == 200 {
         // (kept only while what it was asked under stands: never another account's, nor a station's no longer read)
-        if self.file_fence_holds(epoch, gen, st) {
+        if self.file_fence_holds(epoch, gen, st) && file_kept_fits(reply.body.length()) {
           self.keep_file(st, key, name, "poster", "image/jpeg", file_base64(reply.body))
         }
         protocol::CoreEvent::Ok(id, base_codec::json_obj([("type", base_codec::json_str("image/jpeg"))]), Some(reply.body))
@@ -379,6 +394,14 @@ fn ClientCore::evaluate_connects_topic(self : ClientCore, id : Int64, topic : pr
     Some(s) => s
     None => return Some(protocol::CoreEvent::Waiting(id))
   }
+  // (every readable station's part kept read in one statement, as a station's rows are: each read after asks none)
+  if store::row_cache_trusted(self.db) {
+    let readable : Array[String] = []
+    for s in infos {
+      if self.can_read_station(s.address) && self.can_read_station_key(s.address, "chats:" + s.address) { readable.push(s.address) }
+    }
+    if readable.length() >= 2 { let _ = store::station_part_batch(self.db, readable, "connects") }
+  }
   let stations : Array[present::ConnectsStation] = []
   for s in infos {
     if !self.can_read_station(s.address) {
@@ -395,7 +418,22 @@ fn ClientCore::evaluate_connects_topic(self : ClientCore, id : Int64, topic : pr
   let me = if self.viewer_marks.me == "" { None } else { Some(self.viewer_marks.me) }
   let members = self.live_members_index(ws)
   let mine = match topic.param("mine") { Some(base_codec::Json::Bool(b)) => b; _ => false }
-  let held = present::connects_view(stations, me, members, mine, self.station_clock())
+  let (hub_waiting, hub_failing, hub_has_items) = if mine {
+    (false, None, false)
+  } else {
+    let (w, f) = self.hub_connects_wait_state(ws)
+    (w, f, self.hub_connect_has_rows(ws))
+  }
+  let held = present::connects_view(
+    stations,
+    me,
+    members,
+    mine,
+    self.station_clock(),
+    hub_waiting=hub_waiting,
+    hub_failing=hub_failing,
+    hub_has_items=hub_has_items,
+  )
   Some(protocol::CoreEvent::Value(id, self.with_offline_connects(ws, infos, self.with_hub_connects(ws, held, mine), mine), None))
 }
 

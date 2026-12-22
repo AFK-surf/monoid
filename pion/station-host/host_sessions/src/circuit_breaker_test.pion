@@ -199,7 +199,8 @@ fn cb_policy(db : sql_db::Db, epoch : Int64, rules : String, resilience~ : Strin
   sched_must(sched_policy_merge(db, "w1", SchedPolicy::{ ..sched_kept(text), epoch }) is Ok((_, true)), "the policy kept")
 }
 
-test "circuit: an account's turns open it for every profile of it, and what a limit spent is open until its quota has room or one turn tried it" {
+test "circuit: an account's turns open it for every profile of it, and what a limit spent is open until its quota has room or one turn tried it" (w : World) {
+  station_sys::set_world(w)
   let (db, owner, cfg) = cb_station("account")
   cb_fail(db, owner, 2, CB_T0)
   sched_must(!candidate_health_at(db, "acct-a", Some(owner), CB_T0).spent, "two failures: as ever")
@@ -260,7 +261,8 @@ test "circuit: an account's turns open it for every profile of it, and what a li
   db.close()
 }
 
-test "circuit: a key's strikes out of credits are counted once, by their grace, and open it as that ends" {
+test "circuit: a key's strikes out of credits are counted once, by their grace, and open it as that ends" (w : World) {
+  station_sys::set_world(w)
   let (db, owner, _) = cb_station("strikes")
   for i in 0..<5 {
     sched_must(owner.failover.record_credit_strike("acct-key", CB_T0 + i.to_int64(), account_key="acct-key") == Some(15), "a burst: one strike")
@@ -272,7 +274,8 @@ test "circuit: a key's strikes out of credits are counted once, by their grace, 
   db.close()
 }
 
-test "circuit: the station's pick passes over an open account, and a policy in force spills over on circuit_open or says why not" {
+test "circuit: the station's pick passes over an open account, and a policy in force spills over on circuit_open or says why not" (w : World) {
+  station_sys::set_world(w)
   let (db, owner, cfg) = cb_station("pick")
   let ids = ["acct-a", "acct-key"]
   sched_must(cb_pick(db, owner, cfg, ids, CB_T0) == "acct-a", "closed: the subscription")
@@ -314,7 +317,8 @@ test "circuit: the station's pick passes over an open account, and a policy in f
   db.close()
 }
 
-test "circuit: the summary says an open account apart, with no account's id, and a placement goes to the standby for it" {
+test "circuit: the summary says an open account apart, with no account's id, and a placement goes to the standby for it" (w : World) {
+  station_sys::set_world(w)
   let (db, owner, cfg) = cb_station("summary")
   let said = fn(at : Int64) -> base_codec::Json {
     account_summary_of(summary_accounts(usable_accounts(db, owner, cfg, Some("w1"), "w1", Map::new(), at), [], "station-a", "", at))
@@ -331,8 +335,8 @@ test "circuit: the summary says an open account apart, with no account's id, and
   // The station's own world says the same of each account.
   let world = sched_projected(sched_world_input([], cfg, "station-a", "w1", Some("w1"), usable=Some(usable_accounts(db, owner, cfg, Some("w1"), "w1", Map::new(), CB_T0))))
   let words : Array[String] = []
-  for a in values(prop(world, "accounts")) { words.push(field(a, "id") + "=" + field(prop(a, "health"), "circuit") + (if prop(prop(a, "health"), "quotaExhausted") is Bool(true) { "!" } else { "" })) }
-  sched_must(words.join(",") == "acct-a=open,acct-twin=open,acct-b=open!,acct-key=closed", "its own world: " + words.join(","))
+  for a in values(prop(world, "accounts")) { words.push(field(a, "id") + ":" + field(a, "runtime") + "=" + field(prop(a, "health"), "circuit") + (if prop(prop(a, "health"), "quotaExhausted") is Bool(true) { "!" } else { "" })) }
+  sched_must(words.join(",") == "acct-a:claude=open,acct-twin:claude=open,acct-b:claude=open!,acct-key:claude=closed,acct-key:mar=closed", "its own world: " + words.join(","))
   // Placed by any station: the main one's subscriptions are open, so the rule that spills over on that alone goes on.
   let row = fn(id : String, role : String, summary : base_codec::Json) -> base_codec::Json {
     base_codec::json_obj([("id", base_codec::json_str(id)), ("online", base_codec::json_bool(true)), ("scheduling", base_codec::json_obj([("labels", base_codec::json_obj([("role", base_codec::json_str(role))])), ("accountSummary", summary)]))])
@@ -370,7 +374,8 @@ test "circuit: the summary is said again as an open circuit comes to let a turn 
   sched_must(state.circuits_delay(CB_T0 + 600000L) == SUB_SPENT_COOLDOWN_MS + 1L - 600000L, "a spent account's is over with its mark")
 }
 
-test "circuit: a station that refuses a connect's chat for its circuits alone stays in the placement with them open" {
+test "circuit: a station that refuses a connect's chat for its circuits alone stays in the placement with them open" (w : World) {
+  station_sys::set_world(w)
   let (db, owner, cfg) = cb_station("connect")
   cb_policy(db, 1L, "")
   let usual = InboundRun::{ runtime: "claude", profile: "acct-a", profiles: base_codec::json_null(), pinned: false, model: None, effort: base_codec::json_null() }

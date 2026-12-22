@@ -1,0 +1,186 @@
+import "codec"
+import "collections"
+import "settings"
+import "sfbase"
+import "ui"
+
+// Isolated login tabs (`browser:<32hex>`, `userTab: false`, `openedBy: ""`) must ask the station to open
+// a sibling tab in the same isolated BrowserContext (`screen.openBrowser` with `from`, no optimistic `u_*` id),
+// whereas normal user tabs (`browser:u_*`) keep the optimistic `u_*` tab flow.
+
+fn login_tab_screens_doc(tabs : Array[codec::Json]) -> codec::Json {
+  codec::Json::Object(collections::ordered_map_from_array([
+    ("browser", codec::Json::True),
+    ("control", codec::Json::True),
+    ("known", codec::Json::True),
+    ("confirmed", codec::Json::True),
+    ("outdated", codec::Json::False),
+    ("screens", codec::Json::Array(tabs)),
+  ]))
+}
+
+test "new_tab_from on an isolated login tab sends screen.openBrowser with from (no u_* id) and switches on reply" {
+  let login_id = "browser:11111111111111111111111111111111"
+  let sibling_id = "browser:22222222222222222222222222222222"
+  let screens_doc = login_tab_screens_doc([
+    codec::Json::Object(collections::ordered_map_from_array([
+      ("id", codec::Json::String(login_id)),
+      ("kind", codec::Json::String("browser")),
+      ("title", codec::Json::String("Sign in")),
+      ("closable", codec::Json::True),
+      ("openUrl", codec::Json::True),
+    ])),
+  ])
+  let r = screen_rig(w=1280.0, h=800.0, platform=0, screen=login_id, screens=screens_doc)
+  r.answer.v = fn(name, _params) {
+    if name == "screen.openBrowser" {
+      Some(Ok(codec::Json::Object(collections::ordered_map_from_array([
+        ("screen", codec::Json::String(sibling_id)),
+      ]))))
+    } else {
+      Option::None
+    }
+  }
+  r.state("live", more=collections::ordered_map_from_array([
+    ("kind", codec::Json::String("browser")),
+    ("openUrl", codec::Json::True),
+    ("title", codec::Json::String("Sign in")),
+    ("address", codec::Json::String("https://login.example.com/start")),
+  ]))
+  r.config()
+  r.frame(1000.0)
+  r.key_in(true, "t", "KeyT", mod_meta)
+  r.t.run_for(ui::move_most_ms)
+
+  let asked = r.told("screen.openBrowser")
+  if asked.length() != 1 {
+    panic("expected 1 screen.openBrowser call from login tab, got " + asked.length().to_string())
+  }
+  let p = Some(asked[0])
+  if settings::text(p, "from") != login_id {
+    panic("expected from=" + login_id + ", got " + settings::text(p, "from"))
+  }
+  if settings::text(p, "url") != "" {
+    panic("expected empty url for new sibling login tab")
+  }
+  if !(settings::field(p, "id") is Option::None) {
+    panic("login sibling tab must not send an optimistic u_* id")
+  }
+  match sfbase::app.nav.top() {
+    sfbase::Page::Screen(at) => if at.screen != sibling_id { panic("expected nav top to switch to " + sibling_id + ", got " + at.screen) }
+    _ => panic("expected Screen page on nav top")
+  }
+  let nu = screen_ui(screen_key("ws-1/st-1", sibling_id))
+  if nu.address_asked.untracked() < 1 {
+    panic("expected address_asked to be incremented for the new sibling login tab")
+  }
+  screen_done(r.t)
+}
+
+test "new_tab_from on a normal user tab keeps optimistic u_* id path with no from" {
+  let user_id = "browser:u_0123456789ab"
+  let screens_doc = login_tab_screens_doc([
+    codec::Json::Object(collections::ordered_map_from_array([
+      ("id", codec::Json::String(user_id)),
+      ("kind", codec::Json::String("browser")),
+      ("title", codec::Json::String("Docs")),
+      ("userTab", codec::Json::True),
+      ("closable", codec::Json::True),
+      ("openUrl", codec::Json::True),
+    ])),
+  ])
+  let r = screen_rig(w=1280.0, h=800.0, platform=0, screen=user_id, screens=screens_doc)
+  r.state("live", more=collections::ordered_map_from_array([
+    ("kind", codec::Json::String("browser")),
+    ("openUrl", codec::Json::True),
+    ("userTab", codec::Json::True),
+    ("title", codec::Json::String("Docs")),
+    ("address", codec::Json::String("https://docs.example.com")),
+  ]))
+  r.config()
+  r.frame(1000.0)
+  r.tap_label(tr("web-pages.screen.newTab"))
+  r.t.run_for(ui::move_most_ms)
+
+  let asked = r.told("screen.openBrowser")
+  if asked.length() != 1 {
+    panic("expected 1 screen.openBrowser call from user tab, got " + asked.length().to_string())
+  }
+  let p = Some(asked[0])
+  if !settings::text(p, "id").starts_with("u_") {
+    panic("expected optimistic u_* id for normal user tab")
+  }
+  if !(settings::field(p, "from") is Option::None) {
+    panic("normal user tab must not send from")
+  }
+  screen_done(r.t)
+}
+
+test "new_tab_from on an agent tab (even before s.state arrives) does not send from" {
+  let agent_id = "browser:33333333333333333333333333333333"
+  let screens_doc = login_tab_screens_doc([
+    codec::Json::Object(collections::ordered_map_from_array([
+      ("id", codec::Json::String(agent_id)),
+      ("kind", codec::Json::String("browser")),
+      ("title", codec::Json::String("Agent Page")),
+      ("openedBy", codec::Json::String("chat:c-1")),
+    ])),
+  ])
+  let r = screen_rig(w=1280.0, h=800.0, platform=0, screen=agent_id, screens=screens_doc)
+  // s.state has not arrived with openedBy yet; cur_listed.openedBy must still prevent sending `from`.
+  r.state("live", more=collections::ordered_map_from_array([
+    ("kind", codec::Json::String("browser")),
+    ("title", codec::Json::String("Agent Page")),
+  ]))
+  r.config()
+  r.frame(1000.0)
+  new_tab_from(r.sess(), screen_ui(screen_key("ws-1/st-1", agent_id)))
+
+  let asked = r.told("screen.openBrowser")
+  if asked.length() != 1 {
+    panic("expected 1 screen.openBrowser call from agent tab, got " + asked.length().to_string())
+  }
+  let p = Some(asked[0])
+  if !settings::text(p, "id").starts_with("u_") {
+    panic("expected optimistic u_* id for agent tab")
+  }
+  if !(settings::field(p, "from") is Option::None) {
+    panic("agent tab must not send from")
+  }
+  screen_done(r.t)
+}
+
+test "new_tab_from on a farview tab does not send from" {
+  let fv_id = "browser:44444444444444444444444444444444"
+  let screens_doc = login_tab_screens_doc([
+    codec::Json::Object(collections::ordered_map_from_array([
+      ("id", codec::Json::String(fv_id)),
+      ("kind", codec::Json::String("browser")),
+      ("title", codec::Json::String("Farview Page")),
+      ("farview", codec::Json::True),
+      ("closable", codec::Json::True),
+    ])),
+  ])
+  let r = screen_rig(w=1280.0, h=800.0, platform=0, screen=fv_id, screens=screens_doc)
+  r.state("live", more=collections::ordered_map_from_array([
+    ("kind", codec::Json::String("browser")),
+    ("title", codec::Json::String("Farview Page")),
+    ("farview", codec::Json::True),
+  ]))
+  r.config()
+  r.frame(1000.0)
+  new_tab_from(r.sess(), screen_ui(screen_key("ws-1/st-1", fv_id)))
+
+  let asked = r.told("screen.openBrowser")
+  if asked.length() != 1 {
+    panic("expected 1 screen.openBrowser call from farview tab, got " + asked.length().to_string())
+  }
+  let p = Some(asked[0])
+  if !settings::text(p, "id").starts_with("u_") {
+    panic("expected optimistic u_* id for farview tab")
+  }
+  if !(settings::field(p, "from") is Option::None) {
+    panic("farview tab must not send from")
+  }
+  screen_done(r.t)
+}

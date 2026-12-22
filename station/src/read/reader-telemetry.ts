@@ -46,6 +46,8 @@ export type EngineModeSummary = {
   readonly p95Ms?: number;
   readonly maxMs?: number;
   readonly avgMs?: number;
+  /// The window's thread CPU the builders said their answers took (`cpuMs`), summed: left out when none said it.
+  readonly cpuMsTotal?: number;
   readonly readyCount: number;
   readonly readyP50Ms?: number;
   readonly readyMaxMs?: number;
@@ -58,6 +60,14 @@ export type EngineModeSummary = {
 
 const KiB = 1024;
 export const DEFAULT_MAX_SAMPLES = 512;
+
+/// The thread CPU (ms) a builder's answer says it took (`cpuMs`), or `undefined` where it says none usable (a
+/// builder from before, a bad value).
+export function cpuMsOf(message: unknown): number | undefined {
+  if (message === null || typeof message !== "object") return undefined;
+  const v = (message as { cpuMs?: unknown }).cpuMs;
+  return typeof v === "number" && Number.isFinite(v) && v >= 0 ? v : undefined;
+}
 
 const bytesToKb = (bytes: number | null): number | null => (bytes === null ? null : Math.round(bytes / KiB));
 
@@ -161,6 +171,8 @@ type Bucket = {
   ops: number;
   errors: number;
   readonly latency: BoundedSamples;
+  cpuMsTotal: number;
+  cpuSamples: number;
   readyCount: number;
   readonly readyTotal: BoundedSamples;
   readonly readyLoaded: BoundedSamples;
@@ -260,6 +272,8 @@ export class ReaderTelemetry {
         ops: 0,
         errors: 0,
         latency: new BoundedSamples(this.#maxSamples),
+        cpuMsTotal: 0,
+        cpuSamples: 0,
         readyCount: 0,
         readyTotal: new BoundedSamples(this.#maxSamples),
         readyLoaded: new BoundedSamples(this.#maxSamples),
@@ -297,11 +311,15 @@ export class ReaderTelemetry {
     if (openedMs !== undefined && Number.isFinite(openedMs)) b.readyOpened.add(openedMs);
   }
 
-  recordCall(engine: TelemetryEngine, mode: string, ms: number, ok: boolean): void {
+  recordCall(engine: TelemetryEngine, mode: string, ms: number, ok: boolean, cpuMs?: number): void {
     const b = this.#bucket(engine, mode);
     b.ops++;
     if (!ok) b.errors++;
     b.latency.add(ms);
+    if (cpuMs !== undefined && Number.isFinite(cpuMs) && cpuMs >= 0) {
+      b.cpuMsTotal += cpuMs;
+      b.cpuSamples++;
+    }
   }
 
   recordRssSnapshot(
@@ -384,6 +402,7 @@ export class ReaderTelemetry {
           ops: b.ops,
           errors: b.errors,
           ...(lat !== null ? { p50Ms: lat.p50, p95Ms: lat.p95, maxMs: lat.max, avgMs: lat.avg } : {}),
+          ...(b.cpuSamples > 0 ? { cpuMsTotal: Math.round(b.cpuMsTotal) } : {}),
           readyCount: b.readyCount,
           ...(readyTotal !== null ? { readyP50Ms: readyTotal.p50, readyMaxMs: readyTotal.max } : {}),
           ...(readyLoaded !== null ? { loadedP50Ms: readyLoaded.p50 } : {}),
@@ -402,6 +421,8 @@ export class ReaderTelemetry {
       b.ops = 0;
       b.errors = 0;
       b.latency.reset();
+      b.cpuMsTotal = 0;
+      b.cpuSamples = 0;
       b.readyCount = 0;
       b.readyTotal.reset();
       b.readyLoaded.reset();
@@ -422,6 +443,41 @@ export class ReaderTelemetry {
     this.#lastRss = EMPTY_RSS;
     this.#lastRssAt = 0;
   }
+}
+
+/// Says each window's summaries on a timer tick and, as the station stops, the window not yet
+/// full (a handover restarts often; without it each restart lost what its last window held).
+/// `onTick` first awaits `beforeFlush` (the RSS sample); a tick still awaiting it once `stop`
+/// has said the tail says nothing more, so no second, near-empty summary follows.
+export function createTelemetryFlusher(
+  telemetry: ReaderTelemetry,
+  emit: (summary: EngineModeSummary) => void,
+  now: () => number = () => wall.now(),
+): { onTick(beforeFlush: () => Promise<unknown>): void; stop(): void } {
+  let stopped = false;
+  const flush = () => {
+    for (const summary of telemetry.flushWindow(now())) emit(summary);
+  };
+  return {
+    onTick(beforeFlush) {
+      let sampled: Promise<unknown>;
+      try {
+        sampled = beforeFlush();
+      } catch {
+        sampled = Promise.resolve();
+      }
+      void sampled
+        .catch(() => undefined)
+        .then(() => {
+          if (!stopped) flush();
+        });
+    },
+    stop() {
+      if (stopped) return;
+      stopped = true;
+      flush();
+    },
+  };
 }
 
 /// Process-wide reader telemetry singleton used by `MbProcess`, `Readers`, builders, and `main.ts`.

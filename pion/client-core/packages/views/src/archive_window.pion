@@ -1,0 +1,144 @@
+// Every station's archive window read at once (`chat_archive`), for the `archive` page unsearched and unfiltered: the
+// windows `sql_archived_ssv` reads a station at a time, the same rows of each in the same order, of one statement
+// walking the archive of all stations by when each chat was archived instead of one statement a station.
+
+import "sql"
+
+/// `sql_archived_ssv`'s columns of the archived chats of the stations `?1` names (each between `char(1)`s), newest
+/// first by when each was archived, then by station, place and id, walked down `chat_archive` (its station read of the
+/// index alone, no row read for a station not named) and stopped by `LIMIT ?2`: no temporary B-tree.
+fn sql_archived_all_ssv(include_subchats : Bool, idx : String) -> String {
+  let led = if include_subchats { "" } else { " AND coalesce(led, 0) = 0" }
+  "SELECT station, id, thread, archived_at, session, title, " +
+  "CASE json_type(json, '$.last.text') WHEN 'text' THEN json_extract(json, '$.last.text') END, " +
+  "CASE json_type(json, '$.archived.by') WHEN 'text' THEN json_extract(json, '$.archived.by') END, " +
+  "json_type(json, '$.archived.alone') IS 'true', ord, " + archive_has_opened_sql("json") + " " +
+  "FROM chat INDEXED BY " + idx + " WHERE archived = 1 AND archived_mark = 1" + led + " AND instr(?1, char(1) || station || char(1)) > 0 " +
+  "ORDER BY coalesce(archived_at, 0) DESC, station, ord, id LIMIT ?2"
+}
+
+/// One station's archived chats archived at one moment (`?2`, none as 0), in their place and id order, the first `?3`
+/// of them (`chat_station_archive` / `chat_station_archive_top`): where the rows read at once end amid chats archived at the same moment.
+fn sql_archived_at_ssv(include_subchats : Bool, idx : String) -> String {
+  let led = if include_subchats { "" } else { " AND coalesce(led, 0) = 0" }
+  "SELECT id, thread, archived_at, session, title, " +
+  "CASE json_type(json, '$.last.text') WHEN 'text' THEN json_extract(json, '$.last.text') END, " +
+  "CASE json_type(json, '$.archived.by') WHEN 'text' THEN json_extract(json, '$.archived.by') END, " +
+  "json_type(json, '$.archived.alone') IS 'true', ord, " + archive_has_opened_sql("json") + " " +
+  "FROM chat INDEXED BY " + idx + " WHERE station = ?1 AND archived = 1 AND archived_mark = 1" + led + " " +
+  "AND coalesce(archived_at, 0) = ?2 ORDER BY ord, id LIMIT ?3"
+}
+
+/// A row of `sql_archived_all_ssv`: its station, and the row as `archived_row_of` reads it.
+fn archived_station_row_of(r : sql::SqlRow) -> (String, ArchivedRow) {
+  (r.col_text(0), ArchivedRow::{
+    id: r.col_text(1), thread: r.col_opt_int64(2), at: r.col_opt_int64(3), session: r.col_opt_text(4),
+    title: r.col_opt_text(5), last: r.col_opt_text(6), by: r.col_opt_text(7), alone: r.col_int(8), ord: r.col_double(9),
+    opened: r.col_int(10),
+  })
+}
+
+/// The windows of `read`'s stations (each its newest `cap` and as many more as are on their way out of it here,
+/// `restoring_of`) as `project_archive` reads them a station at a time, of one statement: none (read them a station at
+/// a time) where it cannot say the same (a station searched or filtered, a window unbounded, one station alone,
+/// `chat_archive` or `chat_station_archive` not made yet or not as this core makes it, a database held read-only, an address with `char(1)` in
+/// it or named twice), or where what it read may not hold the `cap` the merge takes (a key on its way out naming more
+/// rows than one).
+///
+/// Read are the first `cap` and the keys on their way out of all of them in the order the windows merge in (newer
+/// first, alike in time the earlier station in `read`, then a station's place and id), one more saying whether there
+/// are more. Ordered by station's address in the statement, chats archived at the same moment as the last read may be
+/// read in another order: where the one more was archived at that moment too, those of that moment are read a station
+/// at a time in `read`'s order instead, as many as are left. Each station's rows are then cut to its own window, so the
+/// merge walks what it walks of the windows read a station at a time, in the same order, till it has `cap`: where the
+/// rows read are not all, the rows not on their way out must make up `cap`.
+fn archive_windows_at_once(
+  db : sql::Sql,
+  read : Array[StationBrief],
+  cap : Int,
+  restoring_of : (String) -> (Array[Int], Array[String]),
+  include_subchats : Bool = false,
+) -> sql::SqlResult[Option[Array[Array[ArchivedRow]]]] {
+  let idx_all = if include_subchats || db.indexes_later.contains("chat_archive_top") { "chat_archive" } else { "chat_archive_top" }
+  let idx_st = if include_subchats || db.indexes_later.contains("chat_station_archive_top") { "chat_station_archive" } else { "chat_station_archive_top" }
+  if cap <= 0 || read.length() < 2 || !db.verified_tables.contains("station_fit") || db.indexes_later.contains(idx_all) || db.indexes_later.contains(idx_st) || db.is_read_only() {
+    return sql::SqlResult::Ok(None)
+  }
+  let pos : Map[String, Int] = Map::new()
+  let wide : Array[Int] = []
+  let keys : Array[(Array[Int], Array[String])] = []
+  let named = StringBuilder::new()
+  named.write_string("\u{1}")
+  let mut total = cap
+  for i in 0..<read.length() {
+    let address = read[i].address
+    if address.contains("\u{1}") || pos.contains(address) {
+      return sql::SqlResult::Ok(None)
+    }
+    pos.set(address, i)
+    let k = restoring_of(address)
+    let going = k.0.length() + k.1.length()
+    keys.push(k)
+    wide.push(cap + going)
+    total += going
+    named.write_string(address)
+    named.write_string("\u{1}")
+  }
+  let rows = match store::rows_typed(db, sql_archived_all_ssv(include_subchats, idx_all), [sql::SqlParam::Text(named.to_string()), sql::SqlParam::Int(total + 1)], archived_station_row_of) {
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(rs) => rs
+  }
+  let windows : Array[Array[ArchivedRow]] = []
+  for _ in read {
+    windows.push([])
+  }
+  let more = rows.length() > total
+  let edge = if more { rows[total - 1].1.at.unwrap_or(0L) } else { 0L }
+  let tied = more && rows[total].1.at.unwrap_or(0L) == edge
+  let mut taken = 0
+  for i in 0..<(if more { total } else { rows.length() }) {
+    let (station, row) = rows[i]
+    if tied && row.at.unwrap_or(0L) == edge {
+      break
+    }
+    match pos.get(station) {
+      Some(w) => {
+        windows[w].push(row)
+        taken += 1
+      }
+      None => ()
+    }
+  }
+  if tied {
+    let mut need = total - taken
+    for w in 0..<read.length() {
+      if need <= 0 {
+        break
+      }
+      match store::rows_typed(db, sql_archived_at_ssv(include_subchats, idx_st), [sql::SqlParam::Text(read[w].address), sql::SqlParam::Int64(edge), sql::SqlParam::Int(need)], archived_row_of) {
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        sql::SqlResult::Ok(rs) => {
+          for r in rs {
+            windows[w].push(r)
+          }
+          need -= rs.length()
+        }
+      }
+    }
+  }
+  let mut kept = 0
+  for w in 0..<windows.length() {
+    while windows[w].length() > wide[w] {
+      let _ = windows[w].pop()
+    }
+    for r in windows[w] {
+      if !archive_restoring(keys[w], r.id, r.thread, r.session) {
+        kept += 1
+      }
+    }
+  }
+  if more && kept < cap {
+    return sql::SqlResult::Ok(None)
+  }
+  sql::SqlResult::Ok(Some(windows))
+}

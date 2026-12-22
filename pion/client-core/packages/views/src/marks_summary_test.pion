@@ -1503,3 +1503,42 @@ test "workspaceMarks incremental per-thread outbox cache is O(1) across 20 vs 20
     panic("same-station fail/discard touched more than their thread: " + x.8.to_string() + "/" + x.9.to_string())
   }
 }
+
+test "a_workspace_turned_off_on_the_notifications_page_says_so_and_adds_nothing_to_the_badge" {
+  // (1:1 with `client/core-ts/test/marks-work.test.ts` of the same name)
+  let (_fake, db) = make_marked_chats_db(6)
+  let memo = MarksMemo::new()
+  for summary in [true, false] {
+    let project = fn(muted : Array[String]) -> base_codec::Json {
+      match project_workspace_marks(db, "alice@example.com", viewer_id="u-alice", lang="zh", memo=Some(memo), summary=summary, muted=muted) {
+        sql::SqlResult::Ok(v) => v
+        sql::SqlResult::Err(e) => panic(e.message)
+      }
+    }
+    let ws_of = fn(v : base_codec::Json, id : String) -> base_codec::Json {
+      base_codec::json_get(base_codec::json_get(v, "workspaces").unwrap_or(base_codec::Json::Null), id).unwrap_or(base_codec::Json::Null)
+    }
+    let heard = project([])
+    let main = ws_of(heard, "ws-main")
+    assert_eq(base_codec::json_get(main, "muted").is_some(), false)
+    let badge = j_opt_int(heard, "badge").unwrap_or(-1)
+    assert_eq(badge > 0, true)
+    if summary {
+      assert_opt_eq(j_opt_int(main, "actionCount"), Some(j_opt_int(main, "alert").unwrap_or(0) + j_opt_int(main, "wait").unwrap_or(0)))
+    } else {
+      assert_eq(base_codec::json_get(main, "actionCount").is_some(), false)
+    }
+    let off = project(["ws-main"])
+    let main_off = ws_of(off, "ws-main")
+    assert_eq(base_codec::json_get(main_off, "muted") is Some(base_codec::Json::Bool(true)), true)
+    assert_opt_eq(j_opt_int(main_off, "badge"), j_opt_int(main, "badge"))
+    assert_opt_eq(j_opt_int(off, "badge"), Some(badge - j_opt_int(main, "badge").unwrap_or(0)))
+    // (put together with another account's: still nothing of it on the badge)
+    let merged = merge_workspace_marks([("ws-main", main_off), ("ws-other", ws_of(off, "ws-other"))], base_codec::Json::Null)
+    assert_opt_eq(j_opt_int(merged, "badge"), j_opt_int(off, "badge"))
+    assert_eq(base_codec::json_get(ws_of(merged, "ws-main"), "muted") is Some(base_codec::Json::Bool(true)), true)
+    let again = project([])
+    assert_eq(base_codec::json_get(ws_of(again, "ws-main"), "muted").is_some(), false)
+    assert_opt_eq(j_opt_int(again, "badge"), Some(badge))
+  }
+}

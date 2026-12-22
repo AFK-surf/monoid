@@ -26,7 +26,17 @@ fn mp_part(c : Int) -> Bool {
 
 /// The characters a bare address is made of (`[A-Za-z0-9\-._~:/?#[\]@!$&'()*+,;=%]`).
 fn mp_address(c : Int) -> Bool {
-  mp_alnum(c) || (c < 128 && "-._~:/?#[]@!$&'()*+,;=%".contains(c.unsafe_to_char().to_string()))
+  mp_alnum(c) || (c < 128 && mp_address_mark(c))
+}
+
+// -._~:/?#[]@!$&'()*+,;=%
+fn mp_address_mark(c : Int) -> Bool {
+  c == 33 || c == 35 || c == 36 || c == 37 || c == 38 || c == 39 || c == 40 || c == 41 || c == 42 || c == 43 || c == 44 || c == 45 || c == 46 || c == 47 || c == 58 || c == 59 || c == 61 || c == 63 || c == 64 || c == 91 || c == 93 || c == 95 || c == 126
+}
+
+// .,:;!?'*_~
+fn mp_tail_mark(c : Int) -> Bool {
+  c == 33 || c == 39 || c == 42 || c == 44 || c == 46 || c == 58 || c == 59 || c == 63 || c == 95 || c == 126
 }
 
 fn mp_u16_len(s : String) -> Int {
@@ -84,7 +94,7 @@ fn md_bare_spans(text : String) -> Array[(Int, Int)] {
           let mut z = e
           while z > p {
             let last = b[z - 1]
-            if ".,:;!?'*_~".contains(last.unsafe_to_char().to_string()) {
+            if mp_tail_mark(last) {
               z -= 1
             } else if last == 41 && parens < 0 {
               parens += 1
