@@ -839,6 +839,45 @@ test "made as nodes: opened, let go and turned back whole though any frame of it
 }
 
 ///|
+test "made as nodes: opened and let go in their time on a slow display, its frames on time" {
+  let t = fake_core([], platform=0)
+  let field = collections::opt_unwrap(collections::ordered_map_get_mapkey(sfbase::writings, "ws1/st1:s-c1")).field
+  for hz in [20.0, 24.0, 30.0] {
+    let period = 1000.0 / hz
+    // (how tall the box is at each frame of it opened, then let go, a frame at the moment each sets off)
+    let play = fn(said : Double) {
+      t.set_window_hz(0, said)
+      t.set_frame_period(period)
+      t.ctx().blur()
+      t.run_for(sfpages::let_go_ms + sfpages::composer_shape_ms * 3.0)
+      let out : Array[Double] = []
+      collections::opt_unwrap(ui::view_tree()).event(t.time(), fn() { field.focus() })
+      t.frame_at(t.time())
+      for _ in 0..12 {
+        out.push(cn_box_tall(t))
+        t.frame_at(t.time() + period)
+      }
+      t.ctx().blur()
+      t.frame_at(t.time() + sfpages::let_go_ms)
+      for _ in 0..12 {
+        out.push(cn_box_tall(t))
+        t.frame_at(t.time() + period)
+      }
+      out
+    }
+    // (a host that says no rate has them where their cause's moment does)
+    let want = play(0.0)
+    let got = play(hz)
+    if !(want[11] - want[0] > 30.0 && want[12] - want[23] > 30.0) { panic("no way at \{hz.to_string()} Hz") }
+    for i in 0..want.length() {
+      if (got[i] - want[i]).abs() > 0.5 {
+        panic("\{hz.to_string()} Hz, frame \{i.to_string()}: \{dmath::format_double_shortest(got[i])} tall, not \{dmath::format_double_shortest(want[i])}")
+      }
+    }
+  }
+}
+
+///|
 /// The composer box's drawn `(x, y, w, h, radius)` enclosing the Send button (glass in default look, solid rect in Comma look).
 fn cn_composer_ground(t : ui::Tester) -> (Double, Double, Double, Double, Double) {
   let send = collections::opt_unwrap(t.query(.Button, label=sf::t("web-main.composer.send"))).rect

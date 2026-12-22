@@ -14,7 +14,8 @@ import "view"
 // at its own clock, and its ways are where their cause's moment has them.
 
 ///|
-/// As much of a way as one frame may take, in ms, on a host that says no lateness: a frame of 30 a second and a bit.
+/// As much of a way as one frame may take, in ms, on a host that says no lateness: a frame of 30 a second and a bit
+/// (a frame and a bit of a display slower than that: `drawn_most_ms`).
 let drawn_most : Double = 40.0
 
 ///|
@@ -105,6 +106,12 @@ fn display_frame_ms() -> Double {
 }
 
 ///|
+/// `drawn_most` for the display the frame is for, whose own frames on their time are never late.
+fn drawn_most_ms() -> Double {
+  sf::dmax(drawn_most, display_frame_ms() * 1.2)
+}
+
+///|
 /// Its clock started at `at` instead.
 fn FirstFrameWays::start_at(self : FirstFrameWays, at : Double) -> Unit {
   guard at > self.start else { return }
@@ -131,7 +138,7 @@ fn FirstFrameWays::over_at(self : FirstFrameWays) -> Double {
 
 ///|
 /// A frame begins: its first starts its clock; each after it, till it is over, moves that on by as late as the one before
-/// was, as its host says, and by all past `drawn_most` since that one where it says nothing: never by more than the
+/// was, as its host says, and by all past `drawn_most_ms` since that one where it says nothing: never by more than the
 /// clock went past a frame, so one built late but shown on its time moves nothing.
 fn FirstFrameWays::frame(self : FirstFrameWays) -> Unit {
   // (another window's frame)
@@ -144,7 +151,7 @@ fn FirstFrameWays::frame(self : FirstFrameWays) -> Unit {
     self.start_at(now)
     return
   }
-  let late = sf::dmax(sf::dmin(hostapi::frame_late(), gone - display_frame_ms()), gone - drawn_most)
+  let late = sf::dmax(sf::dmin(hostapi::frame_late(), gone - display_frame_ms()), gone - drawn_most_ms())
   if late > 0.0 {
     self.start_at(self.start + late)
   }
