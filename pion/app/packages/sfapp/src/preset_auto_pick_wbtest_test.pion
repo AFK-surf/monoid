@@ -154,8 +154,12 @@ fn pap_pick_late(t : ui::Tester, src : sfbase::Source, words : String, late : Ar
   pap_must(late.length() == 1, "saved at once, not answered")
 }
 
-fn pap_clears(calls : Array[Made]) -> Int {
-  collections::arr_filter(named(calls, "pick.set"), fn(c) { settings::flag(Some(c.params), "clear") }).length()
+/// The capsule on `words` pressed while a pick is on its way to be saved: no panel, and nothing asked of the control. A
+/// panel opened there would start the control over and the pick would never be saved.
+fn pap_stays_shut(t : ui::Tester, calls : Array[Made], words : String) -> Unit {
+  let sets = named(calls, "pick.set").length()
+  pap_press(t, words)
+  pap_must(named(calls, "pick.set").length() == sets && !shows(t, "思考深度"), "no panel while the pick is on its way: " + runs(t))
 }
 
 test "a model saved as it is picked counts though the core answers after the panel has closed" {
@@ -178,12 +182,7 @@ test "a model saved as it is picked counts though the core answers after the pan
     pap_must(shows(t, was), "as it was till the answer: " + runs(t))
     pap_press(t, save)
     pap_must(named(calls, call).is_empty(), save + " waits for the answer")
-    // Opened again meanwhile, the control is not started over: that would take the pick's place in the core.
-    let clears = pap_clears(calls)
-    pap_press(t, was)
-    t.key(ui::key_escape)
-    t.run_for(ui::move_most_ms)
-    pap_must(pap_clears(calls) == clears, "opened again, nothing cleared")
+    pap_stays_shut(t, calls, was)
     // Answered, though the control still says what it said before (`told` never comes): the answer is what counts.
     for answer in late { answer() }
     t.run_for(ui::move_most_ms)
@@ -466,14 +465,8 @@ test "a model picked and its edit not answered yet: the preset waits for it, and
     pap_must(edits.length() == 1, "asked, not answered")
     pap_press(t, "保存")
     pap_must(named(calls, "preset.put").is_empty(), "保存 waits for the edit")
-    if clears {
-      let cleared = pap_clears(calls)
-      pap_press(t, own)
-      t.key(ui::key_escape)
-      t.run_for(ui::move_most_ms)
-      pap_must(pap_clears(calls) == cleared, "opened again, nothing cleared")
-      pap_press(t, "清除模型")
-    }
+    pap_stays_shut(t, calls, own)
+    if clears { pap_press(t, "清除模型") }
     let saves = named(calls, "pick.save").length()
     for answer in edits { answer() }
     t.run_for(ui::move_most_ms)

@@ -2687,30 +2687,29 @@ fn preset_capsules_node(col : view::View, src : sfbase::Source, address : String
           }
         }, loc="src/sfpages/presets.pion@stillfail")
       }, model_words, has_model, fn(btn) {
+        // (a pick on its way to be saved: a panel opened now would drop its draft and its save)
+        if e.pick_pending.untracked() > 0 { return }
         let of = signals::untracked(fn() { preset_pick_of(e) })
-        // (one picked and not saved yet stays: starting again would take its place)
-        if e.pick_pending.untracked() == 0 {
-          // The panel starts from the preset's own model, or from none: never from what the last dialog left picked,
-          // which would stay where the core cannot take this one's model (no station up lists it now).
-          (src.call)(
-            "pick.set",
-            codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(address)), ("of", codec::Json::String(of)), ("clear", codec::Json::True)])),
-            sfbase::answer_unread,
-          )
-          match e.model.untracked() {
-            Some(.Object(m)) if settings::text(Some(codec::Json::Object(m)), "model") != "" => {
-              let save_p : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("station", codec::Json::String(address)), ("of", codec::Json::String(of)), ("model", codec::Json::String(settings::text(Some(codec::Json::Object(m)), "model")))])
-              for k in ["runtime", "effort", "fast", "speed", "context", "tui", "profile", "profiles"] {
-                if e.auto_station.untracked() && (k == "profile" || k == "profiles") { continue }
-                match collections::ordered_map_get_mapkey(m, k) {
-                  Some(v) => save_p.set(k, v)
-                  Option::None => ()
-                }
+        // The panel starts from the preset's own model, or from none: never from what the last dialog left picked,
+        // which would stay where the core cannot take this one's model (no station up lists it now).
+        (src.call)(
+          "pick.set",
+          codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(address)), ("of", codec::Json::String(of)), ("clear", codec::Json::True)])),
+          sfbase::answer_unread,
+        )
+        match e.model.untracked() {
+          Some(.Object(m)) if settings::text(Some(codec::Json::Object(m)), "model") != "" => {
+            let save_p : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("station", codec::Json::String(address)), ("of", codec::Json::String(of)), ("model", codec::Json::String(settings::text(Some(codec::Json::Object(m)), "model")))])
+            for k in ["runtime", "effort", "fast", "speed", "context", "tui", "profile", "profiles"] {
+              if e.auto_station.untracked() && (k == "profile" || k == "profiles") { continue }
+              match collections::ordered_map_get_mapkey(m, k) {
+                Some(v) => save_p.set(k, v)
+                Option::None => ()
               }
-              (src.call)("pick.save", codec::Json::Object(save_p), sfbase::answer_unread)
             }
-            _ => ()
+            (src.call)("pick.save", codec::Json::Object(save_p), sfbase::answer_unread)
           }
+          _ => ()
         }
         let (x, y, w, h) = btn.placed_window_now()
         let src = preset_pick_source(src, address, e)
