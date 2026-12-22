@@ -69,7 +69,7 @@ fn refuse_stopping(req : Request, data : String = "") -> Unit {
     NativeChatHandoffPrepared(outcome) => match outcome.pending_reply { Some(done) => { let _ = done.send(reply(503,"{\"error\":\"station stopping\"}")) }; None => () }
     HandoffChatActivateDone(_,_,_,_,_,_,_,_,Some(done),_) => { let _ = done.send(reply(503,"{\"error\":\"station stopping\"}")) }
     TarLockAcquired(_, Ok(fh)) => { let _ = fh.unlock() }
-    StateWriteDone(_,_,_,_,_,_,_,_,_,Some((done, rep))) => { let _ = done.send(rep) }
+    StateWriteDone(_,_,_,_,_,_,_,_,_,_,Some((done, rep))) => { let _ = done.send(rep) }
     GoingOn(_, BroughtHere(_, _, _, _, _, Some(staged))) => { let _ = agy_import_discard(staged) }
     ChatCreateFiled(f) => { if f.owned { discard_chat_create_stage(f.data, f.child_id) }; answer(f.rid, Err("station stopping"), f.done) }
     CcDone(done) => finish_cc(done.completion)

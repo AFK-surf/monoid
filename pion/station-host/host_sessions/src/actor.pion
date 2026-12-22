@@ -1349,10 +1349,13 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
                 None => match res { Ok(fh) => { let _ = fh.unlock() }; Err(_) => () }
               }
               Some(PostProgress(key, turn_id, is_prog)) => apply_post_progress(owner, key, turn_id, is_prog)
-              Some(StateWriteDone(key, turn_id, kind, wait_secs, is_watch, set_progress, posted, decl_seq, progress_seq, done_opt)) => {
+              Some(StateWriteDone(key, turn_id, kind, wait_secs, is_watch, set_progress, posted, decl_seq, progress_seq, held_id, done_opt)) => {
                 comma_bridge.nudge_rows([comma_session_row(key)])
                 apply_state_write_post_commit(owner, key, turn_id, kind, wait_secs, is_watch, owner.mono_ms(), set_progress, kind == "", decl_seq=decl_seq, progress_seq=progress_seq, db=Some(db))
-                if posted { note_turn_posted(owner, key, turn_id) }
+                if posted {
+                  note_turn_posted(owner, key, turn_id)
+                  if held_id != "" { clear_held_post_for_turn(owner, key, turn_id, held_id) }
+                }
                 match owner.mcp { Some(m) => m.prune_ended_in_thread(w, db, owner.data, None); None => () }
                 match done_opt {
                   Some((done, rep)) => { let _ = done.send(rep) }

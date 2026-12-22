@@ -120,6 +120,14 @@ fn clear_held_post(owner : TurnOwner, session : String, held_id : Option[String]
   }
 }
 
+fn clear_held_post_for_turn(owner : TurnOwner, session : String, turn_id : String, held_id : String) -> Unit {
+  if held_id == "" { return }
+  match owner.active.get(session) {
+    Some(run) if turn_id == "" || run.turn == turn_id => { let _ = run.held.remove(held_id) }
+    _ => ()
+  }
+}
+
 fn guarded_post_at(db : sql_db::Db, owner : TurnOwner, session : String, args : base_codec::Json, now_ms : Int64, now_mono_ms : Int64 = -1L, places : Option[host_connects::Places] = None, pre_staged : Option[PreStagedPost] = None) -> base_codec::Json {
   match hold_or_resolve_post(db, owner, session, args, pre_staged=pre_staged) {
     PostGuard::Immediate(res) => res
@@ -153,10 +161,7 @@ fn dispatch_chat_post_with(
           if !(prop(res, "isError") is Bool(true)) { clear_held_post(owner, session, held_id) }
           Some(res)
         }
-        Some(None) => {
-          clear_held_post(owner, session, held_id)
-          None
-        }
+        Some(None) => None
         None => {
           let posted = local_post(resolved)
           if !(prop(posted, "isError") is Bool(true)) { clear_held_post(owner, session, held_id) }
@@ -191,6 +196,10 @@ fn dispatch_chat_post(
         Err(e) => return Some(text_result(e, true))
         Ok(_) => ()
       }
+      let active_turn_id = match owner.active.get(session) {
+        Some(run) => run.turn
+        None => ""
+      }
       match try_post_connect_async(
         w,
         stop,
@@ -208,30 +217,26 @@ fn dispatch_chat_post(
         own_station=field(remoting.cloud_state(), "station"),
         drive_state=remoting.connects_drive,
         on_rows=owner_rows_sink(owner),
+        held_id=held_id.unwrap_or(""),
+        active_turn_id=active_turn_id,
       ) {
         Some(Some(res)) => {
           if !(prop(res, "isError") is Bool(true)) { clear_held_post(owner, session, held_id) }
           Some(res)
         }
-        Some(None) => {
-          clear_held_post(owner, session, held_id)
-          None
-        }
+        Some(None) => None
         None => {
           match try_stage_post_files(db, waits, owner, session, resolved, base_codec::json_stringify(id), done, remoting.connects_drive, send_id=held_id.unwrap_or("")) {
             Some(Some(res)) => return Some(res)
             Some(None) => return None
             None => ()
           }
-          match post_state_async(w, stop, waits, db, owner, session, id, resolved, done, post=true) {
+          match post_state_async(w, stop, waits, db, owner, session, id, resolved, done, post=true, held_id=held_id.unwrap_or("")) {
             Some(posted) => {
               if !(prop(posted, "isError") is Bool(true)) { clear_held_post(owner, session, held_id) }
               Some(posted)
             }
-            None => {
-              clear_held_post(owner, session, held_id)
-              None
-            }
+            None => None
           }
         }
       }
