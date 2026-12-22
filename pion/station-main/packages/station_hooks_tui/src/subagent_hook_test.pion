@@ -148,7 +148,7 @@ test "parity(subagent-hook): full SPEAKS x agent_type matrix and SLACK_SPOKEN pr
       assert(out.contains("\"permissionDecision\":\"deny\""), "deny " + at + " " + tool)
       assert(out.contains("Refused: you are a subagent, and " + tool + " is only for the agent that started you."), "reason names " + tool)
       assert(out.contains("Nothing was sent or changed."), "nothing changed")
-      assert(out.contains("give what you did or found as your final answer"), "final answer hint")
+      assert(out.contains("return what you did or found to the agent that started you"), "return to parent hint")
     }
   }
   let slack_writes = [

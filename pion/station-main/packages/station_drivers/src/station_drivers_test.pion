@@ -785,7 +785,7 @@ test "review P1: station_tag and person_tag Unicode parity with TS" {
 
 test "review P1: migrations 121-203 verbatim and session_instructions full template" {
   let notes = migration_notes()
-  expect(notes.length() == 103, "all 103 notes 121..223 present")
+  expect(notes.length() == 104, "all 104 notes 121..224 present")
   expect(station_common::str_contains(notes[10].1, "station_use {station, reason, timeout?}"), "note 131 verbatim station_use")
   expect(station_common::str_contains(notes[12].1, "device_use {device, reason, timeout?}"), "note 133 verbatim device_use")
   expect(station_common::str_contains(notes[14].1, "relays {action: list|add|remove, url?}"), "note 135 verbatim relays")
@@ -962,17 +962,17 @@ test "review R2: invalid UUID rejection, byte-for-byte session_instructions pari
   )
   let len1 = out1.to_bytes().length()
   let sha1 = crypto::sha256_hex(out1.to_bytes())
-  expect(len1 == 9690, "out1 byte length must match TS 9690, got " + len1.to_string())
+  expect(len1 == 9725, "out1 byte length must match TS 9725, got " + len1.to_string())
   expect(
-    sha1 == "3c6b02bb1bfa44d43f01d896b99aa58da49cbba0bf466ad326e1f57e9070733d",
+    sha1 == "2a4305d20f735f1994eae46455473d46596e8e013ae709f515b20bed46fff0ee",
     "out1 sha256 must match TS instructions.ts exactly, got " + sha1,
   )
   let out2 = session_instructions("/ws/2", None, "/repos", "/mem/MEMORY.md", "", "", "", true, false, "")
   let len2 = out2.to_bytes().length()
   let sha2 = crypto::sha256_hex(out2.to_bytes())
-  expect(len2 == 9226, "out2 byte length must match TS 9226, got " + len2.to_string())
+  expect(len2 == 9261, "out2 byte length must match TS 9261, got " + len2.to_string())
   expect(
-    sha2 == "cc1247a09647f0c9c6cf0f49300e05a2ba13195e0b57a2d569523f3c7117c1fb",
+    sha2 == "db5637245d41454d2a3012ec9906f4fef83fb997413d951278b8060ae29575a5",
     "out2 sha256 must match TS instructions.ts exactly, got " + sha2,
   )
 
