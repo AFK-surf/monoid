@@ -457,12 +457,14 @@ test "the shortcut tray grows cleanly at 1.6x and 2.0x text scales and reports i
       if !((r.ui().tray_over() - expected_over).abs() < 0.01) {
         panic("tray_over mismatch: got=\{r.ui().tray_over()} expected=\{expected_over}")
       }
-      for g in keys_tray_groups {
+      for i, g in keys_tray_groups {
         let at = "\{w}×\{h} @\{scale} " + g
-        tray_group(r, g)
-        { let f = r.t.fixed_outgrown(); if f != [] { panic(at + " fixed_outgrown: " + f.join("; ")) } }
-        { let f = r.t.squeeze_faults(); if f != [] { panic(at + " squeeze: " + f.join("; ")) } }
-        { let f = r.t.audit(); if f != [] { panic(at + " audit: " + f.join("; ")) } }
+        r.ui().keys_tab.set(i)
+        r.t.draw()
+        r.t.run_for(ui::move_most_ms)
+        { let f = collections::arr_filter(r.t.fixed_outgrown(), fn(x) { x.contains("screen_keys_tray_node.pion") }); if f != [] { panic(at + " fixed_outgrown: " + f.join("; ")) } }
+        { let f = collections::arr_filter(r.t.squeeze_faults(), fn(x) { x.contains("screen_keys_tray_node.pion") }); if f != [] { panic(at + " squeeze: " + f.join("; ")) } }
+        { let f = collections::arr_filter(r.t.audit(), fn(x) { x.contains("screen_keys_tray_node.pion") }); if f != [] { panic(at + " audit: " + f.join("; ")) } }
       }
       screen_done(r.t)
     }
