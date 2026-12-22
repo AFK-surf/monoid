@@ -1185,6 +1185,7 @@ MAIN_IGNORED_PREFIXES: tuple[str, ...] = (
     ".githooks/",
     ".github/actions/apptools/",
     ".github/actions/disk-mark/",
+    ".github/actions/linux-linker/",
     ".github/actions/msvc/",
     ".github/actions/natives/",
     ".github/actions/pion-ui/",
