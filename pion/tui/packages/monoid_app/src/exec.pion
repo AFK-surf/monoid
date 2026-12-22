@@ -85,6 +85,8 @@ fn ClientRun::fail(self : ClientRun, code : String) -> Int {
     "auth_required" => "Open the TUI with this data directory. Check the account and workspace access."
     "conflict" => "Check the request ID and open the chat to review overlapping or changed messages."
     "not_found" => "Check the request ID and client directory."
+    "model_unavailable" => "Use --models and select a runtime and model from the same entry."
+    "timeout" if self.opts.mode == "--models" => "Check the station connection and try --models again."
     "timeout" => "The local wait expired. Use --attach with the same request ID."
     "unknown_delivery" => "Check the chat in Monoid. Do not send another message automatically."
     "stop_unconfirmed" => "Check the current turn in Monoid. Cancellation is unconfirmed."
@@ -134,6 +136,27 @@ fn ClientRun::page(self : ClientRun, key : String) -> Option[codec::Json] {
   self.read("chat", "chat/" + key, [("station", str(self.opts.station)), ("session", str(key))])
 }
 
+fn ClientRun::pick(self : ClientRun, control : String) -> Option[codec::Json] {
+  self.read("pick", "pick/" + control, [("station", str(self.opts.station)), ("of", str(control))])
+}
+
+/// The new chat picker can include other stations under automatic assignment.
+/// The single-station preset picker reads the same station options without that pool.
+fn ClientRun::station_models(self : ClientRun) -> Option[codec::Json] {
+  guard self.pick("connect-new:preset") is Some(pick) else { return None }
+  if field(pick, "options") is codec::Json::Array(_) { Some(pick) } else { None }
+}
+
+fn ClientRun::list_models(self : ClientRun) -> Int {
+  guard self.station_models() is Some(pick) else { return -1 }
+  guard self.pick("new") is Some(current) else { return -1 }
+  let value = field(current, "value")
+  let out = header("models")
+  out.push(("default", object([("runtime", str(text(value, "runtime"))), ("model", str(text(value, "model")))])))
+  out.push(("models", codec::Json::Array(app_core::exec_models(pick))))
+  if emit(object(out)) { 0 } else { 1 }
+}
+
 /// The caller must hold the Core lock and a live account before reading a receipt.
 /// Reserve the request before either write. A crash in the callback gap is unknown.
 fn ClientRun::begin(self : ClientRun) -> Int {
@@ -155,12 +178,12 @@ fn ClientRun::begin(self : ClientRun) -> Int {
   }
   if self.stop { return self.fail("stop_unconfirmed") }
   if o.mode == "--new" {
-    guard self.read("pick", "pick", [("station", str(o.station)), ("of", str("new"))]) is Some(pick) else { return -1 }
-    let chosen = field(pick, "value")
-    if text(chosen, "runtime") == "" { return -1 }
-    let params = [("station", str(o.station))]
-    for key in ["runtime", "model", "effort", "profile"] {
-      if text(chosen, key) != "" { params.push((key, field(chosen, key))) }
+    let source = if o.model == "" { self.pick("new") } else { self.station_models() }
+    guard source is Some(pick) else { return -1 }
+    if o.model == "" && text(field(pick, "value"), "runtime") == "" { return -1 }
+    let params = match app_core::exec_create_params(o, pick) {
+      Ok(p) => p
+      Err(code) => return self.fail(code)
     }
     self.record = Some(record)
     if self.save(record) { self.call("chat.create", params, record) }
@@ -267,6 +290,7 @@ fn ClientRun::step(self : ClientRun) -> Int {
     }
   }
   if !online || self.busy { return -1 }
+  if o.mode == "--models" { return self.list_models() }
   match self.record { Some(record) => self.follow(record); None => self.begin() }
 }
 
@@ -292,7 +316,7 @@ fn ClientRun::run(self : ClientRun) -> Int {
 fn run_exec(argv : Array[String]) -> Int {
   if exec_init() != 0 { return failure("", "core_error", "Cannot initialize exec.") }
   if argv.length() == 3 && argv[2] == "--help" {
-    let usage = "monoid-tui exec --jsonl --capabilities\nmonoid-tui exec --jsonl --data-dir DIR --status\nmonoid-tui exec --jsonl --data-dir DIR --account EMAIL --workspace WS --station WS/ST [--timeout-ms N] (--new --request ID | --session KEY --request ID | --attach ID [--after N] | --stop ID)\nPipe UTF-8 to --new and --session. Pair the client directory in the interactive TUI first.\n"
+    let usage = "monoid-tui exec --jsonl --capabilities\nmonoid-tui exec --jsonl --data-dir DIR --status\nmonoid-tui exec --jsonl --data-dir DIR --account EMAIL --workspace WS --station WS/ST [--timeout-ms N] (--models | --new --request ID [--runtime R --model M] | --session KEY --request ID | --attach ID [--after N] | --stop ID)\nPipe UTF-8 to --new and --session. Pair the client directory in the interactive TUI first.\n"
     return if exec_line(str_data_ptr(usage), usage.length()) == 0 { 0 } else { 1 }
   }
   let opts = match app_core::exec_options(argv) {
@@ -302,6 +326,7 @@ fn run_exec(argv : Array[String]) -> Int {
   if opts.mode == "--capabilities" {
     let out = header("capabilities")
     out.push(("attach", codec::Json::True))
+    out.push(("models", codec::Json::True))
     out.push(("stop", str("best_effort")))
     return if emit(object(out)) { 0 } else { 1 }
   }
