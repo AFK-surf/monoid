@@ -579,11 +579,26 @@ test "made as nodes: opened and let go whole though their first frame comes late
     t.run_for(sfpages::composer_shape_ms * 2.0)
     near("let go", cn_box_tall(t), shut)
   }
-  // (turned back before a frame drew any of it: where it stood)
+  // (its second frame so late that its first start would have it over: moved on by as much as one frame may be)
+  press()
+  t.frame_late(150.0)
+  t.frame_at(t.time() + 50.0)
+  near("opened, its second frame yet to come", cn_box_tall(t), shut)
+  t.frame_at(t.time() + sfpages::composer_shape_ms + 10.0)
+  t.frame_late(0.0)
+  let late = cn_box_tall(t)
+  if !(late > shut + 10.0 && late < open - 0.5) { panic("its second frame past its first end: \{dmath::format_double_shortest(late)} tall") }
+  t.run_for(ui::move_most_ms)
+  near("opened after it", cn_box_tall(t), open)
+  t.ctx().blur()
+  t.run_for(sfpages::let_go_ms + sfpages::composer_shape_ms * 2.0)
+  // (the cursor come and gone, and the box let go, all before a frame drew any of it: a capsule in every frame after)
   press()
   t.ctx().blur()
-  t.frame()
-  near("opened and let go unseen", cn_box_tall(t), shut)
-  t.run_for(sfpages::let_go_ms + sfpages::composer_shape_ms * 2.0)
-  near("opened and let go", cn_box_tall(t), shut)
+  t.frame_at(t.time() + sfpages::let_go_ms + 100.0)
+  let seen = t.time()
+  while t.time() < seen + sfpages::composer_shape_ms * 2.0 {
+    near("opened and let go unseen", cn_box_tall(t), shut)
+    t.frame()
+  }
 }
