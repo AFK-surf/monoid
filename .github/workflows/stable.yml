@@ -271,7 +271,7 @@ jobs:
           path: |
             pion/app/out/mac/stillfail-updater-darwin-arm64
             ~/.cache/pion-station-toolchain
-          key: app-mac-updater-v2-${{ hashFiles('pion/updater/pion.toml', 'pion/updater/pion.lock', 'pion/updater/packages/**', 'pion/updater/scripts/build.sh', 'pion/base/packages/base_codec/**', 'pion/station/TOOLCHAIN') }}
+          key: app-mac-updater-v2-${{ hashFiles('pion/updater/pion.toml', 'pion/updater/pion.lock', 'pion/updater/packages/**', 'pion/updater/scripts/build.sh', 'pion/base/packages/base_codec/**', 'pion/station/TOOLCHAIN', 'pion/station/scripts/ensure-pionc.sh') }}
           restore-keys: app-mac-updater-v2-
       - if: steps.updater.outputs.cache-hit == 'true'
         run: |
@@ -408,7 +408,7 @@ jobs:
           path: |
             out/win-updater
             ~/.cache/pion-station-toolchain
-          key: app-win-updater-v2-${{ hashFiles('pion/updater/pion.toml', 'pion/updater/pion.lock', 'pion/updater/packages/**', 'pion/updater/scripts/build.sh', 'pion/base/packages/base_codec/**', 'pion/station/TOOLCHAIN') }}
+          key: app-win-updater-v2-${{ hashFiles('pion/updater/pion.toml', 'pion/updater/pion.lock', 'pion/updater/packages/**', 'pion/updater/scripts/build.sh', 'pion/base/packages/base_codec/**', 'pion/station/TOOLCHAIN', 'pion/station/scripts/ensure-pionc.sh') }}
           restore-keys: app-win-updater-v2-
       - if: steps.updater-cache.outputs.cache-hit != 'true'
         uses: actions/cache/restore@v6

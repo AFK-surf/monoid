@@ -1504,9 +1504,10 @@ test("plan.sh tiers cold_start/bundle, skips noop check-base/check-linux with in
     });
   }
   checkPlan(["pion/app/scripts/android-pion.sh"], { GITHUB_REF: "refs/heads/main", GITHUB_EVENT_NAME: "push" }, (flags) => assert.equal(flags.android_beta, "true"));
-  {
-    checkPlan(["pion/station/TOOLCHAIN"], { GITHUB_REF: "refs/heads/main", GITHUB_EVENT_NAME: "push" }, (stationTc) => {
+  for (const path of ["pion/station/TOOLCHAIN", "pion/station/scripts/ensure-pionc.sh"]) {
+    checkPlan([path], { GITHUB_REF: "refs/heads/main", GITHUB_EVENT_NAME: "push" }, (stationTc) => {
       assert.equal(stationTc.mac_beta, "true");
+      assert.equal(stationTc.mac_updater, "true");
       assert.equal(stationTc.win_beta, "true");
     });
   }

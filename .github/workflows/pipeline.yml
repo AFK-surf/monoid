@@ -138,6 +138,7 @@ jobs:
             /pion/updater/
             /pion/base/packages/base_codec/
             /pion/station/TOOLCHAIN
+            /pion/station/scripts/ensure-pionc.sh
           sparse-checkout-cone-mode: false
         id: checkout
         timeout-minutes: 1
@@ -655,7 +656,7 @@ jobs:
           path: |
             pion/app/out/win-updater
             ~/.cache/pion-station-toolchain
-          key: app-win-updater-v2-${{ hashFiles('pion/updater/pion.toml', 'pion/updater/pion.lock', 'pion/updater/packages/**', 'pion/updater/scripts/build.sh', 'pion/base/packages/base_codec/**', 'pion/station/TOOLCHAIN') }}
+          key: app-win-updater-v2-${{ hashFiles('pion/updater/pion.toml', 'pion/updater/pion.lock', 'pion/updater/packages/**', 'pion/updater/scripts/build.sh', 'pion/base/packages/base_codec/**', 'pion/station/TOOLCHAIN', 'pion/station/scripts/ensure-pionc.sh') }}
       - id: win-updater-check
         if: github.ref == 'refs/heads/main' && steps.plan.outputs.win_beta == 'true' && steps.win-updater-cache.outcome == 'success' && steps.win-updater-cache.outputs.cache-hit == 'true'
         run: |
@@ -5501,7 +5502,7 @@ jobs:
           path: |
             pion/app/out/mac/stillfail-updater-darwin-arm64
             ~/.cache/pion-station-toolchain
-          key: app-mac-updater-v2-${{ hashFiles('pion/updater/pion.toml', 'pion/updater/pion.lock', 'pion/updater/packages/**', 'pion/updater/scripts/build.sh', 'pion/base/packages/base_codec/**', 'pion/station/TOOLCHAIN') }}
+          key: app-mac-updater-v2-${{ hashFiles('pion/updater/pion.toml', 'pion/updater/pion.lock', 'pion/updater/packages/**', 'pion/updater/scripts/build.sh', 'pion/base/packages/base_codec/**', 'pion/station/TOOLCHAIN', 'pion/station/scripts/ensure-pionc.sh') }}
           restore-keys: app-mac-updater-v2-
       - if: steps.updater-cache.outputs.cache-hit != 'true'
         uses: actions/cache/restore@v6
@@ -5516,7 +5517,6 @@ jobs:
           if [ -f "$out" ]; then chmod +x "$out"; fi
           if [ "${{ steps.updater-cache.outputs.cache-hit }}" != "true" ] || [ ! -x "$out" ]; then
             MACOSX_DEPLOYMENT_TARGET=12.0 bash pion/updater/scripts/build.sh darwin-arm64 "$out.tmp"
-            strip -S -x "$out.tmp"
             mv "$out.tmp" "$out"
           fi
           minos=$(otool -l "$out" | awk '/LC_BUILD_VERSION/ { b = 1 } b && $1 == "minos" && m == "" { m = $2 } END { print m }')
@@ -5529,7 +5529,7 @@ jobs:
           path: |
             pion/app/out/mac/stillfail-updater-darwin-arm64
             ~/.cache/pion-station-toolchain
-          key: app-mac-updater-v2-${{ hashFiles('pion/updater/pion.toml', 'pion/updater/pion.lock', 'pion/updater/packages/**', 'pion/updater/scripts/build.sh', 'pion/base/packages/base_codec/**', 'pion/station/TOOLCHAIN') }}
+          key: app-mac-updater-v2-${{ hashFiles('pion/updater/pion.toml', 'pion/updater/pion.lock', 'pion/updater/packages/**', 'pion/updater/scripts/build.sh', 'pion/base/packages/base_codec/**', 'pion/station/TOOLCHAIN', 'pion/station/scripts/ensure-pionc.sh') }}
       - uses: actions/upload-artifact@v7
         with:
           name: desktop-updater-mac-${{ github.sha }}
@@ -5750,7 +5750,7 @@ jobs:
         if: runner.environment == 'self-hosted'
         env:
           PION_TOKEN: ${{ secrets.PION_TOKEN }}
-          UPDATER_KEY: ${{ hashFiles('pion/updater/pion.toml', 'pion/updater/pion.lock', 'pion/updater/packages/**', 'pion/updater/scripts/build.sh', 'pion/base/packages/base_codec/**', 'pion/station/TOOLCHAIN') }}
+          UPDATER_KEY: ${{ hashFiles('pion/updater/pion.toml', 'pion/updater/pion.lock', 'pion/updater/packages/**', 'pion/updater/scripts/build.sh', 'pion/base/packages/base_codec/**', 'pion/station/TOOLCHAIN', 'pion/station/scripts/ensure-pionc.sh') }}
         run: |
           set -eu
           cache_dir="$HOME/stillfail-ci/mbui-mac-beta"
@@ -5758,7 +5758,6 @@ jobs:
           cached="$cache_dir/stillfail-updater-$UPDATER_KEY"
           if [ ! -x "$cached" ]; then
             MACOSX_DEPLOYMENT_TARGET=12.0 bash pion/updater/scripts/build.sh darwin-arm64 "$cached.tmp.$$"
-            strip -S -x "$cached.tmp.$$"
             minos=$(otool -l "$cached.tmp.$$" | awk '/LC_BUILD_VERSION/ { b = 1 } b && $1 == "minos" && m == "" { m = $2 } END { print m }')
             [ "$minos" = "12.0" ] || { rm -f "$cached.tmp.$$"; echo "::error::stillfail-updater minos=$minos (expected 12.0)"; exit 1; }
             mv "$cached.tmp.$$" "$cached"
@@ -5782,7 +5781,7 @@ jobs:
           path: |
             pion/app/out/mac/stillfail-updater-darwin-arm64
             ~/.cache/pion-station-toolchain
-          key: app-mac-updater-v2-${{ hashFiles('pion/updater/pion.toml', 'pion/updater/pion.lock', 'pion/updater/packages/**', 'pion/updater/scripts/build.sh', 'pion/base/packages/base_codec/**', 'pion/station/TOOLCHAIN') }}
+          key: app-mac-updater-v2-${{ hashFiles('pion/updater/pion.toml', 'pion/updater/pion.lock', 'pion/updater/packages/**', 'pion/updater/scripts/build.sh', 'pion/base/packages/base_codec/**', 'pion/station/TOOLCHAIN', 'pion/station/scripts/ensure-pionc.sh') }}
           restore-keys: app-mac-updater-v2-
       - if: runner.environment != 'self-hosted' && needs.desktop-updater-mac.result != 'success' && steps.updater-cache.outputs.cache-hit != 'true'
         uses: actions/cache/restore@v6
@@ -5798,7 +5797,6 @@ jobs:
           if [ -f "$out" ]; then chmod +x "$out"; fi
           if [ "${{ steps.updater-cache.outputs.cache-hit }}" != "true" ] || [ ! -x "$out" ]; then
             MACOSX_DEPLOYMENT_TARGET=12.0 bash pion/updater/scripts/build.sh darwin-arm64 "$out.tmp"
-            strip -S -x "$out.tmp"
             mv "$out.tmp" "$out"
           fi
           minos=$(otool -l "$out" | awk '/LC_BUILD_VERSION/ { b = 1 } b && $1 == "minos" && m == "" { m = $2 } END { print m }')
@@ -5813,7 +5811,7 @@ jobs:
           path: |
             pion/app/out/mac/stillfail-updater-darwin-arm64
             ~/.cache/pion-station-toolchain
-          key: app-mac-updater-v2-${{ hashFiles('pion/updater/pion.toml', 'pion/updater/pion.lock', 'pion/updater/packages/**', 'pion/updater/scripts/build.sh', 'pion/base/packages/base_codec/**', 'pion/station/TOOLCHAIN') }}
+          key: app-mac-updater-v2-${{ hashFiles('pion/updater/pion.toml', 'pion/updater/pion.lock', 'pion/updater/packages/**', 'pion/updater/scripts/build.sh', 'pion/base/packages/base_codec/**', 'pion/station/TOOLCHAIN', 'pion/station/scripts/ensure-pionc.sh') }}
       # The pure-Pion UI's pionc, its checkouts and this job's CAS (.github/actions/pion-ui on hosted; ensure-pionc.sh
       # on Mini1's persistent disk, mirroring android and stable.yml), for mac-app.sh's link in the bundling step below.
       - name: The pure-Pion UI's pionc (Mini1)
@@ -6129,7 +6127,7 @@ jobs:
           path: |
             pion/app/out/win-updater
             ~/.cache/pion-station-toolchain
-          key: app-win-updater-v2-${{ hashFiles('pion/updater/pion.toml', 'pion/updater/pion.lock', 'pion/updater/packages/**', 'pion/updater/scripts/build.sh', 'pion/base/packages/base_codec/**', 'pion/station/TOOLCHAIN') }}
+          key: app-win-updater-v2-${{ hashFiles('pion/updater/pion.toml', 'pion/updater/pion.lock', 'pion/updater/packages/**', 'pion/updater/scripts/build.sh', 'pion/base/packages/base_codec/**', 'pion/station/TOOLCHAIN', 'pion/station/scripts/ensure-pionc.sh') }}
           restore-keys: app-win-updater-v2-
       - if: steps.updater-cache.outputs.cache-hit != 'true'
         uses: actions/cache/restore@v6

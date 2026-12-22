@@ -88,7 +88,7 @@ APP_SRC=(pion/app/packages pion/app/native pion/app/android pion/app/ios pion/ap
   pion/plugin_registry/packages/plugin_registry pion/plugin_sdk/packages/plugin_proto
   client/shell client/i18n client/Cargo.toml client/Cargo.lock
   libs/mesh-transport media vendor
-  pion/updater/packages pion/updater/scripts/build.sh pion/updater/pion.toml pion/updater/pion.lock pion/base/packages/base_codec pion/station/TOOLCHAIN
+  pion/updater/packages pion/updater/scripts/build.sh pion/updater/pion.toml pion/updater/pion.lock pion/base/packages/base_codec pion/station/TOOLCHAIN pion/station/scripts/ensure-pionc.sh
   web/public/avatars/index.json
   ':(exclude,glob)**/test/**' ':(exclude,glob)**/tests/**' ':(exclude,glob)**/*_test.pion' ':(exclude,glob)**/*_wbtest.pion' ':(exclude,glob)**/*_test.c' ':(exclude,glob)**/*.test.*'
   ':(exclude,glob)**/*.md'
