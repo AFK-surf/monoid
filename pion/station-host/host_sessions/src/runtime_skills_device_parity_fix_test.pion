@@ -692,7 +692,9 @@ test "F-33: warm claude_agent refuses compact while resume_lost is pending, reco
   let (_, lost1) = resolve_claude_resume_spec(w, spec_missing, home)
   debug_assert(lost1, "missing transcript reports resume_lost=true for process 1")
   let agent1 = claude_agent(w, frame_io(["{\"type\":\"result\",\"result\":\"warm\"}\n".to_bytes()], offsets1, writes1), None, true, "11111111-2222-4333-8444-555555555551", resume_lost=lost1)
+  debug_assert(!(agent1.leavable)(), "agent with pending resume_lost must not be leavable initially")
   debug_assert((agent1.turn)(WarmTurn::{ mar: None, input: input1, prompt: "", warm_only: true }, []).is_ok(), "warm_only empty turn")
+  debug_assert(!(agent1.leavable)(), "agent with pending resume_lost remains non-leavable after warm_only")
   // Drain any RuntimeId emitted by the preceding warm_only result so we assert /compact itself emits nothing.
   let _ = rdl_drain_requests(input1.sessions)
   let compact_in1 = RunnerInput::{ ..input1, compact: true, turn: "t-compact-refused" }
@@ -700,9 +702,36 @@ test "F-33: warm claude_agent refuses compact while resume_lost is pending, reco
     Err(e) => debug_assert(e == CLAUDE_COMPACT_NO_TRANSCRIPT_ERR, "expected compact refusal, got: " + e)
     Ok(_) => panic("compact on pending resume_lost must be refused")
   }
+  debug_assert(!(agent1.leavable)(), "agent with pending resume_lost remains non-leavable after refused compact")
   debug_assert(writes1.length() == 0, "refused compact must write nothing to child stdin")
   let after_compact_reqs = rdl_drain_requests(input1.sessions)
   debug_assert(after_compact_reqs.length() == 0, "refused compact must emit no session requests")
+  // Graceful station handover with pending resume_lost must close the runner, never leave it for adoption.
+  let leave_tok = host_runtime::CancelToken::new()
+  let stop_tok = host_runtime::CancelToken::new()
+  host_runtime::cancel(leave_tok)
+  host_runtime::cancel(stop_tok)
+  let leave_calls = [0]
+  let close_calls = [0]
+  let leave_base = warm_input("sess-missing")
+  let leave_in = RunnerInput::{ ..leave_base, data: data, key: "s-f33", profile_home: home }
+  let (_, left_on_stop, exited_on_stop) = warm_session_run(
+    stop_tok,
+    leave_tok,
+    WarmTurn::{ mar: None, input: leave_in, prompt: "", warm_only: true },
+    agent1,
+    Channel::new(1),
+    fn() -> Bool { false },
+    fn() -> Option[WarmTurn] { None },
+    fn() -> Unit {},
+    fn(ib : host_runtime::Mailbox[String]) -> Unit { ib.release(w) },
+    fn() -> Unit { leave_calls[0] = leave_calls[0] + 1 },
+    fn() -> Bool { close_calls[0] = close_calls[0] + 1; true },
+  )
+  debug_assert(!left_on_stop && exited_on_stop, "pending resume_lost must force left=false and exited=true")
+  debug_assert(leave_calls[0] == 0 && close_calls[0] == 1, "handover must call close_link once and never leave_link")
+  leave_base.sessions.release(w)
+  leave_base.events.release(w)
 
   // Process 2: rebuild from the preserved missing resume id; first real message quotes the system phrase
   // yet still receives the note once and reports fresh RuntimeId; second message omits the note;
@@ -720,9 +749,11 @@ test "F-33: warm claude_agent refuses compact while resume_lost is pending, reco
   let base_in2 = warm_input("sess-missing")
   let input2 = RunnerInput::{ ..base_in2, data: data, key: "s-f33", profile_home: home }
   let agent2 = claude_agent(w, frame_io(chunks2, offsets2, writes2), None, true, fresh_uuid, resume_lost=lost2)
+  debug_assert(!(agent2.leavable)(), "rebuilt agent starts non-leavable while resume_lost is pending")
   let first_in = RunnerInput::{ ..input2, turn: "t-1" }
   // non-ui: test fixture user message
   debug_assert((agent2.turn)(WarmTurn::{ mar: None, input: first_in, prompt: user_line("引用 Your earlier conversation could not be restored"), warm_only: false }, []).is_ok(), "first real turn")
+  debug_assert((agent2.leavable)(), "rebuilt agent becomes leavable after first real turn injects note")
   let second_in = RunnerInput::{ ..input2, turn: "t-2" }
   // non-ui: test fixture user message
   debug_assert((agent2.turn)(WarmTurn::{ mar: None, input: second_in, prompt: user_line("下一步"), warm_only: false }, []).is_ok(), "second turn")
@@ -888,7 +919,7 @@ test "F-33: direct run_child_typed injects resume-lost only when transcript is m
   let _ = (station_jobs::sys_fs().remove_dir_all)(root)
 }
 
-test "F-33: warm_start refuses compact on missing transcript without spawn and recovers on next real turn" (w : World) {
+test "F-33: warm_start skips missing-transcript prewarm, blocks unnoted handover, refuses compact, and handles queued compact race" (w : World) {
   station_sys::set_world(w)
   if station_sys::os_name() == "win32" { return }
   let root = rsd_tmp("f33-warm-start")
@@ -898,7 +929,9 @@ test "F-33: warm_start refuses compact on missing transcript without spawn and r
   debug_assert(station_sys::mkdir_p(missing_home) && station_sys::mkdir_p(cwd), "mkdir f33-warm-start")
   f33_seed_chat_db(data, cwd, missing_home, 0)
 
-  let owner = wt_test_owner(data)
+  let runners = station_drivers::runners_dir(data, "/")
+  let runner_id = station_drivers::runner_id(station_drivers::RuntimeKind::Claude, "s-f33")
+  let owner1 = wt_test_owner(data)
   let args_file = root + "/warm.args"
   let stdin_file = root + "/warm.stdin"
   let env_file = root + "/warm.env"
@@ -922,15 +955,48 @@ test "F-33: warm_start refuses compact on missing transcript without spawn and r
     env: [("STILLFAIL_RUNTIME_SESSION_ID", "sess-missing")],
   }
 
-  // 1. compact=true with missing transcript must refuse before spawning runner/Claude.
+  // 1. owner1 warm_only prewarm on missing transcript must skip spawn, leave nothing behind, and emit only WarmClosed.
+  let wbase = warm_input("sess-missing")
+  let win = RunnerInput::{ ..wbase, compact: false, data: data, key: "s-f33", turn: "", profile_home: missing_home }
+  scope(w, fn(s : Scope) -> Unit {
+    match warm_start(w, s, owner1, Map::new(), "", spec, false, WarmTurn::{ mar: None, input: win, prompt: "", warm_only: true }) {
+      Ok(_) => ()
+      Err(e) => panic("warm_start warm_only setup failed: " + e)
+    }
+    let slot = owner1.warm["s-f33"]
+    let mut saw_closed = false
+    while true {
+      match win.sessions.recv_timeout(5000L) {
+        Ok(Some(WarmClosed(k, _, _))) if k == "s-f33" => {
+          saw_closed = true
+          break
+        }
+        Ok(Some(RuntimeId(_, _, rid))) => panic("warm_start warm_only skip must not emit RuntimeId: " + rid)
+        Ok(Some(Ended(_, _, why, _))) => panic("warm_start warm_only skip must not emit Ended: " + why.unwrap_or("ok"))
+        Ok(Some(_)) => ()
+        _ => panic("missing WarmClosed after skipped warm_only")
+      }
+    }
+    debug_assert(saw_closed, "warm_start warm_only emitted WarmClosed")
+    debug_assert(slot.joined.recv_timeout(5000L) is Ok(Some(true)), "warm_start warm_only exited cleanly without runner")
+    let _ = owner1.warm.remove("s-f33")
+  })
+  debug_assert(station_sys::stat_raw(spawn_marker).is_none(), "warm_start warm_only must not spawn fake Claude")
+  debug_assert(read_left_runner(runners, runner_id, true) is Ok(None), "no left runner after skipped warm_only")
+  wbase.sessions.release(w)
+  wbase.events.release(w)
+
+  // 2. Simulate Station restart (owner2 on same data dir): no left runner, compact=true is refused without spawn.
+  let owner2 = wt_test_owner(data)
+  debug_assert(read_left_runner(runners, runner_id, true) is Ok(None), "owner2 sees no left runner after restart")
   let cbase = warm_input("sess-missing")
   let cin = RunnerInput::{ ..cbase, compact: true, data: data, key: "s-f33", turn: "t-ws-compact", profile_home: missing_home }
   scope(w, fn(s : Scope) -> Unit {
-    match warm_start(w, s, owner, Map::new(), "", spec, false, WarmTurn::{ mar: None, input: cin, prompt: user_line("/compact"), warm_only: false }) {
+    match warm_start(w, s, owner2, Map::new(), "", spec, false, WarmTurn::{ mar: None, input: cin, prompt: user_line("/compact"), warm_only: false }) {
       Ok(_) => ()
       Err(e) => panic("warm_start compact setup failed: " + e)
     }
-    let slot = owner.warm["s-f33"]
+    let slot = owner2.warm["s-f33"]
     let mut saw_refusal = false
     while true {
       match cin.sessions.recv_timeout(5000L) {
@@ -946,14 +1012,51 @@ test "F-33: warm_start refuses compact on missing transcript without spawn and r
     }
     debug_assert(saw_refusal, "warm_start refused compact with expected error")
     debug_assert(slot.joined.recv_timeout(5000L) is Ok(Some(true)), "warm_start compact exited cleanly without runner")
-    let _ = owner.warm.remove("s-f33")
+    let _ = owner2.warm.remove("s-f33")
   })
   debug_assert(station_sys::stat_raw(spawn_marker).is_none(), "warm_start compact refusal must not spawn fake Claude")
   cbase.inbox.release(w)
   cbase.sessions.release(w)
   cbase.events.release(w)
 
-  // 2. Next real message spawns via stillfail-runner (when STILLFAIL_RUNNER is set) with --session-id <fresh> + note.
+  // 3. Next real message unconditionally verifies run_child_typed recovery (never skipped even without STILLFAIL_RUNNER).
+  let d_args = root + "/post-restart-direct.args"
+  let d_stdin = root + "/post-restart-direct.stdin"
+  let d_env = root + "/post-restart-direct.env"
+  let d_script = root + "/post-restart-direct.sh"
+  let d_body = "#!/bin/sh\nset -e\n" +
+  "printf '%s\\n' \"$@\" > '" + d_args + "'\n" +
+  "printf '%s' \"$STILLFAIL_RUNTIME_SESSION_ID\" > '" + d_env + "'\n" +
+  "IFS= read -r line || true\n" +
+  "printf '%s\\n' \"$line\" > '" + d_stdin + "'\n" +
+  "printf '{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"%s\"}\\n' \"$STILLFAIL_RUNTIME_SESSION_ID\"\n" +
+  "printf '{\"type\":\"result\",\"result\":\"ok\"}\\n'\n"
+  debug_assert(station_sys::write_file_mode(d_script, d_body.to_bytes(), 493, false), "write post-restart direct script")
+  let d_spec = station_drivers::DriverLaunchSpec::{ ..spec, program: d_script }
+  let dbase = warm_input("sess-missing")
+  let din = RunnerInput::{ ..dbase, compact: false, data: data, key: "s-f33", turn: "t-ws-direct-real", profile_home: missing_home }
+  // non-ui: test fixture user message
+  debug_assert(run_child_typed(w, d_spec, user_line("继续"), host_runtime::CancelToken::new(), din).is_ok(), "post-restart direct real turn")
+  let d_arg_lines = (match station_sys::read_file_strict(d_args) { Ok(b) => b.to_string(); Err(_) => panic("read direct args") }).trim().split("\n")
+  let d_got_stdin = match station_sys::read_file_strict(d_stdin) { Ok(b) => b.to_string(); Err(_) => panic("read direct stdin") }
+  let d_got_env = match station_sys::read_file_strict(d_env) { Ok(b) => b.to_string(); Err(_) => panic("read direct env") }
+  debug_assert(!d_arg_lines.contains("--resume"), "post-restart direct must not pass --resume")
+  let d_sid = match f33_arg_value(d_arg_lines.to_imm(), "--session-id") { Some(s) => s; None => panic("post-restart direct missing --session-id") }
+  debug_assert(station_drivers::is_valid_uuid_v4(d_sid) && d_sid != "sess-missing" && d_got_env == d_sid, "post-restart direct fresh UUID v4")
+  let mut d_saw_rid = false
+  for req in rdl_drain_requests(din.sessions) {
+    match req {
+      RuntimeId(k, _, rid) if k == "s-f33" && rid == d_sid => d_saw_rid = true
+      _ => ()
+    }
+  }
+  debug_assert(d_saw_rid, "post-restart direct reports fresh RuntimeId")
+  debug_assert(rsd_count_substr(d_got_stdin, "Your earlier conversation could not be restored") == 1, "post-restart direct injects note once")
+  dbase.inbox.release(w)
+  dbase.sessions.release(w)
+  dbase.events.release(w)
+
+  // 4. When STILLFAIL_RUNNER is set, also verify real warm_start spawn recovery on owner2.
   match rl_runner_bin() {
     None => ()
     Some(bin) => {
@@ -963,11 +1066,11 @@ test "F-33: warm_start refuses compact on missing transcript without spawn and r
       let mut saw_rid = ""
       scope(w, fn(s : Scope) -> Unit {
         // non-ui: test fixture user message
-        match warm_start(w, s, owner, Map::new(), bin, spec, false, WarmTurn::{ mar: None, input: in2, prompt: user_line("继续"), warm_only: false }) {
+        match warm_start(w, s, owner2, Map::new(), bin, spec, false, WarmTurn::{ mar: None, input: in2, prompt: user_line("继续"), warm_only: false }) {
           Ok(_) => ()
           Err(e) => panic("warm_start real failed: " + e)
         }
-        let slot = owner.warm["s-f33"]
+        let slot = owner2.warm["s-f33"]
         while true {
           match in2.sessions.recv_timeout(5000L) {
             Ok(Some(RuntimeId(k, _, rid))) if k == "s-f33" => saw_rid = rid
@@ -982,7 +1085,7 @@ test "F-33: warm_start refuses compact on missing transcript without spawn and r
         }
         host_runtime::cancel(slot.stop)
         debug_assert(slot.joined.recv_timeout(5000L) is Ok(Some(true)), "warm_start real runner exited cleanly")
-        let _ = owner.warm.remove("s-f33")
+        let _ = owner2.warm.remove("s-f33")
       })
       debug_assert(saw_end, "warm_start real turn completed")
       let got_args = match station_sys::read_file_strict(args_file) { Ok(b) => b.to_string(); Err(_) => panic("read warm args") }
@@ -1003,8 +1106,81 @@ test "F-33: warm_start refuses compact on missing transcript without spawn and r
       base2.events.release(w)
     }
   }
-  owner.box.release(w)
-  owner.events.release(w)
+
+  // 5. Deterministic race: block warm_only behind a placeholder WarmRunner with a different signature,
+  // queue compact=true into slot.box, release placeholder, and verify compact gets CLAUDE_COMPACT_NO_TRANSCRIPT_ERR.
+  let race_marker = root + "/race.spawned"
+  let race_script = root + "/race-claude.sh"
+  let race_body = "#!/bin/sh\necho spawned > '" + race_marker + "'\nexit 1\n"
+  debug_assert(station_sys::write_file_mode(race_script, race_body.to_bytes(), 493, false), "write race script")
+  let race_spec = station_drivers::DriverLaunchSpec::{ ..spec, program: race_script }
+  let owner3 = wt_test_owner(data)
+  let ph_box_res : Result[host_runtime::Mailbox[WarmTurn], String] = host_runtime::Mailbox::new(1)
+  let ph_box = match ph_box_res { Ok(b) => b; Err(e) => panic(e) }
+  let ph_joined : Channel[Bool] = Channel::new(1)
+  let ph_told : Channel[String] = Channel::new(1)
+  owner3.warm.set("s-f33", WarmRunner::{
+    id: runner_id,
+    stamp: "placeholder-stamp",
+    signature: "different-signature",
+    box: ph_box,
+    stop: host_runtime::CancelToken::new(),
+    leave: host_runtime::CancelToken::new(),
+    joined: ph_joined,
+    told: ph_told,
+    idle_at: -1L,
+    holding_background: false,
+    no_local_tools: false,
+    lease: None,
+  })
+  let rw_base = warm_input("sess-missing")
+  let rw_in = RunnerInput::{ ..rw_base, compact: false, data: data, key: "s-f33", turn: "", profile_home: missing_home }
+  let rc_base = warm_input("sess-missing")
+  let rc_in = RunnerInput::{ ..rc_base, compact: true, data: data, key: "s-f33", turn: "t-race-compact", profile_home: missing_home }
+  scope(w, fn(s : Scope) -> Unit {
+    match warm_start(w, s, owner3, Map::new(), "", race_spec, false, WarmTurn::{ mar: None, input: rw_in, prompt: "", warm_only: true }) {
+      Ok(_) => ()
+      Err(e) => panic("race warm_only setup failed: " + e)
+    }
+    let race_slot = owner3.warm["s-f33"]
+    // Same signature and uncancelled slot: compact=true queues directly into race_slot.box while warm_only awaits ph_joined.
+    match warm_start(w, s, owner3, Map::new(), "", race_spec, false, WarmTurn::{ mar: None, input: rc_in, prompt: user_line("/compact"), warm_only: false }) {
+      Ok(_) => ()
+      Err(e) => panic("race compact enqueue failed: " + e)
+    }
+    debug_assert(owner3.warm["s-f33"].stamp == race_slot.stamp, "race compact queued into blocked warm_only slot")
+    debug_assert(ph_joined.send(true), "release placeholder runner")
+    let mut saw_compact_refusal = false
+    while true {
+      match rc_in.sessions.recv_timeout(5000L) {
+        Ok(Some(Ended(k, t, Some(err), _))) if k == "s-f33" && t == "t-race-compact" && err == CLAUDE_COMPACT_NO_TRANSCRIPT_ERR => {
+          saw_compact_refusal = true
+          break
+        }
+        Ok(Some(RuntimeId(_, _, rid))) => panic("race compact refusal must not emit RuntimeId: " + rid)
+        Ok(Some(Ended(_, _, other, _))) => panic("unexpected race compact end: " + other.unwrap_or("ok"))
+        Ok(Some(_)) => ()
+        _ => panic("missing race compact refusal")
+      }
+    }
+    debug_assert(saw_compact_refusal, "queued compact received CLAUDE_COMPACT_NO_TRANSCRIPT_ERR")
+    debug_assert(race_slot.joined.recv_timeout(5000L) is Ok(Some(true)), "race slot exited cleanly without runner")
+    let _ = owner3.warm.remove("s-f33")
+  })
+  debug_assert(station_sys::stat_raw(race_marker).is_none(), "race must not spawn fake Claude")
+  ph_box.release(w)
+  rw_base.sessions.release(w)
+  rw_base.events.release(w)
+  rc_base.inbox.release(w)
+  rc_base.sessions.release(w)
+  rc_base.events.release(w)
+
+  owner1.box.release(w)
+  owner1.events.release(w)
+  owner2.box.release(w)
+  owner2.events.release(w)
+  owner3.box.release(w)
+  owner3.events.release(w)
   let _ = (station_jobs::sys_fs().remove_dir_all)(root)
 }
 

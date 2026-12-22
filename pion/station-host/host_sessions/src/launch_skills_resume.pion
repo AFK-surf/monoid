@@ -274,6 +274,7 @@ fn resolve_claude_resume_spec(
 }
 
 let CLAUDE_COMPACT_NO_TRANSCRIPT_ERR : String = "no claude transcript to compact"
+let CLAUDE_WARM_NO_TRANSCRIPT_ERR : String = "no claude transcript to prewarm"
 
 fn claude_split_first_paragraph(text : String) -> (String, Option[String]) {
   let sep = text.index_of("\n\n")
