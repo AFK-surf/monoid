@@ -361,10 +361,10 @@ fn session_detail_threads(db : sql::Sql, st : String, key : String, ids : Array[
   }
   let asked = base_codec::json_arr(asked_ids)
   let _ = db.query_each(
-    "SELECT t.json, t.last, t.read, t.unread FROM json_each(?) AS k CROSS JOIN thread AS t WHERE t.station = ? AND t.id = k.value ORDER BY t.sort_at DESC, t.created_at DESC, t.id DESC",
+    "SELECT t.json, t.last, t.read, t.unread, t.id FROM json_each(?) AS k CROSS JOIN thread AS t WHERE t.station = ? AND t.id = k.value ORDER BY t.sort_at DESC, t.created_at DESC, t.id DESC",
     [sql::SqlParam::Text(base_codec::json_stringify(asked)), sql::SqlParam::Text(st)],
     fn(r : sql::SqlRow) -> Bool {
-      match base_codec::json_parse(r.col_text(0)) {
+      match base_codec::json_parse(thread_json_read(db, st, r.col_int(4), r.col_text(0))) {
         base_codec::JsonParseResult::Ok(v) => out.push(thread_with_marks(v, [r.col_opt_int64(1), r.col_opt_int64(2), r.col_opt_int64(3)]))
         base_codec::JsonParseResult::Err(_) => ()
       }
@@ -627,7 +627,7 @@ fn detail_threads_batch(db : sql::Sql, st : String, key_ids : Array[(String, Arr
       "SELECT t.id, t.json, t.last, t.read, t.unread, t.sort_at, t.created_at FROM json_each(?) AS k CROSS JOIN thread AS t WHERE t.station = ? AND t.id = k.value",
       [sql::SqlParam::Text(base_codec::json_stringify(base_codec::json_arr(all_ids))), sql::SqlParam::Text(st)],
       fn(r : sql::SqlRow) -> Bool {
-        match base_codec::json_parse(r.col_text(1)) {
+        match base_codec::json_parse(thread_json_read(db, st, r.col_int(0), r.col_text(1))) {
           base_codec::JsonParseResult::Ok(v) => {
             threads.push((r.col_int(0), thread_with_marks(v, [r.col_opt_int64(2), r.col_opt_int64(3), r.col_opt_int64(4)])))
             places.push((r.col_int64(5), r.col_int64(6), r.col_int(0)))

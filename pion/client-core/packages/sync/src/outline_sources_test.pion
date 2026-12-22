@@ -23,7 +23,7 @@ test "session detail asks for each thread once in station order, with its marks"
   let read = fn(key : String) -> Array[base_codec::Json] {
     present::hw_arr(store::session_detail(db, "s", key).unwrap_or(base_codec::Json::Null), "threads")
   }
-  let query = "SELECT t.json, t.last, t.read, t.unread FROM json_each"
+  let query = "SELECT t.json, t.last, t.read, t.unread, t.id FROM json_each"
   let start = sh.ran.length()
   let rows = read("a")
   let ids : Array[Int] = []

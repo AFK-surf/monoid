@@ -109,9 +109,71 @@ fn thread_written(db : sql::Sql, st : String, id : Int, kind : String, before : 
   records.set(key, (before + 1L, kind))
 }
 
+let THREAD_PENDING : String = "thread_json_pending"
+// Only overlay a row SQLite returned. A missing thread stays missing.
+pub fn thread_json_read(db : sql::Sql, st : String, id : Int, raw : String) -> String {
+  if let Some(m) = pending_map(db, THREAD_PENDING) {
+    if let Some((_, v)) = m.get(heard_pending_key(st, id.to_string())) { return v }
+  }
+  raw
+}
+
+fn thread_json_edit(db : sql::Sql, st : String, id : Int, value : Option[String]) -> Unit {
+  guard pending_map(db, THREAD_PENDING) is Some(m) else { return }
+  let k = heard_pending_key(st, id.to_string())
+  let prev = m.get(k)
+  if db.in_savepoint() {
+    db.on_savepoint_rollback(fn() -> Unit {
+      match prev { Some(v) => m.set(k, v); None => m.remove(k) }
+    })
+  }
+  match value { Some(v) => m.set(k, (Some(id.to_int64()), v)); None => m.remove(k) }
+}
+
+// Only letters_told, after reading this existing row in the same transaction.
+pub fn put_thread_json_soon(b : sql::Burst, st : String, id : Int, json : String) -> sql::SqlResult[Int] {
+  let db = b.db
+  if !db.has_soon_open() || !row_cache_trusted(db) { return put_thread_json(db, st, id, json) }
+  if b.begin() is sql::SqlResult::Err(e) { return sql::SqlResult::Err(e) }
+  let held = pending_map(db, THREAD_PENDING)
+  let first = match held { Some(m) => !m.contains(heard_pending_key(st, id.to_string())); None => true }
+  // The UPDATE trigger runs only at commit. A cold list must stop offering this digest now.
+  if first && db.verified_tables.contains("thread_digest") {
+    if b.run("DELETE FROM thread_digest WHERE station = ? AND id = ?", params=[base_codec::json_str(st), base_codec::json_int(id)]) is sql::SqlResult::Err(e) { return sql::SqlResult::Err(e) }
+  }
+  if held.is_none() {
+    db.row_caches.set(THREAD_PENDING, (db.soon_batch(), Map::new()))
+    db.on_soon_before_commit(THREAD_PENDING, flush_thread_json)
+  }
+  thread_json_edit(db, st, id, Some(json))
+  thread_written(db, st, id, "row", db.stage_write("thread"), sql::SqlResult::Ok(1))
+  sql::SqlResult::Ok(1)
+}
+
+fn flush_thread_json(b : sql::Burst) -> sql::SqlResult[Unit] {
+  guard pending_map(b.db, THREAD_PENDING) is Some(m) else { return sql::SqlResult::Ok(()) }
+  b.db.row_caches.remove(THREAD_PENDING)
+  let keys = m.keys()
+  keys.sort()
+  for k in keys {
+    if let Some((Some(id), v)) = m.get(k) {
+      if put_thread_json(b.db, k.slice(0, k.index_of("\u{0}")), id.to_int(), v) is sql::SqlResult::Err(e) { return sql::SqlResult::Err(e) }
+    }
+  }
+  sql::SqlResult::Ok(())
+}
+
+// sql_thread_put names json on INSERT even when its conflict arm changes only other columns.
+fn replaces_json(kind : String, stmt : String) -> Bool {
+  if kind == "water" { return false }
+  if kind == "removed" || stmt.starts_with("DELETE") { return true }
+  if stmt.contains("DO UPDATE") { stmt.contains("excluded.json") } else { stmt.contains("json") }
+}
+
 pub fn thread_run(b : sql::Burst, st : String, id : Int, kind : String, statement : String, params : Array[base_codec::Json] = []) -> sql::SqlResult[Int] {
   let before = b.db.table_generation("thread")
   let result = b.run(statement, params=params)
+  if b.db.has_soon_open() && replaces_json(kind, statement) && result is sql::SqlResult::Ok(_) { thread_json_edit(b.db, st, id, None) }
   thread_written(b.db, st, id, kind, before, result)
   result
 }
@@ -123,6 +185,7 @@ pub fn thread_run(b : sql::Burst, st : String, id : Int, kind : String, statemen
 pub fn thread_run_batch(b : sql::Burst, st : String, ids : Array[Int], kind : String, statement : String, params : Array[base_codec::Json] = []) -> sql::SqlResult[Int] {
   let before = b.db.table_generation("thread")
   let result = b.run(statement, params=params)
+  if b.db.has_soon_open() && replaces_json(kind, statement) && result is sql::SqlResult::Ok(_) { for id in ids { thread_json_edit(b.db, st, id, None) } }
   threads_written(b.db, st, ids, kind, before, result)
   result
 }
