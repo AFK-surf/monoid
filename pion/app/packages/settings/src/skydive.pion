@@ -36,6 +36,14 @@ pub fn skydive_quick_cua_size() -> (Double, Double) {
 }
 
 ///|
+/// Position the overlay centered horizontally and 4 pt above the bottom of `work` (Dock/taskbar top).
+pub fn skydive_quick_cua_frame(work : (Double, Double, Double, Double), h : Double) -> (Double, Double, Double, Double) {
+  let (wx, wy, ww, wh) = work
+  let w = skydive_quick_cua_size().0
+  (wx + (ww - w) * 0.5, wy + wh - h - 4.0, w, h)
+}
+
+///|
 /// Height fitted to the measured scroll stack and confirm/composer height (capped at 440 pt).
 pub fn skydive_quick_cua_height(stack : Double, confirm : Double) -> Double {
   let extra = stack - skydive_margin - 32.0
@@ -351,9 +359,15 @@ pub fn skydive_is_capsule_window(what : String) -> Bool {
 
 ///|
 /// Build the `invar` window spec JSON for the non-activating floating Skydive QCC capsule.
-/// Uses `quick_cua_size()` (480×440), `excludeFromOwnCapture` on macOS (0), and `excludeFromCapture` on Windows (3).
-pub fn skydive_capsule_window_spec(platform : Int) -> String {
-  let (w, h) = skydive_quick_cua_size()
+/// Starts at `skydive_quick_cua_height(0.0, 0.0)` (480×82), positions above Dock/taskbar when `work`
+/// is non-empty, enables hit-rect pass-through (`ignoresMouseEvents: false`), and sets
+/// `excludeFromOwnCapture` on macOS (0) / `excludeFromCapture` on Windows (3).
+pub fn skydive_capsule_window_spec(
+  platform : Int,
+  work~ : (Double, Double, Double, Double) = (0.0, 0.0, 0.0, 0.0),
+) -> String {
+  let w = skydive_quick_cua_size().0
+  let h = skydive_quick_cua_height(0.0, 0.0)
   let pairs : Array[(String, codec::Json)] = [
     ("role", codec::Json::String("skydive-capsule")),
     ("skydiveCapsule", codec::Json::True),
@@ -363,13 +377,18 @@ pub fn skydive_capsule_window_spec(platform : Int) -> String {
     ("clear", codec::Json::True),
     ("noActivate", codec::Json::True),
     ("level", codec::Json::String("status")),
+    ("ignoresMouseEvents", codec::Json::False),
     ("dismissOnOutsideClick", codec::Json::False),
-    ("cornerRadius", codec::Json::Number(20.0, Option::None)),
     ("keepWarm", codec::Json::True),
     ("w", codec::Json::Number(w, Option::None)),
     ("h", codec::Json::Number(h, Option::None)),
-    ("atCursor", codec::Json::True),
   ]
+  let (wx, wy, ww, wh) = work
+  if wx - wx == 0.0 && wy - wy == 0.0 && ww - ww == 0.0 && wh - wh == 0.0 && ww > 0.0 && wh > 0.0 {
+    let (x, y, _, _) = skydive_quick_cua_frame(work, h)
+    pairs.push(("x", codec::Json::Number(x, Option::None)))
+    pairs.push(("y", codec::Json::Number(y, Option::None)))
+  }
   if platform == 0 {
     pairs.push(("excludeFromOwnCapture", codec::Json::True))
   } else if platform == 3 {

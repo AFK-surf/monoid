@@ -68,17 +68,35 @@ test "skydive_capsule_window_spec sets non-activating panel and platform capture
       if !flag(Some(v), "panel") || !flag(Some(v), "borderless") || !flag(Some(v), "clear") || !flag(Some(v), "noActivate") {
         panic("macOS capsule spec missing non-activating panel flags")
       }
+      if flag(Some(v), "ignoresMouseEvents") {
+        panic("macOS capsule spec must set ignoresMouseEvents=false for hit-rect pass-through")
+      }
+      if mac_spec.contains("\"cornerRadius\"") || mac_spec.contains("\"atCursor\"") {
+        panic("macOS capsule spec must omit cornerRadius and atCursor")
+      }
+      if mac_spec.contains("\"x\"") || mac_spec.contains("\"y\"") {
+        panic("default zero-work capsule spec must omit x/y")
+      }
       if !flag(Some(v), "excludeFromOwnCapture") {
         panic("macOS capsule spec must set excludeFromOwnCapture")
       }
       if text(Some(v), "level") != "status" {
         panic("macOS capsule spec must use status window level")
       }
-      if number(Some(v), "w") != 480.0 || number(Some(v), "h") != 440.0 {
-        panic("macOS capsule spec must match Comma quick_cua_size (480x440)")
+      if number(Some(v), "w") != 480.0 || number(Some(v), "h") != 82.0 {
+        panic("macOS capsule spec must start at skydive_quick_cua_height(0, 0) (480x82)")
       }
     }
     Err(_) => panic("macOS capsule spec must be valid JSON")
+  }
+  let positioned = skydive_capsule_window_spec(0, work=(100.0, 25.0, 1440.0, 875.0))
+  match codec::parse_json(positioned) {
+    Ok(v) => {
+      if number(Some(v), "x") != 580.0 || number(Some(v), "y") != 814.0 || number(Some(v), "w") != 480.0 || number(Some(v), "h") != 82.0 {
+        panic("positioned capsule spec mismatch against skydive_quick_cua_frame")
+      }
+    }
+    Err(_) => panic("positioned capsule spec must be valid JSON")
   }
   let win_spec = skydive_capsule_window_spec(3)
   match codec::parse_json(win_spec) {
@@ -172,7 +190,7 @@ test "skydive capsule state reducer and command dispatch" {
   reset()
 }
 
-test "skydive quick_cua height and accel keycaps match Comma formulas" {
+test "skydive quick_cua height, frame, and accel keycaps match Comma formulas" {
   let (w, h) = skydive_quick_cua_size()
   if w != 480.0 || h != 440.0 {
     panic("quick_cua_size must be 480x440")
@@ -182,6 +200,9 @@ test "skydive quick_cua height and accel keycaps match Comma formulas" {
   }
   if skydive_quick_cua_height(999.0, 999.0) != 440.0 {
     panic("quick_cua_height must cap at 440")
+  }
+  if skydive_quick_cua_frame((100.0, 25.0, 1440.0, 875.0), 294.0) != (580.0, 602.0, 480.0, 294.0) {
+    panic("skydive_quick_cua_frame mismatch")
   }
   if skydive_accel_caps("Alt+Space", 0) != ["\u{2325}", "\u{2423}"] {
     panic("macOS accel caps mismatch")

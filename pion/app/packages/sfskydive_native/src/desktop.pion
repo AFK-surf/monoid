@@ -334,7 +334,8 @@ fn open_capsule_now() -> Unit {
     return
   }
   let h = hostapi::host()
-  let wid = (h.window_open_id)(settings::skydive_capsule_window_spec(ui::platform()))
+  let work = hostapi::screen_work_area_at_cursor()
+  let wid = (h.window_open_id)(settings::skydive_capsule_window_spec(ui::platform(), work=work))
   if wid > 0 {
     settings::skydive_set_capsule_window_id(wid)
     settings::skydive_update_state(fn(s) { settings::SkydiveUiState::{ ..s, capsule_open: true } })

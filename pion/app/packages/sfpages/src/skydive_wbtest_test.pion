@@ -300,3 +300,64 @@ test "skydive shortcut recorder cancels on Escape, resets on Backspace/Delete, a
   }
   settings::reset()
 }
+
+test "skydive capsule reports fit height, hit rects, and invokes take_focus for composer" {
+  sfbase::reset()
+  reset()
+  settings::reset()
+  sf::set_words(sfbase::fill)
+  settings::skydive_set_state(settings::SkydiveUiState::{
+    ..settings::skydive_default_state(),
+    supported: true,
+    available: true,
+    running: true,
+    auth_status: "signed_in",
+    capsule_open: true,
+    session_gen: 1,
+    phase: "confirming",
+    mic_on: true,
+    online: true,
+    steps: [("Preparing action", "working")],
+    confirm_id: "cmd_1",
+    confirm_action: "Move the selected drafts from Inbox to Archive, including drafts with attachments and scheduled replies. This will change where they appear on your other devices. You can move individual messages back from Archive later.",
+    confirm_remaining_ms: 4200,
+    confirm_total_ms: 8000,
+  })
+  let fits : signals::Ref[Array[Double]] = signals::ref_new([])
+  let last_rects : signals::Ref[Array[(Double, Double, Double, Double)]] = signals::ref_new([])
+  let focus_calls = signals::ref_new(0)
+  let t = ui::Tester::new(fn(_) { }, tree=fn(root) {
+    ui::set_tree_theme(sf::ui_theme_now)
+    root.grow(.Is(1.0)) |> ignore
+    skydive_capsule_node(
+      root,
+      composer_open=true,
+      take_focus=fn() { focus_calls.v += 1 },
+      hit_rects=fn(rects) { last_rects.v = rects },
+      fit=fn(h) { fits.v.push(h) },
+    )
+  }, w=480.0, h=440.0, platform=0)
+  t.draw()
+  t.advance(1.0)
+  if focus_calls.v != 1 {
+    panic("expected take_focus to be called once when composer opens, got " + focus_calls.v.to_string())
+  }
+  if last_rects.v.length() != 4 {
+    panic("expected 4 hit rects (bubble + confirm + composer + pill), got " + last_rects.v.length().to_string())
+  }
+  if fits.v.is_empty() {
+    panic("expected fit callback to report fitted capsule height")
+  }
+  let open_h = fits.v[fits.v.length() - 1]
+  // Close composer with Escape and verify hit rect withdraws and fitted height shrinks.
+  t.key(ui::key_escape)
+  t.draw()
+  if last_rects.v.length() != 3 {
+    panic("expected 3 hit rects after closing composer, got " + last_rects.v.length().to_string())
+  }
+  let closed_h = fits.v[fits.v.length() - 1]
+  if closed_h >= open_h || closed_h <= 82.0 || closed_h > 440.0 {
+    panic("expected closed_h (" + closed_h.to_string() + ") in (82, open_h=" + open_h.to_string() + ")")
+  }
+  settings::reset()
+}
